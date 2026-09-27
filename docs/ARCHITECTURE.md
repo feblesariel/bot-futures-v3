@@ -1,0 +1,15 @@
+# Arquitectura V3
+
+V3 vive en `V3/` y no modifica V2. Backend Node/Express/Sequelize/MySQL; frontend React/Vite servido por Express después de `npm run build`. `binance-api-node@0.13.10` continúa como cliente Futures; `BinanceService` encapsula endpoints públicos, firmados y WebSocket.
+
+Pipeline: Universe (perpetuos USD-M USDT/USDC) → filtro volumen/spread → velas 5m/15m/1h/4h → features → régimen → setups → scoring → selección por score → cartera/riesgo → ejecución PAPER/LIVE → gestión de salidas → diario de decisiones y aprendizaje.
+
+`MarketService` usa un WS de velas 5m por contrato vigilado, acotado por `watchN` (máximo 10, default 5). No abre cientos de sockets. Reconstruye velas por `openTime`, vigila staleness, descarga velas REST y reconecta con backoff. Una reconexión programada ocurre cada 180 min por defecto. Sólo un socket por contrato y un watchdog/recycle timer por proceso. El motor sólo declara RUNNING cuando todos los streams vigilados tienen precio y features actuales.
+
+Binance REST es autoridad para cuenta, posiciones, órdenes y protecciones LIVE. WS nunca confirma un fill financiero. En PAPER sólo se usan endpoints públicos para datos de mercado; la ejecución y balances son locales. `ExecutionService` usa lock e IDs `BOTV3_<id>_<tipo>` y no reenvía a ciegas una orden de estado incierto. `RECONCILING` impide nuevas entradas.
+
+Las protecciones USD-M se consultan mediante `GET /fapi/v1/openAlgoOrders` y se crean mediante `POST /fapi/v1/algoOrder`; las órdenes MARKET normales usan `/fapi/v1/order`. La reconciliación periódica consulta órdenes por símbolo abierto para evitar el peso alto de pedir todas las órdenes sin símbolo. En el preflight LIVE sí se consulta la lista completa una vez para detectar órdenes ajenas. Referencias: [Binance USD-M REST Trade](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade) y [binance-api-node](https://github.com/ccxt/binance-api-node).
+
+`Configuration` es singleton; al abrir una posición se guardan política y oportunidad originales. Las ediciones de configuración requieren motor detenido. MySQL no se cierra con STOP/PAUSE. El servidor usa lock MySQL para impedir dos procesos V3 sobre la misma base. Shutdown deja intactas las órdenes protectoras Binance.
+
+El modo LIVE autónomo está deshabilitado por defecto y no se probó con dinero real en este entorno. Consulte [LIVE_MODE](LIVE_MODE.md).

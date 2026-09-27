@@ -1,0 +1,13 @@
+# Manual de uso
+
+1. Ejecute `npm run setup`, luego `npm start`. Abra la URL indicada y entre con el usuario único creado en setup. Una base nueva muestra el asistente de primera ejecución; nunca necesita posiciones, snapshots o decisiones previas para cargar.
+2. Deje PAPER, elija USDC o USDT, capital y perfil. La stablecoin define qué contratos analiza Binance y la unidad de capital/resultados. Conservador/Balanced/Aggressive sólo rellenan límites visibles; no significan mayor rentabilidad.
+3. `Capital asignado`: máximo operativo; `Riesgo/trade`: pérdida planificada hasta SL; `Riesgo total`: suma de riesgos abiertos; `Leverage máximo`: techo, no objetivo; `Posiciones máximas`: límite concurrente. Pérdida diaria/semanal y drawdown bloquean entradas nuevas. `Auto Compound` varía tamaño con equity hasta el techo asignado. Score mínimo filtra calidad, no predice probabilidad.
+4. Pulse **Iniciar autónomo**. `STARTING` carga universo/candles y espera WS; `RUNNING` sólo aparece con datos recientes; `DEGRADED` significa que no es seguro abrir entradas. `PAUSED` y `STOPPED` conservan gestión de posiciones PAPER abiertas.
+5. **Mercados** muestra broad scan, Active Watch dinámica y breakdown; **Oportunidades** conserva lifecycle, contexto, funding/spread y score; **Cartera** resume riesgos LONG/SHORT, concentración, correlaciones y permite cierre PAPER; **Decisiones** explica NO_SETUP, ejecutadas y rechazos; **Aprendizaje** muestra contextos, Champion/Challenger, promoción y shadow; **Research** ejecuta backtest multi-símbolo y walk-forward.
+6. **Prueba técnica PAPER** abre una oportunidad LONG/SHORT sobre precio real sin esperar una señal estratégica. Requiere WS actual y respeta riesgo. Cierre de prueba desde Cartera. Después de una operación real de estrategia se aplica la espera por contrato configurada.
+7. Para Telegram, guarde Bot Token/Chat ID, active y pulse prueba. Para Binance LIVE, guarde API Key/Secret cifrados y pruebe conexión. Deshabilite retiros y aplique whitelist IP si es posible. V3 puede mostrar cuenta/posiciones reales mientras opera en PAPER; son sólo lectura.
+
+Los cambios de política se guardan con el motor detenido. Una posición conserva su snapshot. `PROTECTED` significa SL y TP simulados/confirmados; `UNPROTECTED` requiere atención. Las posiciones LIVE importadas nunca se cierran desde V3. **Reconectar Market Data** usa el mismo resync seguro del watchdog; mientras el sistema está DEGRADED no existen entradas nuevas.
+
+La sección **Ayuda** contiene el glosario de trading, riesgo, scanner, estrategias, performance y research. Si el bootstrap falla, la aplicación presenta un error recuperable con Reintentar, Cerrar sesión y detalles técnicos; una excepción de render tampoco deja una pantalla vacía.

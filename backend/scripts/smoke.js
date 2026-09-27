@@ -1,0 +1,23 @@
+const assert=require('node:assert/strict');
+const {classify}=require('../src/services/regime');
+const {score}=require('../src/services/scoring');
+const {PortfolioRiskEngine}=require('../src/services/portfolio');
+const strategies=require('../src/services/strategies');
+
+const frame=(overrides={})=>({close:100,ema20:101,ema50:100,ema20Slope:.4,ema50Slope:.2,atrPct:1,atrPercentile:50,atr:1,rsi:55,volumeRatio:1.5,roc5:.5,recentLow:98,recentHigh:102,rangeHigh:103,rangeLow:97,compression:.7,...overrides});
+const up=classify({'1h':frame(),'4h':frame()}),down=classify({'1h':frame({ema20:99,ema50:100,ema20Slope:-.4,ema50Slope:-.2}),'4h':frame({ema20:99,ema50:100,ema20Slope:-.3,ema50Slope:-.2})}),range=classify({'1h':frame({ema20Slope:0,ema50Slope:0}),'4h':frame({ema20Slope:0,ema50Slope:0})});
+assert.equal(up.name,'TREND_UP');assert.equal(down.name,'TREND_DOWN');assert.equal(range.name,'RANGE');
+const op={symbol:'BTCUSDT',strategy:'TREND_PULLBACK',direction:'LONG',regime:'TREND_UP',regimeConfidence:80,entryReference:100,invalidationPrice:98,targetCandidates:[105],expectedRR:2.5,volatility:1,liquidity:1e9,funding:0,spreadPct:.01,features:{'5m':frame() },validUntil:Date.now()+60000};
+assert.deepEqual(score(op).scoreBreakdown,score(op).scoreBreakdown);
+const policy={allocatedCapital:5000,maxRiskPerTradePct:.5,maxTotalOpenRiskPct:1.5,maxLeverage:3,maxOpenPositions:3,maxSpreadPct:.12};
+const portfolio={capital:5000,riskBasis:5000,freeCapital:5000,availableRisk:75,multiplier:1,state:'NORMAL'};
+const exchange={filters:[{filterType:'MARKET_LOT_SIZE',stepSize:'.01',minQty:'.01'},{filterType:'MIN_NOTIONAL',notional:'5'}]};
+const engine=new PortfolioRiskEngine(),plan=engine.plan({...op,score:90},policy,portfolio,[],new Map(),exchange);
+assert.equal(plan.accepted,true);assert.ok(plan.riskUsd<=25.000001);assert.ok(plan.leverage<=3);assert.ok(plan.margin<=5000);assert.ok(plan.notional<=15000);
+assert.equal(engine.plan({...op,score:90},policy,{...portfolio,state:'RISK_LOCKED',reason:'Test'},[],new Map(),exchange).accepted,false);
+assert.equal(engine.plan({...op,score:90},policy,portfolio,[{symbol:'BTCUSDT'}],new Map(),exchange).accepted,false);
+const market={quoteVolume:1e9,spreadPct:.01,funding:0},features={'5m':frame({close:101,ema20:100,roc5:1}),'15m':frame({close:100.2,ema20:100,atr:1}),'1h':frame(),'4h':frame()};
+assert.ok(strategies.detect('BTCUSDT',up,features,market).some(x=>x.strategy==='TREND_PULLBACK'));
+assert.ok(!strategies.detect('BTCUSDT',up,features,market).some(x=>x.strategy==='MEAN_REVERSION'));
+assert.equal(strategies.detect('BTCUSDT',{...up,name:'UNCERTAIN'},features,market).length,0);
+console.log(JSON.stringify({regime:['TREND_UP','TREND_DOWN','RANGE'],score:'deterministic',risk:'hard caps accepted',strategy:'trend and no-trade guards accepted',plan:{riskUsd:plan.riskUsd,leverage:plan.leverage,notional:plan.notional}},null,2));

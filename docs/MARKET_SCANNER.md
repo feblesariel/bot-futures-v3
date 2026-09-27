@@ -1,0 +1,9 @@
+# Universo y scanner
+
+`UniverseService` consulta exchange info, tickers 24 h, bid/ask y premium/funding públicos USD-M. Selecciona exclusivamente perpetuos TRADING cuyo `quoteAsset` y `marginAsset` coinciden con la stablecoin global elegida (USDC o USDT), además de volumen mínimo y spread máximo configurables. Nunca mezcla ambos portfolios y no usa el sufijo como fuente de verdad. Blacklist/whitelist opcionales viven en la política avanzada.
+
+Stage A ordena por actividad y analiza `topN` (20 por defecto) con velas 5m/15m/1h/4h vía REST. Calcula régimen, features y proximidad a setup. Stage B calcula `watchPriorityScore`: liquidez 20%, spread 15%, volatilidad adecuada 15%, claridad de régimen 20%, proximidad a setup 20%, funding 5% y actividad 5%. No es probabilidad de ganar.
+
+`watchN` (5 por defecto, máximo 10) recibe updates 5m por WS. La selección se recalcula cada ciclo, usa residencia mínima e histéresis de ocho puntos para evitar thrashing. Un contrato con mayor potencial puede desplazar a otro aunque tenga menos volumen. Cada timeframe guarda `lastUpdated`; uno stale invalida oportunidades nuevas.
+
+El spread se calcula `(ask-bid)/mid × 100`; funding y próximo funding se registran como contexto. La profundidad es un proxy de top-of-book (`bidQty/askQty` y nocional visible), no un libro completo. Esto limita la precisión del costo esperado en instrumentos con profundidad irregular.

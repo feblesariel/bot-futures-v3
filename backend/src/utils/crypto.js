@@ -1,0 +1,3 @@
+const crypto=require('crypto'); const {masterKey}=require('../config'); const key=Buffer.from(masterKey,'base64'); if(key.length!==32) throw new Error('APP_MASTER_KEY must be base64 encoded 32 bytes');
+exports.encrypt=v=>{const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv);const ciphertext=Buffer.concat([c.update(v,'utf8'),c.final()]).toString('base64');return {ciphertext,iv:iv.toString('base64'),tag:c.getAuthTag().toString('base64')}};
+exports.decrypt=o=>{const d=crypto.createDecipheriv('aes-256-gcm',key,Buffer.from(o.iv,'base64'));d.setAuthTag(Buffer.from(o.tag,'base64'));return Buffer.concat([d.update(o.ciphertext,'base64'),d.final()]).toString('utf8')};

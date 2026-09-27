@@ -1,0 +1,27 @@
+{
+  "name": "trading-bot-v3-autonomous",
+  "private": true,
+  "scripts": {
+    "setup": "node scripts/setup.js",
+    "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "migrate": "node backend/scripts/migrate.js",
+    "doctor": "node scripts/doctor.js",
+    "start": "node backend/src/server.js",
+    "dev": "node backend/src/server.js",
+    "build": "npm --prefix frontend run build",
+    "smoke": "node backend/scripts/smoke.js",
+    "smoke:paper": "node backend/scripts/smoke-paper.js",
+    "smoke:api": "node backend/scripts/smoke-api.js",
+    "smoke:paper-api": "node backend/scripts/smoke-paper-api.js",
+    "smoke:restart-paper": "node backend/scripts/smoke-restart-paper.js",
+    "smoke:backtest": "node backend/scripts/smoke-backtest-api.js",
+    "smoke:shadow": "node backend/scripts/smoke-shadow.js",
+    "smoke:risk": "node backend/scripts/smoke-risk.js",
+    "smoke:market": "node backend/scripts/smoke-market.js",
+    "smoke:live-mapping": "node backend/scripts/smoke-live-mapping.js",
+    "smoke:autonomous": "node backend/scripts/smoke-autonomous.js",
+    "smoke:research": "node backend/scripts/smoke-research.js",
+    "smoke:stablecoin": "node backend/scripts/smoke-stablecoin.js",
+    "smoke:first-run": "node backend/scripts/smoke-first-run.js"
+  }
+}

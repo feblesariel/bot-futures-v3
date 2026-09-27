@@ -1,0 +1,12 @@
+const clamp=(value,min,max)=>Math.max(min,Math.min(max,Number(value)||0));
+const n=value=>Number(value||0);
+const DEFAULT_WEIGHTS={regime:14,setup:12,structure:12,momentum:10,volume:8,liquidity:9,volatility:8,rewardRisk:12,spread:7,funding:4,correlation:4};
+function score(opportunity,options={}){
+  if(typeof options==='number')options={historicalAdjustment:options};
+  const {historicalAdjustment=0,correlation=0,weights={}}=options,w={...DEFAULT_WEIGHTS,...weights},f=opportunity.featuresSnapshot||opportunity.features||{},m=f['5m']||{};
+  const components={regime:clamp(opportunity.regimeConfidence/100*w.regime,0,w.regime),setup:clamp(n(opportunity.setupQuality)/100*w.setup,0,w.setup),structure:clamp(n(opportunity.structureQuality)/100*w.structure,0,w.structure),momentum:clamp(n(opportunity.momentumQuality)/100*w.momentum,0,w.momentum),volume:clamp(n(m.volumeRatio)/1.5*w.volume,0,w.volume),liquidity:clamp((1-Math.min(1,n(opportunity.spreadPct)/.12))*w.liquidity,0,w.liquidity),volatility:clamp(n(opportunity.volatilitySuitability)/100*w.volatility,0,w.volatility),rewardRisk:clamp(n(opportunity.expectedRR)/3*w.rewardRisk,0,w.rewardRisk),spread:clamp((1-Math.min(1,n(opportunity.spreadPct)/.12))*w.spread,0,w.spread),funding:clamp((1-Math.min(1,Math.abs(n(opportunity.expectedFundingImpactPct??opportunity.funding))*500))*w.funding,0,w.funding),correlation:-(Math.abs(correlation)>=.7?Math.min(w.correlation,Math.abs(correlation)*w.correlation):0),historicalAdjustment:clamp(historicalAdjustment,-5,5)};
+  for(const key of Object.keys(components))components[key]=Number(components[key].toFixed(3));
+  const base=Object.entries(components).filter(([key])=>!['correlation','historicalAdjustment'].includes(key)).reduce((sum,[,value])=>sum+value,0),finalScore=clamp(Math.round((base+components.correlation+components.historicalAdjustment)*100)/100,0,100);
+  return {...opportunity,score:finalScore,scoreBreakdown:{base:Number(base.toFixed(3)),...components,finalScore}};
+}
+module.exports={score,DEFAULT_WEIGHTS};
