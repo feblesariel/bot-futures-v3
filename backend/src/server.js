@@ -178,6 +178,7 @@ async function main(overrides = {}) {
         onboardingCompleted: Boolean(bot.onboardingCompleted),
         ...(bot.mode === "PAPER" ? { paperBalance: bot.paperBalance, paperInitialEquity: bot.paperInitialEquity } : {}),
         policy: mergePolicy(bot.policy),
+        policyLimits: require('./services/policy-validation').policyLimits,
         champion: bot.champion,
         challenger: bot.challenger,
         binance: credential,
@@ -863,7 +864,7 @@ async function main(overrides = {}) {
   }
   app.use((error, req, res, next) => {
     logger.error(
-      { code: error.code || "SERVER_ERROR", message: error.message },
+      { code: error.code || "SERVER_ERROR", message: error.message, validationErrors: error.validationErrors },
       "request failed",
     );
     res
@@ -871,6 +872,7 @@ async function main(overrides = {}) {
       .json({
         success: false,
         code: error.code || "SERVER_ERROR",
+        ...(error.validationErrors ? { validationErrors: error.validationErrors } : {}),
         ...(error.riskLockReason ? { riskLockReason: error.riskLockReason } : {}),
         message: error.status
           ? error.message

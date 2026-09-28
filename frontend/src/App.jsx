@@ -728,14 +728,14 @@ function App() {
                     : "warn"
               }
             >
-              {status(d.systemHealth)}
+              {d.systemHealth === "DEGRADED" ? "Sistema degradado" : status(d.systemHealth)}
             </Badge>
             <Badge tone={d.mode === "LIVE" ? "danger" : "paper"}>
               {d.mode || "PAPER"}
             </Badge>
             <Badge>{d.settlementAsset || c.settlementAsset || "USDT"}</Badge>
             <Badge tone={d.state === "RUNNING" ? "good" : "warn"}>
-              {status(d.state)}
+              {d.engineBlockReason ? "Motor bloqueado" : d.state === "DEGRADED" ? "Motor degradado" : `Motor: ${status(d.state)}`}
             </Badge>
             <button
               className="button ghost"
@@ -2003,18 +2003,21 @@ function StrategySettings({ policy, setPolicy }) {
     </Card>
   );
 }
-function NumberField({ label, value, help, set, disabled = false }) {
+function NumberField({ label, value, help, set, disabled = false, bounds }) {
   return (
     <label>
       {label}
       <input
         type="number"
         step="any"
+        min={bounds?.min ?? bounds?.exclusiveMinimum}
+        max={bounds?.max}
         disabled={disabled}
         value={value ?? ""}
         onChange={(event) => set(Number(event.target.value))}
       />
       <small>{help}</small>
+      {bounds && <small>{bounds.exclusiveMinimum != null ? `Mayor que ${bounds.exclusiveMinimum}` : `Mínimo ${bounds.min ?? 0}`}{bounds.max != null ? ` · Máximo ${bounds.max}` : ""}</small>}
     </label>
   );
 }
@@ -2321,6 +2324,16 @@ function Settings({ config, action, busy }) {
     settlementAsset !== config.settlementAsset ||
     JSON.stringify(policy) !== JSON.stringify(config.policy || {});
   const update = (key, value) => setPolicy((old) => ({ ...old, [key]: value }));
+  const fieldBounds = (key) => {
+    const limit = config.policyLimits?.[key];
+    if (!limit) return undefined;
+    const maximum = Math.min(limit.max ?? Infinity, limit.maxField ? Number(policy[limit.maxField]) : Infinity);
+    return { ...limit, max: Number.isFinite(maximum) ? maximum : undefined };
+  };
+  const invalidPolicyFields = Object.keys(config.policyLimits || {}).filter(key => {
+    const bounds = fieldBounds(key), value = Number(policy[key] ?? 0);
+    return !Number.isFinite(value) || (bounds.exclusiveMinimum != null && value <= bounds.exclusiveMinimum) || (bounds.min != null && value < bounds.min) || (bounds.max != null && value > bounds.max);
+  });
   return (
     <>
       {config.mode === 'PAPER' && <Card title="Cuenta PAPER"><Metric label="Capital PAPER actual" value={money(config.paperBalance,config.settlementAsset)}/><p className="hint">El saldo evoluciona con el resultado de las operaciones. Para comenzar otra simulación use el reset total; guardar riesgo no reinicia el saldo.</p><Button variant="danger" disabled={Boolean(busy)||config.state!=='STOPPED'} onClick={()=>setResetModal(true)}>Reiniciar PAPER</Button></Card>}
@@ -2411,6 +2424,7 @@ function Settings({ config, action, busy }) {
                 key={key}
                 label={key === "allocatedCapital" && mode === "PAPER" ? `Capital PAPER (${settlementAsset})` : label.replace("USDT", settlementAsset)}
                 value={policy[key]}
+                bounds={fieldBounds(key)}
                 help={key === "allocatedCapital" && mode === "PAPER" ? "Capital inicial de la simulación. Para cambiarlo reinicie PAPER; guardar riesgo no cambia el saldo." : help}
                 disabled={key === "allocatedCapital" && mode === "PAPER"}
                 set={(value) => update(key, value)}
@@ -2446,6 +2460,7 @@ function Settings({ config, action, busy }) {
                 key={key}
                 label={label.replace("USDT", settlementAsset)}
                 value={policy[key]}
+                bounds={fieldBounds(key)}
                 help={help}
                 set={(value) => update(key, value)}
               />
@@ -2455,6 +2470,7 @@ function Settings({ config, action, busy }) {
               key={key}
               label={label.replace("USDT", settlementAsset)}
               value={policy[key]}
+              bounds={fieldBounds(key)}
               help={help}
               set={(value) => update(key, value)}
             />
@@ -2498,7 +2514,8 @@ function Settings({ config, action, busy }) {
         <div className="button-row">
           <button
             className="button primary"
-            disabled={Boolean(busy) || config.state !== "STOPPED" || !dirty}
+            disabled={Boolean(busy) || config.state !== "STOPPED" || !dirty || invalidPolicyFields.length > 0}
+            title={invalidPolicyFields.length ? `Valores fuera de rango: ${invalidPolicyFields.join(', ')}` : undefined}
             onClick={() =>
               action(
                 "config",

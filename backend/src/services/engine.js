@@ -9,6 +9,7 @@ const { classify } = require("./regime");
 const { StrategyEngine } = require("./strategies");
 const scoring = require("./scoring");
 const { mergePolicy } = require("./policy");
+const { validateRiskPolicy } = require('./policy-validation');
 const { AccountingService, positionMetrics } = require("./accounting");
 const {
   PortfolioRiskEngine,
@@ -249,10 +250,10 @@ class AutonomousEngine {
       }
     }
   }
-  async setState(value, message) {
+  async setState(value, message, metadata = {}) {
     const bot = await this.config();
     await bot.update({ state: value });
-    await this.events.add(`ENGINE_${value}`, message);
+    await this.events.add(`ENGINE_${value}`, message, 'INFO', metadata);
   }
   onMarketStatus(state, reason) {
     this.marketState = state;
@@ -309,6 +310,20 @@ class AutonomousEngine {
         return;
       await db.sequelize.authenticate();
       if (!bot.onboardingCompleted) throw Object.assign(Error("Complete la configuración inicial antes de iniciar."), { code: "ONBOARDING_REQUIRED", status: 409 });
+      // Recovery may restore position prices, but must not bypass entry policy.
+      try {
+        this.validatePolicy(this.policy(bot));
+        this.lastPolicyError = null;
+      } catch (error) {
+        this.lastError = error.message;
+        if (this.lastPolicyError !== error.message) {
+          this.lastPolicyError = error.message;
+          await this.events.add('ENGINE_POLICY_BLOCKED', error.message, 'ERROR', {
+            code: error.code, validationErrors: error.validationErrors || [],
+          });
+        }
+        return; // Keep market subscriptions and position management running.
+      }
       if (bot.mode === "LIVE") {
         await this.reconcileLive();
         if (
@@ -331,76 +346,7 @@ class AutonomousEngine {
     }
   }
   validatePolicy(policy) {
-    for (const key of [
-      "allocatedCapital",
-      "maxRiskPerTradePct",
-      "maxTotalOpenRiskPct",
-      "maxDailyLossPct",
-      "maxWeeklyLossPct",
-      "maxDrawdownPct",
-      "maxLeverage",
-      "maxOpenPositions",
-      "topN",
-      "watchN",
-      "minQuoteVolume",
-      "maxSpreadPct",
-      "minScore",
-      "scanMinutes",
-    ]) {
-      if (!(n(policy[key]) > 0))
-        throw Object.assign(Error(`${key} debe ser mayor que cero.`), {
-          status: 400,
-          code: "INVALID_POLICY",
-        });
-    }
-    if (
-      policy.maxRiskPerTradePct > policy.maxTotalOpenRiskPct ||
-      policy.maxLeverage > 20 ||
-      policy.maxOpenPositions > 10 ||
-      policy.topN > 50 ||
-      policy.watchN > 10 ||
-      policy.watchN > policy.topN ||
-      policy.minScore > 100 || policy.scanMinutes > 1440
-    )
-      throw Object.assign(
-        Error("Límites de riesgo o scanner fuera de rango."),
-        { status: 400, code: "INVALID_POLICY" },
-      );
-    for (const key of [
-      "maxDirectionalRiskPct",
-      "maxStrategyRiskPct",
-      "maxCorrelatedRiskPct",
-    ]) {
-      if (
-        !(n(policy[key]) > 0) ||
-        n(policy[key]) > n(policy.maxTotalOpenRiskPct)
-      )
-        throw Object.assign(
-          Error(
-            `${key} debe ser positivo y no superar el riesgo abierto total.`,
-          ),
-          { status: 400, code: "INVALID_POLICY" },
-        );
-    }
-    if (
-      !(n(policy.maxSymbolRiskPct) > 0) ||
-      n(policy.maxSymbolRiskPct) > n(policy.maxRiskPerTradePct)
-    )
-      throw Object.assign(
-        Error(
-          "El riesgo por símbolo no puede superar el riesgo por operación.",
-        ),
-        { status: 400, code: "INVALID_POLICY" },
-      );
-    if (
-      n(policy.paperFeePct) < 0 ||
-      n(policy.paperSlippagePct) < 0 ||
-      n(policy.paperAdaptiveSlippageMaxPct) < 0
-    )
-      throw Object.assign(
-        Error("Fees y slippage PAPER no pueden ser negativos."),
-        { status: 400, code: "INVALID_POLICY" },
-      );
+    validateRiskPolicy(policy);
     const mean = policy.strategyPolicies?.MEAN_REVERSION || {};
     if (
       !(
@@ -500,7 +446,9 @@ class AutonomousEngine {
       // Keep existing managers and engine state; never make a healthy STOPPED
       // account DEGRADED just because LIVE is deliberately disabled.
       if (!expectedGuard) {
-        await this.setState("DEGRADED", error.message).catch(() => {});
+        await this.setState("DEGRADED", error.message, {
+          code: error.code, validationErrors: error.validationErrors || [],
+        }).catch(() => {});
         this.lastError = error.message;
         const paper = await db.Position.count({
           where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
@@ -992,6 +940,7 @@ class AutonomousEngine {
     this.decisionBusy = true;
     try {
       const policy = this.policy(bot);
+      this.validatePolicy(policy);
       const candidates = explicit
         ? [explicit]
         : [...this.opportunities.values()];
@@ -1649,6 +1598,9 @@ class AutonomousEngine {
   async snapshot() {
     const bot = await this.config();
     const policy = this.policy(bot);
+    let policyValidation = { valid: true };
+    try { this.validatePolicy(policy); }
+    catch (error) { policyValidation = { valid: false, code: error.code, message: error.message, errors: error.validationErrors || [] }; }
     const open = await db.Position.findAll({
       where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
       order: [["id", "DESC"]],
@@ -1689,6 +1641,8 @@ class AutonomousEngine {
           ? "DEGRADED"
           : bot.state,
       systemHealth: health,
+      policyValidation,
+      engineBlockReason: policyValidation.valid ? null : policyValidation.code,
       policy,
       capital: risk,
       ...(bot.mode === "PAPER" ? { paperInitialEquity: bot.paperInitialEquity } : {}),
