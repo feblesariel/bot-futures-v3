@@ -945,7 +945,7 @@ function CommandCenter({
         <Metric label="Active Watch" value={d.scan?.watchlist?.length || 0} />
         <Metric label="Oportunidades" value={ops.length} />
       </div>
-      <div className="grid two">
+      <div className="command-overview">
         <Card
           title="Motor autónomo"
           extra={
@@ -1027,7 +1027,7 @@ function CommandCenter({
             </button>
           </div>
         </Card>
-        <Card title="Rendimiento neto">
+        <Card title="Rendimiento neto" className="command-performance">
           <div className="metrics compact">
             <Metric label="PnL hoy" value={money(performance.financialDailyPnl ?? performance.today?.netPnl)} help="Incluye PnL realizado, flotante y costos atribuibles a V3." />
             <Metric label="Cierres de 7 días" value={money(performance.days7?.netPnl)} />
@@ -1060,20 +1060,9 @@ function CommandCenter({
               Rechazadas: <b>{performance.rejected ?? 0}</b>
             </span>
           </div>
-          <p className="hint">El PnL de hoy mide la variación de la cuenta del bot e incluye flotante y costes registrados. Las estadísticas de R, trades y 7/30 días corresponden a operaciones cerradas.</p>
-          {(performance.topStrategy || performance.worstStrategy) && (
-            <p className="hint">
-              Mejor estrategia: {status(performance.topStrategy?.strategy)} ·
-              Peor estrategia: {status(performance.worstStrategy?.strategy)}
-            </p>
-          )}
-          <p className="hint">
-            Último escaneo: {date(d.scan?.last)} · Pantalla actualizada:{" "}
-            {date(lastRefresh)}
-          </p>
         </Card>
       </div>
-      <Card title="Conexiones del sistema">
+      <Card title="Conexiones del sistema" className="command-connections">
         <div className="connection-grid">
           {[
             ["Backend", d.connections?.backend],
@@ -1153,6 +1142,10 @@ function CommandCenter({
           empty="No hay actividad reciente."
         />
       </Card>
+      <footer className="hint">
+        Último escaneo: {date(d.scan?.last)} · Pantalla actualizada:{" "}
+        {date(lastRefresh)}
+      </footer>
       {liveConfirmation && <Modal title="DINERO REAL — iniciar LIVE" close={() => setLiveConfirmation(false)}><Alert tone="danger">V3 enviará órdenes financieras reales al confirmar este inicio.</Alert><div className="summary-list"><span>Stablecoin <b>{d.settlementAsset}</b></span><span>Equity Binance <b>{money(risk.accountEquity)}</b></span><span>Capital asignado <b>{money(p.allocatedCapital)}</b></span><span>Riesgo por operación <b>{percent(p.maxRiskPerTradePct)}</b></span><span>Riesgo abierto máximo <b>{percent(p.maxTotalOpenRiskPct)}</b></span><span>Pérdida diaria <b>{percent(p.maxDailyLossPct)}</b></span><span>Drawdown máximo <b>{percent(p.maxDrawdownPct)}</b></span><span>Leverage / posiciones <b>{p.maxLeverage}x / {p.maxOpenPositions}</b></span></div><label className="switch"><input type="checkbox" checked={liveAccepted} onChange={e => setLiveAccepted(e.target.checked)} /><span>Comprendo que se utiliza dinero real y autorizo iniciar LIVE.</span></label><Button variant="danger" disabled={!liveAccepted || Boolean(busy)} onClick={() => { setLiveConfirmation(false); setLiveAccepted(false); action('start', () => api.post('/engine/start', { confirmLive: true }), 'Motor LIVE iniciado.'); }}>Confirmar inicio LIVE</Button></Modal>}
     </>
   );
@@ -1174,6 +1167,7 @@ function Scanner({ data = {}, busy, action, settlementAsset = "USDT" }) {
     <>
       <Card
         title="Escaneo amplio y Active Watch"
+        className="markets-scanner"
         extra={
           <div className="button-row">
             <button
