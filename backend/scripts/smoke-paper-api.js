@@ -49,14 +49,19 @@ async function main() {
     "Active Watch needs at least two autonomous symbols",
   );
   const opened = [];
-  for (const [symbol, direction] of [
-    [watched[0], "LONG"],
-    [watched[1], "SHORT"],
-  ]) {
-    await call("/api/paper/test-opportunity", token, {
-      method: "POST",
-      body: JSON.stringify({ symbol, direction }),
-    });
+  const rejectedFixtures = [];
+  for (const direction of ['LONG', 'SHORT']) {
+    let symbol;
+    for (const candidate of watched.filter(s => !opened.some(p => p.symbol === s))) {
+      try {
+        await call("/api/paper/test-opportunity", token, { method: "POST", body: JSON.stringify({ symbol: candidate, direction }) });
+        symbol = candidate; break;
+      } catch (error) {
+        if (!/PAPER_TEST_REJECTED/.test(error.message)) throw error;
+        rejectedFixtures.push({ symbol: candidate, direction, reason: error.message });
+      }
+    }
+    assert.ok(symbol, `No watched symbol had an eligible ${direction} test size: ${JSON.stringify(rejectedFixtures)}`);
     const positions = await call("/api/positions", token);
     const position = positions.find(
       (p) =>
@@ -83,7 +88,7 @@ async function main() {
       quantity: Number(position.quantity),
     });
   }
-  const decisions = await call("/api/decisions", token);
+  const { rows: decisions } = await call("/api/decisions?pageSize=100&outcome=EXECUTED", token);
   for (const item of opened)
     assert.ok(
       decisions.some(
@@ -109,6 +114,7 @@ async function main() {
       {
         market: "CONNECTED, real Binance WS candles",
         watched,
+        rejectedFixtures,
         opened,
         closed: opened.map((item) => ({
           id: item.id,

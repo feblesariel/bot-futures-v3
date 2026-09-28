@@ -101,7 +101,7 @@ async function main() {
   assert.equal(bot.mode, 'PAPER');
   const original = { state: bot.state, policy: bot.policy, paperBalance: bot.paperBalance };
   const events = new Events();
-  const fakeBinance = new Proxy({}, { get: (_, key) => key === 'then' ? undefined : async () => { throw Error(`PAPER called private Binance method ${String(key)}`); } });
+  const fakeBinance = new Proxy({}, { get: (_, key) => key === 'then' ? undefined : key === 'filters' ? new Map() : async () => { throw Error(`PAPER called private Binance method ${String(key)}`); } });
   const telegram = { send: async () => ({ ok: false, disabled: true }) };
   const engine = new Engine(fakeBinance, events, telegram);
   const report = { pipeline: {}, ranking: {}, exits: {}, multiPosition: {}, postFillRisk: {} };
@@ -209,7 +209,7 @@ async function main() {
     engine.universe.rows = multi.map(item => market(item.symbol));
     for (let index = 0; index < multi.length; index += 1) {
       const item = multi[index];
-      const returns = Array.from({ length: 60 }, (_, i) => Math.sin(i * (index + 1) * 0.7) / 100);
+      const returns = Array.from({ length: 60 }, (_, i) => ({ time: i*3600000+1, value: Math.sin(i * (index + 1) * 0.7) / 100 }));
       item.featuresSnapshot['1h'].returns = returns;
       item.features = item.featuresSnapshot;
       engine.features.set(item.symbol, item.featuresSnapshot);
@@ -220,7 +220,8 @@ async function main() {
     }
     await engine.decide();
     const multiOpened = await db.Position.findAll({ where: { symbol: multi.map(item => item.symbol), status: 'OPEN_PROTECTED' } });
-    assert.equal(multiOpened.length, 3);
+    const multiDecisions = await db.Decision.findAll({ where: { symbol: multi.map(item => item.symbol) }, order: [['id', 'DESC']], limit: 12 });
+    assert.equal(multiOpened.length, 3, JSON.stringify(multiDecisions.map(item => ({symbol:item.symbol,status:item.status,reasons:item.reasons,proposal:item.proposal}))));
     const aggregateRisk = multiOpened.reduce((sum, item) => sum + Number(item.plannedRiskUsd), 0);
     assert(aggregateRisk <= 5000 * multiPolicy.maxTotalOpenRiskPct / 100 + 1e-8);
     report.multiPosition = { count: multiOpened.length, symbols: multiOpened.map(item => item.symbol), aggregateRisk };

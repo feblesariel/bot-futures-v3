@@ -1,9 +1,17 @@
 const db = require("../models");
 const n = (value) => Number(value || 0);
+function stopCloseReason(position) {
+  const last = position.exitState?.stopUpdates?.at(-1)?.reason || '';
+  if (last.includes('TRAILING')) return 'TRAILING_STOP';
+  if (last === 'BREAK_EVEN') return 'BREAK_EVEN';
+  if (Number(position.currentStop) !== Number(position.stopPrice)) return 'PROTECTED_STOP';
+  return 'STOP_LOSS';
+}
 class ExitManager {
   constructor(execution, events, onClosed = () => {}) {
     Object.assign(this, { execution, events, onClosed });
     this.busy = new Set();
+    this.checkpoints = new Map();
   }
   async applyFunding(position, price, now) {
     const state = position.fundingState || {},
@@ -58,6 +66,7 @@ class ExitManager {
     ];
     await position.update({
       currentStop: next,
+      plannedRiskUsd: Math.max(0, (n(position.entryPrice)-next)*(position.side==='LONG'?1:-1))*n(position.remainingQuantity),
       exitState: { ...(position.exitState || {}), stopUpdates: updates },
     });
     await db.Order.update(
@@ -72,23 +81,24 @@ class ExitManager {
     );
     return true;
   }
-  trailingPrice(position, rules, high, low, r) {
+  trailingPrice(position, rules, high, low, r, currentFeatures = null) {
     const atr = n(
-        position.thesis?.opportunity?.featuresSnapshot?.["15m"]?.atr ||
+        currentFeatures?.['15m']?.atr || position.thesis?.opportunity?.featuresSnapshot?.["15m"]?.atr ||
           position.thesis?.opportunity?.features?.["15m"]?.atr,
       ),
       long = position.side === "LONG",
       mode = rules.trailingMode || "ATR";
     if (mode === "SWING") {
+      // A swing at entry is not a live trailing reference. If fresh structure
+      // is unavailable, keep the confirmed stop instead of inventing a level.
+      if (!currentFeatures?.['15m']) return n(position.currentStop);
       const buffer = atr * 0.25,
         level = long
           ? n(
-              position.thesis?.opportunity?.featuresSnapshot?.["15m"]
-                ?.recentLow,
+              currentFeatures['15m'].recentLow,
             ) - buffer
           : n(
-              position.thesis?.opportunity?.featuresSnapshot?.["15m"]
-                ?.recentHigh,
+              currentFeatures['15m'].recentHigh,
             ) + buffer;
       return level;
     }
@@ -103,15 +113,30 @@ class ExitManager {
       ? high - atr * n(rules.trailingAtr || 2)
       : low + atr * n(rules.trailingAtr || 2);
   }
-  async onPrice(symbol, price, now = Date.now()) {
+  async flush(position) {
+    const point = this.checkpoints.get(position.id);
+    if (!point) return;
+    await position.update(point.values);
+    point.at = Date.now();
+  }
+  async flushAll() {
+    for (const id of this.checkpoints.keys()) {
+      const position = await db.Position.findByPk(id);
+      if (position && position.managedByBot && position.status === 'OPEN_PROTECTED') await this.flush(position);
+      else this.checkpoints.delete(id);
+    }
+  }
+  async onPrice(symbol, price, now = Date.now(), currentFeatures = null) {
     if (this.busy.has(symbol)) return;
     this.busy.add(symbol);
     try {
       const positions = await db.Position.findAll({
-        where: { symbol, status: "OPEN_PROTECTED", managedByBot: true },
+        where: { mode: (await db.Configuration.findOne({ where: { singletonKey: 1 }, attributes: ["mode"] })).mode, symbol, status: "OPEN_PROTECTED", managedByBot: true },
       });
       for (let position of positions) {
         position = await this.applyFunding(position, price, now);
+        const cached = this.checkpoints.get(position.id);
+        if (cached) position.set(cached.values);
         const entry = n(position.entryPrice),
           unit = Math.abs(entry - n(position.stopPrice)),
           long = position.side === "LONG",
@@ -123,7 +148,7 @@ class ExitManager {
             n(position.lowestPrice) > 0
               ? Math.min(n(position.lowestPrice), n(price))
               : n(price);
-        await position.update({
+        const values = {
           highestPrice: high,
           lowestPrice: low,
           mfe: Math.max(
@@ -134,7 +159,10 @@ class ExitManager {
             n(position.mae),
             Math.max(0, adverse) * n(position.quantity),
           ),
-        });
+        };
+        position.set(values);
+        this.checkpoints.set(position.id, { values, at: cached?.at || now });
+        if (!cached || now - cached.at >= 30000) await this.flush(position);
         const rules =
             position.policySnapshot?.strategyPolicies?.[position.strategy] ||
             position.policySnapshot?.exitRules?.[position.strategy] ||
@@ -143,11 +171,13 @@ class ExitManager {
           target = n(position.targetPrice);
         if (position.mode === "PAPER") {
           if (long ? n(price) <= stop : n(price) >= stop) {
-            await this.execution.closePaper(position, price, "STOP_LOSS");
+            await this.flush(position);
+            await this.execution.closePaper(position, price, stopCloseReason(position));
             await this.onClosed(position, new Date());
             continue;
           }
           if (long ? n(price) >= target : n(price) <= target) {
+            await this.flush(position);
             await this.execution.closePaper(position, price, "TAKE_PROFIT");
             await this.onClosed(position, new Date());
             continue;
@@ -157,6 +187,7 @@ class ExitManager {
             r >= n(rules.partialAtR) &&
             !position.partialTaken
           ) {
+            await this.flush(position);
             await this.execution.closePaper(
               position,
               price,
@@ -172,7 +203,7 @@ class ExitManager {
             await this.updatePaperStop(position, next, "BREAK_EVEN");
           }
           if (rules.trailingAtR && r >= n(rules.trailingAtR)) {
-            const next = this.trailingPrice(position, rules, high, low, r);
+            const next = this.trailingPrice(position, rules, high, low, r, currentFeatures);
             if (Number.isFinite(next))
               await this.updatePaperStop(
                 position,
@@ -186,6 +217,7 @@ class ExitManager {
               n(rules.timeStopHours) * 3600000 &&
             r < 0.25
           ) {
+            await this.flush(position);
             await this.execution.closePaper(position, price, "TIME_STOP");
             await this.onClosed(position, new Date());
           }
@@ -197,6 +229,7 @@ class ExitManager {
             r >= n(rules.partialAtR) &&
             !position.partialTaken
           ) {
+            await this.flush(position);
             await this.execution.closeLiveFraction(
               position,
               n(rules.partialFraction || 0.5),
@@ -205,14 +238,15 @@ class ExitManager {
             continue;
           }
           if (rules.breakEvenAtR && r >= n(rules.breakEvenAtR)) {
-            const next = long ? entry : entry;
+            const buffer = entry * n(position.policySnapshot?.paperFeePct) / 100 * 2;
+            const next = long ? entry + buffer : entry - buffer;
             if (long ? next > stop : next < stop)
-              await this.execution.replaceLiveStop(position, next);
+              await this.execution.replaceLiveStop(position, next, 'BREAK_EVEN');
           }
           if (rules.trailingAtR && r >= n(rules.trailingAtR)) {
-            const next = this.trailingPrice(position, rules, high, low, r);
+            const next = this.trailingPrice(position, rules, high, low, r, currentFeatures);
             if (long ? next > stop : next < stop)
-              await this.execution.replaceLiveStop(position, next);
+              await this.execution.replaceLiveStop(position, next, `${rules.trailingMode || 'ATR'}_TRAILING`);
           }
           if (
             rules.timeStopHours &&
@@ -229,3 +263,4 @@ class ExitManager {
   }
 }
 module.exports = ExitManager;
+module.exports.stopCloseReason = stopCloseReason;

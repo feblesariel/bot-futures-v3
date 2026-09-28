@@ -9,9 +9,11 @@ const { classify } = require("./regime");
 const { StrategyEngine } = require("./strategies");
 const scoring = require("./scoring");
 const { mergePolicy } = require("./policy");
+const { AccountingService, positionMetrics } = require("./accounting");
 const {
   PortfolioRiskEngine,
   correlation,
+  correlationDetails,
   positionRisk,
 } = require("./portfolio");
 const ExecutionService = require("./execution");
@@ -35,6 +37,7 @@ class AutonomousEngine {
     this.scanner = new MarketScanner();
     this.strategies = new StrategyEngine();
     this.portfolio = new PortfolioRiskEngine();
+    this.accounting = new AccountingService();
     this.execution = new ExecutionService(
       binance,
       events,
@@ -58,7 +61,9 @@ class AutonomousEngine {
     this.opportunities = new Map();
     this.pendingTicks = new Map();
     this.tickBusy = new Set();
+    this.manualPositionActions = 0;
     this.scanPromise = null;
+    this.maintenancePromise = null;
     this.decidePromise = null;
     this.decisionBusy = false;
     this.scanTimer = null;
@@ -75,6 +80,7 @@ class AutonomousEngine {
     this.starting = false;
     this.cycleId = null;
     this.cachedLearning = null;
+    this.diagnosticSlots = new Map();
   }
   async config() {
     const [bot] = await db.Configuration.findOrCreate({
@@ -84,7 +90,7 @@ class AutonomousEngine {
         state: "STOPPED",
         settlementAsset: "USDT",
         onboardingCompleted: false,
-        paperBalance: 5000,
+        paperBalance: 0,
         policy: mergePolicy({}),
       },
     });
@@ -96,6 +102,29 @@ class AutonomousEngine {
       settlementAsset: bot.settlementAsset || "USDT",
     };
   }
+  async clearContext() {
+    this.stopping = true;
+    clearInterval(this.scanTimer); this.scanTimer = null;
+    this.market.stop(); this.pendingTicks.clear();
+    await Promise.allSettled([this.scanPromise, this.decidePromise, this.maintenancePromise, this.marketDegradePromise]);
+    while (this.tickBusy.size || this.manualPositionActions || this.execution.lock || this.execution.closing.size) await wait(25);
+    await this.execution.paperAccountingQueue;
+    await this.exits.flushAll();
+    this.market.books.clear(); this.market.frameUpdated.clear(); this.market.initialized = false;
+    this.universe.clear(); this.watchRows = []; this.watchResidence.clear();
+    this.features.clear(); this.regimes.clear(); this.opportunities.clear();
+    this.strategies.reset(); this.shadow.open.clear(); this.shadow.strategies.reset();
+    this.exits.checkpoints?.clear(); this.cachedLearning = null; this.lastScan = null;
+    this.diagnosticSlots.clear();
+    this.cycleId = null; this.lastError = null; this.marketRecoveryPending = false;
+    this.lastReconciliation = null; this.liveAccount = null;
+    this.stopping = false;
+  }
+  async changeMode() {
+    await this.clearContext();
+    await this.restoreCooldowns();
+    await this.shadow.load();
+  }
   async changeSettlement(asset) {
     this.market.stop();
     this.universe.clear();
@@ -105,11 +134,13 @@ class AutonomousEngine {
     this.regimes.clear();
     this.opportunities.clear();
     this.strategies.invalidate();
+    this.shadow.open.clear(); this.shadow.strategies.reset();
+    await db.Decision.update({ status: 'SHADOW_INVALIDATED' }, { where: { mode: (await this.config()).mode, status: 'SHADOW_OPEN' } });
     await db.Opportunity.update(
       { status: "INVALIDATED", finalizedAt: new Date() },
-      { where: { status: ["DETECTED", "WATCHING", "READY"] } },
+      { where: { mode: (await this.config()).mode, status: ["DETECTED", "WATCHING", "READY"] } },
     );
-    await this.scan();
+    await this.scan(true);
     await this.events.add(
       "SETTLEMENT_CHANGED",
       `Universo reconstruido para contratos ${asset}.`,
@@ -121,7 +152,7 @@ class AutonomousEngine {
     if (bot.state !== "STOPPED") await bot.update({ state: "STOPPED" });
     await this.shadow.load();
     const paper = await db.Position.findAll({
-      where: { mode: "PAPER", status: "OPEN_PROTECTED" },
+      where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
     });
     await this.restoreCooldowns();
     const watched = [
@@ -129,6 +160,11 @@ class AutonomousEngine {
     ];
     if (watched.length) {
       try {
+        // One ExchangeInfo read primes formatting metadata for all symbols,
+        // including older positions that predate persisted tick/step fields.
+        if (paper.length && typeof this.binance.exchange === 'function') {
+          try { await this.binance.exchange(paper[0].symbol); } catch {}
+        }
         await this.market.watch(watched);
         await this.events.add(
           "PAPER_RECOVERED",
@@ -145,8 +181,9 @@ class AutonomousEngine {
     );
   }
   async restoreCooldowns() {
+    const bot=await this.config();
     const rows = await db.Position.findAll({
-      where: { status: "CLOSED" },
+      where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: "CLOSED" },
       order: [["closedAt", "DESC"]],
       limit: 500,
     });
@@ -162,6 +199,7 @@ class AutonomousEngine {
     }
   }
   async positionClosed(position, closedAt) {
+    this.exits.checkpoints.delete(position.id);
     const minutes = n(
       position.policySnapshot?.strategyPolicies?.MEAN_REVERSION
         ?.cooldownMinutes || position.policySnapshot?.symbolCooldownMinutes,
@@ -260,6 +298,7 @@ class AutonomousEngine {
       )
         return;
       await db.sequelize.authenticate();
+      if (!bot.onboardingCompleted) throw Object.assign(Error("Complete la configuración inicial antes de iniciar."), { code: "ONBOARDING_REQUIRED", status: 409 });
       if (bot.mode === "LIVE") {
         await this.reconcileLive();
         if (
@@ -296,6 +335,7 @@ class AutonomousEngine {
       "minQuoteVolume",
       "maxSpreadPct",
       "minScore",
+      "scanMinutes",
     ]) {
       if (!(n(policy[key]) > 0))
         throw Object.assign(Error(`${key} debe ser mayor que cero.`), {
@@ -310,7 +350,7 @@ class AutonomousEngine {
       policy.topN > 50 ||
       policy.watchN > 10 ||
       policy.watchN > policy.topN ||
-      policy.minScore > 100
+      policy.minScore > 100 || policy.scanMinutes > 1440
     )
       throw Object.assign(
         Error("Límites de riesgo o scanner fuera de rango."),
@@ -389,7 +429,7 @@ class AutonomousEngine {
     }
   }
   async start(confirmLive = false) {
-    if (this.starting || this.stopping)
+    if (this.starting || this.stopping || this.contextBusy)
       throw Object.assign(Error("El motor ya está iniciando o deteniéndose."), {
         status: 409,
         code: "ENGINE_BUSY",
@@ -399,13 +439,14 @@ class AutonomousEngine {
     this.starting = true;
     try {
       const policy = this.policy(bot);
+      if (!bot.onboardingCompleted) throw Object.assign(Error('Complete la configuración inicial antes de iniciar.'), { code: 'ONBOARDING_REQUIRED', status: 409 });
       this.validatePolicy(policy);
       if (bot.mode === "LIVE") await this.livePreflight(confirmLive, policy);
       await db.sequelize.authenticate();
       await this.setState("STARTING", "Cargando mercado y cartera.");
       await this.scan();
       const open = await db.Position.findAll({
-          where: { mode: bot.mode, status: activeStatuses },
+          where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
         }),
         watch = [
           ...new Set([
@@ -433,7 +474,7 @@ class AutonomousEngine {
       clearInterval(this.scanTimer);
       this.scanTimer = setInterval(
         () => void this.scan().catch((error) => this.fail(error)),
-        Math.max(60000, cfg.scanMs),
+        scanIntervalMs(policy),
       );
       await this.setState("RUNNING", "Autonomous Engine iniciado.");
       this.marketRecoveryPending = false;
@@ -444,12 +485,18 @@ class AutonomousEngine {
         .catch(() => {});
       return this.snapshot();
     } catch (error) {
-      await this.setState("DEGRADED", error.message).catch(() => {});
-      this.lastError = error.message;
-      const paper = await db.Position.count({
-        where: { mode: "PAPER", status: "OPEN_PROTECTED" },
-      }).catch(() => 1);
-      if (!paper && !this.shadow.open.size) this.market.stop();
+      const expectedGuard = ['ONBOARDING_REQUIRED', 'PRIVATE_VALIDATION_REQUIRED', 'LIVE_CONFIRMATION_REQUIRED'].includes(error.code);
+      // A rejected authorization/onboarding request is not a subsystem failure.
+      // Keep existing managers and engine state; never make a healthy STOPPED
+      // account DEGRADED just because LIVE is deliberately disabled.
+      if (!expectedGuard) {
+        await this.setState("DEGRADED", error.message).catch(() => {});
+        this.lastError = error.message;
+        const paper = await db.Position.count({
+          where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
+        }).catch(() => 1);
+        if (!paper && !this.shadow.open.size) this.market.stop();
+      }
       throw error;
     } finally {
       this.starting = false;
@@ -468,19 +515,9 @@ class AutonomousEngine {
         ),
         { status: 409, code: "PRIVATE_VALIDATION_REQUIRED" },
       );
-    await this.binance.test();
+    const readiness = await this.liveReadiness(policy);
+    if (!readiness.ready) throw Object.assign(Error(readiness.checks.filter(c => !c.ok).map(c => c.message).join(' ')), { code: 'LIVE_PREFLIGHT_FAILED', status: 409 });
     await this.reconcileLive();
-    if (
-      await db.Position.count({
-        where: { mode: "LIVE", managedByBot: false, status: activeStatuses },
-      })
-    )
-      throw Object.assign(
-        Error(
-          "Hay posiciones LIVE externas; quedan sólo lectura y bloquean nuevas entradas.",
-        ),
-        { status: 409, code: "IMPORTED_POSITIONS" },
-      );
     if (
       await db.Position.count({
         where: { mode: "LIVE", status: ["RECONCILING", "OPEN_UNPROTECTED"] },
@@ -501,6 +538,32 @@ class AutonomousEngine {
     for (const symbol of sample)
       await this.binance.exchangeWithBrackets(symbol);
   }
+  async liveReadiness(policy) {
+    const checks = [], add = (code, ok, message) => checks.push({ code, ok: Boolean(ok), message });
+    add('SERVER_ENABLED', cfg.liveEnabled, cfg.liveEnabled ? 'Servidor habilitado para LIVE con confirmación explícita.' : 'LIVE deshabilitado en el servidor. Configure LIVE_AUTONOMOUS_ENABLED=true cuando decida operar.');
+    add('DATABASE', await db.sequelize.authenticate().then(() => true).catch(() => false), 'Conexión con MySQL.');
+    add('RISK_POLICY', await Promise.resolve().then(() => { this.validatePolicy(policy); return true; }).catch(() => false), 'Política de riesgo válida.');
+    let diagnostic = null;
+    try {
+      diagnostic = await this.binance.privateDiagnostic(policy.settlementAsset);
+      add('BINANCE_REST', true, 'Autenticación y acceso Futures confirmados mediante consultas de lectura.');
+      add('ACCOUNT_TRADING', diagnostic.canTrade, 'Binance informa si la cuenta puede operar. El permiso de envío de órdenes de la API requiere validación privada aparte.');
+      add('POSITION_MODE', diagnostic.positionMode === 'ONE_WAY', 'La ejecución autónoma actual requiere ONE-WAY. HEDGE se muestra en sólo lectura.');
+      add('SINGLE_ASSET_MODE', !diagnostic.multiAssetsMargin, 'Se requiere contabilidad de margen por stablecoin, sin Multi-Assets Margin.');
+      add('MARGIN_POLICY', policy.marginMode === 'ISOLATED', 'La política autónoma requiere ISOLATED.');
+      const asset = diagnostic.assets.find(a => a.asset === policy.settlementAsset);
+      add('ALLOCATED_CAPITAL', asset && n(policy.allocatedCapital) <= Math.min(n(asset.availableBalance), n(asset.accountEquity)), 'El capital asignado debe caber en el saldo realmente disponible de la stablecoin.');
+      add('EXCHANGE_FILTERS', diagnostic.exchangeSample?.tick && diagnostic.exchangeSample?.step, 'Filtros de precio y cantidad obtenidos de Binance.');
+      add('LEVERAGE_BRACKETS', diagnostic.exchangeSample?.brackets > 0, 'Tramos de notional y leverage cargados.');
+      const unsafe = await db.Position.count({ where: { mode: 'LIVE', managedByBot: true, status: ['RECONCILING', 'OPEN_UNPROTECTED'] } });
+      add('RECONCILIATION', !unsafe, 'Las posiciones propias deben estar reconciliadas y protegidas. Las externas permanecen sólo lectura.');
+      const accountKey = `LIVE:${policy.settlementAsset}`;
+      const ledger = await db.FinancialAccount.findOne({ where: { accountKey } });
+      add('RISK_UNLOCKED', !ledger?.dailyLocked && !ledger?.weeklyLocked && (!ledger || n(ledger.peakEquity) <= 0 || (n(ledger.peakEquity) - n(ledger.lastEquity)) / n(ledger.peakEquity) * 100 < n(policy.maxDrawdownPct)), 'Sin bloqueo diario, semanal o de drawdown persistido.');
+    } catch (error) { add('BINANCE_REST', false, error.message); }
+    const market = this.market.snapshot();
+    return { ready: checks.every(c => c.ok), checks, readOnly: true, marketReady: market.state === 'CONNECTED', marketNote: 'Al iniciar se conectará el WebSocket y se exigirán datos frescos antes de RUNNING.', diagnostic, requiresExplicitConfirmation: true, orderPermissionsValidated: false };
+  }
   async pause() {
     const bot = await this.config();
     if (bot.state !== "RUNNING") throw Error("El motor no está en marcha.");
@@ -511,6 +574,7 @@ class AutonomousEngine {
     return this.snapshot();
   }
   async stop() {
+    const bot = await this.config();
     this.stopping = true;
     this.marketRecoveryPending = false;
     clearInterval(this.scanTimer);
@@ -521,7 +585,7 @@ class AutonomousEngine {
       "Entradas detenidas; posiciones siguen gestionadas.",
     );
     const paper = await db.Position.findAll({
-        where: { mode: "PAPER", status: "OPEN_PROTECTED" },
+        where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
       }),
       watched = [
         ...new Set([...paper.map((x) => x.symbol), ...this.shadow.open.keys()]),
@@ -531,16 +595,17 @@ class AutonomousEngine {
     this.stopping = false;
     return this.snapshot();
   }
-  async scan() {
+  async scan(administrative = false) {
     if (this.scanPromise) return this.scanPromise;
-    this.scanPromise = this.performScan().finally(() => {
+    this.scanPromise = this.performScan(administrative).finally(() => {
       this.scanPromise = null;
     });
     return this.scanPromise;
   }
-  async performScan() {
+  async performScan(administrative = false) {
     const bot = await this.config(),
       policy = this.policy(bot);
+    if (!administrative && (this.stopping || this.contextBusy)) return { canceled: true };
     this.cycleId = randomUUID();
     const top = await this.universe.refresh(policy),
       ranked = [];
@@ -575,6 +640,7 @@ class AutonomousEngine {
             this.features.set(item.symbol, features);
             this.regimes.set(item.symbol, regime);
             await db.MarketSnapshot.create({
+              mode: bot.mode,
               cycleId: this.cycleId,
               symbol: item.symbol,
               settlementAsset: policy.settlementAsset,
@@ -640,7 +706,7 @@ class AutonomousEngine {
         "INFO",
       );
     const open = await db.Position.findAll({
-      where: { mode: bot.mode, status: "OPEN_PROTECTED" },
+      where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: "OPEN_PROTECTED" },
     });
     if (["RUNNING", "PAUSED"].includes(bot.state) && this.market.active)
       await this.market.watch([
@@ -672,10 +738,13 @@ class AutonomousEngine {
       while (this.pendingTicks.has(symbol)) {
         const current = this.pendingTicks.get(symbol);
         this.pendingTicks.delete(symbol);
-        await this.exits.onPrice(symbol, current.close);
+        let managementFeatures = null;
+        try { if (this.market.timeframeFresh(symbol)) managementFeatures = this.market.features(symbol); } catch { /* Hard stops remain active without optional trailing structure. */ }
+        await this.exits.onPrice(symbol, current.close, Date.now(), managementFeatures);
         await this.shadow.onPrice(symbol, current.close);
         const bot = await this.config();
         if (
+          this.stopping ||
           bot.state !== "RUNNING" ||
           !this.market.fresh(symbol) ||
           !this.market.timeframeFresh(symbol) ||
@@ -697,11 +766,17 @@ class AutonomousEngine {
         this.features.set(symbol, features);
         this.regimes.set(symbol, regime);
         await this.strategyTransitions(symbol, result.outcomes, policy);
+        const diagnostic = result.outcomes.find(item => item.strategy === 'TREND_PULLBACK' && item.setupTrace);
+        const diagnosticSlot = features['5m']?.openTime;
+        if (diagnostic && !result.opportunities.length && this.diagnosticSlots.get(symbol) !== diagnosticSlot) {
+          this.diagnosticSlots.set(symbol, diagnosticSlot);
+          await this.journal(symbol, null, 'NO_SETUP', [diagnostic.reason], { ...features, setupTrace: diagnostic.setupTrace }, regime);
+        }
         if (bot.policy.shadowEnabled && bot.challenger?.version) {
           const positions = await db.Position.findAll({
-              where: { mode: bot.mode, status: activeStatuses },
+              where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
             }),
-            equity = await this.equity(bot, positions),
+            equity = await this.financial(bot, positions),
             portfolio = await this.portfolio.state(
               bot.mode,
               policy,
@@ -725,7 +800,7 @@ class AutonomousEngine {
         )
           this.cachedLearning = {
             at: Date.now(),
-            stats: await this.learning.stats(policy.minimumSampleSize, policy),
+            stats: await this.learning.stats(policy.minimumSampleSize, { ...policy, mode: bot.mode }),
           };
         for (const raw of result.opportunities) {
           const historical = this.learning.adjustment(
@@ -847,6 +922,33 @@ class AutonomousEngine {
       );
     return n(asset?.marginBalance || asset?.walletBalance);
   }
+  opportunityView(opportunity) {
+    const view = opportunity.toJSON ? opportunity.toJSON() : opportunity;
+    const filters = view.features?.exchangeFilters || view.featuresSnapshot?.exchangeFilters || this.universe.get(view.symbol)?.filters || [];
+    const cached = this.binance.filters?.get(view.symbol);
+    return { ...view, tickSize: cached?.tick || filters.find(f=>f.filterType==='PRICE_FILTER')?.tickSize, stepSize: cached?.step || filters.find(f=>f.filterType==='MARKET_LOT_SIZE' && n(f.stepSize)>0)?.stepSize || filters.find(f=>f.filterType==='LOT_SIZE')?.stepSize };
+  }
+  positionView(position) {
+    const last = this.market.books.get(position.symbol)?.["5m"]?.at(-1)?.close;
+    const view = positionMetrics(position, last, this.market.fresh(position.symbol));
+    const metadata = this.universe.get(position.symbol), filters = metadata?.filters || [];
+    const cached = this.binance.filters?.get(position.symbol);
+    return { ...view, ...(this.exits.checkpoints.get(position.id)?.values || {}), tickSize: view.tickSize || cached?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: view.stepSize || cached?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE' && n(f.stepSize) > 0)?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize };
+  }
+  async financial(bot, positions) {
+    const views = positions.map(p => this.positionView(p));
+    let account;
+    if (bot.mode === 'PAPER') {
+      const unrealized = views.reduce((sum, p) => sum + n(p.unrealizedPnl), 0);
+      account = { accountEquity: n(bot.paperBalance) + unrealized, accountAvailable: n(bot.paperBalance) + unrealized - views.reduce((sum, p) => sum + n(p.margin), 0) };
+    } else {
+      const raw = await this.binance.account();
+      const asset = raw.assets?.find(a => a.asset === bot.settlementAsset);
+      if (!asset) throw Object.assign(Error(`Binance no devuelve saldo ${bot.settlementAsset}.`), { code: 'SETTLEMENT_BALANCE_UNAVAILABLE' });
+      account = { accountEquity: n(asset.marginBalance ?? n(asset.walletBalance) + n(asset.unrealizedProfit)), accountAvailable: n(asset.availableBalance) };
+    }
+    return this.accounting.snapshot(bot, account, views);
+  }
   async decide(explicit = null) {
     if (this.decisionBusy) {
       if (explicit)
@@ -858,6 +960,7 @@ class AutonomousEngine {
     }
     const bot = await this.config();
     if (
+      this.stopping ||
       bot.state !== "RUNNING" ||
       this.market.lock ||
       (!explicit && !this.opportunities.size)
@@ -871,9 +974,9 @@ class AutonomousEngine {
         : [...this.opportunities.values()];
       if (!explicit) this.opportunities.clear();
       let positions = await db.Position.findAll({
-        where: { mode: bot.mode, status: activeStatuses },
+        where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
       });
-      let equity = await this.equity(bot, positions);
+      let equity = await this.financial(bot, positions);
       let portfolio = await this.portfolio.state(
         bot.mode,
         policy,
@@ -971,7 +1074,7 @@ class AutonomousEngine {
           );
           exchange = { ...exchange, ...liveExchange };
         }
-        const plan = this.portfolio.plan(
+        let plan = this.portfolio.plan(
           op,
           policy,
           portfolio,
@@ -1003,18 +1106,15 @@ class AutonomousEngine {
         try {
           if (bot.mode === "LIVE") {
             await this.reconcileLive();
-            const unsafeImported = await db.Position.count({
-              where: {
-                mode: "LIVE",
-                managedByBot: false,
-                status: activeStatuses,
-              },
-            });
-            if ((await this.config()).state !== "RUNNING" || unsafeImported) {
+            if ((await this.config()).state !== "RUNNING") {
               throw Error(
-                "El estado LIVE cambió durante la decisión o existe una posición externa no adoptada.",
+                "El estado LIVE cambió durante la decisión; se requiere reconciliación.",
               );
             }
+            positions = await db.Position.findAll({ where: { mode: 'LIVE', settlementAsset: bot.settlementAsset, status: activeStatuses } });
+            portfolio = await this.portfolio.state('LIVE', policy, await this.financial(bot, positions), positions);
+            plan = this.portfolio.plan(op, policy, portfolio, positions, this.features, exchange);
+            if (!plan.accepted) { await this.rejectOpportunity(op, plan.reason, plan.detail, { portfolio, plan }); continue; }
           }
           const position = await this.execution.open(
             op,
@@ -1046,7 +1146,7 @@ class AutonomousEngine {
           );
           this.strategies.context(op.symbol).holdPosition();
           positions.push(position);
-          equity = await this.equity(bot, positions);
+          equity = await this.financial(bot, positions);
           portfolio = await this.portfolio.state(
             bot.mode,
             policy,
@@ -1070,8 +1170,10 @@ class AutonomousEngine {
     }
   }
   async persistOpportunity(op, status) {
-    const thesisKey = `${op.settlementAsset || "USDT"}:${op.symbol}:${op.strategy}:${op.direction}:${this.cycleId || "runtime"}`;
+    const mode = (await this.config()).mode;
+    const thesisKey = `${mode}:${op.settlementAsset || "USDT"}:${op.symbol}:${op.strategy}:${op.direction}:${this.cycleId || "runtime"}`;
     const values = {
+      mode,
       opportunityKey: thesisKey,
       cycleId: this.cycleId,
       symbol: op.symbol,
@@ -1146,6 +1248,7 @@ class AutonomousEngine {
     positionId = null,
   ) {
     return db.Decision.create({
+      mode: (await this.config()).mode,
       cycleId: this.cycleId,
       opportunityId: op?.dbId || null,
       symbol,
@@ -1172,11 +1275,18 @@ class AutonomousEngine {
     );
     const [trades, income] = await Promise.all([
       this.binance.trades(position.symbol, { startTime, limit: 1000 }),
-      this.binance
-        .income({ symbol: position.symbol, startTime })
-        .catch(() => []),
+      this.binance.income({ symbol: position.symbol, startTime, endTime: position.closedAt ? new Date(position.closedAt).getTime() : Date.now() }),
     ]);
-    for (const trade of trades) {
+    const intents = await db.Order.findAll({ where: { mode: 'LIVE', positionId: position.id } });
+    const ownIds = new Set(intents.filter(o => o.exchangeOrderId && !o.kind.startsWith('SL') && !o.kind.startsWith('TP')).map(o => String(o.exchangeOrderId)));
+    const protectiveKinds = new Map();
+    for (const intent of intents.filter(o => o.kind.startsWith('SL') || o.kind.startsWith('TP'))) {
+      const remote = await this.binance.orderByClientId(position.symbol, intent.clientOrderId, true);
+      if (remote?.actualOrderId) { ownIds.add(String(remote.actualOrderId)); protectiveKinds.set(String(remote.actualOrderId), intent.kind); }
+    }
+    const ownedTrades = trades.filter(t => ownIds.has(String(t.orderId)));
+    if (trades.length >= 1000) throw Object.assign(Error('El historial LIVE requiere paginación adicional antes de confirmar contabilidad.'), { code: 'LIVE_TRADES_INCOMPLETE' });
+    for (const trade of ownedTrades) {
       await db.Fill.findOrCreate({
         where: {
           mode: "LIVE",
@@ -1204,17 +1314,18 @@ class AutonomousEngine {
         },
       });
     }
-    const commissions = trades.reduce(
+    if (ownedTrades.some(t => t.commissionAsset !== position.settlementAsset && n(t.commission) !== 0)) throw Object.assign(Error('Comisión LIVE en otra moneda: falta conversión confirmada para calcular PnL neto.'), { code: 'COMMISSION_CONVERSION_REQUIRED' });
+    const commissions = ownedTrades.reduce(
       (sum, trade) => sum + n(trade.commission),
       0,
     );
-    const gross = trades.reduce((sum, trade) => sum + n(trade.realizedPnl), 0);
+    const gross = ownedTrades.reduce((sum, trade) => sum + n(trade.realizedPnl), 0);
     const funding = income
       .filter((item) => item.incomeType === "FUNDING_FEE")
       .reduce((sum, item) => sum + n(item.income), 0);
     const closingSide = position.side === "LONG" ? "SELL" : "BUY";
-    const exits = trades.filter(
-      (trade) => trade.side === closingSide && n(trade.realizedPnl) !== 0,
+    const exits = ownedTrades.filter(
+      (trade) => trade.side === closingSide,
     );
     const exitQty = exits.reduce((sum, trade) => sum + n(trade.qty), 0);
     const exitPrice = exitQty
@@ -1232,11 +1343,12 @@ class AutonomousEngine {
       exitPrice: exitPrice || position.exitPrice,
     });
     return {
-      trades,
+      trades: ownedTrades,
       income,
       exitPrice,
-      lastTradeAt: trades.length
-        ? new Date(Math.max(...trades.map((trade) => n(trade.time))))
+      exitReason: (() => { const last = [...exits].sort((a, b) => n(a.time) - n(b.time)).at(-1), kind = protectiveKinds.get(String(last?.orderId)); return kind?.startsWith('TP') ? 'TAKE_PROFIT' : kind?.startsWith('SL') ? require('./exit').stopCloseReason(position) : null; })(),
+      lastTradeAt: ownedTrades.length
+        ? new Date(Math.max(...ownedTrades.map((trade) => n(trade.time))))
         : null,
     };
   }
@@ -1261,6 +1373,7 @@ class AutonomousEngine {
     ).flat();
     let mismatch = false;
     for (const row of active) {
+      const exchange = await this.binance.exchange(row.symbol);
       const side = n(row.positionAmt) > 0 ? "LONG" : "SHORT";
       const quantity = Math.abs(n(row.positionAmt));
       const entry = n(row.entryPrice);
@@ -1275,30 +1388,38 @@ class AutonomousEngine {
         position = await db.Position.create({
           mode: "LIVE",
           symbol: row.symbol,
-          settlementAsset: this.universe.get(row.symbol)?.settlementAsset || "USDT",
+          settlementAsset: exchange.marginAsset,
           side,
           managedByBot: false,
           status: "OPEN_UNPROTECTED",
           strategy: "IMPORTED",
           openedAt: new Date(),
         });
+      if (position.managedByBot && n(position.remainingQuantity) > 0 && quantity > n(position.remainingQuantity) + Math.max(n(exchange.step), 1e-8)) {
+        await position.update({ status: 'RECONCILING', exchangeSnapshot: { ...position.exchangeSnapshot, ownershipConflict: true, lastSync: Date.now(), markPrice: row.markPrice, unrealizedPnl: row.unRealizedProfit } });
+        mismatch = true;
+        await this.events.add('LIVE_OWNERSHIP_CONFLICT', `${row.symbol}: Binance tiene más cantidad que la atribuida a V3. Se requiere revisar el contrato; no se modifican órdenes.`, 'ERROR', { positionId: position.id });
+        continue;
+      }
       const { stop: sl, target: tp } = protectiveOrders(row, orders, position);
       const notional = Math.abs(n(row.notional)) || quantity * n(row.markPrice);
+      const accountPosition = account.positions?.find(p => p.symbol === row.symbol && String(p.positionSide || 'BOTH') === String(row.positionSide || 'BOTH'));
       const status = sl && tp ? "OPEN_PROTECTED" : "OPEN_UNPROTECTED";
       const risk = sl
-        ? Math.abs(entry - n(sl.stopPrice)) * quantity
+        ? Math.max(0, (entry - n(sl.stopPrice))*(side === 'LONG' ? 1 : -1)) * quantity
         : notional * 0.05;
       if (position.managedByBot && status !== "OPEN_PROTECTED") mismatch = true;
       await position.update({
+        settlementAsset: exchange.marginAsset,
         entryPrice: entry,
         quantity,
         remainingQuantity: quantity,
         notional,
-        margin: notional / Math.max(1, n(row.leverage)),
+        margin: n(accountPosition?.positionInitialMargin || accountPosition?.initialMargin || row.positionInitialMargin) || (row.marginType === 'isolated' && n(row.isolatedWallet) > 0 ? n(row.isolatedWallet) : notional / Math.max(1, n(row.leverage))),
         leverage: n(row.leverage),
         plannedRiskUsd: risk,
         initialRiskUsd: n(position.initialRiskUsd) || risk,
-        stopPrice: sl?.stopPrice || null,
+        stopPrice: position.managedByBot && position.stopPrice ? position.stopPrice : sl?.stopPrice || null,
         currentStop: sl?.stopPrice || null,
         targetPrice: tp?.stopPrice || null,
         status,
@@ -1313,6 +1434,9 @@ class AutonomousEngine {
           lastSync: Date.now(),
           slOrderId: sl?.orderId || null,
           tpOrderId: tp?.orderId || null,
+          tick: exchange.tick,
+          step: exchange.step,
+          protectionSource: 'BINANCE',
         },
       });
       if (position.managedByBot) await this.syncLiveAccounting(position);
@@ -1347,7 +1471,7 @@ class AutonomousEngine {
           status: "CLOSED",
           remainingQuantity: 0,
           closedAt: accounting.lastTradeAt || new Date(),
-          closeReason: position.closeReason || "BINANCE_CONFIRMED_CLOSE",
+          closeReason: position.closeReason || accounting.exitReason || "BINANCE_CONFIRMED_CLOSE",
         });
       } else {
         await position.update({ status: "RECONCILING" });
@@ -1384,19 +1508,27 @@ class AutonomousEngine {
           asset: item.asset,
           walletBalance: item.walletBalance,
           availableBalance: item.availableBalance,
+          accountEquity: item.marginBalance,
+          unrealizedPnl: item.unrealizedProfit,
         })),
       updatedAt: this.lastReconciliation,
     };
     return this.liveAccount;
   }
   async maintenance() {
+    if (this.stopping || this.contextBusy) return;
+    if (this.maintenancePromise) return this.maintenancePromise;
+    this.maintenancePromise = this.performMaintenance().finally(()=>{this.maintenancePromise=null;});
+    return this.maintenancePromise;
+  }
+  async performMaintenance() {
     if (
       this.marketRecoveryPending &&
       this.market.snapshot().state === "CONNECTED"
     )
       await this.recoverMarket();
     const bot = await this.config();
-    if (await db.ExchangeCredential.count())
+    if (bot.mode === "LIVE" && await db.ExchangeCredential.count())
       try {
         await this.reconcileLive();
       } catch (error) {
@@ -1404,18 +1536,20 @@ class AutonomousEngine {
         if (bot.mode === "LIVE" && bot.state === "RUNNING")
           await bot.update({ state: "RECONCILING" });
       }
+    if (this.stopping || this.contextBusy) return;
     const open = await db.Position.findAll({
-        where: { mode: "PAPER", status: "OPEN_PROTECTED" },
+        where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
       }),
       watched = [
         ...new Set([...open.map((x) => x.symbol), ...this.shadow.open.keys()]),
       ];
-    if (watched.length && !this.market.active) await this.market.watch(watched);
+    if (watched.length && !this.market.active && !this.stopping && !this.contextBusy) await this.market.watch(watched);
     const now = Date.now();
     await db.Opportunity.update(
       { status: "EXPIRED", finalizedAt: new Date() },
       {
         where: {
+          mode: bot.mode,
           status: ["DETECTED", "WATCHING", "READY"],
           validUntil: { [Op.lt]: new Date() },
         },
@@ -1423,21 +1557,23 @@ class AutonomousEngine {
     );
     await db.Decision.destroy({
       where: {
+        mode: bot.mode,
         status: ["NO_SETUP", "WATCHING"],
         createdAt: { [Op.lt]: new Date(now - 90 * 86400000) },
       },
     });
     await db.MarketSnapshot.destroy({
-      where: { createdAt: { [Op.lt]: new Date(now - 14 * 86400000) } },
+      where: { mode: bot.mode, createdAt: { [Op.lt]: new Date(now - 14 * 86400000) } },
     });
     // Los eventos son diagnósticos operativos, no el journal financiero. Se
     // conservan seis meses para evitar que una instalación 24/7 crezca sin
     // límite; posiciones, fills y decisiones ejecutadas no se eliminan aquí.
     await db.Event.destroy({
-      where: { createdAt: { [Op.lt]: new Date(now - 180 * 86400000) } },
+      where: { mode: bot.mode, createdAt: { [Op.lt]: new Date(now - 180 * 86400000) } },
     });
     await db.Opportunity.destroy({
       where: {
+        mode: bot.mode,
         status: ["EXPIRED", "INVALIDATED", "REJECTED_LOW_SCORE"],
         createdAt: { [Op.lt]: new Date(now - 180 * 86400000) },
       },
@@ -1449,14 +1585,15 @@ class AutonomousEngine {
       for (let j = i + 1; j < positions.length; j++) {
         const left = positions[i],
           right = positions[j],
-          value = correlation(
+          metric = correlationDetails(
             this.features.get(left.symbol)?.["1h"]?.returns,
             this.features.get(right.symbol)?.["1h"]?.returns,
           );
         pairs.push({
           left: left.symbol,
           right: right.symbol,
-          correlation: Number(value.toFixed(4)),
+          correlation: metric.value === null ? null : Number(metric.value.toFixed(4)),
+          status: metric.status, sample: metric.sample,
           sameDirection: left.side === right.side,
         });
       }
@@ -1481,15 +1618,16 @@ class AutonomousEngine {
   async fail(error) {
     this.lastError = error.message;
     await this.events.add("ENGINE_ERROR", error.message, "ERROR");
+    if (!String(error.code || '').startsWith('REJECTED_')) await db.Configuration.update({ state: 'DEGRADED' }, { where: { singletonKey: 1, state: 'RUNNING' } }).catch(() => {});
   }
   async snapshot() {
     const bot = await this.config();
     const policy = this.policy(bot);
     const open = await db.Position.findAll({
-      where: { mode: bot.mode, status: activeStatuses },
+      where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
       order: [["id", "DESC"]],
     });
-    const equity = await this.equity(bot, open).catch(() => null);
+    const equity = await this.financial(bot, open).catch((error) => { this.lastError = error.message; return null; });
     const risk =
       equity === null
         ? null
@@ -1503,14 +1641,14 @@ class AutonomousEngine {
       open.some((position) => position.mode === "PAPER") ||
       this.shadow.open.size > 0;
     const health =
-      risk?.state === "RISK_LOCKED"
-        ? "UNSAFE"
-        : ["DEGRADED", "RECONCILING", "ERROR"].includes(bot.state) ||
+      !risk || open.some(p => p.managedByBot && ['OPEN_UNPROTECTED', 'RECONCILING'].includes(p.status)) ? 'UNSAFE' :
+        ["DEGRADED", "RECONCILING", "ERROR"].includes(bot.state) ||
             (requiresMarket && market.state !== "CONNECTED")
           ? "DEGRADED"
-          : "HEALTHY";
+          : !requiresMarket && bot.state === 'STOPPED' ? 'READY' : "HEALTHY";
     const [events, privateCredentials] = await Promise.all([
       db.Event.findAll({
+      where: { mode: bot.mode },
       order: [["id", "DESC"]],
       limit: 8,
       }),
@@ -1527,12 +1665,13 @@ class AutonomousEngine {
       systemHealth: health,
       policy,
       capital: risk,
+      ...(bot.mode === "PAPER" ? { paperInitialEquity: bot.paperInitialEquity } : {}),
       portfolio: this.portfolioDetails(open, risk),
       market,
       connections: {
         backend: "CONNECTED",
         database: "CONNECTED",
-        binanceRest: privateCredentials ? "CONFIGURED" : "PUBLIC_ONLY",
+        binanceRest: bot.mode === "LIVE" && privateCredentials ? "CONFIGURED" : "PUBLIC_ONLY",
         marketWs: market.state,
         engine: bot.state,
       },
@@ -1551,7 +1690,7 @@ class AutonomousEngine {
       opportunities: [...this.opportunities.values()].sort(
         (left, right) => right.score - left.score,
       ),
-      positions: open,
+      positions: open.map(p => this.positionView(p)),
       performance,
       lastReconciliation: this.lastReconciliation,
       lastError: this.lastError,
@@ -1561,12 +1700,20 @@ class AutonomousEngine {
     };
   }
   async shutdown() {
+    this.stopping = true;
     clearInterval(this.scanTimer);
     clearInterval(this.reconcileTimer);
     this.scanTimer = null;
     this.reconcileTimer = null;
     this.market.stop();
-    await Promise.allSettled([this.scanPromise, this.decidePromise]);
+    this.pendingTicks.clear();
+    await Promise.allSettled([this.scanPromise, this.decidePromise, this.maintenancePromise, this.marketDegradePromise]);
+    // DB remains open until market callbacks already in flight finish.
+    while (this.tickBusy.size || this.manualPositionActions || this.execution.lock || this.execution.closing.size) await wait(25);
+    await this.execution.paperAccountingQueue;
+    await this.exits.flushAll();
   }
 }
+function scanIntervalMs(policy) { return Math.max(60000, Number(policy.scanMinutes) * 60000); }
 module.exports = AutonomousEngine;
+module.exports.scanIntervalMs = scanIntervalMs;

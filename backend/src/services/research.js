@@ -1,4 +1,17 @@
 const db = require("../models");
+const {Worker}=require('node:worker_threads');
+const path=require('node:path');
+function computeResearch(input,onWorker=()=>{}) {
+  return new Promise((resolve,reject)=>{
+    const worker=new Worker(path.join(__dirname,'research-worker.js'),{workerData:input});
+    onWorker(worker);
+    let settled=false;
+    const finish=(error,result)=>{if(settled)return;settled=true;worker.terminate().catch(()=>{});error?reject(error):resolve(result);};
+    worker.once('message',result=>finish(result.error?Object.assign(Error(result.error.message),{stack:result.error.stack}):null,result));
+    worker.once('error',error=>finish(error));
+    worker.once('exit',code=>{if(!settled)finish(Error(`El proceso de Research terminó sin resultado (${code}).`));});
+  });
+}
 const { Op } = require("sequelize");
 const { calculate, normalize } = require("./features");
 const { classify } = require("./regime");
@@ -6,6 +19,8 @@ const { StrategyEngine } = require("./strategies");
 const { PortfolioRiskEngine, correlation } = require("./portfolio");
 const { score } = require("./scoring");
 const { mergePolicy } = require("./policy");
+const ExitManager = require('./exit');
+const exitCalculator = new ExitManager(null, null);
 const intervals = {
     "5m": 300000,
     "15m": 900000,
@@ -84,7 +99,7 @@ function metrics(trades, initial) {
     shortTrades: trades.filter((t) => t.side === "SHORT").length,
   };
 }
-function applyExit(position, bar, policy, fundingRows) {
+function applyExit(position, bar, policy, fundingRows, currentFeatures = null) {
   const long = position.side === "LONG",
     unit = Math.abs(position.entry - position.initialStop),
     rules = policy.strategyPolicies[position.strategy] || {},
@@ -126,7 +141,7 @@ function applyExit(position, bar, policy, fundingRows) {
     close(
       stopHit ? position.currentStop : position.target,
       1,
-      stopHit ? "STOP_LOSS" : "TAKE_PROFIT",
+      stopHit ? (position.stopReason || 'STOP_LOSS') : "TAKE_PROFIT",
     );
     return events;
   }
@@ -137,22 +152,17 @@ function applyExit(position, bar, policy, fundingRows) {
   if (rules.breakEvenAtR && r >= n(rules.breakEvenAtR)) {
     const buffer = position.entry * position.fee * 2,
       next = long ? position.entry + buffer : position.entry - buffer;
-    if (long ? next > position.currentStop : next < position.currentStop)
+    if (long ? next > position.currentStop : next < position.currentStop) {
       position.currentStop = next;
+      position.stopReason = 'BREAK_EVEN';
+    }
   }
   if (rules.trailingAtR && r >= n(rules.trailingAtR)) {
-    let next;
-    if (rules.trailingMode === "R_BASED") {
-      const locked = Math.max(0, Math.floor(r) - 1);
-      next = long
-        ? position.entry + unit * locked
-        : position.entry - unit * locked;
-    } else
-      next = long
-        ? position.high - position.atr * n(rules.trailingAtr || 2)
-        : position.low + position.atr * n(rules.trailingAtr || 2);
-    if (long ? next > position.currentStop : next < position.currentStop)
+    const next = exitCalculator.trailingPrice({ side: position.side, entryPrice: position.entry, stopPrice: position.initialStop, currentStop: position.currentStop, thesis: { opportunity: { featuresSnapshot: { '15m': { atr: position.atr } } } } }, rules, position.high, position.low, r, currentFeatures);
+    if (long ? next > position.currentStop : next < position.currentStop) {
       position.currentStop = next;
+      position.stopReason = 'TRAILING_STOP';
+    }
   }
   if (
     rules.timeStopHours &&
@@ -162,214 +172,24 @@ function applyExit(position, bar, policy, fundingRows) {
     close(bar.close, 1, "TIME_STOP");
   return events;
 }
-function simulate(
-  symbol,
-  raw,
-  rawPolicy,
-  selection = "AUTO",
-  evaluationFrom = null,
-  fundingRows = [],
-) {
-  const policy = mergePolicy(rawPolicy),
-    rows = normalize(raw),
-    frames = Object.fromEntries(Object.keys(intervals).map((key) => [key, []])),
-    partial = {},
-    strategies = new StrategyEngine(),
-    riskEngine = new PortfolioRiskEngine(),
-    trades = [],
-    open = [],
-    initial = n(policy.allocatedCapital),
-    fee = n(policy.paperFeePct) / 100,
-    slip = n(policy.paperSlippagePct) / 100;
-  let balance = initial;
-  const from = evaluationFrom || rows[0]?.openTime || 0;
-  for (const bar of rows) {
-    for (const position of [...open]) {
-      const exits = applyExit(position, bar, policy, fundingRows);
-      for (const event of exits) balance += event.gross - event.fee + 0;
-      if (position.remaining <= 1e-10) {
-        const mfe =
-            (position.side === "LONG"
-              ? position.high - position.entry
-              : position.entry - position.low) * position.quantity,
-          mae =
-            (position.side === "LONG"
-              ? position.entry - position.low
-              : position.high - position.entry) * position.quantity,
-          last = exits.at(-1);
-        trades.push({
-          ...position,
-          exit: last?.exit || bar.close,
-          exitAt: bar.openTime,
-          reason: last?.reason || "EXIT",
-          netPnl: position.net,
-          fees: position.fees,
-          funding: position.funding,
-          r: position.net / Math.max(1e-12, position.riskUsd),
-          mfe: Math.max(0, mfe),
-          mae: Math.max(0, mae),
-        });
-        open.splice(open.indexOf(position), 1);
-      }
-    }
-    for (const [key, period] of Object.entries(intervals)) {
-      const previous = partial[key],
-        next = fold(previous, bar, period);
-      if (previous && previous.openTime !== next.openTime) {
-        frames[key].push(previous);
-        if (frames[key].length > 160) frames[key].shift();
-      }
-      partial[key] = next;
-    }
-    if (
-      bar.openTime < from ||
-      Object.values(frames).some((items) => items.length < 60)
-    )
-      continue;
-    let features;
-    try {
-      features = Object.fromEntries(
-        Object.keys(intervals).map((key) => [
-          key,
-          calculate(
-            key === "5m" ? [...frames[key], partial[key]] : frames[key],
-          ),
-        ]),
-      );
-    } catch {
-      continue;
-    }
-    const regime = classify(features),
-      market = {
-        quoteVolume: 1e9,
-        liquidityProxy: 1e12,
-        spreadPct: 0.02,
-        funding: 0,
-        nextFundingTime: null,
-        filters: [
-          {
-            filterType: "MARKET_LOT_SIZE",
-            stepSize: ".000001",
-            minQty: ".000001",
-            maxQty: "1000000000",
-          },
-          { filterType: "MIN_NOTIONAL", notional: "1" },
-        ],
-      },
-      options = strategies
-        .detect(symbol, regime, features, market, policy, bar.openTime)
-        .filter((item) => selection === "AUTO" || item.strategy === selection)
-        .map((item) => score(item))
-        .sort((a, b) => b.score - a.score);
-    if (!options.length || open.length >= n(policy.maxOpenPositions)) continue;
-    const opportunity = options[0];
-    if (
-      opportunity.score < n(policy.minScore) ||
-      open.some((p) => p.symbol === symbol)
-    )
-      continue;
-    const positions = open.map((p) => ({
-        symbol: p.symbol,
-        side: p.side,
-        strategy: p.strategy,
-        plannedRiskUsd: p.riskUsd,
-        margin: p.margin,
-        notional: p.notional,
-      })),
-      portfolio = {
-        capital: Math.min(balance, initial),
-        riskBasis: policy.autoCompound ? Math.min(balance, initial) : initial,
-        freeCapital:
-          Math.min(balance, initial) -
-          positions.reduce((s, p) => s + n(p.margin), 0),
-        availableRisk:
-          (initial * n(policy.maxTotalOpenRiskPct)) / 100 -
-          positions.reduce((s, p) => s + n(p.plannedRiskUsd), 0),
-        openRisk: positions.reduce((s, p) => s + n(p.plannedRiskUsd), 0),
-        longRisk: positions
-          .filter((p) => p.side === "LONG")
-          .reduce((s, p) => s + n(p.plannedRiskUsd), 0),
-        shortRisk: positions
-          .filter((p) => p.side === "SHORT")
-          .reduce((s, p) => s + n(p.plannedRiskUsd), 0),
-        strategyRisk: Object.fromEntries(
-          [...new Set(positions.map((p) => p.strategy))].map((k) => [
-            k,
-            positions
-              .filter((p) => p.strategy === k)
-              .reduce((s, p) => s + n(p.plannedRiskUsd), 0),
-          ]),
-        ),
-        multiplier: 1,
-        state: "NORMAL",
-      },
-      plan = riskEngine.plan(
-        opportunity,
-        policy,
-        portfolio,
-        positions,
-        new Map([[symbol, features]]),
-        market,
-      );
-    if (!plan.accepted) continue;
-    const entry =
-        opportunity.entryReference *
-        (opportunity.direction === "LONG" ? 1 + slip : 1 - slip),
-      postFill = riskEngine.validatePostFill({
-        op: opportunity,
-        fillPrice: entry,
-        quantity: plan.quantity,
-        leverage: plan.leverage,
-        policy,
-        portfolio,
-        positions,
-        featureMap: new Map([[symbol, features]]),
-        exchange: market,
-      });
-    if (!postFill.accepted) continue;
-    const entryFee = entry * plan.quantity * fee,
-      riskUsd = postFill.actualRisk;
-    balance -= entryFee;
-    open.push({
-      symbol,
-      side: opportunity.direction,
-      strategy: opportunity.strategy,
-      regime: opportunity.regime,
-      score: opportunity.score,
-      openTime: bar.openTime,
-      entry,
-      initialStop: opportunity.stopPrice,
-      currentStop: opportunity.stopPrice,
-      target: opportunity.targetCandidates[0],
-      quantity: plan.quantity,
-      remaining: plan.quantity,
-      riskUsd,
-      entryFee,
-      fees: entryFee,
-      gross: 0,
-      net: -entryFee,
-      funding: 0,
-      lastFunding: bar.openTime,
-      high: entry,
-      low: entry,
-      atr: features["15m"].atr,
-      fee,
-      slip,
-      margin: postFill.margin,
-      notional: postFill.actualNotional,
-      leverage: plan.leverage,
-    });
+function simulatePortfolio(datasets, policy, selection = 'AUTO', evaluationFrom = null) {
+  return require('./research-portfolio')(datasets, policy, selection, evaluationFrom, { normalize, fold, applyExit, metrics });
+}
+function simulate(symbol, raw, policy, selection = 'AUTO', evaluationFrom = null, fundingRows = []) {
+  return simulatePortfolio([{ symbol, rows: raw, funding: fundingRows }], policy, selection, evaluationFrom);
+}
+function walkForwardPortfolio(datasets, policy, strategy, options = {}) {
+  const start=Math.min(...datasets.map(x=>n(x.rows[0]?.openTime))), end=Math.max(...datasets.map(x=>n(x.rows.at(-1)?.openTime)))+60000;
+  const train=n(options.trainDays||30)*86400000,test=n(options.testDays||10)*86400000,step=n(options.stepDays||10)*86400000,windows=[];
+  if(!(train>0&&test>0&&step>=test))throw Error('Walk-forward requiere ventanas positivas y step >= test para no duplicar OOS.');
+  for(let cursor=start+10*86400000;cursor+train+test<=end;cursor+=step){
+    const trainEnd=cursor+train,testEnd=trainEnd+test;
+    const slice=(from,to)=>datasets.map(d=>({...d,rows:d.rows.filter(r=>r.openTime>=from-10*86400000&&r.openTime<to)}));
+    const inside=simulatePortfolio(slice(cursor,trainEnd),policy,strategy,cursor),outside=simulatePortfolio(slice(trainEnd,testEnd),policy,strategy,trainEnd);
+    windows.push({trainStart:cursor,trainEnd,testEnd,inSample:inside.metrics,outOfSample:outside.metrics,outOfSampleTrades:outside.trades});
   }
-  return {
-    metrics: metrics(trades, initial),
-    trades: trades.slice(-2000),
-    openAtEnd: open.length,
-    caveats: [
-      "Se usan velas 1m para aproximar decisiones intravela 5m.",
-      "Si Stop y Target ocurren en la misma vela 1m, se prioriza el Stop.",
-      "Funding sólo se incluye cuando Binance entrega el historial solicitado.",
-    ],
-  };
+  const aggregateOos=metrics(windows.flatMap(x=>x.outOfSampleTrades),n(policy.allocatedCapital));
+  return {windows:windows.map(({outOfSampleTrades,...x})=>x),aggregateOos,warnings:aggregateOos.trades<30?['Menos de 30 operaciones OOS; evidencia insuficiente.']:[],configVersion:'research-shared-v3.4'};
 }
 function portfolioize(results, policy) {
   const all = results
@@ -422,6 +242,7 @@ function walkForward(
     start = rows[0]?.openTime,
     end = rows.at(-1)?.openTime,
     windows = [];
+  if (!(trainDays > 0 && testDays > 0 && stepDays >= testDays)) throw Error('Walk-forward requiere ventanas positivas y step >= test para no duplicar OOS.');
   for (
     let trainStart = start;
     trainStart + trainDays * day + testDays * day <= end;
@@ -470,13 +291,31 @@ function walkForward(
     windows: windows.map(({ outOfSampleTrades, ...rest }) => rest),
     aggregateOos: aggregate,
     warnings,
-    configVersion: "research-v3.2",
+    configVersion: "research-v3.3",
   };
+}
+function localSensitivity(datasets, policy, strategy, from, to) {
+  const current=mergePolicy(policy).strategyPolicies.TREND_PULLBACK, split=from+Math.floor((to-from)*.7), variants=[{name:'BASELINE',patch:{}}];
+  for(const [key,values] of Object.entries({requirePriorPullback:[true],requireHigherLow:[true],allowEma50Fallback:[false],minVolumeRatio:[.5,.75,1],recoveryRsiLong:[current.recoveryRsiLong-2,current.recoveryRsiLong+2],pullbackAtr:[current.pullbackAtr*.85,current.pullbackAtr*1.15]}))
+    for(const value of values)variants.push({name:key+'='+value,patch:{[key]:value}});
+  return {productionChanged:false,configurationsTested:variants.length,method:'ONE_FACTOR_AT_A_TIME',split,rows:variants.map(v=>{
+    const candidate=mergePolicy({...policy,strategyPolicies:{...policy.strategyPolicies,TREND_PULLBACK:{...current,...v.patch}}});
+    const inside=simulatePortfolio(datasets.map(d=>({...d,rows:d.rows.filter(r=>r.openTime<split)})),candidate,strategy,from);
+    const outside=simulatePortfolio(datasets.map(d=>({...d,rows:d.rows.filter(r=>r.openTime>=split-10*86400000)})),candidate,strategy,split);
+    return {name:v.name,parameters:v.patch,inSample:inside.metrics,outOfSample:outside.metrics,confidence:outside.metrics.trades<30?'INSUFFICIENT_DATA':'WEAK'};
+  })};
 }
 class ResearchService {
   constructor(binance) {
     this.binance = binance;
     this.running = false;
+    this.stopping = false;
+    this.worker = null;
+  }
+  async shutdown() {
+    this.stopping=true;
+    await this.worker?.terminate();
+    while(this.running)await new Promise(resolve=>setTimeout(resolve,50));
   }
   async candles(symbol, from, to) {
     const rows = await db.CandleCache.findAll({
@@ -489,6 +328,7 @@ class ResearchService {
       }),
       cache = new Map(rows.map((row) => [n(row.openTime), row.toJSON()]));
     for (let cursor = from; cursor < to; cursor += 1500 * 60000) {
+      if(this.stopping)throw Error('Research interrumpido por cierre del servidor.');
       const end = Math.min(to, cursor + 1500 * 60000);
       if (
         [...cache.keys()].filter((time) => time >= cursor && time < end)
@@ -516,6 +356,7 @@ class ResearchService {
   async funding(symbol, from, to) {
     const rows = [];
     for (let cursor = from; cursor < to; cursor += 300 * 86400000) {
+      if(this.stopping)throw Error('Research interrumpido por cierre del servidor.');
       const batch = await this.binance.fundingHistory(
         symbol,
         cursor,
@@ -529,6 +370,7 @@ class ResearchService {
     }));
   }
   async run(symbolInput, from, to, rawPolicy, strategy = "AUTO", options = {}) {
+    if(this.stopping)throw Error('El servidor está cerrando Research.');
     if (this.running) throw Error("Ya hay un backtest en curso.");
     const symbols = (
       Array.isArray(symbolInput) ? symbolInput : String(symbolInput).split(",")
@@ -553,6 +395,9 @@ class ResearchService {
     ).toUpperCase();
     if (!["USDT", "USDC"].includes(settlementAsset))
       throw Error("Stablecoin de research inválida.");
+    this.running = true;
+    let record;
+    try {
     const exchangeInfo = await this.binance.exchangeInfo();
     const allowed = new Set(
       exchangeInfo.symbols
@@ -570,42 +415,29 @@ class ResearchService {
       throw Error(
         `${invalid.join(", ")} no pertenece al universo ${settlementAsset} USD-M PERPETUAL.`,
       );
-    this.running = true;
-    let record;
-    try {
       const policy = mergePolicy(rawPolicy);
       record = await db.BacktestRun.create({
+        mode: options.mode || "PAPER",
         symbol: symbols.join(","),
         settlementAsset,
         strategy,
         status: "RUNNING",
         parameters: { from, to, settlementAsset, policy, options },
       });
-      const results = [];
+      const datasets = [];
       for (const symbol of symbols) {
         const [rows, funding] = await Promise.all([
             this.candles(symbol, from - 10 * 86400000, to),
             this.funding(symbol, from, to).catch(() => []),
-          ]),
-          result = simulate(symbol, rows, policy, strategy, from, funding),
-          walk = options.walkForward
-            ? walkForward(symbol, rows, policy, strategy, options, funding)
-            : null;
-        results.push({ symbol, ...result, walkForward: walk });
+          ]);
+        datasets.push({symbol,rows,funding,market:{quoteVolume:1e9,liquidityProxy:1e9,spreadPct:.02,funding:0,settlementAsset,filters:exchangeInfo.symbols.find(x=>x.symbol===symbol)?.filters || []}});
       }
-      const portfolio = portfolioize(results, policy),
-        walks = results
-          .map((x) => ({ symbol: x.symbol, walkForward: x.walkForward }))
-          .filter((x) => x.walkForward);
+      if(this.stopping)throw Error('Research interrumpido por cierre del servidor.');
+      const computed=await computeResearch({datasets,policy,strategy,from,to,options},worker=>{this.worker=worker;});
       await record.update({
         status: "COMPLETED",
-        metrics: {
-          ...portfolio.metrics,
-          symbols: symbols.length,
-          rejectedByPortfolio: portfolio.rejected.length,
-          walkForward: walks,
-        },
-        trades: portfolio.trades,
+        metrics: computed.metrics,
+        trades: computed.trades,
       });
       return record;
     } catch (error) {
@@ -615,6 +447,7 @@ class ResearchService {
           .catch(() => {});
       throw error;
     } finally {
+      this.worker = null;
       this.running = false;
     }
   }
@@ -622,7 +455,12 @@ class ResearchService {
 module.exports = {
   ResearchService,
   simulate,
+  simulatePortfolio,
+  walkForwardPortfolio,
+  localSensitivity,
   metrics,
   walkForward,
   portfolioize,
+  applyExit,
+  computeResearch,
 };

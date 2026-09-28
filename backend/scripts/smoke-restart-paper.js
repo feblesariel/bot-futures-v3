@@ -55,7 +55,7 @@ async function main() {
         );
         if (position) break;
       } catch (error) {
-        if (!/espera|cooldown/i.test(error.message)) throw error;
+        if (!/espera|cooldown|mínimos|máximos|riesgo|presupuesto/i.test(error.message)) throw error;
       }
     }
     assert.ok(

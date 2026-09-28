@@ -140,6 +140,7 @@ class ExecutionService {
       }
       const position = await db.Position.create({
         mode,
+        paperGeneration: mode === 'PAPER' ? n((await db.Configuration.findOne({ where: { singletonKey: 1 } })).paperGeneration) : 0,
         symbol: op.symbol,
         settlementAsset: op.settlementAsset || policy.settlementAsset || "USDT",
         side: op.direction,
@@ -161,10 +162,11 @@ class ExecutionService {
         thesis: { opportunity: op, allocation: plan },
         policySnapshot: policy,
         versionSnapshot: {
-          app: "3.2.0",
+          app: "3.3.0",
           strategy: "2.0",
-          risk: "2.0",
-          scoring: "2.0",
+          risk: "2.1",
+          scoring: "2.1",
+          exit: "2.1",
           regime: "1.1",
         },
         exitState: { partialTaken: false, stopUpdates: [] },
@@ -173,6 +175,7 @@ class ExecutionService {
           nextFundingTime: op.nextFundingTime,
           rate: op.funding,
         },
+        exchangeSnapshot: mode === 'PAPER' ? { filters: exchange.filters || [], tick: exchange.tick, step: exchange.step } : {},
       });
       try {
         if (mode === "PAPER")
@@ -293,6 +296,12 @@ class ExecutionService {
   }
   async openLive(position, op, plan, exchange, riskContext) {
     await this.binance.assertTrading(position);
+    const remoteBefore = (await this.binance.positions()).filter(p => Math.abs(n(p.positionAmt)) > 0);
+    if (remoteBefore.some(p => p.symbol === position.symbol)) throw Object.assign(Error('Binance tiene una posición previa en el contrato; la entrada se cancela.'), { code: 'REJECTED_EXTERNAL_POSITION_CONFLICT' });
+    const asset = (await this.binance.account()).assets?.find(a => a.asset === position.settlementAsset);
+    if (!asset || n(asset.availableBalance) < n(plan.margin)) throw Object.assign(Error('El margen disponible real cambió antes de la orden.'), { code: 'INSUFFICIENT_CAPITAL' });
+    const preOrder = this.portfolio.validatePostFill({ ...riskContext, opportunity: op, fillPrice: op.entryReference, quantity: plan.quantity, leverage: plan.leverage, policy: position.policySnapshot, exchange });
+    if (!preOrder.accepted) throw Object.assign(Error(`Validación final previa a la orden: ${preOrder.violations.join(', ')}.`), { code: 'REJECTED_PRE_ORDER_RISK', risk: preOrder });
     const mode = await this.binance.positionMode();
     if (mode.dualSidePosition === true || mode.dualSidePosition === "true")
       throw Error(
@@ -398,6 +407,7 @@ class ExecutionService {
         row.symbol === position.symbol && Math.abs(n(row.positionAmt)) > 0,
     );
     if (!remote) return;
+    if (Math.abs(n(remote.positionAmt)) > n(position.remainingQuantity) + 1e-8 || (n(remote.positionAmt) > 0) !== (position.side === 'LONG')) throw Object.assign(Error('La posición Binance no coincide con la cantidad/lado propios. Requiere revisión manual; no se modifica exposición externa.'), { code: 'LIVE_OWNERSHIP_CONFLICT' });
     await this.events.add(
       "UNPROTECTED_AUTO_CLOSE",
       `${position.symbol}: cierre reduce-only por riesgo post-fill o protección incompleta.`,
@@ -468,6 +478,8 @@ class ExecutionService {
           {
             remainingQuantity: nextQty,
             plannedRiskUsd: nextRisk,
+            margin: final ? 0 : n(current.margin)*nextQty/remaining,
+            notional: final ? 0 : n(current.notional)*nextQty/remaining,
             grossPnl: nextGross,
             fees: nextFees,
             netPnl: nextNet,
@@ -541,11 +553,13 @@ class ExecutionService {
       this.closing.delete(position.id);
     }
   }
-  async replaceLiveStop(position, newStop) {
+  async replaceLiveStop(position, newStop, reason = 'PROTECTED_STOP') {
     return this.exclusive(async () => {
       const current = await db.Position.findByPk(position.id);
       if (!current?.managedByBot)
         throw Error("Posición importada: sólo lectura.");
+      if (current.status !== 'OPEN_PROTECTED') return false;
+      newStop = await this.binance.qPrice(current.symbol, newStop);
       const revision = Date.now().toString(36),
         long = current.side === "LONG";
       await this.order(
@@ -583,7 +597,7 @@ class ExecutionService {
           ...(current.exitState || {}),
           stopUpdates: [
             ...((current.exitState || {}).stopUpdates || []),
-            { price: newStop, at: new Date().toISOString() },
+            { price: newStop, reason, at: new Date().toISOString() },
           ],
         },
       });
@@ -595,6 +609,7 @@ class ExecutionService {
       const current = await db.Position.findByPk(position.id);
       if (!current?.managedByBot)
         throw Error("Posición importada: sólo lectura.");
+      if (current.partialTaken || current.status !== 'OPEN_PROTECTED') return false;
       const qty = await this.binance.qQty(
         current.symbol,
         n(current.remainingQuantity) * fraction,
@@ -617,6 +632,8 @@ class ExecutionService {
         throw Error("Salida parcial LIVE no confirmada.");
       await current.update({
         status: "RECONCILING",
+        partialTaken: true,
+        remainingQuantity: Math.max(0, n(current.remainingQuantity) - n(result.executedQty)),
         exitState: { ...(current.exitState || {}), lastExitReason: reason },
       });
       return result;
@@ -634,6 +651,7 @@ class ExecutionService {
         throw Error(
           "Binance informa posición flat; reconcilie antes de cerrar.",
         );
+      if (Math.abs(n(remote.positionAmt)) > n(position.remainingQuantity) + 1e-8 || (n(remote.positionAmt) > 0) !== (position.side === 'LONG')) throw Object.assign(Error('La exposición Binance cambió fuera de V3. No se cerrará una cantidad ajena.'), { code: 'LIVE_OWNERSHIP_CONFLICT' });
       const result = (
         await this.order(
           position,

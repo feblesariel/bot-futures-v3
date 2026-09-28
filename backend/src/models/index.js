@@ -42,6 +42,7 @@ const TelegramConfiguration = sequelize.define("TelegramConfiguration", {
   status: { type: DataTypes.STRING, defaultValue: "DISABLED" },
 });
 const Configuration = sequelize.define("Configuration", {
+  environmentPolicies: json(),
   singletonKey: { type: DataTypes.INTEGER, unique: true, allowNull: false },
   revision: { type: DataTypes.INTEGER, defaultValue: 0 },
   mode: { type: DataTypes.ENUM("PAPER", "LIVE"), defaultValue: "PAPER" },
@@ -49,11 +50,15 @@ const Configuration = sequelize.define("Configuration", {
   settlementAsset: { type: DataTypes.ENUM("USDT", "USDC"), defaultValue: "USDT" },
   onboardingCompleted: { type: DataTypes.BOOLEAN, defaultValue: false },
   policy: json(),
-  paperBalance: { type: DataTypes.DECIMAL(24, 8), defaultValue: 5000 },
+  paperBalance: { type: DataTypes.DECIMAL(24, 8), defaultValue: 0 },
+  paperInitialEquity: DataTypes.DECIMAL(24, 8),
+  paperAccountStartedAt: DataTypes.DATE,
+  paperGeneration: { type: DataTypes.INTEGER, defaultValue: 0 },
   champion: json(),
   challenger: json(),
 });
 const Position = sequelize.define("Position", {
+  paperGeneration: { type: DataTypes.INTEGER, defaultValue: 0 },
   mode: DataTypes.STRING,
   symbol: DataTypes.STRING,
   settlementAsset: { type: DataTypes.STRING, defaultValue: "USDT" },
@@ -112,6 +117,7 @@ const Order = sequelize.define("Order", {
   workingType: DataTypes.STRING,
 });
 const Opportunity = sequelize.define("Opportunity", {
+  mode: { type: DataTypes.STRING, allowNull: false, defaultValue: "PAPER" },
   opportunityKey: { type: DataTypes.STRING, unique: true },
   cycleId: DataTypes.STRING,
   symbol: DataTypes.STRING,
@@ -146,6 +152,7 @@ const Opportunity = sequelize.define("Opportunity", {
   positionId: DataTypes.INTEGER,
 });
 const Decision = sequelize.define("Decision", {
+  mode: { type: DataTypes.STRING, allowNull: false, defaultValue: "PAPER" },
   cycleId: DataTypes.STRING,
   opportunityId: DataTypes.INTEGER,
   symbol: DataTypes.STRING,
@@ -164,6 +171,7 @@ const Decision = sequelize.define("Decision", {
   validUntil: DataTypes.DATE,
 });
 const MarketSnapshot = sequelize.define("MarketSnapshot", {
+  mode: { type: DataTypes.STRING, allowNull: false, defaultValue: "PAPER" },
   cycleId: DataTypes.STRING,
   symbol: DataTypes.STRING,
   settlementAsset: { type: DataTypes.STRING, defaultValue: "USDT" },
@@ -185,13 +193,30 @@ const RiskState = sequelize.define("RiskState", {
   state: { type: DataTypes.STRING, defaultValue: "NORMAL" },
   reason: DataTypes.STRING,
 });
+const FinancialAccount = sequelize.define("FinancialAccount", {
+  accountKey: { type: DataTypes.STRING, unique: true, allowNull: false },
+  mode: DataTypes.STRING,
+  settlementAsset: DataTypes.STRING,
+  initialEquity: DataTypes.DECIMAL(30, 8),
+  startedAt: DataTypes.DATE,
+  peakEquity: DataTypes.DECIMAL(30, 8),
+  lastEquity: DataTypes.DECIMAL(30, 8),
+  dailyKey: DataTypes.STRING,
+  weeklyKey: DataTypes.STRING,
+  dailyStartEquity: DataTypes.DECIMAL(30, 8),
+  weeklyStartEquity: DataTypes.DECIMAL(30, 8),
+  dailyLocked: { type: DataTypes.BOOLEAN, defaultValue: false },
+  weeklyLocked: { type: DataTypes.BOOLEAN, defaultValue: false },
+});
 const Event = sequelize.define("Event", {
+  mode: { type: DataTypes.STRING, allowNull: false, defaultValue: "SYSTEM" },
   type: DataTypes.STRING,
   level: DataTypes.STRING,
   message: DataTypes.TEXT,
   metadata: json(),
 });
 const BacktestRun = sequelize.define("BacktestRun", {
+  mode: { type: DataTypes.STRING, allowNull: false, defaultValue: "PAPER" },
   symbol: DataTypes.STRING,
   settlementAsset: { type: DataTypes.STRING, defaultValue: "USDT" },
   strategy: DataTypes.STRING,
@@ -254,6 +279,7 @@ module.exports = {
   Decision,
   MarketSnapshot,
   RiskState,
+  FinancialAccount,
   Event,
   BacktestRun,
   Fill,

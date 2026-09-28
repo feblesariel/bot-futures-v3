@@ -3,9 +3,9 @@ const cfg=require('../config');
 const intervals=['5m','15m','1h','4h'];
 class MarketService{
   constructor(binance,onTick,onStatus){Object.assign(this,{binance,onTick,onStatus});this.books=new Map();this.frameUpdated=new Map();this.streams=new Map();this.last=new Map();this.started=new Map();this.reconnects=0;this.watchdog=null;this.recycle=null;this.generation=0;this.stopToken=0;this.active=false;this.initialized=false;this.lock=false;this.connected=false;this.nextRetryAt=0;this.failureCount=0;this.lastReconnectReason=null;}
-  async hydrate(symbol){const groups=await Promise.all(intervals.map(interval=>this.binance.candles({symbol,interval,limit:120}))),now=Date.now();const frames=Object.fromEntries(intervals.map((interval,index)=>[interval,normalize(groups[index])]));this.books.set(symbol,frames);this.frameUpdated.set(symbol,Object.fromEntries(intervals.map(interval=>[interval,now])));return frames;}
+  async hydrate(symbol){const groups=await Promise.all(intervals.map(interval=>this.binance.candles({symbol,interval,limit:120}))),now=Date.now();const frames=Object.fromEntries(intervals.map((interval,index)=>[interval,closedContextCandles(normalize(groups[index]),interval,now)]));this.books.set(symbol,frames);this.frameUpdated.set(symbol,Object.fromEntries(intervals.map(interval=>[interval,now])));return frames;}
   timeframeFresh(symbol){const meta=this.frameUpdated.get(symbol);if(!meta)return false;const now=Date.now(),limits={'5m':cfg.staleMs,'15m':35*60000,'1h':130*60000,'4h':9*3600000};return intervals.every(interval=>now-Number(meta[interval]||0)<=limits[interval]);}
-  features(symbol){const frames=this.books.get(symbol);if(!frames||!this.timeframeFresh(symbol))return null;try{const meta=this.frameUpdated.get(symbol)||{};return Object.fromEntries(intervals.map(interval=>[interval,{...calculate(frames[interval]),lastUpdated:meta[interval]}]));}catch{return null;}}
+  features(symbol){const frames=this.books.get(symbol);if(!frames||!this.timeframeFresh(symbol))return null;try{const meta=this.frameUpdated.get(symbol)||{};return Object.fromEntries(intervals.map(interval=>[interval,{...calculate(closedContextCandles(frames[interval],interval,Date.now())),lastUpdated:meta[interval]}]));}catch{return null;}}
   async watch(symbols){
     this.initialized=true;
     const stopToken=this.stopToken;
@@ -35,4 +35,9 @@ class MarketService{
   stop(){this.active=false;this.connected=false;this.generation++;this.stopToken++;for(const close of this.streams.values())close();this.streams.clear();clearInterval(this.watchdog);clearInterval(this.recycle);this.watchdog=null;this.recycle=null;this.last.clear();this.started.clear();this.nextRetryAt=0;this.failureCount=0;this.onStatus?.('DISCONNECTED');}
   snapshot(){return {state:this.active?(this.lock?'RECONNECTING':[...this.streams.keys()].every(s=>this.fresh(s)&&this.timeframeFresh(s))?'CONNECTED':this.reconnects?'STALE':'CONNECTING'):this.initialized?'DISCONNECTED':'NOT_INITIALIZED',watched:[...this.streams.keys()],lastUpdates:Object.fromEntries(this.last),timeframes:Object.fromEntries([...this.frameUpdated].filter(([symbol])=>this.streams.has(symbol))),reconnects:this.reconnects,lastReconnectReason:this.lastReconnectReason};}
 }
+function closedContextCandles(rows, interval, now = Date.now()) {
+  const duration = {'1h':3600000,'4h':14400000}[interval];
+  return duration ? rows.filter(row => Number(row.openTime) + duration <= now) : rows;
+}
 module.exports=MarketService;
+module.exports.closedContextCandles=closedContextCandles;

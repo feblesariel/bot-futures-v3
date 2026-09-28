@@ -2,4 +2,12 @@
 
 `score()` es determinista para la misma oportunidad. El breakdown persistido contiene `base`, régimen, setup, estructura, momentum, volumen, liquidez, volatilidad, R:R, spread, funding, correlación, ajuste histórico y `finalScore`. El ajuste histórico queda limitado a ±5 y exige muestra suficiente.
 
-El score total se acota a 0-100. `minScore=70` por defecto es un criterio de ranking, no una probabilidad ni un óptimo validado. Empates prefieren R:R, liquidez, menor spread/funding y menor concentración. Después del score aún pueden rechazar riesgo, correlación, capital, filtros, cooldown, oportunidad stale o salud del sistema. El lifecycle persistido usa DETECTED/WATCHING/READY/EXECUTED/REJECTED/EXPIRED/INVALIDATED.
+El score total se acota a 0-100. `minScore=70` por defecto es un criterio de ranking, no una probabilidad ni un óptimo validado. En producción un empate exacto de score usa R:R, liquidez, menor spread y menor abs(funding), en ese orden. La concentración se controla en PortfolioRiskEngine, no es un desempate separado. Después del score aún pueden rechazar riesgo, correlación, capital, filtros, cooldown, oportunidad stale o salud del sistema. El lifecycle persistido usa DETECTED/WATCHING/READY/EXECUTED/REJECTED/EXPIRED/INVALIDATED.
+
+## Corrección de costos y liquidez
+
+Liquidity (máximo 9 puntos) ya no reutiliza spread: quality = clamp((log10(max(1,quoteVolume))-6)/3*70 + min(20,log10(max(1,topBookNotional))*4) + min(10,log10(max(1,activity))*2),0,100). Puntos=quality/100*9. Spread conserva sus 7 puntos independientes: (1-min(spreadPct/0,12,1))*7. Top book es un proxy del mejor nivel, no profundidad completa.
+
+Funding (máximo 4): signedCost=rate*(LONG:+1,SHORT:-1)*holdingHours/intervalHours; points=(1-min(max(0,signedCost)*500,1))*4. LONG con tasa positiva paga; SHORT con positiva recibe. Cobrar funding no añade puntos por encima del cap. Horizon usa Time Stop de estrategia, no una garantía de duración; intervalo usa metadata Binance fundingInfo o fallback 8h identificado. No se reescriben scores históricos.
+
+Correlación resta hasta 4 puntos cuando abs(coeficiente)>=0,7. Correlación desconocida de la misma dirección recibe supuesto conservador, no coeficiente cero. Portfolio aplica además reducción de sizing: ranking y riesgo son mecanismos separados y auditados, no un descuento oculto duplicado. Se eliminó la antigua opción correlationScorePenalty que no controlaba esta fórmula. Detalles completos: [auditoría actual](DECISION_ENGINE_AUDIT.md).

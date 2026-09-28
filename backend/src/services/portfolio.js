@@ -3,25 +3,21 @@ const { Op } = require('sequelize');
 
 const n = value => Number(value || 0);
 
-function correlation(a, b) {
-  const count = Math.min(a?.length || 0, b?.length || 0, 60);
-  if (count < 20) return 0;
-  const x = a.slice(-count);
-  const y = b.slice(-count);
-  const mx = x.reduce((sum, value) => sum + value, 0) / count;
-  const my = y.reduce((sum, value) => sum + value, 0) / count;
-  let xy = 0;
-  let xx = 0;
-  let yy = 0;
-  for (let index = 0; index < count; index += 1) {
-    xy += (x[index] - mx) * (y[index] - my);
-    xx += (x[index] - mx) ** 2;
-    yy += (y[index] - my) ** 2;
-  }
-  return xx && yy ? xy / Math.sqrt(xx * yy) : 0;
+function correlationDetails(a, b, minimumSample = 20) {
+  // Hourly log returns are keyed by the candle opening timestamp, never by index.
+  const left = new Map((a || []).filter(x => x && Number.isFinite(Number(x.time)) && Number.isFinite(Number(x.value))).map(x => [Number(x.time), Number(x.value)]));
+  const pairs = (b || []).filter(x => x && left.has(Number(x.time)) && Number.isFinite(Number(x.value))).map(x => ({ time: Number(x.time), x: left.get(Number(x.time)), y: Number(x.value) })).sort((a,b) => a.time-b.time).slice(-60);
+  const count = pairs.length;
+  if (count < minimumSample) return { value: null, status: 'INSUFFICIENT_DATA', sample: count, minimumSample };
+  const mx = pairs.reduce((s,p) => s+p.x,0)/count, my = pairs.reduce((s,p) => s+p.y,0)/count;
+  let xy=0,xx=0,yy=0;
+  for (const p of pairs) { xy+=(p.x-mx)*(p.y-my); xx+=(p.x-mx)**2; yy+=(p.y-my)**2; }
+  if (!xx || !yy) return { value: null, status: 'INSUFFICIENT_VARIANCE', sample: count, minimumSample };
+  return { value: Math.max(-1,Math.min(1,xy/Math.sqrt(xx*yy))), status: 'OK', sample: count, minimumSample };
 }
+function correlation(a,b) { return correlationDetails(a,b).value; }
 
-const positionRisk = position => n(position.plannedRiskUsd) || Math.abs(n(position.notional)) * 0.05;
+const positionRisk = position => position.plannedRiskUsd != null && Number.isFinite(Number(position.plannedRiskUsd)) && Number(position.plannedRiskUsd) >= 0 ? Number(position.plannedRiskUsd) : Math.abs(n(position.notional)) * 0.05;
 
 function exchangeLimits(exchange, notional) {
   const filters = exchange?.filters || [];
@@ -43,28 +39,40 @@ function exchangeLimits(exchange, notional) {
 
 class PortfolioRiskEngine {
   async state(mode, policy, equity, positions) {
-    const capital = Math.min(n(policy.allocatedCapital), n(equity));
+    const financial = typeof equity === 'object' && equity !== null ? equity : null;
+    if (financial?.settlementAsset) positions = positions.filter(p => (p.settlementAsset || 'USDT') === financial.settlementAsset);
+    const accountEquity = financial ? n(financial.accountEquity) : n(equity);
+    const botEquity = financial ? n(financial.botEquity) : accountEquity;
+    const capital = financial ? n(financial.capital) : Math.min(n(policy.allocatedCapital), botEquity);
     const [record] = await db.RiskState.findOrCreate({
       where: { mode },
-      defaults: { baseEquity: capital, peakEquity: capital, state: 'NORMAL' }
+      defaults: { baseEquity: botEquity, peakEquity: botEquity, state: 'NORMAL' }
     });
-    if (!n(record.baseEquity)) await record.update({ baseEquity: capital });
-    const riskBasis = policy.autoCompound ? capital : Math.min(capital, n(record.baseEquity));
-    const peak = Math.max(n(record.peakEquity), capital);
-    const drawdown = peak > 0 ? (peak - capital) / peak * 100 : 0;
+    if (!n(record.baseEquity)) await record.update({ baseEquity: botEquity });
+    const riskBasis = policy.autoCompound ? capital : Math.min(capital, financial ? n(financial.initialEquity) : n(record.baseEquity));
+    const peak = financial ? n(financial.peakBotEquity) : Math.max(n(record.peakEquity), botEquity);
+    const drawdown = financial ? n(financial.drawdownPct) : peak > 0 ? Math.max(0, peak - botEquity) / peak * 100 : 0;
     const day = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
     const week = new Date(day);
     week.setUTCDate(week.getUTCDate() - ((week.getUTCDay() + 6) % 7));
-    const closed = await db.Position.findAll({ where: { mode, status: 'CLOSED', closedAt: { [Op.gte]: week } } });
-    const dayNet = closed.filter(position => new Date(position.closedAt) >= day).reduce((sum, position) => sum + n(position.netPnl), 0);
-    const weekNet = closed.reduce((sum, position) => sum + n(position.netPnl), 0);
+    const closed = financial ? [] : await db.Position.findAll({ where: { mode, managedByBot: true, status: 'CLOSED', closedAt: { [Op.gte]: week } } });
+    const dayNet = financial ? n(financial.dailyPnl) : closed.filter(position => new Date(position.closedAt) >= day).reduce((sum, position) => sum + n(position.netPnl), 0);
+    const weekNet = financial ? n(financial.weeklyPnl) : closed.reduce((sum, position) => sum + n(position.netPnl), 0);
+    const dailyBase = financial ? n(financial.dailyStartBotEquity) : n(record.baseEquity);
+    const weeklyBase = financial ? n(financial.weeklyStartBotEquity) : n(record.baseEquity);
+    const dailyLossPct = financial ? n(financial.dailyLossPct) : dailyBase > 0 ? Math.max(0, -dayNet) / dailyBase * 100 : 0;
+    const weeklyLossPct = financial ? n(financial.weeklyLossPct) : weeklyBase > 0 ? Math.max(0, -weekNet) / weeklyBase * 100 : 0;
     let status = 'NORMAL';
     let reason = '';
-    if (drawdown >= n(policy.maxDrawdownPct) || -dayNet >= n(policy.allocatedCapital) * n(policy.maxDailyLossPct) / 100 || -weekNet >= n(policy.allocatedCapital) * n(policy.maxWeeklyLossPct) / 100) {
+    let riskLockReason = null;
+    if (financial?.dailyLocked || dailyLossPct >= n(policy.maxDailyLossPct)) riskLockReason = 'DAILY_LOSS';
+    else if (financial?.weeklyLocked || weeklyLossPct >= n(policy.maxWeeklyLossPct)) riskLockReason = 'WEEKLY_LOSS';
+    else if (drawdown >= n(policy.maxDrawdownPct)) riskLockReason = 'MAX_DRAWDOWN';
+    if (riskLockReason) {
       status = 'RISK_LOCKED';
-      reason = 'Límite de drawdown, pérdida diaria o pérdida semanal alcanzado.';
+      reason = { DAILY_LOSS: 'Entradas bloqueadas: límite de pérdida diaria alcanzado.', WEEKLY_LOSS: 'Entradas bloqueadas: límite de pérdida semanal alcanzado.', MAX_DRAWDOWN: 'Entradas bloqueadas: drawdown máximo alcanzado.' }[riskLockReason];
     } else if (drawdown >= n(policy.maxDrawdownPct) * 0.75) {
-      status = 'CAPITAL_PRESERVATION';
+      status = 'REDUCED_RISK';
       reason = 'Drawdown profundo: riesgo reducido al 50%.';
     } else if (drawdown >= n(policy.maxDrawdownPct) * 0.4) {
       status = 'REDUCED_RISK';
@@ -72,7 +80,13 @@ class PortfolioRiskEngine {
     }
     if (n(record.peakEquity) !== peak || record.state !== status || record.reason !== reason) await record.update({ peakEquity: peak, state: status, reason });
     const openRisk = positions.reduce((sum, position) => sum + positionRisk(position), 0);
-    const usedMargin = positions.reduce((sum, position) => sum + n(position.margin), 0);
+    const usedMargin = positions.filter(p => p.managedByBot !== false).reduce((sum, position) => sum + n(position.margin), 0);
+    const externalMargin = positions.filter(p => p.managedByBot === false).reduce((sum, position) => sum + n(position.margin), 0);
+    if (!riskLockReason && openRisk > 0 && openRisk >= riskBasis * n(policy.maxTotalOpenRiskPct) / 100) {
+      status = 'RISK_LOCKED'; riskLockReason = 'MAX_OPEN_RISK'; reason = 'Entradas bloqueadas: presupuesto de riesgo abierto agotado.';
+    }
+    if (!riskLockReason && financial && n(financial.initialEquity) > 0 && capital <= 0) { status = 'RISK_LOCKED'; riskLockReason = 'INSUFFICIENT_CAPITAL'; reason = 'Entradas bloqueadas: capital disponible insuficiente.'; }
+    if (record.state !== status || record.reason !== reason) await record.update({ state: status, reason });
     const longRisk = positions.filter(position => position.side === 'LONG').reduce((sum, position) => sum + positionRisk(position), 0);
     const shortRisk = positions.filter(position => position.side === 'SHORT').reduce((sum, position) => sum + positionRisk(position), 0);
     const strategyRisk = {};
@@ -81,12 +95,17 @@ class PortfolioRiskEngine {
       strategyRisk[key] = (strategyRisk[key] || 0) + positionRisk(position);
     }
     return {
+      ...financial,
       capital,
       riskBasis,
-      equity: n(equity),
+      equity: accountEquity,
+      accountEquity,
+      botEquity,
+      allocatedCapital: n(policy.allocatedCapital),
       openRisk,
       usedMargin,
-      freeCapital: Math.max(0, capital - usedMargin),
+      externalMargin,
+      freeCapital: financial ? Math.max(0, Math.min(n(financial.accountAvailable), capital - usedMargin)) : Math.max(0, capital - usedMargin),
       availableRisk: Math.max(0, riskBasis * n(policy.maxTotalOpenRiskPct) / 100 - openRisk),
       longRisk,
       shortRisk,
@@ -94,11 +113,15 @@ class PortfolioRiskEngine {
       strategyRisk,
       totalNotional: positions.reduce((sum, position) => sum + Math.abs(n(position.notional)), 0),
       state: status,
+      riskState: status,
+      riskLockReason,
       reason,
       drawdown,
+      drawdownPct: drawdown,
+      riskMetrics: { dailyPnl: dayNet, weeklyPnl: weekNet, dailyLossPct, weeklyLossPct, drawdownPct: drawdown, dailyStartBotEquity: dailyBase, weeklyStartBotEquity: weeklyBase, dailyLossLimit: dailyBase * n(policy.maxDailyLossPct) / 100, weeklyLossLimit: weeklyBase * n(policy.maxWeeklyLossPct) / 100, limits: { dailyLossPct: n(policy.maxDailyLossPct), weeklyLossPct: n(policy.maxWeeklyLossPct), drawdownPct: n(policy.maxDrawdownPct), maxOpenRisk: riskBasis * n(policy.maxTotalOpenRiskPct) / 100 } },
       dayNet,
       weekNet,
-      multiplier: status === 'NORMAL' ? 1 : status === 'REDUCED_RISK' ? 0.75 : status === 'CAPITAL_PRESERVATION' ? 0.5 : 0
+      multiplier: status === 'NORMAL' ? 1 : status === 'REDUCED_RISK' ? (drawdown >= n(policy.maxDrawdownPct) * .75 ? .5 : .75) : 0
     };
   }
 
@@ -107,12 +130,13 @@ class PortfolioRiskEngine {
     let maxCorrelation = 0;
     const pairs = [];
     for (const position of positions) {
-      const value = correlation(featureMap.get(opportunity.symbol)?.['1h']?.returns, featureMap.get(position.symbol)?.['1h']?.returns);
+      const metric = correlationDetails(featureMap.get(opportunity.symbol)?.['1h']?.returns, featureMap.get(position.symbol)?.['1h']?.returns);
+      const value = metric.value;
       const sameDirection = position.side === opportunity.direction;
-      pairs.push({ symbol: position.symbol, correlation: Number(value.toFixed(4)), sameDirection, riskUsd: positionRisk(position) });
-      if (sameDirection && value >= n(policy.correlationThreshold ?? 0.7)) {
+      pairs.push({ symbol: position.symbol, correlation: value === null ? null : Number(value.toFixed(4)), status: metric.status, sample: metric.sample, conservativeAssumption: value === null && sameDirection, sameDirection, riskUsd: positionRisk(position) });
+      if (sameDirection && (value === null || value >= n(policy.correlationThreshold ?? 0.7))) {
         correlatedRisk += positionRisk(position);
-        maxCorrelation = Math.max(maxCorrelation, value);
+        maxCorrelation = Math.max(maxCorrelation, value === null ? 1 : value);
       }
     }
     return {
@@ -124,12 +148,13 @@ class PortfolioRiskEngine {
     };
   }
 
-  plan(opportunity, policy, portfolio, positions, featureMap, exchange = {}) {
+  plan(opportunity, policy, portfolio, positions, featureMap, exchange = {}, now = Date.now()) {
     const reject = (reason, detail, extra = {}) => ({ accepted: false, reason, detail, ...extra });
     if (portfolio.state === 'RISK_LOCKED') return reject('RISK_LOCKED', portfolio.reason);
+    if (positions.some(p => p.symbol === opportunity.symbol && p.managedByBot === false)) return reject('REJECTED_EXTERNAL_POSITION_CONFLICT', 'Existe una posición externa en este contrato. V3 no combinará su entrada con ella.');
     if (positions.length >= n(policy.maxOpenPositions)) return reject('REJECTED_EXPOSURE', 'Límite de posiciones abiertas.');
     if (positions.some(position => position.symbol === opportunity.symbol)) return reject('REJECTED_EXPOSURE', 'Ya existe una posición en este contrato.');
-    if (opportunity.validUntil < Date.now()) return reject('EXPIRED', 'La oportunidad venció.');
+    if (opportunity.validUntil < now) return reject('EXPIRED', 'La oportunidad venció.');
     if (opportunity.spreadPct > n(policy.maxSpreadPct)) return reject('REJECTED_SPREAD', 'Spread superior al permitido.');
     if (Math.abs(opportunity.funding) > n(policy.maxFundingAbs ?? 0.002)) return reject('REJECTED_FUNDING', 'Funding extremo.');
     if (opportunity.expectedRR < 1.5) return reject('REJECTED_LOW_RR', 'Relación beneficio/riesgo insuficiente.');
@@ -185,6 +210,8 @@ class PortfolioRiskEngine {
     const margin = actualNotional / n(leverage);
     const exposure = this.exposure(candidate, policy, portfolio, positions, featureMap);
     const violations = [];
+    if (![fillPrice, quantity, leverage, candidate.stopPrice || candidate.invalidationPrice].every(v => Number.isFinite(Number(v)) && Number(v) > 0) || !Number.isInteger(Number(leverage))) violations.push('INVALID_FILL_VALUES');
+    if (candidate.direction === 'LONG' ? n(fillPrice) <= n(candidate.stopPrice || candidate.invalidationPrice) : n(fillPrice) >= n(candidate.stopPrice || candidate.invalidationPrice)) violations.push('INVALID_STOP_SIDE');
     const perTrade = portfolio.riskBasis * n(policy.maxRiskPerTradePct) / 100;
     const total = portfolio.riskBasis * n(policy.maxTotalOpenRiskPct) / 100;
     const directionCap = portfolio.riskBasis * n(policy.maxDirectionalRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
@@ -212,4 +239,4 @@ class PortfolioRiskEngine {
   }
 }
 
-module.exports = { PortfolioRiskEngine, correlation, positionRisk };
+module.exports = { PortfolioRiskEngine, correlation, correlationDetails, positionRisk };

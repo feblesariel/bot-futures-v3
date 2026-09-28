@@ -15,10 +15,27 @@ export const money = (value, asset = settlementAsset) =>
   !missing(value) && Number.isFinite(Number(value))
     ? `${new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value))} ${asset}`
     : "—";
-export const price = (value) =>
+const precision = (step, fallback) => {
+  if (!(Number(step) > 0)) return fallback;
+  const [coefficient, exponent = '0'] = String(Number(step)).toLowerCase().split('e');
+  return Math.min(12, Math.max(0, (coefficient.split('.')[1] || '').length - Number(exponent)));
+};
+export const price = (value, tickSize) =>
   !missing(value) && Number(value) > 0
-    ? num(value, Number(value) < 1 ? 6 : 4)
+    ? num(value, precision(tickSize, Number(value) < 1 ? 6 : 4))
     : "—";
+export const quantity = (value, stepSize) => !missing(value) && Number.isFinite(Number(value)) ? num(value, precision(stepSize, 6)) : '—';
+export const formatMoney = money;
+export const formatPrice = price;
+export const formatQuantity = quantity;
+export const formatPercent = value => percent(value);
+export const formatR = value => missing(value) || !Number.isFinite(Number(value)) ? '—' : `${num(value, 2)} R`;
+export const formatScore = value => num(value, 2);
+export const formatRsi = value => num(value, 1);
+export const formatFunding = value => missing(value) ? '—' : `${num(Number(value) * 100, 4)}%`;
+export const formatSpread = value => missing(value) ? '—' : `${num(value, 4)}%`;
+export const formatDuration = seconds => { if (missing(seconds) || !Number.isFinite(Number(seconds))) return '—'; const s = Math.max(0, Math.floor(Number(seconds))), m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? `${d} d ${h % 24} h` : h ? `${h} h ${m % 60} min` : m ? `${m} min ${s % 60} s` : `${s} s`; };
+export const formatDateTime = value => date(value);
 export const ratio = (value) => num(value, 2);
 export const percent = (value) =>
   !missing(value) && Number.isFinite(Number(value)) ? `${num(value, 2)}%` : "—";
@@ -42,6 +59,7 @@ const labels = {
   CONFIGURED: "Configurado",
   PUBLIC_ONLY: "Datos públicos",
   HEALTHY: "Saludable",
+  READY: "Listo / en espera",
   UNSAFE: "No seguro",
   RISK_LOCKED: "Entradas bloqueadas por riesgo",
   NORMAL: "Normal",
@@ -59,6 +77,15 @@ const labels = {
   MEAN_REVERSION: "Reversión a la media",
   TREND_PULLBACK: "Retroceso en tendencia",
   BREAKOUT: "Ruptura / momentum",
+  IMPORTED: "Posiciones externas",
+  PAPER_RECOVERED: "Posiciones PAPER recuperadas",
+  NEAR_EMA: "Cerca de EMA, sin corrección previa confirmada",
+  TREND_OBSERVED: "Tendencia observada, sin acercamiento a EMA",
+  REAL_PULLBACK_OCCURRED: "Corrección previa observada",
+  RECOVERY_CONFIRMED: "Recuperación posterior observada",
+  INSUFFICIENT_DATA: "Datos insuficientes",
+  INSUFFICIENT_VARIANCE: "Variación insuficiente",
+  WEAK: "Evidencia débil",
   REJECTED_LOW_SCORE: "Rechazada por score insuficiente",
   REJECTED_RISK: "Rechazada por límite de riesgo",
   REJECTED_POST_FILL_RISK: "Rechazada porque el riesgo final excedía el límite",
@@ -75,6 +102,15 @@ const labels = {
   PAPER_TEST: "Prueba PAPER",
   TAKE_PROFIT: "Take Profit",
   STOP_LOSS: "Stop Loss",
+  BREAK_EVEN: "Break-even",
+  TRAILING_STOP: "Trailing Stop",
+  PROTECTED_STOP: "Stop de protección",
+  REJECTED_EXTERNAL_POSITION_CONFLICT: "Rechazada por posición externa en el contrato",
+  CAPITAL_ALLOCATION_CHANGE: "Capital asignado actualizado",
+  PAPER_SETTLEMENT_CHANGE: "Moneda de la cuenta PAPER actualizada",
+  PAPER_ACCOUNT_RESET: "Cuenta PAPER restablecida",
+  MANUAL: "Cierre manual",
+  regime: "Régimen", setup: "Calidad del setup", structure: "Estructura", momentum: "Momentum", volume: "Volumen", liquidity: "Liquidez", volatility: "Volatilidad", rewardRisk: "Beneficio/riesgo", spread: "Spread", funding: "Funding", correlation: "Correlación", historicalAdjustment: "Ajuste histórico", base: "Subtotal", finalScore: "Score final",
   MANUAL_CLOSE: "Cierre manual",
   TIME_STOP: "Cierre por tiempo",
   ENGINE_STARTED: "Motor iniciado",
@@ -87,3 +123,10 @@ export const status = (value) =>
   String(value || "—")
     .replaceAll("_", " ")
     .toLowerCase();
+export const formatContextLabel = value => {
+  if (!value) return '—';
+  const [kind, ...parts] = String(value).split(':');
+  const names = { strategy: 'Estrategia', regime: 'Régimen', symbol: 'Contrato', settlement: 'Moneda', direction: 'Dirección', volatility: 'Volatilidad', score: 'Rango de score', strategy_regime: 'Estrategia y régimen', strategy_regime_direction: 'Estrategia, régimen y dirección' };
+  const text = parts.map(part => labels[part] || ({ LOW: 'Baja', HIGH: 'Alta', UNKNOWN: 'Sin contexto' })[part] || part).join(' · ');
+  return names[kind] ? `${names[kind]}: ${text}` : String(value);
+};

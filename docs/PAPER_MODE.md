@@ -10,4 +10,6 @@ El fill PAPER aplica slippage base más spread/liquidez/volatilidad. Después de
 
 La herramienta **Prueba técnica PAPER** genera un LONG/SHORT con precio WS real y pasa por ranking, riesgo y ejecución PAPER. Omite el detector estratégico y el cooldown de reentrada de pruebas; respeta capital, exposición, lock y filtros. Es útil para verificar el circuito, no para evaluar rentabilidad. `npm run smoke:paper-api` requiere variables explícitas y una base aislada; crea y cierra operaciones ficticias.
 
-Una posición LIVE externa no bloquea PAPER. La tarjeta de cuenta real, si se configuraron credenciales, es de sólo lectura y está claramente separada.
+PAPER y LIVE son contextos independientes. En PAPER no se consulta ni se muestra la cuenta Binance privada, sus posiciones ni sus métricas financieras. Una posición LIVE externa no bloquea la simulación. Para consultar Binance se cambia explícitamente a LIVE con el motor detenido y sin posiciones propias abiertas.
+
+Configuración → Reiniciar PAPER elimina definitivamente toda la simulación: posiciones, órdenes, fills, history, decisiones, oportunidades, reportes Research PAPER, snapshots, balances, locks, cooldowns, estadísticas y shadow PAPER. Requiere escribir `RESET PAPER`; si hay posiciones simuladas abiertas exige además aceptar su descarte. El nuevo capital inicializa saldo y presupuesto con el mismo importe y PnL/DD/costos en cero. No cancela ni modifica nada en Binance y no borra LIVE, usuario ni secretos.

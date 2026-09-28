@@ -15,6 +15,8 @@ const db = require("./models"),
   Engine = require("./services/engine"),
   { ResearchService } = require("./services/research"),
   { mergePolicy } = require("./services/policy");
+const { active: contextActive, scope, resetPaper, decisionsPage, validateAllocation } = require('./services/environment');
+const { initializePaper, hasPaperActivity, transferPaperSettlement } = require('./services/accounting');
 const logger = pino({
     level: "info",
     redact: {
@@ -39,9 +41,10 @@ const logger = pino({
     Promise.resolve(fn(req, res, next)).catch(next),
   fault = (message, code = "INVALID_REQUEST", status = 400) =>
     Object.assign(Error(message), { code, status });
-async function main() {
+async function main(overrides = {}) {
+  if (overrides.binanceAdapter && !(process.env.ISOLATED_SMOKE === '1' && cfg.db.database.startsWith('v3_finance_smoke_'))) throw Error('Test adapter requires a disposable database.');
   await db.sequelize.authenticate();
-  if (!(await db.SchemaMigration.findByPk("009-v3-settlement-onboarding")))
+  if (!(await db.SchemaMigration.findByPk("013-v3-paper-capital-budget")))
     throw Error("Run npm run migrate before starting V3.");
   const lock = await mysql.createConnection({
       host: cfg.db.host,
@@ -56,10 +59,11 @@ async function main() {
   if (lease.ok !== 1) throw Error("Another V3 process is using this database.");
   const events = new Events(),
     secrets = new Secrets(),
-    binance = new Binance(secrets, events),
+    binance = overrides.binanceAdapter || new Binance(secrets, events),
     telegram = new Telegram(events),
     engine = new Engine(binance, events, telegram),
     research = new ResearchService(binance);
+  await db.BacktestRun.update({status:'ERROR',error:'Research interrumpido por un reinicio del servidor; vuelva a ejecutarlo.'},{where:{status:'RUNNING'}});
   await engine.initialize();
   let leaseReady = true,
     closing = false,
@@ -92,6 +96,14 @@ async function main() {
         });
     }
   });
+  app.use('/api', wrap(async (req, res, next) => {
+    if (req.path === '/login') return next();
+    const bot = await engine.config();
+    if (req.query.mode && req.query.mode !== bot.mode || req.query.environment && req.query.environment !== bot.mode)
+      throw fault('El entorno cambió. Recargue esta vista.', 'ENVIRONMENT_MISMATCH', 409);
+    if (engine.contextBusy && req.method !== 'GET') throw fault('Espere a que termine el cambio de entorno.', 'CONTEXT_BUSY', 409);
+    next();
+  }));
   app.post(
     "/api/login",
     wrap(async (req, res) => {
@@ -163,6 +175,7 @@ async function main() {
         revision: bot.revision,
         settlementAsset: bot.settlementAsset || "USDT",
         onboardingCompleted: Boolean(bot.onboardingCompleted),
+        ...(bot.mode === "PAPER" ? { paperBalance: bot.paperBalance, paperInitialEquity: bot.paperInitialEquity } : {}),
         policy: mergePolicy(bot.policy),
         champion: bot.champion,
         challenger: bot.challenger,
@@ -176,9 +189,12 @@ async function main() {
   app.put(
     "/api/config",
     wrap(async (req, res) => {
+      if (engine.contextBusy || engine.starting) throw fault('Espere a que termine la operación del motor.', 'CONTEXT_BUSY', 409);
+      engine.contextBusy = true;
+      try {
       const bot = await engine.config();
       const requestedSettlement = String(
-        req.body.settlementAsset || bot.settlementAsset || "USDT",
+        req.body.settlementAsset || (req.body.mode && req.body.mode !== bot.mode ? bot.environmentPolicies?.[req.body.mode]?.settlementAsset : null) || bot.settlementAsset || "USDT",
       ).toUpperCase();
       if (
         bot.state !== "STOPPED" &&
@@ -195,18 +211,29 @@ async function main() {
           "ENGINE_MUST_STOP",
           409,
         );
-      const policy = mergePolicy({ ...bot.policy, ...req.body.policy });
-      engine.validatePolicy(policy);
+      const nextMode = req.body.mode || bot.mode, modeChanged = nextMode !== bot.mode;
+      if (research.running && (modeChanged || requestedSettlement !== bot.settlementAsset)) throw fault('Espere a que termine Research antes de cambiar el entorno.', 'RESEARCH_BUSY', 409);
+      if (!["PAPER", "LIVE"].includes(nextMode)) throw fault("Modo inválido.");
+      const saved = bot.environmentPolicies?.[nextMode];
+      const policy = mergePolicy({ ...(modeChanged ? saved?.policy || { allocatedCapital: nextMode === "PAPER" ? Number(bot.paperBalance) : 0 } : bot.policy), ...req.body.policy });
+      if(nextMode==='PAPER' && bot.paperInitialEquity!=null && Number(bot.paperInitialEquity)>0) {
+        if(req.body.policy?.allocatedCapital!=null && Number(req.body.policy.allocatedCapital)!==Number(bot.paperInitialEquity))throw fault('Para cambiar el capital PAPER utilice Reiniciar PAPER. Guardar límites no modifica el saldo ni el experimento actual.','PAPER_CAPITAL_REQUIRES_RESET',409);
+        policy.allocatedCapital=Number(bot.paperInitialEquity);
+      }
+      if (!(modeChanged && !req.body.policy && nextMode === "LIVE" && policy.allocatedCapital === 0)) engine.validatePolicy(policy);
       const nextSettlement = requestedSettlement;
       if (!["USDT", "USDC"].includes(nextSettlement))
         throw fault(
           "Seleccione USDT o USDC como moneda de liquidación.",
           "INVALID_SETTLEMENT_ASSET",
         );
-      const settlementChanged = nextSettlement !== bot.settlementAsset;
+      // Compare to the TARGET environment, not to the mode we are leaving.
+      // Restoring LIVE/USDC from PAPER/USDT is not a LIVE currency change.
+      const settlementChanged = nextSettlement !== (modeChanged ? saved?.settlementAsset || nextSettlement : bot.settlementAsset);
+      const previousSettlement = bot.settlementAsset;
       if (
         settlementChanged &&
-        (await db.Position.count({ where: { status: active } }))
+        (await db.Position.count({ where: { mode: nextMode, status: active } }))
       )
         throw fault(
           "Existen posiciones abiertas. Cierre o gestione las posiciones antes de cambiar la moneda de liquidación.",
@@ -217,11 +244,11 @@ async function main() {
         if (!["PAPER", "LIVE"].includes(req.body.mode))
           throw fault("Modo inválido.");
         if (
-          await db.Position.count({ where: { mode: "PAPER", status: active } })
+          await db.Position.count({ where: { mode: bot.mode, managedByBot: true, status: active } })
         )
           throw fault(
-            "Cierre posiciones PAPER antes de cambiar de modo.",
-            "PAPER_POSITION_OPEN",
+            "Cierre las posiciones administradas por V3 antes de cambiar de modo.",
+            "MANAGED_POSITION_OPEN",
             409,
           );
         if (req.body.mode === "LIVE" && req.body.confirmLive !== true)
@@ -230,27 +257,69 @@ async function main() {
             "LIVE_CONFIRMATION_REQUIRED",
           );
       }
+      const firstOnboarding = !bot.onboardingCompleted && req.body.onboardingCompleted === true;
+      const previousAllocation = Number(bot.policy.allocatedCapital);
+      if (firstOnboarding && await hasPaperActivity()) throw fault('La cuenta ya tiene actividad PAPER. Conserve su saldo y use la configuración normal.', 'PAPER_ACTIVITY_BEFORE_ONBOARDING', 409);
+      if (nextMode === 'LIVE') {
+        // Selecting the read-only LIVE context is not permission to trade.
+        // Private execution gates remain in start/livePreflight.
+        try { await engine.reconcileLive(); }
+        catch { throw fault('No se pudo consultar Binance. Verifique las credenciales en Preparación LIVE.', 'LIVE_ACCOUNT_UNAVAILABLE', 409); }
+        if (Number(policy.allocatedCapital) > 0) {
+          const asset = engine.liveAccount?.assets?.find(a => a.asset === nextSettlement);
+          validateAllocation(policy.allocatedCapital, asset?.availableBalance || 0);
+        }
+      }
+      const environmentPolicies = { ...(bot.environmentPolicies || {}), [bot.mode]: { policy: bot.policy, settlementAsset: bot.settlementAsset, champion: bot.champion, challenger: bot.challenger } };
+      if (modeChanged) await engine.changeMode();
+      await db.sequelize.transaction(async transaction => {
       await bot.update({
         policy,
-        mode: req.body.mode || bot.mode,
+        environmentPolicies,
+        ...(modeChanged ? { champion: saved?.champion || {}, challenger: saved?.challenger || {} } : {}),
+        mode: nextMode,
         settlementAsset: nextSettlement,
         onboardingCompleted:
           req.body.onboardingCompleted === true || bot.onboardingCompleted,
         revision: bot.revision + 1,
+      }, { transaction });
+      if (firstOnboarding) await initializePaper(bot, Number(policy.allocatedCapital), transaction);
+      else if (settlementChanged && !modeChanged) await transferPaperSettlement(bot, previousSettlement, transaction);
+      if (!firstOnboarding && !modeChanged && previousAllocation !== Number(policy.allocatedCapital)) await db.Event.create({ mode: bot.mode, type: 'CAPITAL_ALLOCATION_CHANGE', level: 'INFO', message: `Capital asignado actualizado de ${previousAllocation} a ${policy.allocatedCapital} ${nextSettlement}.`, metadata: { mode: bot.mode, settlementAsset: nextSettlement, previousAllocation, allocatedCapital: Number(policy.allocatedCapital), changesPerformance: false } }, { transaction });
       });
-      if (settlementChanged) await engine.changeSettlement(nextSettlement);
+      if (modeChanged) await engine.changeMode();
+      else if (settlementChanged) await engine.changeSettlement(nextSettlement);
       res.json({
         success: true,
         policy,
         mode: bot.mode,
         settlementAsset: bot.settlementAsset,
         onboardingCompleted: bot.onboardingCompleted,
+        ...(bot.mode === "PAPER" ? { paperBalance: bot.paperBalance, paperInitialEquity: bot.paperInitialEquity } : {}),
       });
+      } finally { engine.contextBusy = false; }
     }),
   );
+  app.get('/api/paper/reset-preview', wrap(async (req, res) => {
+    const bot = await engine.config();
+    if (bot.mode !== 'PAPER') throw fault('El reset sólo existe en PAPER.', 'PAPER_CONTEXT_REQUIRED', 409);
+    const counts = {};
+    for (const name of ['Position','Order','Fill','Decision','Opportunity','BacktestRun','MarketSnapshot']) counts[name] = await db[name].count({ where: { mode: 'PAPER' } });
+    res.json({ counts, openPositions: await db.Position.count({ where: { mode: 'PAPER', status: active } }) });
+  }));
+  app.post('/api/paper/reset', wrap(async (req, res) => {
+    if (research.running) throw fault('Espere a que termine Research antes de eliminar la simulación PAPER.', 'RESEARCH_BUSY', 409);
+    res.json(await resetPaper(engine, req.body));
+  }));
+  app.get('/api/live/preflight', wrap(async (req, res) => {
+    const bot = await engine.config();
+    res.json(await engine.liveReadiness(engine.policy(bot)));
+  }));
   app.get(
     "/api/live-account",
     wrap(async (req, res) => {
+      const bot = await engine.config();
+      if (bot.mode !== "LIVE") throw fault("La cuenta Binance sólo se consulta en el contexto LIVE.", "LIVE_CONTEXT_REQUIRED", 409);
       if (!(await db.ExchangeCredential.count()))
         return res.json({ configured: false, positions: [], account: null });
       if (
@@ -260,11 +329,11 @@ async function main() {
         await engine.reconcileLive();
       res.json({
         configured: true,
-        positions: await db.Position.findAll({
-          where: { mode: "LIVE", status: active },
+        positions: (await db.Position.findAll({
+          where: { mode: "LIVE", settlementAsset: bot.settlementAsset, status: active },
           order: [["id", "DESC"]],
-        }),
-        account: engine.liveAccount,
+        })).map(p => engine.positionView(p)),
+        account: { ...engine.liveAccount, assets: engine.liveAccount.assets.filter(a => a.asset === bot.settlementAsset), openOrders: engine.liveAccount.openOrders.filter(o => engine.universe.get(o.symbol)?.settlementAsset === bot.settlementAsset || engine.binance.filters.get(o.symbol)?.marginAsset === bot.settlementAsset) },
       });
     }),
   );
@@ -292,9 +361,23 @@ async function main() {
     "/api/binance/test",
     wrap(async (req, res) => {
       const bot = await engine.config();
+      const result = await binance.privateDiagnostic(bot.settlementAsset || "USDT");
       res.json({
         success: true,
-        ...(await binance.privateDiagnostic(bot.settlementAsset || "USDT")),
+        mode: bot.mode,
+        ok: result.ok === true,
+        readOnly: true,
+        canTrade: result.canTrade === true,
+        positionMode: result.positionMode,
+        multiAssetsMargin: result.multiAssetsMargin === true,
+        // Connection diagnostics are common technical settings, NOT another
+        // financial context. Balances/positions are available only in LIVE APIs.
+        checks: result.checks?.length ? result.checks : [
+          { name: "Autenticación Binance Futures", ok: result.ok === true },
+          { name: "Modo de posiciones", value: result.positionMode },
+          { name: "Tipo de cuenta", value: result.multiAssetsMargin ? "MULTI_ASSET" : "SINGLE_ASSET" },
+        ],
+        verified: { authentication: result.ok === true, readOnly: true, exchangeFilters: Boolean(result.exchangeSample) },
       });
     }),
   );
@@ -371,24 +454,25 @@ async function main() {
     "/api/opportunities",
     wrap(async (req, res) =>
       res.json(
-        await db.Opportunity.findAll({ order: [["id", "DESC"]], limit: 200 }),
+        (await db.Opportunity.findAll({ where: scope(await engine.config()), order: [["id", "DESC"]], limit: 200 })).map(item=>engine.opportunityView(item)),
       ),
     ),
   );
   app.get(
     "/api/opportunities/:id",
     wrap(async (req, res) => {
-      const item = await db.Opportunity.findByPk(req.params.id);
+      const item = await db.Opportunity.findOne({ where: { id: req.params.id, ...scope(await engine.config()) } });
       if (!item) throw fault("Oportunidad no encontrada.", "NOT_FOUND", 404);
       res.json({
-        opportunity: item,
+        opportunity: engine.opportunityView(item),
         decisions: await db.Decision.findAll({
-          where: { opportunityId: item.id },
+          where: { opportunityId: item.id, mode: item.mode, settlementAsset: item.settlementAsset },
           order: [["id", "ASC"]],
         }),
         position: item.positionId
-          ? await db.Position.findByPk(item.positionId, {
-              include: [db.Order, db.Fill],
+          ? await db.Position.findOne({
+              where: { id: item.positionId, mode: item.mode, settlementAsset: item.settlementAsset },
+              include: [{model:db.Order,where:{mode:item.mode},required:false},{model:db.Fill,where:{mode:item.mode},required:false}],
             })
           : null,
       });
@@ -398,23 +482,24 @@ async function main() {
     "/api/decisions",
     wrap(async (req, res) =>
       res.json(
-        await db.Decision.findAll({ order: [["id", "DESC"]], limit: 200 }),
+        await decisionsPage(await engine.config(), req.query),
       ),
     ),
   );
   app.get(
     "/api/decisions/:id",
     wrap(async (req, res) => {
-      const decision = await db.Decision.findByPk(req.params.id);
+      const decision = await db.Decision.findOne({ where: { id: req.params.id, ...scope(await engine.config()) } });
       if (!decision) throw fault("Decisión no encontrada.", "NOT_FOUND", 404);
       res.json({
         decision,
         opportunity: decision.opportunityId
-          ? await db.Opportunity.findByPk(decision.opportunityId)
+          ? await db.Opportunity.findOne({ where: { id: decision.opportunityId, mode: decision.mode, settlementAsset: decision.settlementAsset } })
           : null,
         position: decision.positionId
-          ? await db.Position.findByPk(decision.positionId, {
-              include: [db.Order, db.Fill],
+          ? await db.Position.findOne({
+              where: { id: decision.positionId, mode: decision.mode, settlementAsset: decision.settlementAsset },
+              include: [{model:db.Order,where:{mode:decision.mode},required:false},{model:db.Fill,where:{mode:decision.mode},required:false}],
             })
           : null,
       });
@@ -425,11 +510,11 @@ async function main() {
     wrap(async (req, res) => {
       const bot = await engine.config();
       res.json(
-        await db.Position.findAll({
-          where: { mode: bot.mode, status: active },
-          include: [db.Order],
+        (await db.Position.findAll({
+          where: { ...scope(bot), status: active },
+          include: [{model:db.Order,where:{mode:bot.mode},required:false}],
           order: [["id", "DESC"]],
-        }),
+        })).map(p => engine.positionView(p)),
       );
     }),
   );
@@ -438,12 +523,12 @@ async function main() {
     wrap(async (req, res) => {
       const bot = await engine.config();
       res.json(
-        await db.Position.findAll({
-          where: { mode: bot.mode, status: "CLOSED" },
-          include: [db.Order, db.Fill],
+        (await db.Position.findAll({
+          where: { ...scope(bot), managedByBot: true, status: "CLOSED" },
+          include: [{model:db.Order,where:{mode:bot.mode},required:false},{model:db.Fill,where:{mode:bot.mode},required:false}],
           order: [["closedAt", "DESC"]],
           limit: 200,
-        }),
+        })).map(p => ({ ...engine.positionView(p), recordedCloseReason: p.closeReason, closeReason: p.closeReason === 'STOP_LOSS' ? require('./services/exit').stopCloseReason(p) : p.closeReason })),
       );
     }),
   );
@@ -463,6 +548,9 @@ async function main() {
   app.post(
     "/api/positions/:id/close",
     wrap(async (req, res) => {
+      if(engine.contextBusy || engine.stopping)throw fault('Espere a que termine el cambio de entorno.','CONTEXT_BUSY',409);
+      engine.manualPositionActions++;
+      try {
       const bot = await engine.config(),
         position = await db.Position.findByPk(req.params.id);
       if (
@@ -485,6 +573,7 @@ async function main() {
             "MARKET_STALE",
             409,
           );
+        await engine.exits.flush(position);
         await engine.execution.closePaper(position, price, "MANUAL");
         await engine.positionClosed(position, new Date());
       } else {
@@ -494,6 +583,7 @@ async function main() {
         await engine.reconcileLive();
       }
       res.json({ success: true });
+      } finally { engine.manualPositionActions--; }
     }),
   );
   app.post(
@@ -527,6 +617,7 @@ async function main() {
         op = {
           id: randomId(),
           symbol,
+          settlementAsset: bot.settlementAsset,
           strategy: "PAPER_TEST",
           direction,
           regime: regime.name,
@@ -578,7 +669,7 @@ async function main() {
       return { eligible: false, reasons: ["No existe challenger."] };
     const min = n(bot.policy.minimumSampleSize || 50),
       shadowRows = await db.Decision.findAll({
-        where: { status: "SHADOW_CLOSED" },
+        where: { ...scope(bot), status: "SHADOW_CLOSED" },
         order: [["id", "DESC"]],
         limit: 2000,
       }),
@@ -586,7 +677,7 @@ async function main() {
         (x) => x.proposal?.version === bot.challenger.version,
       ).length,
       runs = await db.BacktestRun.findAll({
-        where: { status: "COMPLETED" },
+        where: { ...scope(bot), status: "COMPLETED" },
         order: [["id", "DESC"]],
         limit: 50,
       }),
@@ -612,13 +703,14 @@ async function main() {
     "/api/learning",
     wrap(async (req, res) => {
       const bot = await engine.config(),
-        policy = mergePolicy(bot.policy);
+        policy = engine.policy(bot);
       res.json({
         minimumSampleSize: policy.minimumSampleSize,
-        stats: await engine.learning.stats(policy.minimumSampleSize, policy),
+        stats: await engine.learning.stats(policy.minimumSampleSize, { ...policy, mode: bot.mode }, req.query),
+        mode: bot.mode,
         champion: bot.champion,
         challenger: bot.challenger,
-        shadow: await engine.shadow.summary(),
+        shadow: await engine.shadow.summary(bot.mode),
         promotionEligibility: await promotionEligibility(bot),
       });
     }),
@@ -637,6 +729,7 @@ async function main() {
       if (minScore < 50 || minScore > 100)
         throw fault("Score challenger entre 50 y 100.");
       const challenger = {
+        mode: bot.mode,
         version: String(Date.now()),
         minScore,
         scoringWeights:
@@ -685,8 +778,10 @@ async function main() {
     wrap(async (req, res) =>
       res.json(
         await db.BacktestRun.findAll({
+          where: scope(await engine.config()),
           attributes: [
             "id",
+            "mode",
             "symbol",
             "settlementAsset",
             "strategy",
@@ -715,6 +810,8 @@ async function main() {
       if (research.running)
         throw fault("Ya existe un backtest en curso.", "RESEARCH_BUSY", 409);
       const options = {
+        mode: bot.mode,
+        sensitivity: Boolean(req.body.sensitivity),
         walkForward: Boolean(req.body.walkForward),
         trainDays: n(req.body.trainDays || 30),
         testDays: n(req.body.testDays || 10),
@@ -745,13 +842,15 @@ async function main() {
     "/api/reports/daily",
     wrap(async (req, res) => {
       const bot = await engine.config();
-      res.json(await engine.learning.report(bot.mode));
+      const positions = await db.Position.findAll({ where: { ...scope(bot), status: active } });
+      const financial = await engine.financial(bot, positions);
+      res.json(await engine.learning.report(bot.mode, financial));
     }),
   );
   app.get(
     "/api/events",
     wrap(async (req, res) =>
-      res.json(await db.Event.findAll({ order: [["id", "DESC"]], limit: 50 })),
+      res.json(await db.Event.findAll({ where: { mode: (await engine.config()).mode }, order: [["id", "DESC"]], limit: 50 })),
     ),
   );
   app.use("/api", (req, res) =>
@@ -801,7 +900,7 @@ async function main() {
     closing = true;
     logger.warn({ reason }, "shutdown started");
     server.close();
-    await engine.shutdown();
+    await Promise.all([engine.shutdown(),research.shutdown()]);
     const deadline = Date.now() + 30000;
     while (requests && Date.now() < deadline) await wait(100);
     if (requests) {
@@ -831,7 +930,7 @@ async function main() {
 const n = (value) => Number(value || 0),
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   randomId = () => require("node:crypto").randomUUID();
-main().catch(async (error) => {
+if (require.main === module) main().catch(async (error) => {
   logger.fatal(
     { message: error.message, stack: error.stack },
     "startup failed",
@@ -839,3 +938,4 @@ main().catch(async (error) => {
   await db.sequelize.close().catch(() => {});
   process.exitCode = 1;
 });
+module.exports = main;

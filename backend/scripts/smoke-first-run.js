@@ -45,6 +45,11 @@ async function request(path, { token, method = "GET", body } = {}) {
   assert.deepEqual(initialDashboard.opportunities, []);
   assert.equal(initialDashboard.market.state, "NOT_INITIALIZED");
   assert(initialDashboard.capital && initialDashboard.connections);
+  const beforeOnboardingStart = await request('/api/engine/start', { token, method: 'POST', body: {} });
+  assert.equal(beforeOnboardingStart.response.status, 409);
+  assert.equal(beforeOnboardingStart.payload.code, 'ONBOARDING_REQUIRED');
+  // Return the fixture to a normal stopped state after the deliberately rejected request.
+  await db.Configuration.update({ state: 'STOPPED' }, { where: { singletonKey: 1 } });
 
   const firstRun = await request("/api/config", {
     token,
@@ -53,10 +58,23 @@ async function request(path, { token, method = "GET", body } = {}) {
       mode: "PAPER",
       settlementAsset: "USDC",
       onboardingCompleted: true,
-      policy: initialConfig.policy,
+      policy: { ...initialConfig.policy, allocatedCapital: 1500, maxRiskPerTradePct: 1, maxTotalOpenRiskPct: 3, maxDailyLossPct: 3, maxDrawdownPct: 12 },
     },
   });
   assert.equal(firstRun.response.status, 200, JSON.stringify(firstRun.payload));
+  const initialized = (await request('/api/dashboard', { token })).payload;
+  assert.equal(Number(initialized.paperInitialEquity), 1500);
+  assert.equal(initialized.capital.accountEquity, 1500);
+  assert.equal(initialized.capital.botEquity, 1500);
+  assert.equal(initialized.capital.freeCapital, 1500);
+  assert.equal(initialized.capital.state, 'NORMAL');
+  assert.equal(initialized.capital.drawdownPct, 0);
+  assert.equal(initialized.capital.riskMetrics.dailyLossLimit, 45);
+  assert.equal(initialized.capital.riskMetrics.limits.maxOpenRisk, 45);
+  const silentReset = await request('/api/config', { token, method: 'PUT', body: { policy: { ...firstRun.payload.policy, allocatedCapital: 500 } } });
+  assert.equal(silentReset.response.status,409);
+  assert.equal(silentReset.payload.code,'PAPER_CAPITAL_REQUIRES_RESET');
+  assert.equal((await request('/api/dashboard',{token})).payload.capital.accountEquity,1500);
   const usdcScanner = (await request("/api/scanner", { token })).payload;
   assert(
     usdcScanner.rows.length > 0,
@@ -77,7 +95,7 @@ async function request(path, { token, method = "GET", body } = {}) {
   const runningChange = await request("/api/config", {
     token,
     method: "PUT",
-    body: { settlementAsset: "USDT", policy: initialConfig.policy },
+    body: { settlementAsset: "USDT", policy: firstRun.payload.policy },
   });
   assert.equal(runningChange.response.status, 409);
   assert.equal(
@@ -107,7 +125,7 @@ async function request(path, { token, method = "GET", body } = {}) {
   const positionChange = await request("/api/config", {
     token,
     method: "PUT",
-    body: { settlementAsset: "USDT", policy: initialConfig.policy },
+    body: { settlementAsset: "USDT", policy: firstRun.payload.policy },
   });
   assert.equal(positionChange.response.status, 409);
   assert.equal(
@@ -133,7 +151,7 @@ async function request(path, { token, method = "GET", body } = {}) {
     body: {
       settlementAsset: "USDT",
       onboardingCompleted: true,
-      policy: initialConfig.policy,
+      policy: firstRun.payload.policy,
     },
   });
   assert.equal(
@@ -143,6 +161,11 @@ async function request(path, { token, method = "GET", body } = {}) {
   );
   await stale.reload();
   assert.equal(stale.status, "INVALIDATED");
+  const afterCurrencyChange = (await request('/api/dashboard', { token })).payload;
+  assert.equal(afterCurrencyChange.capital.botEquity, 1500);
+  assert.equal(afterCurrencyChange.capital.accountEquity, 1500);
+  assert.equal(afterCurrencyChange.capital.drawdownPct, 0);
+  assert.equal(afterCurrencyChange.capital.riskState, 'NORMAL');
   const usdtScanner = (await request("/api/scanner", { token })).payload;
   assert(
     usdtScanner.rows.length > 0,
@@ -171,6 +194,7 @@ async function request(path, { token, method = "GET", body } = {}) {
     JSON.stringify(
       {
         firstRun: "PASS",
+        initialCapital: initialized.capital,
         bootstrap: {
           positions: 0,
           opportunities: 0,

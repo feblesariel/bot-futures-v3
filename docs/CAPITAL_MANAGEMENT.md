@@ -1,7 +1,52 @@
-# Capital asignado
+# Cuenta, presupuesto y rendimiento del bot
 
-`allocatedCapital` es techo duro de margen operativo. El motor usa `capital = min(allocatedCapital, equity)`, resta margen abierto y nunca financia una operación con el resto de la cuenta. PAPER usa su balance simulado; LIVE usa el equity Futures consultado por REST.
+Account Equity es el valor de toda la cuenta: PAPER balance más PnL flotante; LIVE marginBalance Binance de la stablecoin seleccionada.
 
-Con `autoCompound=ON`, el riesgo se calcula sobre el capital operativo actual **hasta** el techo asignado. Tras pérdidas cae automáticamente; una recuperación permite crecer hasta ese techo. Con OFF se conserva el capital base para que ganancias no eleven el tamaño, pero las pérdidas siguen reduciendo tamaño para no sobreusar equity. No hay objetivo diario de ganancia.
+Allocated Capital es un techo autorizado de gasto, no depósito, retiro, ganancia ni pérdida. La parte de Binance no asignada nunca entra en drawdown del bot.
 
-El panel distingue equity, margen usado/libre y riesgo abierto/disponible. El PnL PAPER incluye comisión por fill y slippage base más ajuste acotado por spread, liquidez y volatilidad. Si Binance entrega tasa y próximo evento, PAPER aplica ese funding al cruzar el timestamp; no inventa tasas faltantes. El balance singleton se actualiza mediante una cola transaccional serial para evitar deadlocks entre símbolos concurrentes.
+Bot Equity = initialBotEquity + sum(netPnl propio V3) + sum(unrealizedPnl propio V3). Net PnL incluye comisiones, funding, parciales y fees de posiciones abiertas. Externas quedan fuera de esta curva.
+
+Available Capital = max(0,min(allocatedCapital,botEquity,accountEquity) − usedMarginV3), limitado por accountAvailable. Riesgo disponible = maxTotalOpenRiskPct*riskBasis/100 − openRisk; es otro presupuesto. Externas consumen available Binance y exposición, sin restar dos veces su margen al presupuesto V3.
+
+## First run y cambios administrativos
+
+Capital inicial PAPER 1.500 USDC inicializa balance, initial equity, allocation y high-water mark en 1.500, PnL/DD/pérdidas cero. No existe saldo financiero 5000 antes del onboarding; 5000 del formulario es sólo una propuesta editable.
+
+En LIVE, guardar allocatedCapital después no cambia balance, Bot Equity, history ni picos. En la UI PAPER ya no se configura un techo financiero aparte: el presupuesto es el capital inicial PAPER; para cambiarlo se usa Reiniciar PAPER, no guardar límites de riesgo. Se registra CAPITAL_ALLOCATION_CHANGE con antes/después. Neutralización exacta: no sumar ni restar ese cambio de límite de gasto a la curva económica. No se reescala rendimiento histórico. Aumentar techo no aporta dinero a initialBotEquity: financiar cuenta iniciada requiere mecanismo explícito futuro o nuevo período PAPER confirmado.
+
+Reiniciar PAPER es un RESET TOTAL: STOPPED, confirmación literal `RESET PAPER` y aceptación adicional si se descartan posiciones PAPER abiertas. Borra el dataset PAPER completo y reinicia saldo, asignación, initial/peak, bases, locks y Champion/Challenger PAPER. No conserva history/Orders/Fills del experimento anterior. LIVE queda intacto. La generación identifica la nueva cuenta, no un archivo visible de la anterior.
+
+La UI PAPER muestra Capital PAPER, Disponible, PnL y Riesgo; no obliga a distinguir las variables contables internas. En LIVE sí se separan saldo Binance, capital autorizado a V3 y disponible para V3. Las políticas y monedas de cada modo se conservan por separado. Al migrar no se sobrescriben balances ni ledgers existentes: sólo un reset explícito elimina datos.
+
+Cambiar USDC/USDT exige STOPPED y sin posiciones. PAPER cambia denominación ficticia a 1:1, preservando curva, bases/pico/locks; no simula conversión real ni ganancia FX. PAPER_SETTLEMENT_CHANGE registra transición y se invalidan oportunidades anteriores. LIVE usa ledger independiente por stablecoin, sin convertir dinero real.
+
+## Drawdown y períodos
+
+```
+peakBotEquity = max(initialBotEquity,peakPersistido,botEquityActual)
+drawdownPct = peak>0 ? max(0,peak-botEquity)/peak*100 : 0
+dailyPnl = botEquity-dailyStartBotEquity
+dailyLossPct = dailyStart>0 ? max(0,-dailyPnl)/dailyStart*100 : 0
+weeklyPnl = botEquity-weeklyStartBotEquity
+weeklyLossPct = weeklyStart>0 ? max(0,-weeklyPnl)/weeklyStart*100 : 0
+```
+
+FinancialAccounts persiste bases por mode:asset. Día UTC, semana lunes UTC. Allocation no cambia bases. Límites incluyen flotante propio/fees, no solamente cierres. Locks diarios/semanales se mantienen hasta rollover; DD puede desbloquear al recuperar. Backend indica DAILY_LOSS/WEEKLY_LOSS/MAX_DRAWDOWN/MAX_OPEN_RISK/INSUFFICIENT_CAPITAL y valores exactos.
+
+Rollover usa último equity observado. Downtime que cruza medianoche no permite recuperar exactamente el mark de esa medianoche; migración reconstruye parte de cierres guardados. No se inventa precisión histórica.
+
+System Health no pasa UNSAFE por pérdidas. STOPPED sin mercado requerido es READY; lock financiero puede coexistir con HEALTHY. UNSAFE indica integridad/protección, DEGRADED problemas técnicos.
+
+Centro de mando y reporte diario usan dailyStartBotEquity real del ledger, no una base inferida restando los trades cerrados al equity actual. “PnL de hoy (con flotante)” incluye variación económica y costes; las estadísticas de cierres, R y 7/30 días siguen siendo de trades cerrados. Así no se confunden resultados realizados con mark-to-market.
+
+Risk basis=min(allocation,Bot Equity,Account Equity); autoCompound OFF añade cap initialBotEquity. Ganancias pueden crecer hasta el techo, nunca encima. No hay martingale ni objetivos monetarios diarios.
+
+## Migraciones financieras y de contexto
+
+FinancialAccounts, paperInitialEquity, paperAccountStartedAt y paperGeneration se agregan sin borrar datos. Onboarding completo sin Position/Order/Fill PAPER se inicializa desde allocation. Con actividad conserva balance e infiere initial=balance−netPnL propio guardado. No se resetea por diferencia de números. Settlement histórico se etiqueta una vez, no con UPDATE masivo repetido.
+
+011-v3-paper-default-zero quita el DEFAULT 5000 que conservaban columnas MySQL de instalaciones anteriores. Cambia sólo metadata (`ALTER COLUMN ... SET DEFAULT 0`), no valores existentes, history ni configuración de capital. Doctor verifica el default SQL además del modelo y la migración.
+
+012 agrega modo explícito a snapshots, oportunidades, decisiones y eventos, y políticas/moneda/versiones por entorno. 013 alinea únicamente el presupuesto PAPER heredado al capital inicial simulado: no modifica balance, ledger, PnL, drawdown, history ni capital LIVE. Si PAPER está activo exige detenerlo antes de migrar. Se registra un evento administrativo cuando cambia ese presupuesto. Se comprobó en la instalación: saldo/initial/pico siguieron en 1.000 USDC mientras el techo antiguo de 5 pasó a 1.000; FinancialAccount LIVE quedó intacto. La API rechaza cambiar capital PAPER guardando configuración y dirige al reset explícito.
+
+Detalles: [auditoría del motor](DECISION_ENGINE_AUDIT.md) y [consolidación de producto](PRODUCT_CONSOLIDATION.md).

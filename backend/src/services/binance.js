@@ -42,6 +42,7 @@ class BinanceService{
   exchangeInfo(){return this.read('futuresExchangeInfo',{},true);}
   tickerBulk(){return this.publicRest('/fapi/v1/ticker/24hr');}
   bookBulk(){return this.publicRest('/fapi/v1/ticker/bookTicker');}
+  async fundingInfo(){if(this.fundingMetadata&&Date.now()-this.fundingMetadata.at<3600000)return this.fundingMetadata.rows;const rows=await this.publicRest('/fapi/v1/fundingInfo');this.fundingMetadata={at:Date.now(),rows};return rows;}
   fundingBulk(){return this.publicRest('/fapi/v1/premiumIndex');}
   fundingHistory(symbol,startTime,endTime){const query=new URLSearchParams({symbol,startTime:String(startTime),endTime:String(endTime),limit:'1000'});return this.publicRest(`/fapi/v1/fundingRate?${query}`);}
   markPrice(symbol){return this.read('futuresMarkPrice',{symbol},true);}
@@ -62,12 +63,16 @@ class BinanceService{
     return {
       ok:true,
       readOnly:true,
+      canTrade:account.canTrade === true,
+      multiAssetsMargin:truth(account.multiAssetsMargin),
       positionMode:truth(mode.dualSidePosition)?'HEDGE':'ONE_WAY',
       activePositions:active.length,
       symbols,
       openOrders:orderGroups.reduce((sum,item)=>sum+item.orders.length,0),
       conditionalOrders:orderGroups.reduce((sum,item)=>sum+item.orders.filter(order=>order.algo).length,0),
-      assets:(account.assets||[]).filter(item=>Number(item.walletBalance)!==0).map(item=>({asset:item.asset,walletBalance:item.walletBalance,availableBalance:item.availableBalance})),
+      assets:(account.assets||[]).filter(item=>['USDC','USDT'].includes(item.asset)).map(item=>({asset:item.asset,walletBalance:item.walletBalance,availableBalance:item.availableBalance,accountEquity:item.marginBalance ?? Number(item.walletBalance)+Number(item.unrealizedProfit),unrealizedPnl:item.unrealizedProfit,usedMargin:item.positionInitialMargin})),
+      positions:active.map(p=>({symbol:p.symbol,positionSide:p.positionSide,quantity:Math.abs(Number(p.positionAmt)),entryPrice:p.entryPrice,markPrice:p.markPrice,unrealizedPnl:p.unRealizedProfit,leverage:p.leverage,marginMode:p.marginType,isolatedMargin:p.isolatedMargin,liquidationPrice:p.liquidationPrice})),
+      protection:active.map(p=>{const orders=orderGroups.find(g=>g.symbol===p.symbol)?.orders||[];const found=require('./live-orders').protectiveOrders(p,orders,{managedByBot:false});return {symbol:p.symbol,positionSide:p.positionSide,stopLoss:found.stop?.stopPrice||null,takeProfit:found.target?.stopPrice||null,source:'BINANCE',protected:Boolean(found.stop&&found.target)};}),
       exchangeSample:{symbol:sampleSymbol,tick:exchange.tick,step:exchange.step,minQty:exchange.minQty,maxQty:exchange.maxQty,minNotional:exchange.minNotional,brackets:exchange.brackets.length}
     };
   }

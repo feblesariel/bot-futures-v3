@@ -107,7 +107,7 @@ const { defaults, mergePolicy } = require("../src/services/policy");
       state: "STOPPED",
       settlementAsset: "USDT",
       onboardingCompleted: false,
-      paperBalance: defaults.allocatedCapital,
+      paperBalance: 0,
       policy: defaults,
     },
   });
@@ -133,10 +133,31 @@ const { defaults, mergePolicy } = require("../src/services/policy");
     await bot.update({ policy, champion });
   if (!botCreated && had008 && !had009 && !bot.onboardingCompleted)
     await bot.update({ onboardingCompleted: true });
+  if (!(await db.SchemaMigration.findByPk('010-v3-financial-accounting'))) {
+    const { hasPaperActivity, initializePaper } = require('../src/services/accounting');
+    const activity = await hasPaperActivity();
+    if (!activity && bot.onboardingCompleted && bot.paperInitialEquity == null) {
+      await db.sequelize.transaction(async transaction => initializePaper(bot, Number(policy.allocatedCapital), transaction));
+      console.log('Initialized unused PAPER account from onboarding capital.');
+    } else if (activity && bot.paperInitialEquity == null) {
+      const positions = await db.Position.findAll({ where: { mode: 'PAPER', managedByBot: true } });
+      const attributedNet = positions.reduce((sum, p) => sum + Number(p.netPnl || 0), 0);
+      await bot.update({ paperInitialEquity: Number(bot.paperBalance) - attributedNet });
+      console.log('Preserved active PAPER balance/history; reconstructed initial equity from attributed net PnL.');
+    } else if (!activity && !bot.onboardingCompleted) {
+      await bot.update({ paperBalance: 0 });
+    }
+    await db.SchemaMigration.create({ name: '010-v3-financial-accounting' });
+  }
+  if (!(await db.SchemaMigration.findByPk('011-v3-paper-default-zero'))) {
+    // Metadata-only: remove the legacy SQL default without changing balances.
+    await db.sequelize.query('ALTER TABLE `Configurations` ALTER COLUMN `paperBalance` SET DEFAULT 0');
+    await db.SchemaMigration.create({ name: '011-v3-paper-default-zero' });
+  }
   // Historical rows predate the explicit field. The runtime universe never
   // trusts the suffix; this one-time migration only labels already persisted
   // Binance contract names for reporting.
-  for (const model of [
+  if (!had009) for (const model of [
     db.Position,
     db.Opportunity,
     db.Decision,
@@ -147,7 +168,38 @@ const { defaults, mergePolicy } = require("../src/services/policy");
       { settlementAsset: "USDC" },
       { where: { symbol: { [require("sequelize").Op.like]: "%USDC" } } },
     );
-  console.log("V3 migrations 001-009 applied; existing data preserved.");
+  if (!(await db.SchemaMigration.findByPk('012-v3-environment-context'))) {
+    // Existing installations ran PAPER by default. Recover proven ownership
+    // from linked positions/proposals; unlinked old scanner data remains PAPER.
+    await db.sequelize.query("UPDATE Decisions d JOIN Positions p ON d.positionId=p.id SET d.mode=p.mode");
+    await db.sequelize.query("UPDATE Opportunities o JOIN Positions p ON o.positionId=p.id SET o.mode=p.mode");
+    await db.sequelize.query("UPDATE Decisions d JOIN Opportunities o ON d.opportunityId=o.id SET d.mode=o.mode");
+    await db.sequelize.query("UPDATE Events SET mode=JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.mode')) WHERE JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.mode')) IN ('PAPER','LIVE')");
+    await bot.update({ environmentPolicies: { ...(bot.environmentPolicies || {}), [bot.mode]: { policy: mergePolicy(bot.policy), settlementAsset: bot.settlementAsset, champion: bot.champion, challenger: bot.challenger } } });
+    await db.SchemaMigration.create({ name: '012-v3-environment-context' });
+  }
+  for (const model of [db.Decision, db.Opportunity, db.MarketSnapshot]) {
+    const indexes = await qi.showIndex(model.getTableName()), name = model.getTableName().toLowerCase() + '_environment_time';
+    if (!indexes.some(index => index.name === name)) await qi.addIndex(model.getTableName(), ['mode', 'settlementAsset', 'createdAt'], { name });
+  }
+  if (!(await db.SchemaMigration.findByPk('013-v3-paper-capital-budget'))) {
+    const {paperCapitalPolicy}=require('../src/services/environment');
+    await db.sequelize.transaction(async transaction=>{
+      await bot.reload({transaction,lock:transaction.LOCK.UPDATE});
+      const initial=Number(bot.paperInitialEquity),previous=Number(bot.policy.allocatedCapital);
+      const policies={...(bot.environmentPolicies||{})};
+      if(initial>0) {
+        if(bot.mode==='PAPER' && bot.state!=='STOPPED') throw Error('Detenga el motor PAPER antes de aplicar la migración de su presupuesto.');
+        policies.PAPER={...(policies.PAPER||{}),policy:paperCapitalPolicy(bot,bot.mode==='PAPER'?bot.policy:policies.PAPER?.policy||{}),settlementAsset:policies.PAPER?.settlementAsset||bot.settlementAsset};
+        const changes={environmentPolicies:policies,revision:bot.revision+1};
+        if(bot.mode==='PAPER')changes.policy=paperCapitalPolicy(bot,bot.policy);
+        await bot.update(changes,{transaction});
+        if(bot.mode==='PAPER' && previous!==initial)await db.Event.create({mode:'PAPER',type:'CAPITAL_ALLOCATION_CHANGE',level:'INFO',message:'Presupuesto PAPER alineado con su capital inicial. Saldo, historial y rendimiento conservados.',metadata:{previousAllocation:previous,allocatedCapital:initial,changesPerformance:false,reason:'PAPER_CAPITAL_CONSOLIDATION'}},{transaction});
+      }
+      await db.SchemaMigration.create({name:'013-v3-paper-capital-budget'},{transaction});
+    });
+  }
+  console.log("V3 migrations 001-013 applied; existing financial data preserved.");
 })()
   .catch((error) => {
     console.error("Migration failed:", error.message);

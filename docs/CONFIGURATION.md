@@ -10,6 +10,10 @@ Una instalación nueva abre un asistente de primera ejecución. PAPER está sele
 
 El filtro utiliza `contractType`, `status`, `quoteAsset` y `marginAsset` de ExchangeInfo oficial. No confía únicamente en el nombre del contrato. Cambiar la stablecoin exige motor STOPPED y cero posiciones abiertas; luego se descartan oportunidades anteriores y se reconstruyen universe, broad scan y Active Watch. Las instalaciones existentes migran con USDT para preservar el comportamiento previo.
 
+## Entornos independientes
+
+El selector PAPER/LIVE cambia todo el contexto; exige STOPPED y ninguna posición propia abierta. Cada modo conserva política, stablecoin y versiones Champion/Challenger independientes. LIVE se puede consultar en sólo lectura aunque el interruptor de ejecución esté deshabilitado. Asignación LIVE nunca puede exceder availableBalance de Binance para la moneda seleccionada. En PAPER el capital se fija con el asistente o Reiniciar PAPER, no guardando los límites de riesgo.
+
 ## Capital y riesgo
 
 - **Capital asignado**: máximo de equity que V3 puede administrar. El resto de
@@ -60,9 +64,7 @@ ya abierta.
 
 ### Trend Pullback
 
-Exige tendencia de timeframes mayores, estructura intacta, corrección real y
-recuperación de momentum. La invalidación queda detrás del swing relevante más
-un buffer ATR.
+Verifica tendencia alineada, estructura o fallback EMA50, proximidad a EMA20 y momentum vigente. La regla productiva NO exige una corrección previa demostrada. El Decision Trace distingue TREND_OBSERVED, NEAR_EMA, REAL_PULLBACK_OCCURRED y RECOVERY_CONFIRMED y archiva la trayectoria para investigar esa diferencia sin cambiar los thresholds. La etiqueta de corrección registra movimiento adverso observado; no certifica un swing estructural. El volumen candidato se guarda al primer acercamiento a EMA y el volumen trigger sólo después de superar todos los filtros del setup. La invalidación queda detrás del swing relevante más un buffer ATR.
 
 ### Breakout / Momentum
 
@@ -92,7 +94,7 @@ con buffer ATR.
 - `SESSION_SECRET`: firma de sesión.
 - `MARKET_WS_STALE_MS`: tiempo sin ticks antes de bloquear entradas y reconectar.
 - `MARKET_WS_RECYCLE_MS`: reciclado preventivo del WS; no detiene servidor ni DB.
-- `SCAN_INTERVAL_MS`: intervalo del broad scan.
+- El intervalo del broad scan se guarda como `policy.scanMinutes` desde Configuración (mínimo 1 minuto, máximo 1.440). Esa política gobierna el timer real. `SCAN_INTERVAL_MS` es una variable antigua ignorada; no hay dos intervalos contradictorios.
 - `POSITION_RECONCILIATION_MS`: intervalo de reconciliación financiera REST.
 - `LIVE_AUTONOMOUS_ENABLED`: interruptor técnico adicional. Su valor por defecto
   es `false`; LIVE exige además pre-flight y confirmación explícita.
@@ -100,3 +102,8 @@ con buffer ATR.
 Los tokens/API keys se guardan cifrados desde la interfaz, no como texto visible
 en `.env`. Consulte [PAPER](PAPER_MODE.md), [LIVE](LIVE_MODE.md) y
 [riesgo de cartera](PORTFOLIO_RISK.md).
+# Capital y preparación LIVE
+
+En LIVE, Allocated Capital limita gasto; no cambia Account/Bot Equity, high-water mark ni PnL. PAPER utiliza un solo capital inicial para cuenta y presupuesto: se modifica mediante reset total confirmado, no mediante un campo Allocation independiente. First run inicializa la cuenta desde Capital inicial PAPER. Reiniciar PAPER es una acción aparte, confirmada, que elimina toda la simulación y fija saldo/asignación al nuevo capital. No toca LIVE. [Fórmulas](CAPITAL_MANAGEMENT.md).
+
+LIVE continúa deshabilitado por defecto. Configuración → Preparación LIVE consulta credenciales/saldos/mode/filters/brackets y muestra cada bloqueo. Mantener allocation dentro del saldo realmente disponible, no del balance total. Para ejecución actual se requiere ONE-WAY, SINGLE-ASSET e ISOLATED. [Alcance LIVE](LIVE_MODE.md).

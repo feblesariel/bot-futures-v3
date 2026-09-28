@@ -92,12 +92,12 @@ async function main() {
         if (names.has("schemamigrations")) {
           const [applied] = await c.query(
             "SELECT name FROM SchemaMigrations WHERE name = ?",
-            ["009-v3-settlement-onboarding"],
+            ["013-v3-paper-capital-budget"],
           );
           migrated = applied.length === 1;
         }
         const [columns] = await c.query(
-          "SELECT TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ?",
+          "SELECT TABLE_NAME,COLUMN_NAME,COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ?",
           [env.DB_NAME],
         );
         const byTable = new Map();
@@ -126,9 +126,11 @@ async function main() {
             : missingColumns.length
               ? `Missing columns: ${missingColumns.join(", ")}`
               : migrated
-                ? "001-009 applied"
+                ? "001-013 applied"
                 : "Run npm run migrate",
         );
+        const paperBalanceColumn = columns.find(row => row.TABLE_NAME.toLowerCase() === 'configurations' && row.COLUMN_NAME.toLowerCase() === 'paperbalance');
+        report('PAPER SQL default', paperBalanceColumn?.COLUMN_DEFAULT != null && Number(paperBalanceColumn.COLUMN_DEFAULT) === 0, 'Zero initial balance; onboarding defines capital');
         await c.end();
       } catch (error) {
         report("Database", false, h.mysqlError(error));

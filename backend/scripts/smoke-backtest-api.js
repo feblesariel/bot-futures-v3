@@ -6,16 +6,21 @@ async function main(){
   const headers={'content-type':'application/json',authorization:`Bearer ${login.token}`};
   const list=async()=>await(await fetch(base+'/api/backtests',{headers})).json();
   const before=await list(),latest=before[0]?.id||0;
-  const start=await fetch(base+'/api/backtests',{method:'POST',headers,body:JSON.stringify({symbol:'BTCUSDT',days:3,strategy:'AUTO'})});
+  const config=await(await fetch(base+'/api/config',{headers})).json();
+  const start=await fetch(base+'/api/backtests',{method:'POST',headers,body:JSON.stringify({symbol:`BTC${config.settlementAsset}`,days:3,strategy:'AUTO'})});
   if(start.status!==202)throw Error(`Backtest start ${start.status}: ${JSON.stringify(await start.json())}`);
   for(let i=0;i<120;i++){
     await new Promise(resolve=>setTimeout(resolve,3000));
+    const healthStart=Date.now(),health=await fetch(base+'/health');assert.equal(health.status,200);assert.ok(Date.now()-healthStart<5000,'Research must not block the API main thread');
     const rows=await list(),run=rows.find(item=>item.id>latest);
     if(!run||run.status==='RUNNING')continue;
     assert.equal(run.status,'COMPLETED',run.error||'Backtest failed');
     assert.ok(Number.isFinite(Number(run.metrics?.netPnl)));
-    assert.ok(run.metrics?.calibration&&run.metrics?.outOfSample);
-    console.log(JSON.stringify({id:run.id,status:run.status,trades:run.metrics.trades,netPnl:run.metrics.netPnl,fees:run.metrics.fees,calibrationTrades:run.metrics.calibration.trades,outOfSampleTrades:run.metrics.outOfSample.trades,caveats:run.metrics.caveats},null,2));return;
+    assert.equal(run.metrics?.engine,'SHARED_EVENT_DRIVEN_PORTFOLIO');
+    assert.ok(Number.isFinite(Number(run.metrics.fees)));
+    assert.equal(run.mode,config.mode);
+    assert.equal(run.settlementAsset,config.settlementAsset);
+    console.log(JSON.stringify({id:run.id,status:run.status,engine:run.metrics.engine,mode:run.mode,settlementAsset:run.settlementAsset,trades:run.metrics.trades,netPnl:run.metrics.netPnl,fees:run.metrics.fees,finalPortfolio:run.metrics.finalPortfolio},null,2));return;
   }
   throw Error('Backtest did not finish within 6 minutes; inspect Research page.');
 }

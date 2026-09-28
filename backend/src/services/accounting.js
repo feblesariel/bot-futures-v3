@@ -1,0 +1,110 @@
+const db = require('../models');
+const { Op } = require('sequelize');
+const n = value => Number(value || 0);
+const fault = (message, code) => Object.assign(Error(message), { code, status: 409 });
+
+function periodKeys(now = new Date()) {
+  const day = new Date(`${now.toISOString().slice(0, 10)}T00:00:00Z`);
+  const week = new Date(day);
+  week.setUTCDate(week.getUTCDate() - (week.getUTCDay() + 6) % 7);
+  return { dailyKey: day.toISOString().slice(0, 10), weeklyKey: week.toISOString().slice(0, 10), day, week };
+}
+
+// Allocation is a spending ceiling, not a cash flow. It never changes the
+// performance curve or its high-water mark. Only explicit PAPER reset starts
+// a new performance period. The explicit total-reset endpoint deletes PAPER data.
+function financialMetrics({ accountEquity, accountAvailable, allocatedCapital, initialEquity, netPnl = 0, unrealizedPnl = 0, usedMargin = 0, peakEquity, dailyStartEquity, weeklyStartEquity }) {
+  const botEquity = n(initialEquity) + n(netPnl) + n(unrealizedPnl);
+  const peakBotEquity = Math.max(n(peakEquity), botEquity);
+  const capital = Math.max(0, Math.min(n(allocatedCapital), botEquity, n(accountEquity)));
+  const availableCapital = Math.max(0, Math.min(capital - n(usedMargin), n(accountAvailable)));
+  const dailyPnl = botEquity - n(dailyStartEquity);
+  const weeklyPnl = botEquity - n(weeklyStartEquity);
+  return { accountEquity: n(accountEquity), accountAvailable: n(accountAvailable), allocatedCapital: n(allocatedCapital), botEquity, equity: n(accountEquity), initialEquity: n(initialEquity), peakBotEquity, capital, availableCapital, freeCapital: availableCapital, netPnl: n(netPnl), unrealizedPnl: n(unrealizedPnl), usedMargin: n(usedMargin), dailyStartBotEquity: n(dailyStartEquity), weeklyStartBotEquity: n(weeklyStartEquity), dailyPnl, weeklyPnl, dailyLossPct: n(dailyStartEquity) > 0 ? Math.max(0, -dailyPnl) / n(dailyStartEquity) * 100 : 0, weeklyLossPct: n(weeklyStartEquity) > 0 ? Math.max(0, -weeklyPnl) / n(weeklyStartEquity) * 100 : 0, drawdownPct: peakBotEquity > 0 ? Math.max(0, peakBotEquity - botEquity) / peakBotEquity * 100 : 0 };
+}
+
+async function hasPaperActivity(transaction) {
+  const opts = { where: { mode: 'PAPER' }, transaction };
+  return (await db.Position.count(opts)) > 0 || (await db.Order.count(opts)) > 0 || (await db.Fill.count(opts)) > 0;
+}
+
+async function initializePaper(bot, capital, transaction, reset = false) {
+  if (!Number.isFinite(Number(capital)) || Number(capital) <= 0) throw fault('El capital inicial PAPER debe ser mayor que cero.', 'INVALID_PAPER_CAPITAL');
+  if (!reset && (bot.paperInitialEquity !== null && bot.paperInitialEquity !== undefined || await hasPaperActivity(transaction)))
+    throw fault('Esta cuenta PAPER ya tiene actividad. Use Restablecer cuenta PAPER para iniciar otro período.', 'PAPER_ACCOUNT_ALREADY_INITIALIZED');
+  const startedAt = new Date();
+  const botInitial = Math.min(Number(capital), n(bot.policy?.allocatedCapital ?? capital));
+  await bot.update({ paperInitialEquity: capital, paperBalance: capital, paperAccountStartedAt: startedAt, paperGeneration: n(bot.paperGeneration) + 1 }, { transaction });
+  const keys = periodKeys(startedAt);
+  const [ledger] = await db.FinancialAccount.findOrCreate({ where: { accountKey: `PAPER:${bot.settlementAsset}` }, defaults: { mode: 'PAPER', settlementAsset: bot.settlementAsset }, transaction });
+  await ledger.update({ initialEquity: botInitial, startedAt, peakEquity: botInitial, lastEquity: botInitial, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey, dailyStartEquity: botInitial, weeklyStartEquity: botInitial, dailyLocked: false, weeklyLocked: false }, { transaction });
+  await db.RiskState.upsert({ mode: 'PAPER', baseEquity: botInitial, peakEquity: botInitial, state: 'NORMAL', reason: '' }, { transaction });
+}
+
+class AccountingService {
+  async snapshot(bot, account, positions, now = new Date()) {
+    const asset = bot.settlementAsset || 'USDT';
+    const managed = positions.filter(p => p.managedByBot !== false && p.strategy !== 'IMPORTED' && p.settlementAsset === asset);
+    const unrealized = managed.reduce((sum, p) => sum + n(p.unrealizedPnl), 0);
+    const usedMargin = managed.reduce((sum, p) => sum + n(p.margin), 0);
+    const where = { mode: bot.mode, settlementAsset: asset, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } };
+    if (bot.mode === 'PAPER') where.paperGeneration = n(bot.paperGeneration);
+    const history = await db.Position.findAll({ where });
+    const netPnl = history.reduce((sum, p) => sum + n(p.netPnl), 0);
+    // Account starting balance and the bot's authorized starting budget can
+    // differ (for example, explicit reset of a larger PAPER wallet).
+    const earliest = [...history].sort((a, b) => new Date(a.openedAt) - new Date(b.openedAt)).find(p => n(p.policySnapshot?.allocatedCapital) > 0);
+    const initialAllocation = n(earliest?.policySnapshot?.allocatedCapital ?? bot.policy.allocatedCapital);
+    const initialPaperBotEquity = Math.min(initialAllocation, n(bot.paperInitialEquity ?? Math.max(0, n(bot.paperBalance) - netPnl)));
+    const keys = periodKeys(now);
+    return db.sequelize.transaction(async transaction => {
+      const [ledger] = await db.FinancialAccount.findOrCreate({ where: { accountKey: `${bot.mode}:${asset}` }, defaults: { mode: bot.mode, settlementAsset: asset, initialEquity: bot.mode === 'PAPER' ? initialPaperBotEquity : Math.min(n(bot.policy.allocatedCapital), n(account.accountAvailable), n(account.accountEquity)), peakEquity: 0 }, transaction });
+      await ledger.reload({ transaction, lock: transaction.LOCK.UPDATE });
+      if (bot.mode === 'LIVE' && !history.length && n(ledger.initialEquity) === 0 && n(bot.policy.allocatedCapital) > 0) {
+        const initial = Math.min(n(bot.policy.allocatedCapital), n(account.accountAvailable), n(account.accountEquity));
+        await ledger.update({ initialEquity: initial, peakEquity: initial, lastEquity: initial, dailyStartEquity: initial, weeklyStartEquity: initial, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey }, { transaction });
+      }
+      const initial = n(ledger.initialEquity);
+      const botEquity = initial + netPnl + unrealized;
+      const changes = { peakEquity: Math.max(initial, n(ledger.peakEquity), botEquity), lastEquity: botEquity };
+      // On migration, reconstruct the closed-trade part of the current period.
+      // Subsequent rollovers use the last observed bot equity (UTC boundaries).
+      if (ledger.dailyKey !== keys.dailyKey) Object.assign(changes, { dailyKey: keys.dailyKey, dailyLocked: false, dailyStartEquity: ledger.dailyKey ? n(ledger.lastEquity) : botEquity - history.filter(p => p.closedAt && new Date(p.closedAt) >= keys.day).reduce((sum, p) => sum + n(p.netPnl), 0) });
+      if (ledger.weeklyKey !== keys.weeklyKey) Object.assign(changes, { weeklyKey: keys.weeklyKey, weeklyLocked: false, weeklyStartEquity: ledger.weeklyKey ? n(ledger.lastEquity) : botEquity - history.filter(p => p.closedAt && new Date(p.closedAt) >= keys.week).reduce((sum, p) => sum + n(p.netPnl), 0) });
+      const metrics = financialMetrics({ ...account, allocatedCapital: bot.policy.allocatedCapital, initialEquity: initial, netPnl, unrealizedPnl: unrealized, usedMargin, peakEquity: changes.peakEquity, dailyStartEquity: changes.dailyStartEquity ?? ledger.dailyStartEquity, weeklyStartEquity: changes.weeklyStartEquity ?? ledger.weeklyStartEquity });
+      changes.dailyLocked = Boolean(changes.dailyLocked ?? ledger.dailyLocked) || metrics.dailyLossPct >= n(bot.policy.maxDailyLossPct);
+      changes.weeklyLocked = Boolean(changes.weeklyLocked ?? ledger.weeklyLocked) || metrics.weeklyLossPct >= n(bot.policy.maxWeeklyLossPct);
+      await ledger.update(changes, { transaction });
+      return { ...metrics, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
+    });
+  }
+}
+
+// A stopped, flat PAPER wallet changes denomination at a fictitious 1:1 rate.
+// Preserve its economic curve and period locks; never reuse an old empty ledger.
+async function transferPaperSettlement(bot, previousAsset, transaction) {
+  if (bot.mode !== 'PAPER' || bot.paperInitialEquity == null) return;
+  const previous = await db.FinancialAccount.findOne({ where: { accountKey: `PAPER:${previousAsset}` }, transaction, lock: transaction.LOCK.UPDATE });
+  const rows = await db.Position.findAll({ where: { mode: 'PAPER', settlementAsset: bot.settlementAsset, paperGeneration: n(bot.paperGeneration), managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } }, transaction });
+  const net = rows.reduce((sum, p) => sum + n(p.netPnl), 0);
+  const previousRows = await db.Position.findAll({ where: { mode: 'PAPER', settlementAsset: previousAsset, paperGeneration: n(bot.paperGeneration), managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } }, transaction });
+  const previousNet = previousRows.reduce((sum, p) => sum + n(p.netPnl), 0);
+  const equity = n(previous?.initialEquity ?? Math.min(n(bot.policy.allocatedCapital), n(bot.paperInitialEquity))) + previousNet;
+  const keys = periodKeys();
+  const [next] = await db.FinancialAccount.findOrCreate({ where: { accountKey: `PAPER:${bot.settlementAsset}` }, defaults: { mode: 'PAPER', settlementAsset: bot.settlementAsset }, transaction });
+  await next.update({ initialEquity: equity - net, startedAt: bot.paperAccountStartedAt, peakEquity: Math.max(equity, n(previous?.peakEquity)), lastEquity: equity, dailyKey: previous?.dailyKey || keys.dailyKey, weeklyKey: previous?.weeklyKey || keys.weeklyKey, dailyStartEquity: previous?.dailyStartEquity ?? equity, weeklyStartEquity: previous?.weeklyStartEquity ?? equity, dailyLocked: previous?.dailyLocked || false, weeklyLocked: previous?.weeklyLocked || false }, { transaction });
+  await db.Event.create({ type: 'PAPER_SETTLEMENT_CHANGE', level: 'INFO', message: `Cuenta PAPER expresada en ${bot.settlementAsset}; saldo y rendimiento conservados.`, metadata: { from: previousAsset, to: bot.settlementAsset, paperConversionRate: 1, accountEquity: n(bot.paperBalance), botEquity: equity, changesPerformance: false } }, { transaction });
+}
+
+function positionMetrics(position, marketPrice = null, fresh = false) {
+  const p = typeof position.toJSON === 'function' ? position.toJSON() : position;
+  const live = p.mode === 'LIVE';
+  const mark = live ? Number(p.exchangeSnapshot?.markPrice) : Number(marketPrice);
+  const valid = Number.isFinite(mark) && mark > 0;
+  const qty = n(p.remainingQuantity ?? p.quantity);
+  const unrealizedPnl = valid ? (live && p.exchangeSnapshot?.unrealizedPnl !== undefined ? n(p.exchangeSnapshot.unrealizedPnl) : (mark - n(p.entryPrice)) * qty * (p.side === 'LONG' ? 1 : -1)) : null;
+  const filters = p.exchangeSnapshot?.filters || [];
+  return { ...p, currentPrice: valid ? mark : null, markPrice: valid ? mark : null, unrealizedPnl, pnlPct: unrealizedPnl !== null && n(p.margin) > 0 ? unrealizedPnl / n(p.margin) * 100 : null, currentR: p.managedByBot !== false && unrealizedPnl !== null && n(p.initialRiskUsd) > 0 ? (unrealizedPnl + n(p.netPnl)) / n(p.initialRiskUsd) : null, marketFresh: live ? Date.now() - n(p.exchangeSnapshot?.lastSync) < 60000 : fresh, tickSize: p.exchangeSnapshot?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: p.exchangeSnapshot?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE')?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize, external: p.managedByBot === false, liquidationPrice: p.exchangeSnapshot?.liquidationPrice, marginMode: p.exchangeSnapshot?.marginType || p.policySnapshot?.marginMode };
+}
+
+module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement };
