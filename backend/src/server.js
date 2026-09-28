@@ -537,6 +537,8 @@ async function main(overrides = {}) {
     wrap(async (req, res) => {
       const snapshot = await engine.snapshot();
       res.json({
+        mode: snapshot.mode,
+        settlementAsset: snapshot.settlementAsset,
         capital: snapshot.capital,
         portfolio: snapshot.portfolio,
         positions: snapshot.positions,
@@ -877,6 +879,7 @@ async function main(overrides = {}) {
       .json({
         success: false,
         code: error.code || "SERVER_ERROR",
+        ...(error.riskLockReason ? { riskLockReason: error.riskLockReason } : {}),
         message: error.status
           ? error.message
           : "No se pudo completar la operación. Revise el diagnóstico.",

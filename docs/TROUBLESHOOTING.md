@@ -13,9 +13,19 @@ Cambiar de PAPER/USDT a un contexto LIVE/USDC previamente guardado restaura la m
 - MySQL no disponible: no se abren entradas. Si la cuenta técnica existente funciona, `npm run setup` no pide nuevamente contraseña root. Si la base fue eliminada, setup solicita credenciales administrativas para recrearla sin tocar V2.
 - Cambió `APP_MASTER_KEY`: restaure la clave original desde backup; no genere otra si ya hay credenciales cifradas. Nunca copie `.env` a repositorios públicos.
 - `LIVE_DISABLED`: es deliberado; `LIVE_AUTONOMOUS_ENABLED=false` por defecto. No lo habilite sólo para silenciar el error. Primero valide conexión privada, posiciones importadas y protección en Binance.
-- Posición externa: sólo se muestra en LIVE, en lectura. Conflicto en el mismo contrato o estado/protección insegura bloquea entradas LIVE; PAPER no recibe sus métricas. Si no detecta SL/TP correctamente, compare tipo, `positionSide`, side, cantidad y trigger en Binance; no permita entradas LIVE hasta resolverlo.
+- Posición externa: sólo se muestra en LIVE, en lectura. Conflicto en el mismo contrato o exposición de cuenta insegura bloquea nuevas entradas LIVE; PAPER no recibe sus métricas. Ausencia de TP/SL externa no equivale automáticamente a un bloqueo: se informa la estimación conservadora y se evalúan límites de cuenta. Si existe una protección pero se detecta de forma inconsistente, compare tipo, `positionSide`, side, cantidad y trigger en Binance antes de operar.
 - `RISK_LOCKED`: revisar pérdida diaria/semanal, drawdown y posiciones abiertas; las posiciones continúan gestionadas.
 - `REJECTED_POST_FILL_RISK`: el precio simulado/real o el redondeo volvió inseguro un plan que era válido antes del fill. Es un rechazo esperado; no aumente límites sólo para ocultarlo.
 - Backtest y producción difieren: el simulador usa resolución 1m y no conoce orden intraminuto ni profundidad histórica. Funding se incorpora sólo donde Binance entrega datos. Consulte [BACKTESTING](BACKTESTING.md).
 
 Para verificar en una base descartable: `npm run smoke`, `npm run smoke:autonomous`, `npm run smoke:market`, `npm run smoke:shadow`, `npm run smoke:research` y los smokes API. Los que usan `SMOKE_ALLOW_PAPER_DB=1` **escriben History PAPER** y nunca deben apuntar a la base habitual.
+
+## LIVE: patrimonio, disponible y exposición externa
+
+No compare capital asignado con **Patrimonio Binance** para decidir si hay margen libre: revise **Disponible Binance**. El patrimonio puede ser alto y el disponible muy pequeño por posiciones u obligaciones existentes.
+
+Si `Riesgo V3 = 0` y aparece `EXTERNAL_EXPOSURE`, no se atribuyó la posición externa al bot: su riesgo estimado excede el presupuesto de seguridad de **cuenta** o presenta protección/liquidación inconsistente. Detalle de posición informa la fuente de estimación. Sin stop verificado, 5% de notional es un proxy conservador, no un límite de pérdida garantizado. No adopte ni modifique una posición externa desde V3 para resolverlo; gestiónela en Binance y vuelva a comprobar preparación.
+
+`INSUFFICIENT_BINANCE_AVAILABLE`: revise asignación V3 frente a availableBalance, considerando margen propio ya comprometido. `EXTERNAL_POSITION_CONFLICT`: otra posición ya ocupa el contrato, aunque el resto de la cartera sea compatible. `MAX_V3_OPEN_RISK`: sí se agotó el riesgo **propio** V3. Dirección/correlación pueden rechazar un candidato concreto sin bloquear todos los mercados. La mera presencia de una externa no impide iniciar si los requisitos financieros y de seguridad se cumplen.
+
+La actualización del dashboard comparte una única consulta por contexto entre polling y acciones. Un timeout cancela la consulta; sus timers se limpian al finalizar. Errores de un contexto anterior no reemplazan datos ya recuperados. Si una actualización tarda más de 15 segundos, se conservan los últimos datos y se reintenta automáticamente; no implica que el motor se haya detenido.

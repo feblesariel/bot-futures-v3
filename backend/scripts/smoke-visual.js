@@ -23,6 +23,14 @@ const {chromium}=loadBrowserTooling();
       const layout=await page.evaluate(()=>({viewport:innerWidth,pageWidth:document.documentElement.scrollWidth,mainTop:document.querySelector('.main')?.getBoundingClientRect().top,overflow:[...document.querySelectorAll('.table-wrap')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>({width:e.clientWidth,scroll:e.scrollWidth}))}));
       assert.ok(layout.pageWidth<=layout.viewport+1,name+' page horizontal overflow');assert.equal(layout.overflow.length,0,name+' table horizontal overflow');
       if(layout.mainTop!==undefined && layout.viewport>=1000)assert.ok(layout.mainTop<60,name+' dead top whitespace');
+      if(name.includes('Mercados')) {
+        const heights = await page.locator('.market-symbol .badge').evaluateAll(items=>items.map(e=>e.getBoundingClientRect().height));
+        assert.ok(heights.every(height=>height<=22), 'Active Watch badge stays compact');
+      }
+      if(name.includes('Configuración') && layout.viewport>=1000) {
+        const cards=await page.locator('.connection-card').evaluateAll(items=>items.map(e=>({height:e.getBoundingClientRect().height,heading:e.querySelector('h2').getBoundingClientRect().top,fields:e.querySelector('input').getBoundingClientRect().top,action:e.querySelector('.connection-actions button').getBoundingClientRect().top})));
+        assert.equal(cards.length,2);for(const key of ['height','heading','fields','action'])assert.ok(Math.abs(cards[0][key]-cards[1][key])<2,'Binance/Telegram aligned '+key);
+      }
       await page.screenshot({path:path.join(dir,name+'.png'),fullPage});checks.push({name,...layout});
     };
     for(const [width,height] of [[1920,1080],[1440,900],[900,1200],[390,844]]){
@@ -56,7 +64,7 @@ const {chromium}=loadBrowserTooling();
     const valid=await api('/config','PUT',{policy:{allocatedCapital:1000}});assert.equal(valid.status,200);
     const invalid=await api('/config','PUT',{policy:{allocatedCapital:1500}});assert.equal(invalid.status,409);assert.equal(invalid.data.code,'LIVE_ALLOCATION_EXCEEDS_AVAILABLE');
     await page.reload();await page.getByRole('heading',{name:'Centro de mando',exact:true}).waitFor();assert.equal(await page.getByText('Capital PAPER',{exact:true}).count(),0);assert.equal(await page.locator('.badge').filter({hasText:'PAPER'}).count(),0);
-    for(const [width,height] of [[1920,1080],[1440,900],[900,1200],[390,844]]){await page.setViewportSize({width,height});for(const name of ['Centro de mando','Cartera','Configuración']){await page.locator('.sidebar nav').getByRole('button',{name,exact:true}).click();await page.getByRole('heading',{name,exact:true,level:1}).waitFor();await capture(width+'-live-'+name.replaceAll(' ','-'));if(name==='Cartera'){await page.getByRole('button',{name:'Detalle',exact:true}).first().click();await page.getByRole('dialog').waitFor();await capture(width+'-live-imported-detail');await page.getByRole('dialog').getByRole('button',{name:'Cerrar',exact:true}).click();}}}
+    for(const [width,height] of [[1920,1080],[1440,900],[900,1200],[390,844]]){await page.setViewportSize({width,height});for(const name of ['Centro de mando','Cartera','Configuración']){await page.locator('.sidebar nav').getByRole('button',{name,exact:true}).click();await page.getByRole('heading',{name,exact:true,level:1}).waitFor();if(name==='Configuración'){await page.getByRole('button',{name:'Comprobar preparación LIVE',exact:true}).click();await page.locator('.preflight-summary').waitFor();assert.ok(await page.locator('.preflight-icon').count()>10);}await capture(width+'-live-'+name.replaceAll(' ','-'));if(name==='Cartera'){await page.getByRole('button',{name:'Detalle',exact:true}).first().click();await page.getByRole('dialog').waitFor();await capture(width+'-live-imported-detail');await page.getByRole('dialog').getByRole('button',{name:'Cerrar',exact:true}).click();}}}
     assert.equal((await api('/engine/start','POST',{confirmLive:true})).status,409,'LIVE stays disabled');
     assert.equal((await api('/dashboard')).data.state,'STOPPED','Disabled LIVE must not create a false DEGRADED engine');
     const externalBefore=(await api('/positions')).data.filter(p=>p.managedByBot===false);

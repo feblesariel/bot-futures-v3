@@ -30,7 +30,8 @@ async function run(script, env, args = []) {
       try {
       const env = { DB_HOST: admin.config.host, DB_PORT: String(admin.config.port), DB_NAME: database, DB_USER: user, DB_PASSWORD: password, APP_MASTER_KEY: randomBytes(32).toString('base64'), SESSION_SECRET: randomBytes(48).toString('base64url'), LIVE_AUTONOMOUS_ENABLED: 'false', SMOKE_ALLOW_PAPER_DB: '1', ISOLATED_SMOKE: '1' };
       if (['first-run','backtest'].includes(test)) Object.assign(env, { SMOKE_PRISTINE: '1', SMOKE_ADMIN_EMAIL: 'finance-smoke@local.test', SMOKE_ADMIN_PASSWORD: randomBytes(24).toString('base64url'), PORT: '3318', SMOKE_BASE_URL: 'http://127.0.0.1:3318' });
-      if (['visual','visual-first-run'].includes(test)) Object.assign(env, { SMOKE_ADMIN_EMAIL: 'visual-smoke@local.test', SMOKE_ADMIN_PASSWORD: randomBytes(24).toString('base64url'), PORT: '3319', SMOKE_BASE_URL: 'http://127.0.0.1:3319' });
+      if (['visual','visual-first-run','visual-live'].includes(test)) Object.assign(env, { SMOKE_ADMIN_EMAIL: 'visual-smoke@local.test', SMOKE_ADMIN_PASSWORD: randomBytes(24).toString('base64url'), PORT: '3319', SMOKE_BASE_URL: 'http://127.0.0.1:3319' });
+      if (test === 'visual-live') Object.assign(env, { SMOKE_EXTERNAL_CASE: 'observed' });
       if (test === 'visual-first-run') Object.assign(env,{SMOKE_PRISTINE:'1',SMOKE_UI_FIRST_RUN:'1'});
       await run('backend/scripts/migrate.js', env);
       // Each integration starts in a correctly initialized, independent wallet.

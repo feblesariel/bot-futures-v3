@@ -3,9 +3,9 @@ export function PageContainer({ children, ...props }) { return <main className="
 export function PageHeader({ title, description, children }) { return <header className="section-intro"><div><h1>{title}</h1>{description && <p className="hint">{description}</p>}</div>{children}</header>; }
 export function Card({ title, children, extra, className = '' }) { return <section className={`card ${className}`}><div className="card-head"><h2>{title}</h2>{extra}</div>{children}</section>; }
 export const Section = Card;
-export function MetricCard({ label, value, sub, tone = '' }) { return <div className={`metric ${tone}`}><span>{label}</span><strong>{value ?? '—'}</strong>{sub && <small>{sub}</small>}</div>; }
+export function MetricCard({ label, value, sub, help, tone = '' }) { return <div className={`metric ${tone}`}><span title={help || sub || label}>{label}</span><strong>{value ?? '—'}</strong>{sub && <small>{sub}</small>}</div>; }
 export function EmptyState({ children }) { return <div className="empty">{children}</div>; }
-export function Badge({ children, tone = '' }) { return <span className={`badge ${tone}`}>{children}</span>; }
+export function Badge({ children, tone = '', size = 'md' }) { return <span className={`badge badge-${size === 'sm' ? 'sm' : 'md'} ${tone}`}>{children}</span>; }
 export function Button({ children, loading = false, variant = '', className = '', disabled, ...props }) { return <button className={`button ${variant} ${className}`} disabled={disabled || loading} aria-busy={loading} {...props}>{loading && <span className="spinner" aria-hidden="true" />}{children}</button>; }
 export function Input(props) { return <input {...props} />; }
 export function Select({ children, ...props }) { return <select {...props}>{children}</select>; }

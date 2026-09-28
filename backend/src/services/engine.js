@@ -21,6 +21,7 @@ const ExitManager = require("./exit");
 const LearningEngine = require("./learning");
 const ShadowService = require("./shadow");
 const { protectiveOrders } = require("./live-orders");
+const { isExternal, externalPositionExposure } = require('./external-exposure');
 const activeStatuses = [
   "PENDING_ENTRY",
   "OPEN_UNPROTECTED",
@@ -151,6 +152,15 @@ class AutonomousEngine {
     const bot = await this.config();
     if (bot.state !== "STOPPED") await bot.update({ state: "STOPPED" });
     await this.shadow.load();
+    // Recover external exposure before publishing the first LIVE dashboard,
+    // not only at the first periodic reconciliation. Binance calls are read-only.
+    if (bot.mode === 'LIVE' && await db.ExchangeCredential.count()) {
+      try { await this.reconcileLive(); }
+      catch (error) {
+        this.lastError = error.message;
+        await this.events.add('LIVE_RECOVERY_ERROR', 'No se pudo evaluar la cuenta LIVE al recuperar el estado. ' + error.message, 'ERROR');
+      }
+    }
     const paper = await db.Position.findAll({
       where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
     });
@@ -485,7 +495,7 @@ class AutonomousEngine {
         .catch(() => {});
       return this.snapshot();
     } catch (error) {
-      const expectedGuard = ['ONBOARDING_REQUIRED', 'PRIVATE_VALIDATION_REQUIRED', 'LIVE_CONFIRMATION_REQUIRED'].includes(error.code);
+      const expectedGuard = error.expectedGuard === true || ['ONBOARDING_REQUIRED', 'PRIVATE_VALIDATION_REQUIRED', 'LIVE_CONFIRMATION_REQUIRED'].includes(error.code);
       // A rejected authorization/onboarding request is not a subsystem failure.
       // Keep existing managers and engine state; never make a healthy STOPPED
       // account DEGRADED just because LIVE is deliberately disabled.
@@ -516,11 +526,15 @@ class AutonomousEngine {
         { status: 409, code: "PRIVATE_VALIDATION_REQUIRED" },
       );
     const readiness = await this.liveReadiness(policy);
-    if (!readiness.ready) throw Object.assign(Error(readiness.checks.filter(c => !c.ok).map(c => c.message).join(' ')), { code: 'LIVE_PREFLIGHT_FAILED', status: 409 });
+    if (!readiness.ready) {
+      const failed = readiness.checks.filter(c => !c.ok);
+      const policyGuards = ['SERVER_ENABLED', 'RISK_POLICY', 'ACCOUNT_TRADING', 'POSITION_MODE', 'SINGLE_ASSET_MODE', 'MARGIN_POLICY', 'ALLOCATED_CAPITAL', 'EXTERNAL_POSITIONS', 'RISK_UNLOCKED'];
+      throw Object.assign(Error(failed.map(c => c.message).join(' ')), { code: 'LIVE_PREFLIGHT_FAILED', status: 409, riskLockReason: readiness.capital?.riskLockReason || null, expectedGuard: failed.every(c => policyGuards.includes(c.code)) });
+    }
     await this.reconcileLive();
     if (
       await db.Position.count({
-        where: { mode: "LIVE", status: ["RECONCILING", "OPEN_UNPROTECTED"] },
+        where: { mode: "LIVE", managedByBot: true, status: ["RECONCILING", "OPEN_UNPROTECTED"] },
       })
     )
       throw Object.assign(
@@ -539,11 +553,11 @@ class AutonomousEngine {
       await this.binance.exchangeWithBrackets(symbol);
   }
   async liveReadiness(policy) {
-    const checks = [], add = (code, ok, message) => checks.push({ code, ok: Boolean(ok), message });
-    add('SERVER_ENABLED', cfg.liveEnabled, cfg.liveEnabled ? 'Servidor habilitado para LIVE con confirmación explícita.' : 'LIVE deshabilitado en el servidor. Configure LIVE_AUTONOMOUS_ENABLED=true cuando decida operar.');
+    const checks = [], add = (code, ok, message, details = null, pending = false) => checks.push({ code, ok: Boolean(ok), message, details, status: ok ? 'CORRECT' : pending ? 'PENDING' : 'BLOCKED' });
+    add('SERVER_ENABLED', cfg.liveEnabled, cfg.liveEnabled ? 'Servidor habilitado para LIVE con confirmación explícita.' : 'LIVE_AUTONOMOUS_ENABLED está desactivado. La habilitación requiere una decisión explícita del operador.', null, true);
     add('DATABASE', await db.sequelize.authenticate().then(() => true).catch(() => false), 'Conexión con MySQL.');
     add('RISK_POLICY', await Promise.resolve().then(() => { this.validatePolicy(policy); return true; }).catch(() => false), 'Política de riesgo válida.');
-    let diagnostic = null;
+    let diagnostic = null, capital = null, external = null;
     try {
       diagnostic = await this.binance.privateDiagnostic(policy.settlementAsset);
       add('BINANCE_REST', true, 'Autenticación y acceso Futures confirmados mediante consultas de lectura.');
@@ -552,17 +566,26 @@ class AutonomousEngine {
       add('SINGLE_ASSET_MODE', !diagnostic.multiAssetsMargin, 'Se requiere contabilidad de margen por stablecoin, sin Multi-Assets Margin.');
       add('MARGIN_POLICY', policy.marginMode === 'ISOLATED', 'La política autónoma requiere ISOLATED.');
       const asset = diagnostic.assets.find(a => a.asset === policy.settlementAsset);
-      add('ALLOCATED_CAPITAL', asset && n(policy.allocatedCapital) <= Math.min(n(asset.availableBalance), n(asset.accountEquity)), 'El capital asignado debe caber en el saldo realmente disponible de la stablecoin.');
+      // Fresh REST reconciliation is read-only on Binance. It updates only our
+      // imported-position cache, without adopting or modifying external orders.
+      await this.reconcileLive();
+      const positions = await db.Position.findAll({ where: { mode: 'LIVE', settlementAsset: policy.settlementAsset, status: activeStatuses } });
+      const bot = await this.config();
+      const financial = await this.financial({ ...bot.toJSON(), mode: 'LIVE', settlementAsset: policy.settlementAsset, policy }, positions);
+      capital = await this.portfolio.state('LIVE', policy, financial, positions);
+      external = capital.externalExposure;
+      const requestedAvailable = Math.max(0, n(policy.allocatedCapital) - capital.usedMargin);
+      const capitalValid = asset && n(policy.allocatedCapital) > 0 && requestedAvailable <= capital.accountAvailable + 1e-8 && n(policy.allocatedCapital) <= capital.accountEquity;
+      add('ALLOCATED_CAPITAL', capitalValid, 'El presupuesto V3 no comprometido debe caber en Disponible Binance, no sólo en el patrimonio de la cuenta.', { settlementAsset: policy.settlementAsset, binanceAvailable: capital.accountAvailable, allocatedCapital: n(policy.allocatedCapital), usedV3Margin: capital.usedMargin, requestedAvailable, riskLockReason: capitalValid ? null : 'INSUFFICIENT_BINANCE_AVAILABLE' });
+      add('EXTERNAL_POSITIONS', external.compatible, external.count ? external.compatible ? 'Exposición externa evaluada: conserva presupuesto de seguridad de cuenta. Cada entrada comprobará contrato, dirección y correlación.' : external.reasons.join(' ') : 'No hay posiciones externas en la stablecoin seleccionada.', { count: external.count, estimatedRisk: external.estimatedRisk, accountRisk: external.accountRisk, accountRiskLimit: external.limits.totalRisk, riskLockReason: external.compatible ? null : 'EXTERNAL_EXPOSURE' });
       add('EXCHANGE_FILTERS', diagnostic.exchangeSample?.tick && diagnostic.exchangeSample?.step, 'Filtros de precio y cantidad obtenidos de Binance.');
       add('LEVERAGE_BRACKETS', diagnostic.exchangeSample?.brackets > 0, 'Tramos de notional y leverage cargados.');
       const unsafe = await db.Position.count({ where: { mode: 'LIVE', managedByBot: true, status: ['RECONCILING', 'OPEN_UNPROTECTED'] } });
       add('RECONCILIATION', !unsafe, 'Las posiciones propias deben estar reconciliadas y protegidas. Las externas permanecen sólo lectura.');
-      const accountKey = `LIVE:${policy.settlementAsset}`;
-      const ledger = await db.FinancialAccount.findOne({ where: { accountKey } });
-      add('RISK_UNLOCKED', !ledger?.dailyLocked && !ledger?.weeklyLocked && (!ledger || n(ledger.peakEquity) <= 0 || (n(ledger.peakEquity) - n(ledger.lastEquity)) / n(ledger.peakEquity) * 100 < n(policy.maxDrawdownPct)), 'Sin bloqueo diario, semanal o de drawdown persistido.');
-    } catch (error) { add('BINANCE_REST', false, error.message); }
+      add('RISK_UNLOCKED', capital.state !== 'RISK_LOCKED', capital.reason || 'Sin bloqueos financieros propios ni exposición externa incompatible.', { riskLockReason: capital.riskLockReason });
+    } catch (error) { add(diagnostic ? 'ACCOUNT_EVALUATION' : 'BINANCE_REST', false, error.message); }
     const market = this.market.snapshot();
-    return { ready: checks.every(c => c.ok), checks, readOnly: true, marketReady: market.state === 'CONNECTED', marketNote: 'Al iniciar se conectará el WebSocket y se exigirán datos frescos antes de RUNNING.', diagnostic, requiresExplicitConfirmation: true, orderPermissionsValidated: false };
+    return { ready: checks.every(c => c.ok), checks, fulfilled: checks.filter(c => c.ok).length, total: checks.length, capital, externalExposure: external, readOnly: true, marketReady: market.state === 'CONNECTED', marketNote: 'Al iniciar se conectará el WebSocket y se exigirán datos frescos antes de RUNNING.', diagnostic, requiresExplicitConfirmation: true, orderPermissionsValidated: false };
   }
   async pause() {
     const bot = await this.config();
@@ -933,7 +956,7 @@ class AutonomousEngine {
     const view = positionMetrics(position, last, this.market.fresh(position.symbol));
     const metadata = this.universe.get(position.symbol), filters = metadata?.filters || [];
     const cached = this.binance.filters?.get(position.symbol);
-    return { ...view, ...(this.exits.checkpoints.get(position.id)?.values || {}), tickSize: view.tickSize || cached?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: view.stepSize || cached?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE' && n(f.stepSize) > 0)?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize };
+    return { ...view, ...(this.exits.checkpoints.get(position.id)?.values || {}), ...(isExternal(position) ? { external: true, currentR: null, externalExposure: externalPositionExposure(position) } : {}), tickSize: view.tickSize || cached?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: view.stepSize || cached?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE' && n(f.stepSize) > 0)?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize };
   }
   async financial(bot, positions) {
     const views = positions.map(p => this.positionView(p));
@@ -1418,7 +1441,7 @@ class AutonomousEngine {
         margin: n(accountPosition?.positionInitialMargin || accountPosition?.initialMargin || row.positionInitialMargin) || (row.marginType === 'isolated' && n(row.isolatedWallet) > 0 ? n(row.isolatedWallet) : notional / Math.max(1, n(row.leverage))),
         leverage: n(row.leverage),
         plannedRiskUsd: risk,
-        initialRiskUsd: n(position.initialRiskUsd) || risk,
+        initialRiskUsd: isExternal(position) ? 0 : n(position.initialRiskUsd) || risk,
         stopPrice: position.managedByBot && position.stopPrice ? position.stopPrice : sl?.stopPrice || null,
         currentStop: sl?.stopPrice || null,
         targetPrice: tp?.stopPrice || null,
@@ -1437,6 +1460,7 @@ class AutonomousEngine {
           tick: exchange.tick,
           step: exchange.step,
           protectionSource: 'BINANCE',
+          protectionOrders: [sl, tp].filter(Boolean).map(order => ({ orderId: order.orderId, type: order.type, stopPrice: order.stopPrice, side: order.side, workingType: order.workingType, reduceOnly: order.reduceOnly, closePosition: order.closePosition })),
         },
       });
       if (position.managedByBot) await this.syncLiveAccounting(position);
@@ -1595,11 +1619,12 @@ class AutonomousEngine {
           correlation: metric.value === null ? null : Number(metric.value.toFixed(4)),
           status: metric.status, sample: metric.sample,
           sameDirection: left.side === right.side,
+          external: isExternal(left) || isExternal(right),
         });
       }
     const byStrategy = {},
       bySymbol = {};
-    for (const position of positions) {
+    for (const position of positions.filter(p => !isExternal(p))) {
       const value = positionRisk(position);
       byStrategy[position.strategy || "IMPORTED"] =
         (byStrategy[position.strategy || "IMPORTED"] || 0) + value;
@@ -1613,6 +1638,7 @@ class AutonomousEngine {
       byStrategy,
       bySymbol,
       correlations: pairs,
+      externalExposure: risk?.externalExposure,
     };
   }
   async fail(error) {

@@ -12,6 +12,13 @@ o diagnóstico y puede contener información privada de cuenta/trades. La inform
 duradera pertenece a `docs/`, sin balances, posiciones ni muestras locales privadas.
 Una ejecución manual puede regenerar los reports para uso local, no para el commit.
 
+Antes del push puede eliminarse todo `reports/`, `.qa-tools/` y los temporales
+de setup ya finalizados. Esto incluye screenshots, logs y diagnósticos privados
+read-only; no son fixtures ni baselines necesarios para tests. Conservar los
+scripts que los generan. También se ignoran outputs raíz `validation/`, `visual/`,
+`screenshots/`, `tmp/`, `temp/`, `cache/` y los subdirectorios de outputs de `qa/`;
+no se ignora `qa/` entero porque podría contener fuente útil.
+
 Express sirve `frontend/dist`; una instalación nueva debe ejecutar `npm run setup`
 (que compila) o instalar dependencias, migrar y ejecutar `npm run build` antes de
 `npm start`. No se requiere versionar bundles ni mantener un lockfile raíz sin
@@ -49,9 +56,15 @@ Ejecute `npm run qa:install`: instala playwright-core con versión fijada en
 `.qa-tools` ignorado, no agrega dependencias runtime ni descarga un navegador.
 Usa Edge/Chrome instalado en Windows; en otro sistema o ubicación configure
 QA_BROWSER_EXECUTABLE. Luego `npm run smoke:visual` y
-`npm run smoke:visual-first-run`. Screenshots/logs se generan bajo `reports/visual`
+`npm run smoke:visual-first-run` y `npm run smoke:visual-live`. Screenshots/logs se generan bajo `reports/visual`
 y se pueden eliminar sin afectar las pruebas futuras. No hay paths de un equipo
 particular embebidos en los smokes.
+
+Los scripts `audit:trades` y `research:sensitivity` se conservan como herramientas
+de diagnóstico/research reproducibles; sus datasets JSON/CSV no se versionan.
+`DECISION_ENGINE_AUDIT` documenta fórmulas y reglas de código, y
+`PRODUCT_CONSOLIDATION` explica contratos de producto vigentes: no son dumps de
+una cuenta ni outputs de una corrida puntual.
 
 ## Antes del commit
 

@@ -1,5 +1,6 @@
 const db = require('../models');
 const { Op } = require('sequelize');
+const { isExternal, externalPositionExposure, externalExposure } = require('./external-exposure');
 
 const n = value => Number(value || 0);
 
@@ -79,18 +80,26 @@ class PortfolioRiskEngine {
       reason = 'Drawdown moderado: riesgo reducido al 75%.';
     }
     if (n(record.peakEquity) !== peak || record.state !== status || record.reason !== reason) await record.update({ peakEquity: peak, state: status, reason });
-    const openRisk = positions.reduce((sum, position) => sum + positionRisk(position), 0);
-    const usedMargin = positions.filter(p => p.managedByBot !== false).reduce((sum, position) => sum + n(position.margin), 0);
-    const externalMargin = positions.filter(p => p.managedByBot === false).reduce((sum, position) => sum + n(position.margin), 0);
+    const own = positions.filter(p => !isExternal(p));
+    const openRisk = own.reduce((sum, position) => sum + positionRisk(position), 0);
+    const usedMargin = own.reduce((sum, position) => sum + n(position.margin), 0);
+    const external = externalExposure(mode === 'LIVE' ? positions : [], policy, accountEquity, openRisk);
+    const externalMargin = external.margin;
+    if (!riskLockReason && mode === 'LIVE' && financial && Math.max(0, n(policy.allocatedCapital) - usedMargin) > n(financial.accountAvailable) + 1e-8) {
+      status = 'RISK_LOCKED'; riskLockReason = 'INSUFFICIENT_BINANCE_AVAILABLE'; reason = 'Entradas bloqueadas: el capital V3 no comprometido supera el disponible que informa Binance.';
+    }
+    if (!riskLockReason && external.count && !external.compatible) {
+      status = 'RISK_LOCKED'; riskLockReason = 'EXTERNAL_EXPOSURE'; reason = 'Entradas bloqueadas por exposición externa. ' + external.reasons.join(' ');
+    }
     if (!riskLockReason && openRisk > 0 && openRisk >= riskBasis * n(policy.maxTotalOpenRiskPct) / 100) {
-      status = 'RISK_LOCKED'; riskLockReason = 'MAX_OPEN_RISK'; reason = 'Entradas bloqueadas: presupuesto de riesgo abierto agotado.';
+      status = 'RISK_LOCKED'; riskLockReason = 'MAX_V3_OPEN_RISK'; reason = 'Entradas bloqueadas: presupuesto de riesgo abierto propio V3 agotado.';
     }
     if (!riskLockReason && financial && n(financial.initialEquity) > 0 && capital <= 0) { status = 'RISK_LOCKED'; riskLockReason = 'INSUFFICIENT_CAPITAL'; reason = 'Entradas bloqueadas: capital disponible insuficiente.'; }
     if (record.state !== status || record.reason !== reason) await record.update({ state: status, reason });
-    const longRisk = positions.filter(position => position.side === 'LONG').reduce((sum, position) => sum + positionRisk(position), 0);
-    const shortRisk = positions.filter(position => position.side === 'SHORT').reduce((sum, position) => sum + positionRisk(position), 0);
+    const longRisk = own.filter(position => position.side === 'LONG').reduce((sum, position) => sum + positionRisk(position), 0);
+    const shortRisk = own.filter(position => position.side === 'SHORT').reduce((sum, position) => sum + positionRisk(position), 0);
     const strategyRisk = {};
-    for (const position of positions) {
+    for (const position of own) {
       const key = position.strategy || 'IMPORTED';
       strategyRisk[key] = (strategyRisk[key] || 0) + positionRisk(position);
     }
@@ -103,6 +112,9 @@ class PortfolioRiskEngine {
       botEquity,
       allocatedCapital: n(policy.allocatedCapital),
       openRisk,
+      v3OpenRisk: openRisk,
+      ownPositionCount: own.length,
+      externalExposure: external,
       usedMargin,
       externalMargin,
       freeCapital: financial ? Math.max(0, Math.min(n(financial.accountAvailable), capital - usedMargin)) : Math.max(0, capital - usedMargin),
@@ -111,7 +123,7 @@ class PortfolioRiskEngine {
       shortRisk,
       netDirectionalRisk: longRisk - shortRisk,
       strategyRisk,
-      totalNotional: positions.reduce((sum, position) => sum + Math.abs(n(position.notional)), 0),
+      totalNotional: own.reduce((sum, position) => sum + Math.abs(n(position.notional)), 0),
       state: status,
       riskState: status,
       riskLockReason,
@@ -127,20 +139,26 @@ class PortfolioRiskEngine {
 
   exposure(opportunity, policy, portfolio, positions, featureMap) {
     let correlatedRisk = 0;
+    let externalCorrelatedRisk = 0;
     let maxCorrelation = 0;
     const pairs = [];
     for (const position of positions) {
       const metric = correlationDetails(featureMap.get(opportunity.symbol)?.['1h']?.returns, featureMap.get(position.symbol)?.['1h']?.returns);
       const value = metric.value;
       const sameDirection = position.side === opportunity.direction;
-      pairs.push({ symbol: position.symbol, correlation: value === null ? null : Number(value.toFixed(4)), status: metric.status, sample: metric.sample, conservativeAssumption: value === null && sameDirection, sameDirection, riskUsd: positionRisk(position) });
+      const external = isExternal(position);
+      const risk = external ? externalPositionExposure(position, policy).estimatedRisk : positionRisk(position);
+      pairs.push({ symbol: position.symbol, external, correlation: value === null ? null : Number(value.toFixed(4)), status: metric.status, sample: metric.sample, conservativeAssumption: value === null && sameDirection, sameDirection, riskUsd: risk });
       if (sameDirection && (value === null || value >= n(policy.correlationThreshold ?? 0.7))) {
-        correlatedRisk += positionRisk(position);
+        if (external) externalCorrelatedRisk += risk;
+        else correlatedRisk += risk;
         maxCorrelation = Math.max(maxCorrelation, value === null ? 1 : value);
       }
     }
     return {
       correlatedRisk,
+      externalCorrelatedRisk,
+      externalDirectionRisk: n(opportunity.direction === 'LONG' ? portfolio.externalExposure?.longRisk : portfolio.externalExposure?.shortRisk),
       maxCorrelation,
       directionRisk: n(opportunity.direction === 'LONG' ? portfolio.longRisk : portfolio.shortRisk),
       strategyRisk: n(portfolio.strategyRisk?.[opportunity.strategy]),
@@ -150,9 +168,9 @@ class PortfolioRiskEngine {
 
   plan(opportunity, policy, portfolio, positions, featureMap, exchange = {}, now = Date.now()) {
     const reject = (reason, detail, extra = {}) => ({ accepted: false, reason, detail, ...extra });
-    if (portfolio.state === 'RISK_LOCKED') return reject('RISK_LOCKED', portfolio.reason);
-    if (positions.some(p => p.symbol === opportunity.symbol && p.managedByBot === false)) return reject('REJECTED_EXTERNAL_POSITION_CONFLICT', 'Existe una posición externa en este contrato. V3 no combinará su entrada con ella.');
-    if (positions.length >= n(policy.maxOpenPositions)) return reject('REJECTED_EXPOSURE', 'Límite de posiciones abiertas.');
+    if (positions.some(p => p.symbol === opportunity.symbol && isExternal(p))) return reject('REJECTED_EXTERNAL_POSITION_CONFLICT', 'Existe una posición externa en este contrato. V3 no combinará su entrada con ella.', { riskLockReason: 'EXTERNAL_POSITION_CONFLICT' });
+    if (portfolio.state === 'RISK_LOCKED') return reject('RISK_LOCKED', portfolio.reason, { riskLockReason: portfolio.riskLockReason });
+    if (positions.filter(p => !isExternal(p)).length >= n(policy.maxOpenPositions)) return reject('REJECTED_EXPOSURE', 'Límite de posiciones propias abiertas.');
     if (positions.some(position => position.symbol === opportunity.symbol)) return reject('REJECTED_EXPOSURE', 'Ya existe una posición en este contrato.');
     if (opportunity.validUntil < now) return reject('EXPIRED', 'La oportunidad venció.');
     if (opportunity.spreadPct > n(policy.maxSpreadPct)) return reject('REJECTED_SPREAD', 'Spread superior al permitido.');
@@ -165,16 +183,21 @@ class PortfolioRiskEngine {
     const strategyCap = portfolio.riskBasis * n(policy.maxStrategyRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
     const correlatedCap = portfolio.riskBasis * n(policy.maxCorrelatedRiskPct ?? policy.maxDirectionalRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
     const symbolCap = portfolio.riskBasis * n(policy.maxSymbolRiskPct ?? policy.maxRiskPerTradePct) / 100;
-    if (exposure.directionRisk >= directionCap) return reject('REJECTED_EXPOSURE', 'Presupuesto direccional agotado.', { exposure });
+    if (exposure.directionRisk >= directionCap) return reject('REJECTED_EXPOSURE', 'Presupuesto direccional V3 agotado.', { exposure, riskLockReason: 'DIRECTIONAL_EXPOSURE' });
     if (exposure.strategyRisk >= strategyCap) return reject('REJECTED_EXPOSURE', 'Concentración máxima de estrategia alcanzada.', { exposure });
     if (exposure.correlatedRisk >= correlatedCap) return reject('REJECTED_CORRELATION', 'Presupuesto de riesgo correlacionado agotado.', { exposure });
+    const external = portfolio.externalExposure;
+    const accountDirectionRemaining = external?.count ? external.limits.directionalRisk - exposure.directionRisk - exposure.externalDirectionRisk : Infinity;
+    const accountCorrelationRemaining = external?.count ? external.limits.correlatedRisk - exposure.correlatedRisk - exposure.externalCorrelatedRisk : Infinity;
+    if (accountDirectionRemaining <= 0) return reject('REJECTED_EXPOSURE', 'La exposición direccional externa agota el límite de seguridad de la cuenta.', { exposure, riskLockReason: 'DIRECTIONAL_EXPOSURE' });
+    if (accountCorrelationRemaining <= 0) return reject('REJECTED_CORRELATION', 'La exposición externa correlacionada agota el límite de seguridad de la cuenta.', { exposure, riskLockReason: 'CORRELATED_EXTERNAL_EXPOSURE' });
     const qualityMultiplier = Math.max(0.35, Math.min(1, (n(opportunity.score) - 55) / 35));
     const volatilityMultiplier = opportunity.volatility > 2 ? 0.7 : opportunity.volatility < 0.05 ? 0.75 : 1;
     const correlationMultiplier = exposure.maxCorrelation >= n(policy.correlationThreshold ?? 0.7) ? 0.65 : 1;
     const historicalMultiplier = Math.max(0.8, Math.min(1.1, n(opportunity.historicalMultiplier) || 1));
     const liquidityMultiplier = opportunity.spreadPct > n(policy.maxSpreadPct) * 0.65 ? 0.8 : 1;
     const requestedPct = n(policy.maxRiskPerTradePct) * qualityMultiplier * volatilityMultiplier * correlationMultiplier * portfolio.multiplier * historicalMultiplier * liquidityMultiplier;
-    const riskUsd = Math.min(portfolio.riskBasis * requestedPct / 100, portfolio.availableRisk, Math.max(0, directionCap - exposure.directionRisk), Math.max(0, strategyCap - exposure.strategyRisk), Math.max(0, correlatedCap - exposure.correlatedRisk), symbolCap);
+    const riskUsd = Math.min(portfolio.riskBasis * requestedPct / 100, portfolio.availableRisk, Math.max(0, directionCap - exposure.directionRisk), Math.max(0, strategyCap - exposure.strategyRisk), Math.max(0, correlatedCap - exposure.correlatedRisk), symbolCap, external?.count ? external.availableAccountRisk : Infinity, accountDirectionRemaining, accountCorrelationRemaining);
     if (riskUsd <= 0) return reject('REJECTED_RISK', 'Presupuesto de riesgo agotado.', { exposure });
     let notional = riskUsd / stopPct;
     const free = Math.max(0, portfolio.freeCapital);
@@ -223,8 +246,14 @@ class PortfolioRiskEngine {
     const maxQty = n(limits.lot?.maxQty || Number.MAX_VALUE);
     const maintenance = n(limits.bracket?.maintMarginRatio || limits.bracket?.maintMarginRate || 0.005);
     const liquidationDistance = Math.max(0, 1 / n(leverage) - maintenance);
-    if (positions.length + 1 > n(policy.maxOpenPositions)) violations.push('MAX_POSITIONS');
-    if (positions.some(position => position.symbol === candidate.symbol)) violations.push('SYMBOL_CONCENTRATION');
+    if (positions.filter(p => !isExternal(p)).length + 1 > n(policy.maxOpenPositions)) violations.push('MAX_POSITIONS');
+    if (positions.some(position => position.symbol === candidate.symbol)) violations.push(positions.some(p => p.symbol === candidate.symbol && isExternal(p)) ? 'EXTERNAL_POSITION_CONFLICT' : 'SYMBOL_CONCENTRATION');
+    if (portfolio.externalExposure?.count) {
+      const external = portfolio.externalExposure;
+      if (!external.compatible || external.accountRisk + actualRisk > external.limits.totalRisk + 1e-8) violations.push('EXTERNAL_EXPOSURE');
+      if (exposure.directionRisk + exposure.externalDirectionRisk + actualRisk > external.limits.directionalRisk + 1e-8) violations.push('DIRECTIONAL_EXPOSURE');
+      if (exposure.correlatedRisk + exposure.externalCorrelatedRisk + actualRisk > external.limits.correlatedRisk + 1e-8) violations.push('CORRELATED_EXTERNAL_EXPOSURE');
+    }
     if (actualRisk > perTrade + 1e-8 || actualRisk > symbolCap + 1e-8) violations.push('MAX_RISK_PER_TRADE');
     if (portfolio.openRisk + actualRisk > total + 1e-8) violations.push('MAX_TOTAL_OPEN_RISK');
     if (exposure.directionRisk + actualRisk > directionCap + 1e-8) violations.push('MAX_DIRECTIONAL_RISK');

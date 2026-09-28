@@ -6,6 +6,7 @@ node_modules/
 .env
 .env.*
 *.env
+*.env.*
 *.env.local
 !.env.example
 !*.env.example
@@ -16,10 +17,20 @@ coverage/
 .cache/
 .vite/
 .tmp/
+/tmp/
+/temp/
+/cache/
 *.tsbuildinfo
 
 # Run-specific reports may contain private account/trade data
 /reports/
+/validation/
+/visual/
+/screenshots/
+/qa/output/
+/qa/artifacts/
+/qa/screenshots/
+logs/
 test-results/
 playwright-report/
 *.log

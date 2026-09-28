@@ -324,7 +324,7 @@ function FirstRunWizard({ config, complete, busy }) {
         <div className="eyebrow">PRIMERA EJECUCIÓN</div>
         <h1>{titles[step]}</h1>
         {step === 0 && (
-          <>
+          <div className="choice-stack">
             <div className="choice selected">
               <b>PAPER</b>
               <p>
@@ -339,7 +339,7 @@ function FirstRunWizard({ config, complete, busy }) {
                 segura.
               </p>
             </div>
-          </>
+          </div>
         )}
         {step === 1 && (
           <>
@@ -498,49 +498,66 @@ function App() {
   const [bootstrapError, setBootstrapError] = useState(null),
     [bootstrapSlow, setBootstrapSlow] = useState(false),
     [backendHealth, setBackendHealth] = useState(null);
-  const contextEpoch = useRef(0), lastContext = useRef(null);
-  const load = useCallback(async () => {
+  const contextEpoch = useRef(0), lastContext = useRef(null), loadFlight = useRef(null);
+  const load = useCallback(() => {
     const epoch = contextEpoch.current;
-    if (!authed) return;
-    setBootstrapError(null);
-    try {
-      const request = Promise.all([api.get("/dashboard"), api.get("/config")]);
-      const [dashboard, configuration] = await Promise.race([
-        request,
-        new Promise((_, reject) =>
-          setTimeout(() => {
-            const failure = new Error(
-              "El servidor tardó demasiado en recuperar el estado inicial.",
-            );
-            failure.code = "BOOTSTRAP_TIMEOUT";
-            reject(failure);
-          }, 15000),
-        ),
-      ]);
-      if (epoch !== contextEpoch.current) return;
-      if (dashboard.mode !== configuration.mode) return;
-      const nextContext = configuration.mode+':'+configuration.settlementAsset;
-      if (lastContext.current !== nextContext) { contextEpoch.current++; setRows({}); setDetail(null); lastContext.current = nextContext; }
-      api.mode = configuration.mode;
-      setData(dashboard);
-      setConfig(configuration);
-      setLastRefresh(new Date());
-      setError("");
-    } catch (reason) {
-      if (reason.message.includes("sesión")) {
-        sessionStorage.removeItem("v3_token");
-        setAuthed(false);
-      } else {
-        setError(reason.message);
-        setBootstrapError(reason);
-        fetch("/health")
-          .then((value) => value.json())
-          .then(setBackendHealth)
-          .catch(() => setBackendHealth(null));
+    if (!authed) return Promise.resolve();
+    // Polling and actions share a request per context. A slow account read must
+    // not accumulate overlapping dashboard requests or publish stale errors.
+    if (loadFlight.current?.epoch === epoch) return loadFlight.current.promise;
+    const flight = { epoch, promise: null };
+    flight.promise = (async () => {
+      let deadline, accepted = false;
+      const controller = new AbortController();
+      setBootstrapError(null);
+      try {
+        const request = Promise.all([
+          api.get("/dashboard", { signal: controller.signal }),
+          api.get("/config", { signal: controller.signal }),
+        ]);
+        const [dashboard, configuration] = await Promise.race([
+          request,
+          new Promise((_, reject) => {
+            deadline = setTimeout(() => {
+              const failure = new Error(lastContext.current
+                ? "No se pudo actualizar el estado a tiempo. Se conservan los últimos datos y se reintentará automáticamente."
+                : "El servidor tardó demasiado en recuperar el estado inicial.");
+              failure.code = "BOOTSTRAP_TIMEOUT";
+              reject(failure);
+            }, 15000);
+          }),
+        ]);
+        if (epoch !== contextEpoch.current) return;
+        if (dashboard.mode !== configuration.mode) return;
+        const nextContext = configuration.mode+':'+configuration.settlementAsset;
+        if (lastContext.current !== nextContext) { contextEpoch.current++; setRows({}); setDetail(null); lastContext.current = nextContext; }
+        api.mode = configuration.mode;
+        setData(dashboard);
+        setConfig(configuration);
+        setLastRefresh(new Date());
+        setError("");
+        accepted = true;
+      } catch (reason) {
+        if (epoch !== contextEpoch.current) return;
+        if (reason.message.includes("sesión")) {
+          sessionStorage.removeItem("v3_token");
+          setAuthed(false);
+        } else {
+          setError(reason.message);
+          setBootstrapError(reason);
+          fetch("/health")
+            .then((value) => value.json())
+            .then(setBackendHealth)
+            .catch(() => setBackendHealth(null));
+        }
+      } finally {
+        clearTimeout(deadline);
+        controller.abort();
+        if (accepted || epoch === contextEpoch.current) setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
+    })().finally(() => { if (loadFlight.current === flight) loadFlight.current = null; });
+    loadFlight.current = flight;
+    return flight.promise;
   }, [authed]);
   useEffect(() => {
     setLoading(true);
@@ -796,7 +813,7 @@ function App() {
                 <Portfolio
                   key={c.mode+':'+c.settlementAsset}
                   data={
-                    rows.portfolio || { capital: risk, portfolio, positions }
+                    rows.portfolio || { mode: c.mode, capital: risk, portfolio, positions }
                   }
                   close={close}
                   busy={busy}
@@ -838,6 +855,49 @@ function App() {
   );
 }
 
+function RiskLockDetail({ risk, policy }) {
+  const m = risk.riskMetrics || {}, external = risk.externalExposure || {};
+  const details = {
+    DAILY_LOSS: `Pérdida diaria: ${money(m.dailyPnl)} (${percent(m.dailyLossPct)}). Límite: ${money(m.dailyLossLimit)} (${percent(policy.maxDailyLossPct)}).`,
+    WEEKLY_LOSS: `Pérdida semanal: ${money(m.weeklyPnl)} (${percent(m.weeklyLossPct)}). Límite: ${money(m.weeklyLossLimit)} (${percent(policy.maxWeeklyLossPct)}).`,
+    MAX_DRAWDOWN: `Drawdown: ${percent(risk.drawdownPct)}. Límite: ${percent(policy.maxDrawdownPct)}.`,
+    MAX_V3_OPEN_RISK: `Riesgo propio V3: ${money(risk.openRisk)}. Límite propio: ${money(m.limits?.maxOpenRisk)}.`,
+    EXTERNAL_EXPOSURE: `Riesgo externo estimado: ${money(external.estimatedRisk)}. Riesgo combinado de cuenta: ${money(external.accountRisk)} / ${money(external.limits?.totalRisk)}. No es riesgo propio V3.`,
+    INSUFFICIENT_BINANCE_AVAILABLE: `Disponible Binance: ${money(risk.accountAvailable)}. Capital asignado V3: ${money(risk.allocatedCapital)}. Margen propio ya comprometido: ${money(risk.usedMargin)}.`
+  };
+  return risk.riskLockReason ? <p className="hint">{details[risk.riskLockReason] || status(risk.riskLockReason)}</p> : null;
+}
+
+const liveCheckNames = {
+  SERVER_ENABLED: 'Habilitación LIVE', DATABASE: 'Conexión MySQL', RISK_POLICY: 'Política de riesgo',
+  BINANCE_REST: 'Binance Futures', ACCOUNT_TRADING: 'Cuenta habilitada para operar', POSITION_MODE: 'Modo de posiciones',
+  SINGLE_ASSET_MODE: 'Contabilidad por stablecoin', MARGIN_POLICY: 'Política de margen', ALLOCATED_CAPITAL: 'Capital disponible',
+  EXTERNAL_POSITIONS: 'Posiciones externas evaluadas', EXCHANGE_FILTERS: 'Reglas del contrato', LEVERAGE_BRACKETS: 'Límites de leverage',
+  RECONCILIATION: 'Posiciones V3 protegidas', RISK_UNLOCKED: 'Presupuesto de riesgo', ACCOUNT_EVALUATION: 'Evaluación de cuenta'
+};
+function LivePreparation({ preflight, busy, check }) {
+  return <Card title="Preparación LIVE" className="live-preparation">
+    <p className="hint">Verifica cuenta Futures, disponible real, posiciones externas y seguridad. Sólo consultas de lectura: no envía ni modifica órdenes Binance.</p>
+    <Button variant="ghost" disabled={Boolean(busy)} onClick={check}>{busy === 'preflight' ? 'Comprobando…' : 'Comprobar preparación LIVE'}</Button>
+    {preflight && <>
+      <p className="preflight-summary"><b>{preflight.checks.filter(c => c.ok).length} de {preflight.checks.length} requisitos cumplidos</b></p>
+      <div className="preflight-list">{preflight.checks.map(c => {
+        const pending = !c.ok && c.status === 'PENDING', tone = c.ok ? 'good' : pending ? 'warn' : 'danger';
+        return <div className={`preflight-row ${tone}`} key={c.code}>
+          <span className="preflight-icon" aria-label={c.ok ? 'Correcto' : pending ? 'Pendiente' : 'Bloqueado'}>{c.ok ? '✓' : pending ? '!' : '×'}</span>
+          <div className="preflight-content"><b>{liveCheckNames[c.code] || status(c.code)}</b><p>{c.message}</p>
+            {c.code === 'ALLOCATED_CAPITAL' && c.details && <div className="preflight-values"><span>Disponible Binance: <b>{money(c.details.binanceAvailable,c.details.settlementAsset)}</b></span><span>Capital solicitado V3: <b>{money(c.details.allocatedCapital,c.details.settlementAsset)}</b></span>{c.details.usedV3Margin > 0 && <span>Margen propio comprometido: <b>{money(c.details.usedV3Margin,c.details.settlementAsset)}</b></span>}</div>}
+            {c.code === 'EXTERNAL_POSITIONS' && c.details?.count > 0 && <div className="preflight-values"><span>Posiciones externas: <b>{c.details.count}</b></span><span>Riesgo estimado externo: <b>{money(c.details.estimatedRisk)}</b></span><span>Límite de cuenta: <b>{money(c.details.accountRiskLimit)}</b></span></div>}
+          </div>
+          <Badge size="sm" tone={tone}>{c.ok ? 'Correcto' : pending ? 'Pendiente' : 'Bloqueado'}</Badge>
+        </div>;
+      })}</div>
+      <Alert tone={preflight.ready ? 'good' : 'warn'}>{preflight.ready ? 'Preparación correcta. Iniciar LIVE requiere confirmación de dinero real y datos de mercado frescos.' : 'LIVE no puede iniciar hasta resolver los requisitos pendientes o bloqueados.'}</Alert>
+      <p className="hint">El permiso de envío de órdenes debe confirmarse en la API Binance. No se verifica enviando una operación de prueba.</p>
+    </>}
+  </Card>;
+}
+
 function CommandCenter({
   d,
   p,
@@ -857,19 +917,21 @@ function CommandCenter({
   return (
     <>
       <div className={`metrics capital-metrics ${d.mode.toLowerCase()}`}>
-        <Metric label={d.mode === 'PAPER' ? 'Capital PAPER' : 'Saldo cuenta Binance'} value={money(risk.accountEquity)} sub={d.mode === 'PAPER' ? 'Saldo simulado actual, incluido el PnL flotante.' : 'Patrimonio real de la stablecoin seleccionada.'} />
+        <Metric label={d.mode === 'PAPER' ? 'Capital PAPER' : 'Patrimonio Binance'} value={money(risk.accountEquity)} sub={d.mode === 'PAPER' ? 'Saldo simulado actual, incluido el PnL flotante.' : 'Valor de la cuenta Futures, incluido el efecto de posiciones abiertas propias y externas.'} />
+        {d.mode === 'LIVE' && <Metric label="Disponible Binance" value={money(risk.accountAvailable)} sub="Saldo que Binance informa disponible para utilizar nuevo margen." />}
         {d.mode === 'LIVE' && <Metric label="Capital asignado a V3" value={money(p.allocatedCapital)} sub="Presupuesto autorizado; el resto queda fuera del bot." />}
-        <Metric label={d.mode === 'PAPER' ? 'PnL total' : 'PnL V3'} value={money(Number(risk.netPnl || 0)+Number(risk.unrealizedPnl || 0))} sub="Resultado neto propio más PnL flotante." />
-        <Metric label="Disponible para operar" value={money(risk.freeCapital)} sub="Presupuesto libre, limitado por margen y saldo disponible." />
+        <Metric label={d.mode === 'PAPER' ? 'Disponible para operar' : 'Disponible V3'} value={money(risk.freeCapital)} sub={d.mode === 'PAPER' ? 'Presupuesto simulado libre, descontando el margen de las posiciones PAPER.' : 'Parte libre del presupuesto V3, limitada por margen propio y Disponible Binance.'} />
+        <Metric label={d.mode === 'PAPER' ? 'PnL total' : 'PnL V3'} value={money(Number(risk.netPnl || 0)+Number(risk.unrealizedPnl || 0))} sub={d.mode === 'PAPER' ? 'Resultado neto propio más PnL flotante.' : 'Sólo posiciones V3. El PnL externo modifica el patrimonio Binance, no este resultado.'} />
         <Metric
-          label="Riesgo abierto"
+          label={d.mode === 'LIVE' ? 'Riesgo V3' : 'Riesgo abierto'}
           value={money(risk.openRisk)}
           sub={`Límite ${money(((risk.riskBasis || 0) * (p.maxTotalOpenRiskPct || 0)) / 100)}`}
         />
         <Metric
-          label="Posiciones"
-          value={`${positions.filter(p => p.managedByBot !== false).length} / ${p.maxOpenPositions || "—"}`}
+          label={d.mode === 'LIVE' ? 'Posiciones V3' : 'Posiciones'}
+          value={`${positions.filter(p => !p.external).length} / ${p.maxOpenPositions || "—"}`}
         />
+        {d.mode === 'LIVE' && risk.externalExposure?.count > 0 && <Metric label="Exposición externa" value={money(risk.externalExposure.notional)} sub={`${risk.externalExposure.count} posiciones sólo lectura · notional, no riesgo V3.`} />}
       </div>
       <div className="metrics">
         <Metric label="Riesgo LONG" value={money(portfolio.longRisk)} />
@@ -909,11 +971,10 @@ function CommandCenter({
             </span>
           </div>
           {risk.reason && <div className="alert warn">{risk.reason}</div>}
-          {risk.riskLockReason && <p className="hint">{risk.riskLockReason === 'DAILY_LOSS' ? `Pérdida diaria: ${money(risk.riskMetrics?.dailyPnl)} (${percent(risk.riskMetrics?.dailyLossPct)}). Límite: ${money(risk.riskMetrics?.dailyLossLimit)} (${percent(p.maxDailyLossPct)}).` : risk.riskLockReason === 'WEEKLY_LOSS' ? `Pérdida semanal: ${money(risk.riskMetrics?.weeklyPnl)} (${percent(risk.riskMetrics?.weeklyLossPct)}). Límite: ${money(risk.riskMetrics?.weeklyLossLimit)} (${percent(p.maxWeeklyLossPct)}).` : risk.riskLockReason === 'MAX_DRAWDOWN' ? `Drawdown: ${percent(risk.drawdownPct)}. Límite: ${percent(p.maxDrawdownPct)}.` : `Riesgo abierto: ${money(risk.openRisk)}.`}</p>}
+          <RiskLockDetail risk={risk} policy={p} />
           {d.privateValidationRequired && d.mode === "LIVE" && (
             <div className="alert danger">
-              LIVE autónomo bloqueado: falta validación privada y habilitación
-              explícita del servidor.
+              LIVE está deshabilitado en el servidor. Puede comprobar su preparación en Configuración; habilitarlo requiere una decisión explícita del operador.
             </div>
           )}
           <div className="button-row">
@@ -922,7 +983,7 @@ function CommandCenter({
               disabled={
                 Boolean(busy) ||
                 d.state === "RUNNING" ||
-                (d.mode === "LIVE" && d.privateValidationRequired)
+                (d.mode === "LIVE" && (d.privateValidationRequired || risk.state === 'RISK_LOCKED'))
               }
               onClick={() => d.mode === 'LIVE' ? setLiveConfirmation(true) :
                 action(
@@ -967,7 +1028,7 @@ function CommandCenter({
         </Card>
         <Card title="Rendimiento neto">
           <div className="metrics compact">
-            <Metric label="PnL de hoy (con flotante)" value={money(performance.financialDailyPnl ?? performance.today?.netPnl)} />
+            <Metric label="PnL hoy" value={money(performance.financialDailyPnl ?? performance.today?.netPnl)} help="Incluye PnL realizado, flotante y costos atribuibles a V3." />
             <Metric label="Cierres de 7 días" value={money(performance.days7?.netPnl)} />
             <Metric label="Cierres de 30 días" value={money(performance.days30?.netPnl)} />
             <Metric label="Fees hoy" value={money(performance.today?.fees)} />
@@ -1062,8 +1123,8 @@ function CommandCenter({
         </div>
       </Card>
       <Card title="Posiciones abiertas">
-        <PositionTable positions={positions.filter(p => p.managedByBot !== false)} close={close} busy={busy} />
-        {positions.some(p => p.managedByBot === false) && <><h3>Posiciones externas · sólo lectura</h3><PositionTable positions={positions.filter(p => p.managedByBot === false)} close={() => {}} busy="readonly" /></>}
+        <PositionTable positions={positions.filter(p => !p.external)} close={close} busy={busy} />
+        {positions.some(p => p.external) && <><h3>Posiciones externas · sólo lectura</h3><PositionTable positions={positions.filter(p => p.external)} close={() => {}} busy="readonly" /></>}
       </Card>
       <Card title="Actividad reciente">
         <Table
@@ -1180,10 +1241,11 @@ function Scanner({ data = {}, busy, action, settlementAsset = "USDT" }) {
           rows={visibleRows.map((row) => (
             <tr key={row.symbol}>
               <td>
-                {row.symbol}
+                <div className="market-symbol"><b>{row.symbol}</b>
                 {watch.has(row.symbol) && (
-                  <Badge tone="paper">Active Watch</Badge>
+                  <Badge tone="paper" size="sm">Active Watch</Badge>
                 )}
+                </div>
               </td>
               <td>
                 {row.baseAsset || "—"} /{" "}
@@ -1232,7 +1294,7 @@ function Portfolio({ data, close, busy }) {
       <div className="metrics">
         <Metric label="Disponible" value={money(risk.freeCapital)} />
         <Metric label="Margen usado" value={money(risk.usedMargin)} />
-        <Metric label="Riesgo abierto" value={money(risk.openRisk)} />
+        <Metric label={data.mode === 'LIVE' ? 'Riesgo V3' : 'Riesgo abierto'} value={money(risk.openRisk)} />
         <Metric
           label="LONG / SHORT"
           value={`${money(detail.longRisk)} / ${money(detail.shortRisk)}`}
@@ -1240,8 +1302,9 @@ function Portfolio({ data, close, busy }) {
         <Metric label="Nocional" value={money(detail.totalNotional)} />
       </div>
       <Card title="Cartera activa">
-        <PositionTable positions={positions} close={close} busy={busy} />
+        <PositionTable positions={positions.filter(p => !p.external)} close={close} busy={busy} />
       </Card>
+      {data.mode === 'LIVE' && positions.some(p => p.external) && <Card title="Posiciones externas · sólo lectura"><p className="hint">Su exposición se evalúa a nivel de cuenta Binance. No consume el presupuesto de riesgo propio V3 ni se incluye en su performance.</p><PositionTable positions={positions.filter(p => p.external)} close={() => {}} busy="readonly" /></Card>}
       <div className="grid two">
         <Card title="Concentración por estrategia">
           <Table
@@ -1319,12 +1382,15 @@ function PositionTable({ positions, close, busy }) {
     </tr>)} empty="No hay posiciones abiertas. El motor espera una oportunidad válida." />
     {selected && <Modal title={selected.symbol+' · '+(selected.external?'Externa / sólo lectura':'Detalle de posición')} close={()=>setSelected(null)}>
       <div className="summary-list">{[
-        ['Cantidad',quantity(selected.remainingQuantity,selected.stepSize)],['Riesgo',money(selected.plannedRiskUsd,selected.settlementAsset)],
+        ['Cantidad',quantity(selected.remainingQuantity,selected.stepSize)],
+        [selected.external ? 'Riesgo externo estimado' : 'Riesgo V3',money(selected.external ? selected.externalExposure?.estimatedRisk : selected.plannedRiskUsd,selected.settlementAsset)],
+        ['Notional',money(selected.notional,selected.settlementAsset)],
         ['Margen',money(selected.margin,selected.settlementAsset)],['Modo de margen',status(selected.marginMode)],
         ['Liquidación',selected.mode==='PAPER'?'No aplica':price(selected.liquidationPrice,selected.tickSize)],['R actual',formatR(selected.currentR)],
-        ['MFE / MAE',money(selected.mfe)+' / '+money(selected.mae)],['Comisiones / funding',money(selected.fees)+' / '+money(selected.funding)],
+        ...(!selected.external ? [['MFE / MAE',money(selected.mfe)+' / '+money(selected.mae)],['Comisiones / funding',money(selected.fees)+' / '+money(selected.funding)]] : [['Distancia al stop verificado',percent(selected.externalExposure?.stopDistancePct)]]),
         ['Apertura',date(selected.openedAt)],['Protección',status(selected.status)]
       ].map(([label,value])=><span key={label}>{label}<b>{value}</b></span>)}</div>
+      {selected.external && <><Alert tone="warn">Posición externa / sólo lectura. Su PnL pertenece a la cuenta Binance, no a V3. R propio V3 no aplica.</Alert><p className="hint">{selected.externalExposure?.availableImpact}</p>{selected.externalExposure?.warnings?.map(text=><p className="hint" key={text}>{text}</p>)}<p className="hint">Protecciones confirmadas por REST: {selected.exchangeSnapshot?.protectionOrders?.length || 0}. El detalle técnico muestra los identificadores, tipos y niveles verificados.</p></>}
       {!selected.external && <DecisionExplanation record={selected}/>}
       <details><summary>Datos técnicos y órdenes</summary><JsonBlock value={{orders:selected.Orders,thesis:selected.thesis,exits:selected.exitState,exchange:selected.exchangeSnapshot}}/></details>
     </Modal>}
@@ -2249,7 +2315,7 @@ function Settings({ config, action, busy }) {
     <>
       {config.mode === 'PAPER' && <Card title="Cuenta PAPER"><Metric label="Capital PAPER actual" value={money(config.paperBalance,config.settlementAsset)}/><p className="hint">El saldo evoluciona con el resultado de las operaciones. Para comenzar otra simulación use el reset total; guardar riesgo no reinicia el saldo.</p><Button variant="danger" disabled={Boolean(busy)||config.state!=='STOPPED'} onClick={()=>setResetModal(true)}>Reiniciar PAPER</Button></Card>}
       {resetModal && <ResetPaperModal config={config} busy={busy} action={action} close={()=>setResetModal(false)}/>}
-      {config.mode === 'LIVE' && <Card title="Preparación LIVE"><p className="hint">Comprueba autenticación, cuenta Futures, saldo utilizable, modo de posiciones, filtros y política. Estas comprobaciones sólo leen Binance.</p><Button variant="ghost" disabled={Boolean(busy)} onClick={() => action('preflight', async () => setPreflight(await api.get('/live/preflight')), 'Comprobación LIVE completada.')}>{busy === 'preflight' ? 'Comprobando…' : 'Comprobar preparación LIVE'}</Button>{preflight && <><div className="connection-list">{preflight.checks.map(check => <div className="connection-item" key={check.code}><span>{check.message}</span><Badge tone={check.ok ? 'good' : 'warn'}>{check.ok ? 'Correcto' : 'Pendiente'}</Badge></div>)}</div><Alert tone={preflight.ready ? 'good' : 'warn'}>{preflight.ready ? 'Comprobaciones previas correctas. Iniciar LIVE requerirá confirmación de dinero real y datos de mercado frescos.' : 'Hay requisitos pendientes para iniciar LIVE.'}</Alert><p className="hint">El permiso efectivo de envío de órdenes no se verifica enviando una operación de prueba. Se requiere confirmarlo en la configuración de la API Binance.</p></>}</Card>}
+      {config.mode === 'LIVE' && <LivePreparation preflight={preflight} busy={busy} check={() => action('preflight', async () => setPreflight(await api.get('/live/preflight')), 'Comprobación LIVE completada.')} />}
       <Card
         title="Configuración básica"
         extra={
@@ -2446,9 +2512,9 @@ function Settings({ config, action, busy }) {
           <span className="hint">El motor debe estar detenido.</span>
         </div>
       </Card>
-      <div className="grid two">
-        <Card title={config.mode === "LIVE" ? "Binance LIVE" : "Conexión Binance (común)"}>
-          <p className="hint">
+      <div className="grid two connection-cards">
+        <Card className="connection-card" title={config.mode === "LIVE" ? "Binance LIVE" : "Conexión Binance (común)"}>
+          <p className="hint connection-description">
             Las claves se cifran. El test consulta cuenta, modo, posiciones,
             órdenes, filtros y brackets sin enviar órdenes.
           </p>
@@ -2475,6 +2541,7 @@ function Settings({ config, action, busy }) {
               />
             </label>
           </div>
+          <div className="connection-actions">
           <div className="button-row">
             <button
               className="button"
@@ -2504,9 +2571,10 @@ function Settings({ config, action, busy }) {
             </button>
           </div>
           {diagnostic && <details><summary>Resultado técnico del diagnóstico</summary><JsonBlock value={{ checks: diagnostic.checks, verified: diagnostic.verified, code: diagnostic.code }} /></details>}
+          </div>
         </Card>
-        <Card title="Telegram">
-          <p className="hint">
+        <Card title="Telegram" className="connection-card">
+          <p className="hint connection-description">
             Recibe aperturas, parciales, actualizaciones de stop, cierres, locks
             y errores críticos. Una falla no detiene el motor.
           </p>
@@ -2541,7 +2609,7 @@ function Settings({ config, action, busy }) {
               <span>Activado</span>
             </label>
           </div>
-          <div className="button-row">
+          <div className="connection-actions"><div className="button-row">
             <button
               className="button"
               disabled={Boolean(busy) || !tg.token || !tg.chatId}
@@ -2568,6 +2636,7 @@ function Settings({ config, action, busy }) {
             >
               Enviar prueba
             </button>
+          </div>
           </div>
         </Card>
       </div>

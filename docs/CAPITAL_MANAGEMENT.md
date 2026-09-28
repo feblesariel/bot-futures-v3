@@ -31,7 +31,7 @@ weeklyPnl = botEquity-weeklyStartBotEquity
 weeklyLossPct = weeklyStart>0 ? max(0,-weeklyPnl)/weeklyStart*100 : 0
 ```
 
-FinancialAccounts persiste bases por mode:asset. Día UTC, semana lunes UTC. Allocation no cambia bases. Límites incluyen flotante propio/fees, no solamente cierres. Locks diarios/semanales se mantienen hasta rollover; DD puede desbloquear al recuperar. Backend indica DAILY_LOSS/WEEKLY_LOSS/MAX_DRAWDOWN/MAX_OPEN_RISK/INSUFFICIENT_CAPITAL y valores exactos.
+FinancialAccounts persiste bases por mode:asset. Día UTC, semana lunes UTC. Allocation no cambia bases. Límites incluyen flotante propio/fees, no solamente cierres. Locks diarios/semanales se mantienen hasta rollover; DD puede desbloquear al recuperar. Backend indica DAILY_LOSS/WEEKLY_LOSS/MAX_DRAWDOWN/MAX_V3_OPEN_RISK/INSUFFICIENT_CAPITAL y valores exactos. En LIVE también distingue INSUFFICIENT_BINANCE_AVAILABLE y EXTERNAL_EXPOSURE: la exposición externa no se suma al riesgo abierto propio V3. [Definiciones y límites de cuenta](LIVE_MODE.md#patrimonio-disponible-y-riesgo-externo).
 
 Rollover usa último equity observado. Downtime que cruza medianoche no permite recuperar exactamente el mark de esa medianoche; migración reconstruye parte de cierres guardados. No se inventa precisión histórica.
 
