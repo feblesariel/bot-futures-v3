@@ -7,3 +7,25 @@ Stage A ordena por actividad y analiza `topN` (20 por defecto) con velas 5m/15m/
 `watchN` (5 por defecto, máximo 10) recibe updates 5m por WS. La selección se recalcula cada ciclo, usa residencia mínima e histéresis de ocho puntos para evitar thrashing. Un contrato con mayor potencial puede desplazar a otro aunque tenga menos volumen. Cada timeframe guarda `lastUpdated`; uno stale invalida oportunidades nuevas. El timer real usa `policy.scanMinutes` (default 5, mínimo 1 minuto), sin depender de la variable histórica SCAN_INTERVAL_MS. Régimen 1h/4h utiliza velas cerradas; timing 5m/15m puede incluir vela en formación. La correlación de returns 1h se alinea por timestamp compartido, no por posición en un array.
 
 El spread se calcula `(ask-bid)/mid × 100`; funding y próximo funding se registran como contexto. La profundidad es un proxy de top-of-book (`bidQty/askQty` y nocional visible), no un libro completo. Esto limita la precisión del costo esperado en instrumentos con profundidad irregular.
+
+## Observabilidad en Mercados
+
+`GET /api/scanner` expone `analyzed` con los scores y desgloses que el motor ya
+guardó en `MarketSnapshot`, filtrados por modo, stablecoin y `cycleId` vigente.
+No vuelve a calcular prioridades ni selecciona contratos. Las lecturas de un
+ciclo finalizado se reutilizan en memoria; durante un ciclo en curso pueden
+aparecer resultados parciales, identificados con `inProgress`.
+
+La tabla distingue Active Watch (selección real del motor), Analizado (análisis
+amplio sin Active Watch) y Elegible (sin análisis amplio en este ciclo). Un
+contrato fuera del nuevo Top N no conserva su score anterior. El orden opcional
+por Watch Score sólo ordena la presentación y deja valores sin score al final;
+no altera residencia, histéresis, ranking ni operaciones. No se muestra un rank
+numérico: los snapshots no guardan el orden canónico de desempate del scanner.
+
+Esta ampliación requiere un reinicio **manual** del backend para activar la nueva
+respuesta; no reiniciar una validación PAPER en ejecución para aplicar la UI.
+Hasta entonces, la UI es compatible con la respuesta anterior (scores sólo de
+Active Watch). `npm run smoke:scanner-view` valida el caso 30 analizados / 8
+Active Watch sin conexiones a MySQL o Binance. `smoke:visual-scanner` utiliza un
+servidor de fixtures independiente y no accede al backend de la aplicación.

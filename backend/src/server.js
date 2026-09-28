@@ -17,6 +17,7 @@ const db = require("./models"),
   { mergePolicy } = require("./services/policy");
 const { active: contextActive, scope, resetPaper, decisionsPage, validateAllocation } = require('./services/environment');
 const { initializePaper, hasPaperActivity, transferPaperSettlement } = require('./services/accounting');
+const { scannerView } = require('./services/scanner-view');
 const logger = pino({
     level: "info",
     redact: {
@@ -437,18 +438,9 @@ async function main(overrides = {}) {
   );
   app.get(
     "/api/scanner",
-    wrap(async (req, res) =>
-      res.json({
-        last: engine.lastScan,
-        rows: engine.universe.rows.slice(0, 100),
-        regimes: Object.fromEntries(engine.regimes),
-        watchlist: engine.watchRows.map((x) => ({
-          symbol: x.symbol,
-          watchPriorityScore: x.watchPriorityScore,
-          breakdown: x.watchPriorityBreakdown,
-        })),
-      }),
-    ),
+    wrap(async (req, res) => res.json(
+      await scannerView(engine, await engine.config(), db.MarketSnapshot),
+    )),
   );
   app.get(
     "/api/opportunities",

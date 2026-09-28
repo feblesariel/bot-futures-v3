@@ -33,6 +33,8 @@
     "smoke:equity": "node backend/scripts/run-isolated.js equity",
     "smoke:drawdown": "node backend/scripts/run-isolated.js equity",
     "smoke:formats": "node backend/scripts/smoke-formats.js",
+    "smoke:scanner-view": "node backend/scripts/smoke-scanner-view.js",
+    "smoke:visual-scanner": "node backend/scripts/smoke-visual-scanner.js",
     "smoke:live-accounting": "node backend/scripts/run-isolated.js equity",
     "smoke:live-readonly": "node backend/scripts/smoke-live-readonly.js",
     "smoke:live-flow": "node backend/scripts/run-isolated.js live-flow",

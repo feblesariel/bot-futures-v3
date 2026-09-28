@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState, useRef } from "react";
 import { api } from "./api";
+import { scannerRows } from "./scanner-view";
 import {
   money,
   price,
@@ -1159,14 +1160,16 @@ function CommandCenter({
 
 function Scanner({ data = {}, busy, action, settlementAsset = "USDT" }) {
   const [page, setPage] = useState(1),
+    [order, setOrder] = useState('universe'),
     pageSize = 25,
-    marketRows = data.rows || [],
+    marketRows = scannerRows(data, order),
     pages = Math.max(1, Math.ceil(marketRows.length / pageSize)),
     visibleRows = marketRows.slice((page - 1) * pageSize, page * pageSize);
   const watch = new Map(
     (data.watchlist || []).map((item) => [item.symbol, item]),
   );
-  useEffect(() => setPage(1), [data.last, settlementAsset]);
+  const scores = new Map(marketRows.map(row => [row.symbol, row.watchScore]));
+  useEffect(() => setPage(1), [data.cycleId, data.last, settlementAsset, order]);
   return (
     <>
       <Card
@@ -1219,10 +1222,24 @@ function Scanner({ data = {}, busy, action, settlementAsset = "USDT" }) {
           claridad del régimen, proximidad al setup, funding y actividad. No es
           probabilidad de ganar.
         </p>
+        <div className="filter-bar">
+          <FormField label="Orden de la tabla">
+            <select value={order} onChange={event => setOrder(event.target.value)}>
+              <option value="universe">Orden del universo</option>
+              <option value="score-desc">Watch score: mayor a menor</option>
+              <option value="score-asc">Watch score: menor a mayor</option>
+            </select>
+          </FormField>
+          <span className="hint">
+            {marketRows.filter(row => row.watchScore !== null).length} con Watch Score · {watch.size} en Active Watch
+            {data.inProgress && ' · Análisis amplio en curso'}
+          </span>
+        </div>
+        <p className="hint">Analizado: recibió análisis amplio en el ciclo actual. Elegible: pasó los filtros iniciales, sin score en este ciclo. La residencia puede mantener Active Watch fuera del grupo de scores más altos.</p>
         <div className="chips">
           {[...watch.values()].map((item) => (
             <span className="chip active" key={item.symbol}>
-              {item.symbol} <b>{item.watchPriorityScore}</b>
+              {item.symbol} <b>{ratio(scores.get(item.symbol))}</b>
             </span>
           ))}
         </div>
@@ -1242,9 +1259,6 @@ function Scanner({ data = {}, busy, action, settlementAsset = "USDT" }) {
             <tr key={row.symbol}>
               <td>
                 <div className="market-symbol"><b>{row.symbol}</b>
-                {watch.has(row.symbol) && (
-                  <Badge tone="paper" size="sm">Active Watch</Badge>
-                )}
                 </div>
               </td>
               <td>
@@ -1256,11 +1270,13 @@ function Scanner({ data = {}, busy, action, settlementAsset = "USDT" }) {
               <td>{percent(Number(row.funding) * 100)}</td>
               <td>{status(data.regimes?.[row.symbol]?.name)}</td>
               <td>{data.regimes?.[row.symbol]?.confidence ?? "—"}/100</td>
-              <td>{watch.get(row.symbol)?.watchPriorityScore ?? "—"}</td>
+              <td>{ratio(row.watchScore)}</td>
               <td>
-                <Badge tone={row.eligible ? "good" : "warn"}>
-                  {row.eligible ? "Elegible" : status(row.reason)}
+                <span>
+                <Badge size="sm" tone={row.watchStatus === 'ACTIVE_WATCH' ? 'paper' : row.watchStatus === 'ANALYZED' ? '' : row.eligible ? 'good' : 'warn'}>
+                  {row.watchStatus === 'ACTIVE_WATCH' ? 'Active Watch' : row.watchStatus === 'ANALYZED' ? 'Analizado' : row.watchStatus === 'ELIGIBLE' ? 'Elegible' : status(row.reason)}
                 </Badge>
+                </span>
               </td>
             </tr>
           ))}
