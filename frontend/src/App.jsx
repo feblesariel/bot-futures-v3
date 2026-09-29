@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState, useRef } from "react";
-import { api } from "./api";
+import { api, isSessionFailure } from "./api";
 import { scannerRows } from "./scanner-view";
 import {
   money,
@@ -540,7 +540,7 @@ function App() {
         accepted = true;
       } catch (reason) {
         if (epoch !== contextEpoch.current) return;
-        if (reason.message.includes("sesión")) {
+        if (isSessionFailure(reason)) {
           sessionStorage.removeItem("v3_token");
           setAuthed(false);
         } else {
@@ -572,6 +572,16 @@ function App() {
       clearTimeout(slow);
     };
   }, [authed, load]);
+  useEffect(() => {
+    if (!authed) return;
+    // Active browser sessions renew before the JWT expires. Failed renewal
+    // retains the token; only a verified authentication 401 clears it.
+    const renew = () => api.post('/session/refresh').then(x => sessionStorage.setItem('v3_token', x.token)).catch(error => {
+      if (isSessionFailure(error)) { sessionStorage.removeItem('v3_token'); setAuthed(false); }
+    });
+    const timer = setInterval(renew, 30 * 60000);
+    return () => clearInterval(timer);
+  }, [authed]);
   useEffect(() => {
     const endpoints = {
       scanner: "/scanner",
@@ -843,7 +853,7 @@ function App() {
                 />
               ))}
             {page === "settings" && (
-              <Settings key={c.mode} config={c} action={action} busy={busy} />
+              <Settings key={c.mode} config={c} capital={risk} action={action} busy={busy} />
             )}
             {page === "help" && <Glossary />}
           </>
@@ -943,7 +953,7 @@ function CommandCenter({
           sub={`${d.scan?.total || 0} descubiertos`}
         />
         <Metric label="Active Watch" value={d.scan?.watchlist?.length || 0} />
-        <Metric label="Oportunidades" value={ops.length} />
+        <Metric label="Tesis activas" value={d.opportunityCounts?.activeTheses ?? '—'} help="Tesis persistidas de este entorno y moneda, aún vigentes. Los candidatos pendientes en memoria pueden ser varias actualizaciones de una misma tesis." />
       </div>
       <div className="command-overview">
         <Card
@@ -1283,14 +1293,14 @@ function Scanner({ data = {}, busy, action, settlementAsset = "USDT" }) {
 }
 
 function Opportunities({items,open}){
-  const [filter,setFilter]=useState(''),[page,setPage]=useState(1);
-  const filtered=items.filter(i=>!filter||i.status===filter),pages=Math.max(1,Math.ceil(filtered.length/20));
+  const [filter,setFilter]=useState('ACTIVE'),[page,setPage]=useState(1);
+  const filtered=items.filter(i=>filter==='ACTIVE'?['DETECTED','WATCHING','READY'].includes(i.status)&&new Date(i.validUntil)>new Date():!filter||i.status===filter),pages=Math.max(1,Math.ceil(filtered.length/20));
   useEffect(()=>setPage(1),[filter]);
   return <Card title="Oportunidades"><p className="hint">Una fila por tesis. Abra el detalle para ver niveles, funding, spread, asignación y razones.</p>
-    <div className="filter-bar"><FormField label="Estado"><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="">Todos</option>{[...new Set(items.map(i=>i.status))].map(v=><option key={v} value={v}>{status(v)}</option>)}</select></FormField><span>{filtered.length} oportunidades</span></div>
+    <div className="filter-bar"><FormField label="Estado"><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="ACTIVE">Vigentes</option><option value="">Historial reciente · todos</option>{[...new Set(items.map(i=>i.status))].map(v=><option key={v} value={v}>{status(v)}</option>)}</select></FormField><span>{filtered.length} tesis en esta vista · últimos 200 registros</span></div>
     <Table headers={['Contrato / lado','Estrategia / régimen','Score','Entrada / stop','R:R','Estado','Detalle']} rows={filtered.slice((page-1)*20,page*20).map(i=><tr key={i.id}>
       <td><b>{i.symbol}</b><BadgeGroup><Badge tone={i.direction==='LONG'?'good':'danger'}>{i.direction}</Badge></BadgeGroup><small>{date(i.detectedAt||i.createdAt)}</small></td>
-      <td>{status(i.strategy)}<small>{status(i.regime)} · {i.regimeConfidence}/100</small></td><td>{ratio(i.score)}</td><td>{price(i.entryReference,i.tickSize)}<small>Stop: {price(i.stopPrice,i.tickSize)}</small></td><td>{ratio(i.expectedRR)}</td><td><Badge tone={i.status==='EXECUTED'?'good':''}>{status(i.status)}</Badge></td><td><Button variant="small ghost" onClick={()=>open(i.id)}>Abrir</Button></td>
+      <td>{status(i.strategy)}<small>{status(i.regime)} · {i.regimeConfidence}/100</small></td><td>{ratio(i.score)}</td><td>{price(i.entryReference,i.tickSize)}<small>Stop: {price(i.stopPrice,i.tickSize)}</small></td><td>{ratio(i.expectedRR)}</td><td><Badge size="sm" tone={i.status==='EXECUTED'?'good':''}>{status(i.status)}</Badge></td><td><Button variant="small ghost" onClick={()=>open(i.id)}>Abrir</Button></td>
     </tr>)} empty="En este momento no hay oportunidades registradas. No operar es válido cuando ningún setup alcanza calidad suficiente."/><Pager page={page} pages={pages} setPage={setPage}/>
   </Card>;
 }
@@ -1301,6 +1311,19 @@ function Portfolio({ data, close, busy }) {
     positions = data.positions || [];
   return (
     <>
+      <Card title={data.mode === 'LIVE' ? 'Patrimonio de la cuenta Futures' : 'Cuenta simulada PAPER'}>
+        <p className="hint">Qué tiene la cuenta. La autorización de capital V3 se administra en Configuración; el rendimiento del bot excluye posiciones externas.</p>
+        <Table headers={['Asset', 'Wallet', 'Patrimonio', 'Disponible', 'Margen posiciones', 'PnL flotante']} rows={(data.assets || []).map(a => <tr key={a.asset}><td><b>{a.asset}</b></td><td>{money(a.walletBalance,a.asset)}</td><td>{money(a.accountEquity,a.asset)}</td><td>{money(a.availableBalance,a.asset)}</td><td>{money(a.usedMargin,a.asset)}</td><td>{money(a.unrealizedPnl,a.asset)}</td></tr>)} empty="No hay balances disponibles. Reintente la consulta de cuenta." />
+      </Card>
+      <Card title="Patrimonio y resultado atribuible a V3">
+        <div className="summary-list">{[
+          ['Capital inicial V3',money(risk.initialEquity)], ['Capital asignado',money(risk.allocatedCapital)],
+          ['Patrimonio V3',money(risk.botEquity)], ['Resultado realizado neto',money(risk.realizedPnl)],
+          ['PnL flotante V3',money(risk.unrealizedPnl)], ['PnL acumulado V3',money(risk.accumulatedPnl)],
+          ['Beneficio autorizado para reinvertir',money(risk.reinvestedProfit)], ['Beneficio pendiente',money(risk.pendingReinvestment)],
+          ['Capital operativo',money(risk.operatingCapital)], ['Base de riesgo',money(risk.riskBasis)]
+        ].map(([label,value])=><span key={label}>{label}<b>{value}</b></span>)}</div>
+      </Card>
       <div className="metrics">
         <Metric label="Disponible" value={money(risk.freeCapital)} />
         <Metric label="Margen usado" value={money(risk.usedMargin)} />
@@ -1315,7 +1338,7 @@ function Portfolio({ data, close, busy }) {
         <PositionTable positions={positions.filter(p => !p.external)} close={close} busy={busy} />
       </Card>
       {data.mode === 'LIVE' && positions.some(p => p.external) && <Card title="Posiciones externas · sólo lectura"><p className="hint">Su exposición se evalúa a nivel de cuenta Binance. No consume el presupuesto de riesgo propio V3 ni se incluye en su performance.</p><PositionTable positions={positions.filter(p => p.external)} close={() => {}} busy="readonly" /></Card>}
-      <div className="grid two">
+      <div className="grid two portfolio-exposure-cards">
         <Card title="Concentración por estrategia">
           <Table
             headers={["Estrategia", "Riesgo"]}
@@ -1354,7 +1377,7 @@ function Portfolio({ data, close, busy }) {
 }
 
 function Decisions({ mode, open }) {
-  const [filters,setFilters]=useState({symbol:'',strategy:'',outcome:'',regime:'',from:'',to:''}), [page,setPage]=useState(1), [result,setResult]=useState({rows:[],total:0,pages:1}), [loading,setLoading]=useState(true), [error,setError]=useState('');
+  const [filters,setFilters]=useState({symbol:'',strategy:'',outcome:'IMPORTANT',regime:'',from:'',to:''}), [page,setPage]=useState(1), [result,setResult]=useState({rows:[],total:0,pages:1}), [loading,setLoading]=useState(true), [error,setError]=useState('');
   useEffect(()=>{
     let current=true;
     const refresh=()=>{setLoading(true);api.get('/decisions',{params:{...filters,mode,page,pageSize:20}}).then(x=>{if(current){setResult(x);setError('');}}).catch(e=>current&&setError(e.message)).finally(()=>current&&setLoading(false));};
@@ -1367,7 +1390,7 @@ function Decisions({ mode, open }) {
     <div className="filter-grid">
       <FormField label="Contrato" help="Nombre completo del contrato."><input placeholder="SOLUSDC" value={filters.symbol} onChange={e=>set('symbol',e.target.value.toUpperCase())}/></FormField>
       <FormField label="Estrategia"><select value={filters.strategy} onChange={e=>set('strategy',e.target.value)}><option value="">Todas</option>{['MEAN_REVERSION','TREND_PULLBACK','BREAKOUT'].map(v=><option key={v} value={v}>{status(v)}</option>)}</select></FormField>
-      <FormField label="Resultado"><select value={filters.outcome} onChange={e=>set('outcome',e.target.value)}><option value="">Todos</option>{['NO_SETUP','WATCHING','EXECUTED','REJECTED_LOW_SCORE','REJECTED_RISK','REJECTED_CORRELATION','REJECTED_EXPOSURE','REJECTED_SPREAD','REJECTED_FUNDING','REJECTED_STALE','REJECTED_POST_FILL_RISK','EXPIRED','SHADOW_OPEN','SHADOW_CLOSED'].map(v=><option key={v} value={v}>{status(v)}</option>)}</select></FormField>
+      <FormField label="Resultado"><select value={filters.outcome} onChange={e=>set('outcome',e.target.value)}><option value="IMPORTANT">Ejecuciones y resultados finales</option><option value="">Todos · incluye diagnóstico</option>{['NO_SETUP','WATCHING','EXECUTED','REJECTED_LOW_SCORE','REJECTED_RISK','REJECTED_CORRELATION','REJECTED_EXPOSURE','REJECTED_SPREAD','REJECTED_FUNDING','REJECTED_STALE','REJECTED_POST_FILL_RISK','EXPIRED','SHADOW_OPEN','SHADOW_CLOSED'].map(v=><option key={v} value={v}>{status(v)}</option>)}</select></FormField>
       <FormField label="Régimen"><select value={filters.regime} onChange={e=>set('regime',e.target.value)}><option value="">Todos</option>{['TREND_UP','TREND_DOWN','RANGE','UNCERTAIN'].map(v=><option key={v} value={v}>{status(v)}</option>)}</select></FormField>
       <FormField label="Desde (UTC)"><input type="date" value={filters.from} onChange={e=>set('from',e.target.value)}/></FormField>
       <FormField label="Hasta (UTC)"><input type="date" value={filters.to} onChange={e=>set('to',e.target.value)}/></FormField>
@@ -1380,6 +1403,7 @@ function Decisions({ mode, open }) {
 
 function PositionTable({ positions, close, busy }) {
   const [selected, setSelected] = useState(null);
+  useEffect(() => { if (selected) { const current = positions.find(p => p.id === selected.id); if (current) setSelected(current); } }, [positions, selected?.id]);
   return <><Table headers={['Contrato / lado','Entrada / mark','PnL vivo','Stop / objetivo','Leverage','Estado','Acciones']}
     rows={positions.map(p => <tr key={p.id}>
       <td><b>{p.symbol}</b><BadgeGroup><Badge tone={p.side === 'LONG' ? 'good' : 'danger'}>{p.side}</Badge>{p.external && <Badge>EXTERNA</Badge>}</BadgeGroup><small>{p.external ? 'Sólo lectura' : status(p.strategy)}</small></td>
@@ -1392,11 +1416,16 @@ function PositionTable({ positions, close, busy }) {
     </tr>)} empty="No hay posiciones abiertas. El motor espera una oportunidad válida." />
     {selected && <Modal title={selected.symbol+' · '+(selected.external?'Externa / sólo lectura':'Detalle de posición')} close={()=>setSelected(null)}>
       <div className="summary-list">{[
+        ['Liquidación / entorno',selected.settlementAsset+' · '+selected.mode],
+        ['PnL no realizado',money(selected.unrealizedPnl,selected.settlementAsset)], ['ROI sobre margen',percent(selected.pnlPct)],
+        ['Entrada',price(selected.entryPrice,selected.tickSize)], ['Mark',price(selected.markPrice,selected.tickSize)],
+        ['Stop Loss',price(selected.currentStop||selected.stopPrice,selected.tickSize)], ['Take Profit',price(selected.targetPrice,selected.tickSize)],
+        ['Leverage',selected.leverage ? selected.leverage+'x' : '—'],
         ['Cantidad',quantity(selected.remainingQuantity,selected.stepSize)],
         [selected.external ? 'Riesgo externo estimado' : 'Riesgo V3',money(selected.external ? selected.externalExposure?.estimatedRisk : selected.plannedRiskUsd,selected.settlementAsset)],
         ['Notional',money(selected.notional,selected.settlementAsset)],
         ['Margen',money(selected.margin,selected.settlementAsset)],['Modo de margen',status(selected.marginMode)],
-        ['Liquidación',selected.mode==='PAPER'?'No aplica':price(selected.liquidationPrice,selected.tickSize)],['R actual',formatR(selected.currentR)],
+        ['Liquidación',selected.mode==='PAPER'?'—':price(selected.liquidationPrice,selected.tickSize)],['R actual',formatR(selected.currentR)],
         ...(!selected.external ? [['MFE / MAE',money(selected.mfe)+' / '+money(selected.mae)],['Comisiones / funding',money(selected.fees)+' / '+money(selected.funding)]] : [['Distancia al stop verificado',percent(selected.externalExposure?.stopDistancePct)]]),
         ['Apertura',date(selected.openedAt)],['Protección',status(selected.status)]
       ].map(([label,value])=><span key={label}>{label}<b>{value}</b></span>)}</div>
@@ -1408,10 +1437,11 @@ function PositionTable({ positions, close, busy }) {
 }
 
 function History(){
-  const [items,setItems]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true),[page,setPage]=useState(1),[selected,setSelected]=useState(null);
-  useEffect(()=>{let current=true;api.get('/history').then(x=>current&&setItems(x)).catch(e=>current&&setError(e.message)).finally(()=>current&&setLoading(false));return()=>{current=false;};},[]);
+  const [items,setItems]=useState([]),[pages,setPages]=useState(1),[error,setError]=useState(''),[loading,setLoading]=useState(true),[page,setPage]=useState(1),[selected,setSelected]=useState(null);
+  useEffect(()=>{let current=true;setLoading(true);api.get('/history',{params:{page,pageSize:20}}).then(x=>{if(current){setItems(x.rows);setPages(x.pages);setError('');}}).catch(e=>current&&setError(e.message)).finally(()=>current&&setLoading(false));return()=>{current=false;};},[page]);
+  const detail=async id=>{try{setSelected(await api.get('/positions/'+id));}catch(e){setError(e.message);}};
   if(loading)return <SectionLoading text="Cargando historial…"/>;if(error)return <SectionError message={error}/>;
-  return <><Table headers={['Cierre','Contrato / lado','Estrategia','Entrada / salida','Neto / R','Motivo','Detalle']} rows={items.slice((page-1)*20,page*20).map(i=><tr key={i.id}><td>{date(i.closedAt)}</td><td><b>{i.symbol}</b><small>{i.side}</small></td><td>{status(i.strategy)}</td><td>{price(i.entryPrice,i.tickSize)}<small>Salida: {price(i.exitPrice,i.tickSize)}</small></td><td className={Number(i.netPnl)>=0?'positive':'negative'}>{money(i.netPnl,i.settlementAsset)}<small>{formatR(i.realizedR)}</small></td><td>{status(i.closeReason)}</td><td><Button variant="small ghost" onClick={()=>setSelected(i)}>Abrir</Button></td></tr>)} empty="Todavía no hay operaciones cerradas en este entorno."/><Pager page={page} pages={Math.max(1,Math.ceil(items.length/20))} setPage={setPage}/>
+  return <><Table headers={['Cierre','Contrato / lado','Estrategia','Entrada / salida','Neto / R','Motivo','Detalle']} rows={items.map(i=><tr key={i.id}><td>{date(i.closedAt)}</td><td><b>{i.symbol}</b><small>{i.side}</small></td><td>{status(i.strategy)}</td><td>{price(i.entryPrice,i.tickSize)}<small>Salida: {price(i.exitPrice,i.tickSize)}</small></td><td className={Number(i.netPnl)>=0?'positive':'negative'}>{money(i.netPnl,i.settlementAsset)}<small>{formatR(i.realizedR)}</small></td><td>{status(i.closeReason)}</td><td><Button variant="small ghost" onClick={()=>detail(i.id)}>Abrir</Button></td></tr>)} empty="Todavía no hay operaciones cerradas en este entorno."/><Pager page={page} pages={pages} setPage={setPage}/>
   {selected&&<Modal title={selected.symbol+' · Operación cerrada'} close={()=>setSelected(null)}><div className="summary-list">{[['MFE',money(selected.mfe)],['MAE',money(selected.mae)],['Comisiones',money(selected.fees)],['Funding',money(selected.funding)],['Resultado',money(selected.netPnl)],['R neto',formatR(selected.realizedR)],['Motivo',status(selected.closeReason)]].map(([label,value])=><span key={label}>{label}<b>{value}</b></span>)}</div><DecisionExplanation record={selected}/><details><summary>Órdenes y datos técnicos</summary><JsonBlock value={selected}/></details></Modal>}
   </>;
 }
@@ -2295,7 +2325,8 @@ function ResetPaperModal({ config, action, busy, close }) {
   </Modal>;
 }
 
-function Settings({ config, action, busy }) {
+function Settings({ config, capital, action, busy }) {
+  const [reinvestmentAmount,setReinvestmentAmount]=useState('');
   const [policy, setPolicy] = useState(config.policy || {}),
     [mode, setMode] = useState(config.mode || "PAPER"),
     [settlementAsset, setSettlementAsset] = useState(
@@ -2477,20 +2508,11 @@ function Settings({ config, action, busy }) {
           ))}
         </div>
         <div className="form-grid toggles">
-          <label className="switch">
-            <input
-              type="checkbox"
-              checked={Boolean(policy.autoCompound)}
-              onChange={(event) => update("autoCompound", event.target.checked)}
-            />
-            <span>
-              Capitalización automática
-              <small>
-                El tamaño sigue el equity sin aumentar el porcentaje de riesgo
-                configurado.
-              </small>
-            </span>
-          </label>
+          <FormField label="Reinversión de beneficios" help="Autoriza usar beneficio neto realizado propio, sin modificar PnL ni porcentajes máximos de riesgo. El flotante no se reinvierte.">
+            <select value={policy.reinvestmentMode || (policy.autoCompound === false ? 'OFF' : 'AUTOMATIC')} onChange={e=>setPolicy(old=>({...old,reinvestmentMode:e.target.value,autoCompound:e.target.value!=='OFF'}))}>
+              <option value="OFF">OFF · no reinvertir ganancias</option><option value="AUTOMATIC">AUTOMATIC · beneficio neto positivo</option><option value="MANUAL">MANUAL · autorización explícita</option>
+            </select>
+          </FormField>
           <label className="switch">
             <input
               type="checkbox"
@@ -2510,6 +2532,11 @@ function Settings({ config, action, busy }) {
         </div>
       </details>
       <StrategySettings policy={policy} setPolicy={setPolicy} />
+      {(config.policy?.reinvestmentMode === 'MANUAL') && <Card title="Autorizar reinversión manual">
+        <div className="summary-list"><span>Beneficio neto positivo<b>{money(capital?.accumulatedProfit)}</b></span><span>Reinvertido efectivo<b>{money(capital?.reinvestedProfit)}</b></span><span>Beneficio pendiente<b>{money(capital?.pendingReinvestment)}</b></span></div>
+        <FormField label={`Importe adicional (${settlementAsset})`} help="Debe ser beneficio neto realizado disponible. La autorización no se registra como una ganancia ni cambia el patrimonio."><input type="number" min="0" step="0.01" value={reinvestmentAmount} onChange={e=>setReinvestmentAmount(e.target.value)}/></FormField>
+        <Button disabled={Boolean(busy)||config.state!=='STOPPED'||!(Number(reinvestmentAmount)>0)||Number(reinvestmentAmount)>Number(capital?.pendingReinvestment)} onClick={()=>action('reinvest',()=>api.post('/portfolio/reinvest',{amount:Number(reinvestmentAmount)}),'Beneficio autorizado para reinversión.')}>Autorizar reinversión</Button>
+      </Card>}
       <Card title="Guardar configuración">
         <div className="button-row">
           <button

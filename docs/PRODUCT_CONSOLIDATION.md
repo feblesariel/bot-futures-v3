@@ -41,8 +41,8 @@ y errores de bootstrap tienen vistas recuperables, no un fondo vacío.
 
 ## Alcance de validación
 
-Los smokes críticos y QA se conservan como fuente reproducible; consulte
-[mantenimiento](REPOSITORY_MAINTENANCE.md). Fixtures/mock no equivalen a entradas
+Los antiguos scripts de auditoría y QA se retiraron del repositorio para reducir
+artefactos no operativos; consulte [mantenimiento](REPOSITORY_MAINTENANCE.md). Fixtures/mock no equivalen a entradas
 espontáneas ni certifican ejecución LIVE. Un diagnóstico privado sólo valida
 lectura. PAPER es el modo inicial y LIVE permanece deshabilitado por defecto.
 

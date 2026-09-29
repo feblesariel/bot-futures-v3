@@ -13,7 +13,7 @@ npm run setup
 npm start
 ```
 
-Abra `http://localhost:3003` (o el `PORT` indicado por setup). El asistente instala dependencias, crea `.env` y secretos, prepara base/usuario MySQL, aplica migraciones, crea el único usuario de login, compila el frontend y ejecuta doctor. En una base nueva, la primera sesión abre un asistente breve para elegir PAPER, USDC/USDT, capital y perfil de riesgo. La segunda ejecución de setup preserva claves y datos. Comandos adicionales: `npm run doctor`, `npm run migrate`, `npm run build`, `npm run smoke`.
+Abra `http://localhost:3003` (o el `PORT` indicado por setup). El asistente instala dependencias, crea `.env` y secretos, prepara base/usuario MySQL, aplica migraciones, crea el único usuario de login, compila el frontend y ejecuta doctor. En una base nueva, la primera sesión abre un asistente breve para elegir PAPER, USDC/USDT, capital y perfil de riesgo. La segunda ejecución de setup preserva claves y datos. Comandos adicionales: `npm run doctor`, `npm run migrate`, `npm run build`.
 
 ## Uso inicial seguro
 
@@ -31,12 +31,12 @@ Las velas 5m de candidatos llegan por WebSocket y actualizan RSI intravela. Las 
 
 Si el Market WS queda stale, el motor bloquea entradas, reconstruye velas por REST y reconecta una sola suscripción por contrato. Sólo vuelve automáticamente a RUNNING tras verificar datos recientes, features calculables, MySQL y, en LIVE, reconciliación segura. STOP no deja una posición PAPER sin seguimiento de precio.
 
-Validación local relevante: `npm run smoke`, `npm run smoke:autonomous`, `npm run smoke:market`, `npm run smoke:shadow` y `npm run smoke:research`. Los smokes que escriben posiciones requieren `SMOKE_ALLOW_PAPER_DB=1` y una base descartable.
+Para validar una instalación, utilice `npm run doctor` y compruebe `/health` después de `npm start`. No ejecute pruebas que escriban posiciones contra una base de uso real.
 
 Lea [arquitectura](docs/ARCHITECTURE.md), [configuración](docs/CONFIGURATION.md), [manual](docs/USER_MANUAL.md), [glosario](docs/GLOSSARY.md), [PAPER](docs/PAPER_MODE.md), [LIVE](docs/LIVE_MODE.md) y [backtesting/walk-forward](docs/BACKTESTING.md).
 
 Estado del producto: [consolidación de producto](docs/PRODUCT_CONSOLIDATION.md). PAPER/LIVE conservan contextos independientes. **Reiniciar PAPER elimina toda la simulación** y requiere escribir RESET PAPER; no toca LIVE ni secretos. El intervalo del scanner visible gobierna su timer real. Research usa una cartera cronológica compartida en worker y contextos 1h/4h cerrados.
 
-Pruebas aisladas: `npm run smoke:isolated`, `npm run smoke:product`, `npm run smoke:first-run-isolated`, `npm run smoke:research-portfolio`, `npm run smoke:research-worker`. Los runners crean bases/usuarios de prueba separados y los eliminan en `finally`, incluso al fallar; no resetean la cuenta del usuario. `npm run smoke:test-cleanup` verifica esa protección. QA visual opcional: `npm run qa:install`, luego `npm run smoke:visual` o `npm run smoke:visual-first-run`. Usa Edge/Chrome instalado (o `QA_BROWSER_EXECUTABLE`); tooling y resultados no se versionan. Los scripts visuales usan fixtures, no credenciales reales.
-
 Referencias vigentes: [capital/DD](docs/CAPITAL_MANAGEMENT.md), [LIVE](docs/LIVE_MODE.md), [fórmulas exactas](docs/DECISION_ENGINE_AUDIT.md) y [mantenimiento del repositorio](docs/REPOSITORY_MAINTENANCE.md). Los resultados locales de diagnóstico pueden contener datos privados: `reports/` está excluido de Git.
+
+Reinversión: OFF, AUTOMATIC o MANUAL, sólo con beneficio neto realizado propio. La migración 014 conserva saldos e historia. Después de pérdida del lease MySQL se exige START explícito; un 500/503 no elimina la sesión web. La [auditoría final](V3_FINAL_AUDIT_AND_LIVE_CERTIFICATION.md) se conserva como evidencia histórica de alcance y limitaciones, no como certificación de órdenes LIVE.

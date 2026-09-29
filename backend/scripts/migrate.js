@@ -199,7 +199,13 @@ const { defaults, mergePolicy } = require("../src/services/policy");
       await db.SchemaMigration.create({name:'013-v3-paper-capital-budget'},{transaction});
     });
   }
-  console.log("V3 migrations 001-013 applied; existing financial data preserved.");
+  if (!(await db.SchemaMigration.findByPk('014-v3-reinvestment-history'))) {
+    // FinancialAccount.manualReinvestedProfit was added by the idempotent
+    // additive column loop. EXPLAIN validates the existing history index;
+    // no speculative indexes or destructive data conversions are necessary.
+    await db.SchemaMigration.create({ name: '014-v3-reinvestment-history' });
+  }
+  console.log("V3 migrations 001-014 applied; existing financial data preserved.");
 })()
   .catch((error) => {
     console.error("Migration failed:", error.message);

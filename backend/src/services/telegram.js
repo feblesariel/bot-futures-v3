@@ -1,6 +1,7 @@
 const axios=require('axios');
 const db=require('../models');
 const {decrypt}=require('../utils/crypto');
+const {observe}=require('./connection-diagnostics');
 
 function explanation(error){
   const status=error.response?.status;
@@ -19,7 +20,7 @@ class TelegramService{
     if(!x?.enabled){if(strict)throw Object.assign(Error('Active Telegram antes de probar la conexión.'),{status:400,code:'TELEGRAM_DISABLED'});return {ok:false,disabled:true};}
       const token=decrypt({ciphertext:x.tokenCiphertext,iv:x.tokenIv,tag:x.tokenTag});
       const chatId=decrypt({ciphertext:x.chatIdCiphertext,iv:x.chatIdIv,tag:x.chatIdTag});
-      await axios.post(`https://api.telegram.org/bot${token}/sendMessage`,{chat_id:chatId,text},{timeout:10000});
+      await observe('telegram','sendMessage','api.telegram.org',()=>axios.post(`https://api.telegram.org/bot${token}/sendMessage`,{chat_id:chatId,text},{timeout:10000}));
       if(x.status!=='CONNECTED')await x.update({status:'CONNECTED'});
       return {ok:true};
     }catch(error){

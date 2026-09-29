@@ -1,8 +1,22 @@
 # Diagnóstico
 
+## Sesión, lease MySQL e historial
+
+La sesión JWT dura 12 horas y se renueva cada 30 minutos mientras el navegador está abierto. Únicamente un 401 de autenticación limpia la sesión; 500, 503 y fallos de red conservan el token y permiten reintentar. El logout del navegador no detiene el backend.
+
+El lease es un GET_LOCK exclusivo de una conexión MySQL dedicada. Tiene heartbeat ajustado a wait_timeout y verificación de IS_USED_LOCK. Al perderlo se bloquean entradas y escrituras de managers hasta recuperar ownership; el WS continúa recibiendo precios. El servidor intenta reconectar y adquirir el mismo lock. Tras recuperación exige START explícito. Las protecciones LIVE ya confirmadas permanecen en Binance. PAPER no puede confirmar fills durante una caída de DB: al volver procesa precio fresco actual, sin inventar fills o MFE de ticks perdidos.
+
+Out of sort memory es distinto de lease lost. Historial y Decisions ordenan primero IDs y después cargan sólo la página. Órdenes/fills/JSON completos se consultan al abrir detalle. No se cambia sort_buffer_size. El EXPLAIN de la regresión en la DB aislada de la auditoría usó el índice `position_mode_status_closed` con backward index scan, sin filesort; no es un plan medido en la otra PC.
+
+`ERR_INTERNAL_ASSERTION` en `internalConnectMultipleTimeout` indica un fallo dentro de la conexión TCP/DNS de Node, no identifica por sí solo MySQL, Binance ni Telegram. El log de `uncaughtException` incluye `recentConnections`: componente/operación, host e IP sanitizados, puerto, estado, reintentos y tiempo transcurrido. No contiene rutas, queries, headers ni credenciales. Conserve el stack completo, la versión exacta de Node, timestamp y esas conexiones al reportarlo. Una excepción interna de origen desconocido sigue causando shutdown seguro; no se reintenta una orden ni se reanuda el motor automáticamente. Las protecciones LIVE ya confirmadas viven en Binance. Si el error reaparece, identifique el socket pendiente/fallido y el componente antes de atribuirlo a un servicio.
+
+Los incidentes anteriores de lease, memoria de ordenación y sesión fueron observados en otra PC. La ausencia de un schema o un fallo de doctor en esta PC no explica retroactivamente esos incidentes. Para confirmar si `Out of sort memory` persiste después del arreglo se necesita timestamp, versión desplegada, SQL/endpoint y plan de la DB afectada; no aumente `sort_buffer_size` a ciegas.
+
+Si doctor informa que la DB configurada no existe, restaure/verifique la instalación correcta antes de operar: no corresponde recrear una cuenta con historia durante una auditoría.
+
 Cambiar de PAPER/USDT a un contexto LIVE/USDC previamente guardado restaura la moneda de LIVE, no la cambia. Posiciones externas LIVE no bloquean cambios dentro de PAPER. El modo actual debe estar detenido y sin posiciones propias para salir de él. Un START rechazado por LIVE deliberadamente deshabilitado no cambia un motor STOPPED a DEGRADED; una falla técnica real sí puede degradarlo. El diagnóstico Binance común informa autenticación/modo técnico sin mostrar balances o posiciones del otro entorno.
 
-- `npm run doctor`: Node, `.env`, secretos, MySQL, esquema 001–013 y frontend build. No revela secretos.
+- `npm run doctor`: Node, `.env`, secretos, MySQL, esquema 001–014 y frontend build. No revela secretos.
 - PAPER con saldo pero presupuesto heredado demasiado pequeño: aplique la migración 013 con el motor detenido. Alinea el techo PAPER a su capital inicial, sin borrar ni reiniciar rendimiento. No confundir con Reiniciar PAPER, que sí elimina toda la simulación.
 - Research tarda y antes cortaba consultas: el cálculo ahora corre en worker thread; la API y gestión de posiciones siguen respondiendo. Una ejecución interrumpida al apagar queda ERROR y puede repetirse.
 - Decisiones antiguas: use filtros y paginación del servidor; los días del filtro son UTC. Para ver otro entorno cambie modo con el motor detenido y sin posiciones propias.
@@ -18,7 +32,7 @@ Cambiar de PAPER/USDT a un contexto LIVE/USDC previamente guardado restaura la m
 - `REJECTED_POST_FILL_RISK`: el precio simulado/real o el redondeo volvió inseguro un plan que era válido antes del fill. Es un rechazo esperado; no aumente límites sólo para ocultarlo.
 - Backtest y producción difieren: el simulador usa resolución 1m y no conoce orden intraminuto ni profundidad histórica. Funding se incorpora sólo donde Binance entrega datos. Consulte [BACKTESTING](BACKTESTING.md).
 
-Para verificar en una base descartable: `npm run smoke`, `npm run smoke:autonomous`, `npm run smoke:market`, `npm run smoke:shadow`, `npm run smoke:research` y los smokes API. Los que usan `SMOKE_ALLOW_PAPER_DB=1` **escriben History PAPER** y nunca deben apuntar a la base habitual.
+Para verificar instalación normal use `npm run doctor` y `/health`. Los antiguos smokes que escribían posiciones se retiraron; ninguna prueba destructiva debe apuntar a la base habitual.
 
 ## LIVE: patrimonio, disponible y exposición externa
 

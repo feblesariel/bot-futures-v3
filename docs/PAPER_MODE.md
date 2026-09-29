@@ -8,7 +8,7 @@ El motor gestiona varias posiciones PAPER por símbolo. Según la policy ejecuta
 
 El fill PAPER aplica slippage base más spread/liquidez/volatilidad. Después del fill se repiten todos los hard limits; si empeora el riesgo se registra `REJECTED_POST_FILL_RISK` y no nace una posición. La contabilidad multi-símbolo se serializa transaccionalmente para no perder actualizaciones de balance.
 
-La herramienta **Prueba técnica PAPER** genera un LONG/SHORT con precio WS real y pasa por ranking, riesgo y ejecución PAPER. Omite el detector estratégico y el cooldown de reentrada de pruebas; respeta capital, exposición, lock y filtros. Es útil para verificar el circuito, no para evaluar rentabilidad. `npm run smoke:paper-api` requiere variables explícitas y una base aislada; crea y cierra operaciones ficticias.
+La herramienta **Prueba técnica PAPER** genera un LONG/SHORT con precio WS real y pasa por ranking, riesgo y ejecución PAPER. Omite el detector estratégico y el cooldown de reentrada de pruebas; respeta capital, exposición, lock y filtros. Es útil para verificar el circuito, no para evaluar rentabilidad. Los antiguos scripts aislados de auditoría fueron retirados; esta función de la aplicación permanece.
 
 PAPER y LIVE son contextos independientes. En PAPER no se consulta ni se muestra la cuenta Binance privada, sus posiciones ni sus métricas financieras. Una posición LIVE externa no bloquea la simulación. Para consultar Binance se cambia explícitamente a LIVE con el motor detenido y sin posiciones propias abiertas.
 

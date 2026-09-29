@@ -286,6 +286,7 @@ class AutonomousEngine {
   }
   async recoverMarket() {
     if (
+      this.databaseBlocked || cfg.databaseLeaseReady === false ||
       this.marketRecoveryBusy ||
       this.starting ||
       this.stopping ||
@@ -347,6 +348,7 @@ class AutonomousEngine {
   }
   validatePolicy(policy) {
     validateRiskPolicy(policy);
+    if (!['OFF', 'AUTOMATIC', 'MANUAL'].includes(require('./reinvestment').reinvestmentMode(policy))) throw Object.assign(Error('Seleccione reinversión OFF, AUTOMATIC o MANUAL.'), { status: 400, code: 'INVALID_POLICY' });
     const mean = policy.strategyPolicies?.MEAN_REVERSION || {};
     if (
       !(
@@ -385,6 +387,7 @@ class AutonomousEngine {
     }
   }
   async start(confirmLive = false) {
+    if (this.databaseBlocked || cfg.databaseLeaseReady === false) throw Object.assign(Error('La conexión exclusiva con MySQL no está confirmada.'), { status: 503, code: 'DATABASE_LEASE_LOST' });
     if (this.starting || this.stopping || this.contextBusy)
       throw Object.assign(Error("El motor ya está iniciando o deteniéndose."), {
         status: 409,
@@ -703,10 +706,12 @@ class AutonomousEngine {
   }
   async onTick(symbol, candle) {
     this.pendingTicks.set(symbol, candle);
+    if (cfg.databaseLeaseReady === false) return;
     if (this.tickBusy.has(symbol)) return;
     this.tickBusy.add(symbol);
     try {
       while (this.pendingTicks.has(symbol)) {
+        if (cfg.databaseLeaseReady === false) return;
         const current = this.pendingTicks.get(symbol);
         this.pendingTicks.delete(symbol);
         let managementFeatures = null;
@@ -715,6 +720,7 @@ class AutonomousEngine {
         await this.shadow.onPrice(symbol, current.close);
         const bot = await this.config();
         if (
+          this.databaseBlocked || cfg.databaseLeaseReady === false ||
           this.stopping ||
           bot.state !== "RUNNING" ||
           !this.market.fresh(symbol) ||
@@ -912,8 +918,10 @@ class AutonomousEngine {
     if (bot.mode === 'PAPER') {
       const unrealized = views.reduce((sum, p) => sum + n(p.unrealizedPnl), 0);
       account = { accountEquity: n(bot.paperBalance) + unrealized, accountAvailable: n(bot.paperBalance) + unrealized - views.reduce((sum, p) => sum + n(p.margin), 0) };
+      this.accountAssets = [{ asset: bot.settlementAsset, walletBalance: n(bot.paperBalance), accountEquity: account.accountEquity, availableBalance: Math.max(0, account.accountAvailable), usedMargin: views.reduce((sum, p) => sum + n(p.margin), 0), unrealizedPnl: unrealized }];
     } else {
       const raw = await this.binance.account();
+      this.accountAssets = (raw.assets || []).filter(a => ['USDT', 'USDC'].includes(a.asset)).map(a => ({ asset: a.asset, walletBalance: n(a.walletBalance), accountEquity: n(a.marginBalance ?? n(a.walletBalance) + n(a.unrealizedProfit)), availableBalance: n(a.availableBalance), usedMargin: n(a.positionInitialMargin), orderMargin: n(a.openOrderInitialMargin), unrealizedPnl: n(a.unrealizedProfit) }));
       const asset = raw.assets?.find(a => a.asset === bot.settlementAsset);
       if (!asset) throw Object.assign(Error(`Binance no devuelve saldo ${bot.settlementAsset}.`), { code: 'SETTLEMENT_BALANCE_UNAVAILABLE' });
       account = { accountEquity: n(asset.marginBalance ?? n(asset.walletBalance) + n(asset.unrealizedProfit)), accountAvailable: n(asset.availableBalance) };
@@ -931,6 +939,7 @@ class AutonomousEngine {
     }
     const bot = await this.config();
     if (
+      this.databaseBlocked || cfg.databaseLeaseReady === false ||
       this.stopping ||
       bot.state !== "RUNNING" ||
       this.market.lock ||
@@ -1293,7 +1302,7 @@ class AutonomousEngine {
     );
     const gross = ownedTrades.reduce((sum, trade) => sum + n(trade.realizedPnl), 0);
     const funding = income
-      .filter((item) => item.incomeType === "FUNDING_FEE")
+      .filter((item) => item.incomeType === "FUNDING_FEE" && n(item.time) >= new Date(position.openedAt || position.createdAt).getTime() && (!position.closedAt || n(item.time) <= new Date(position.closedAt).getTime()))
       .reduce((sum, item) => sum + n(item.income), 0);
     const closingSide = position.side === "LONG" ? "SELL" : "BUY";
     const exits = ownedTrades.filter(
@@ -1440,6 +1449,24 @@ class AutonomousEngine {
         accounting.trades.length &&
         Math.abs(signedQuantity) <= Math.max(1e-8, n(position.quantity) * 1e-6)
       ) {
+        // A triggered stop or emergency flatten may leave another conditional
+        // order behind. Only persisted orders belonging to this position may
+        // be removed; read-only/disabled LIVE must never perform cleanup writes.
+        const orphaned = orders.filter(order => order.symbol === position.symbol && order.clientOrderId?.startsWith(`BOTV3_${position.id}_`));
+        if (orphaned.length) {
+          const bot = await this.config();
+          if (!cfg.liveEnabled || bot.mode !== 'LIVE') {
+            await position.update({ status: 'RECONCILING', remainingQuantity: 0, margin: 0, plannedRiskUsd: 0 });
+            mismatch = true;
+            await this.events.add('LIVE_ORPHAN_PROTECTION_PENDING', `${position.symbol}: posición flat con protecciones propias pendientes; LIVE deshabilitado, no se cancelan automáticamente.`, 'WARN', { positionId: position.id });
+            continue;
+          }
+          for (const order of orphaned) {
+            await this.binance.cancel(order, position);
+            await db.Order.update({ status: 'CANCELED' }, { where: { mode: 'LIVE', positionId: position.id, symbol: position.symbol, clientOrderId: order.clientOrderId } });
+          }
+          if ((await this.binance.openOrders(position.symbol)).some(order => order.clientOrderId?.startsWith(`BOTV3_${position.id}_`))) throw Object.assign(Error('Protecciones propias huérfanas pendientes de confirmar.'), { code: 'LIVE_ORPHAN_PROTECTION_PENDING' });
+        }
         await position.update({
           status: "CLOSED",
           remainingQuantity: 0,
@@ -1495,6 +1522,7 @@ class AutonomousEngine {
     return this.maintenancePromise;
   }
   async performMaintenance() {
+    if (cfg.databaseLeaseReady === false) return;
     if (
       this.marketRecoveryPending &&
       this.market.snapshot().state === "CONNECTED"
@@ -1517,6 +1545,12 @@ class AutonomousEngine {
         ...new Set([...open.map((x) => x.symbol), ...this.shadow.open.keys()]),
       ];
     if (watched.length && !this.market.active && !this.stopping && !this.contextBusy) await this.market.watch(watched);
+    // Revalue managed PAPER positions from a fresh current price after DB
+    // recovery. Never process a stale mark or synthesize missed tick fills.
+    if (bot.mode === 'PAPER') for (const position of open) {
+      const candle = this.market.books.get(position.symbol)?.['5m']?.at(-1);
+      if (candle && this.market.fresh(position.symbol)) await this.onTick(position.symbol, candle);
+    }
     const now = Date.now();
     await db.Opportunity.update(
       { status: "EXPIRED", finalizedAt: new Date() },
@@ -1645,6 +1679,12 @@ class AutonomousEngine {
       engineBlockReason: policyValidation.valid ? null : policyValidation.code,
       policy,
       capital: risk,
+      accountAssets: equity ? this.accountAssets || [] : [],
+      opportunityCounts: {
+        activeTheses: await db.Opportunity.count({ where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: ['DETECTED', 'WATCHING', 'READY'], validUntil: { [Op.gt]: new Date() } } }),
+        pendingRuntimeCandidates: this.opportunities.size,
+        pendingRuntimeTheses: new Set([...this.opportunities.values()].map(op => op.dbId || `${op.symbol}:${op.strategy}:${op.direction}`)).size,
+      },
       ...(bot.mode === "PAPER" ? { paperInitialEquity: bot.paperInitialEquity } : {}),
       portfolio: this.portfolioDetails(open, risk),
       market,

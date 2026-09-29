@@ -4,8 +4,7 @@ const path = require("node:path"),
   cors = require("cors"),
   bcrypt = require("bcryptjs"),
   jwt = require("jsonwebtoken"),
-  pino = require("pino"),
-  mysql = require("mysql2/promise");
+  pino = require("pino");
 const db = require("./models"),
   cfg = require("./config"),
   Secrets = require("./services/secrets"),
@@ -18,6 +17,13 @@ const db = require("./models"),
 const { active: contextActive, scope, resetPaper, decisionsPage, validateAllocation } = require('./services/environment');
 const { initializePaper, hasPaperActivity, transferPaperSettlement } = require('./services/accounting');
 const { scannerView } = require('./services/scanner-view');
+const connectionDiagnostics = require('./services/connection-diagnostics');
+const safeException = error => ({
+  name: /^[A-Za-z0-9_]{1,64}$/.test(String(error?.name || '')) ? error.name : 'Error',
+  code: /^[A-Za-z0-9_-]{1,64}$/.test(String(error?.code || error?.original?.code || '')) ? (error.code || error.original.code) : null,
+  stackFrames: String(error?.stack || '').split('\n').slice(1).filter(line => /^\s*at /.test(line))
+    .map(line => line.replace(/(?:https?|wss?):\/\/[^\s)]+/gi, '[URL_REDACTED]')),
+});
 const logger = pino({
     level: "info",
     redact: {
@@ -42,32 +48,38 @@ const logger = pino({
     Promise.resolve(fn(req, res, next)).catch(next),
   fault = (message, code = "INVALID_REQUEST", status = 400) =>
     Object.assign(Error(message), { code, status });
-async function main(overrides = {}) {
-  if (overrides.binanceAdapter && !(process.env.ISOLATED_SMOKE === '1' && cfg.db.database.startsWith('v3_finance_smoke_'))) throw Error('Test adapter requires a disposable database.');
+async function main() {
+  connectionDiagnostics.configure({ mysqlHost: cfg.db.host, mysqlPort: cfg.db.port });
   await db.sequelize.authenticate();
-  if (!(await db.SchemaMigration.findByPk("013-v3-paper-capital-budget")))
+  if (!(await db.SchemaMigration.findByPk("014-v3-reinvestment-history")))
     throw Error("Run npm run migrate before starting V3.");
-  const lock = await mysql.createConnection({
-      host: cfg.db.host,
-      port: cfg.db.port,
-      user: cfg.db.username,
-      password: cfg.db.password,
-      database: cfg.db.database,
-    }),
-    [[lease]] = await lock.query("SELECT GET_LOCK(?,0) AS ok", [
-      `trading_v3_${cfg.db.database}`.slice(0, 64),
-    ]);
-  if (lease.ok !== 1) throw Error("Another V3 process is using this database.");
+  let engine, leaseReady = false;
+  cfg.databaseLeaseReady = false;
+  const lock = new (require('./services/database-lease'))({ host: cfg.db.host, port: cfg.db.port, user: cfg.db.username, password: cfg.db.password, database: cfg.db.database }, `trading_v3_${cfg.db.database}`.slice(0, 64), (ready, code) => {
+    leaseReady = ready; cfg.databaseLeaseReady = ready;
+    if (!engine) return;
+    engine.databaseBlocked = true;
+    if (!ready) {
+      engine.marketRecoveryPending = false;
+      logger.error({ code }, 'database lease lost; entries blocked');
+    } else {
+      // Fresh positions are reloaded by managers; require an explicit START
+      // after a DB incident, never silently resume entry from a WS callback.
+      void engine.config().then(bot => bot.update({ state: 'STOPPED' })).then(() => { if (leaseReady) engine.databaseBlocked = false; }).catch(() => {});
+    }
+  });
+  await lock.start();
   const events = new Events(),
     secrets = new Secrets(),
-    binance = overrides.binanceAdapter || new Binance(secrets, events),
+    binance = new Binance(secrets, events),
     telegram = new Telegram(events),
-    engine = new Engine(binance, events, telegram),
     research = new ResearchService(binance);
-  await db.BacktestRun.update({status:'ERROR',error:'Research interrumpido por un reinicio del servidor; vuelva a ejecutarlo.'},{where:{status:'RUNNING'}});
-  await engine.initialize();
-  let leaseReady = true,
-    closing = false,
+  engine = new Engine(binance, events, telegram);
+  try {
+    await db.BacktestRun.update({status:'ERROR',error:'Research interrumpido por un reinicio del servidor; vuelva a ejecutarlo.'},{where:{status:'RUNNING'}});
+    await engine.initialize();
+  } catch (error) { await lock.stop(); throw error; }
+  let closing = false,
     requests = 0;
   const app = express();
   app.disable("x-powered-by");
@@ -99,6 +111,7 @@ async function main(overrides = {}) {
   });
   app.use('/api', wrap(async (req, res, next) => {
     if (req.path === '/login') return next();
+    if (!leaseReady) throw fault('MySQL se está recuperando. Se conserva la sesión; las nuevas entradas están bloqueadas.', 'DATABASE_UNAVAILABLE', 503);
     const bot = await engine.config();
     if (req.query.mode && req.query.mode !== bot.mode || req.query.environment && req.query.environment !== bot.mode)
       throw fault('El entorno cambió. Recargue esta vista.', 'ENVIRONMENT_MISMATCH', 409);
@@ -126,9 +139,14 @@ async function main(overrides = {}) {
       });
     }),
   );
+  app.post('/api/session/refresh', wrap(async (req, res) => {
+    // Middleware verifies the existing JWT. Transient DB errors are not auth failures.
+    res.json({ token: jwt.sign({ id: req.user.id }, cfg.sessionSecret, { expiresIn: '12h' }) });
+  }));
   app.get(
     "/health",
     wrap(async (req, res) => {
+      if (!leaseReady) return res.status(503).json({ api: 'OK', db: 'DEGRADED', engine: 'DEGRADED', systemHealth: 'UNSAFE', code: 'DATABASE_LEASE_LOST' });
       try {
         await db.sequelize.authenticate();
         const bot = await engine.config(),
@@ -515,26 +533,46 @@ async function main(overrides = {}) {
     "/api/history",
     wrap(async (req, res) => {
       const bot = await engine.config();
-      res.json(
-        (await db.Position.findAll({
-          where: { ...scope(bot), managedByBot: true, status: "CLOSED" },
-          include: [{model:db.Order,where:{mode:bot.mode},required:false},{model:db.Fill,where:{mode:bot.mode},required:false}],
-          order: [["closedAt", "DESC"]],
-          limit: 200,
-        })).map(p => ({ ...engine.positionView(p), recordedCloseReason: p.closeReason, closeReason: p.closeReason === 'STOP_LOSS' ? require('./services/exit').stopCloseReason(p) : p.closeReason })),
-      );
+      const result = await require('./services/history').historyPage(bot, req.query.page ? req.query : { pageSize: 100 });
+      result.rows = result.rows.map(p => ({ ...engine.positionView(p), recordedCloseReason: p.closeReason, closeReason: p.closeReason === 'STOP_LOSS' ? require('./services/exit').stopCloseReason(p) : p.closeReason }));
+      res.json(req.query.page ? result : result.rows);
     }),
   );
+  app.get('/api/positions/:id', wrap(async (req, res) => {
+    const bot = await engine.config();
+    const position = await db.Position.findOne({ where: { id: req.params.id, ...scope(bot) } });
+    if (!position) throw fault('Posición no encontrada.', 'NOT_FOUND', 404);
+    const [orders, fills] = await Promise.all([db.Order.findAll({ where: { positionId: position.id, mode: bot.mode } }), db.Fill.findAll({ where: { positionId: position.id, mode: bot.mode } })]);
+    res.json({ ...engine.positionView(position), Orders: orders, Fills: fills });
+  }));
+  app.post('/api/portfolio/reinvest', wrap(async (req, res) => {
+    const amount = Number(req.body.amount);
+    await db.sequelize.transaction(async transaction => {
+      const bot = await db.Configuration.findOne({ where: { singletonKey: 1 }, transaction, lock: transaction.LOCK.UPDATE });
+      if (bot.state !== 'STOPPED' || engine.contextBusy || engine.starting) throw fault('Detenga el motor antes de autorizar reinversión.', 'ENGINE_MUST_STOP', 409);
+      if (require('./services/reinvestment').reinvestmentMode(bot.policy) !== 'MANUAL') throw fault('Seleccione reinversión MANUAL en Configuración.', 'MANUAL_REINVESTMENT_REQUIRED');
+      const where = { ...scope(bot), managedByBot: true, strategy: { [require('sequelize').Op.ne]: 'IMPORTED' }, ...(bot.mode === 'PAPER' ? { paperGeneration: bot.paperGeneration } : {}) };
+      const profit = Math.max(0, Number(await db.Position.sum('netPnl', { where, transaction }) || 0));
+      const ledger = await db.FinancialAccount.findOne({ where: { accountKey: `${bot.mode}:${bot.settlementAsset}` }, transaction, lock: transaction.LOCK.UPDATE });
+      const previous = Number(ledger?.manualReinvestedProfit || 0);
+      if (!ledger || !Number.isFinite(amount) || amount <= 0 || previous + amount > profit + 1e-8) throw fault('La reinversión supera el beneficio neto realizado pendiente.', 'INSUFFICIENT_REINVESTMENT_PROFIT');
+      await ledger.update({ manualReinvestedProfit: previous + amount }, { transaction });
+      await db.Event.create({ mode: bot.mode, type: 'PROFIT_REINVESTMENT_AUTHORIZED', level: 'INFO', message: 'Beneficio V3 autorizado para reinversión.', metadata: { settlementAsset: bot.settlementAsset, amount, totalAuthorized: previous + amount, changesPerformance: false } }, { transaction });
+    });
+    res.json({ success: true });
+  }));
   app.get(
     "/api/portfolio",
     wrap(async (req, res) => {
       const snapshot = await engine.snapshot();
+      const positions = snapshot.mode === 'LIVE' ? (await db.Position.findAll({ where: { mode: 'LIVE', status: active }, order: [['id', 'DESC']] })).map(p => engine.positionView(p)) : snapshot.positions;
       res.json({
         mode: snapshot.mode,
         settlementAsset: snapshot.settlementAsset,
         capital: snapshot.capital,
         portfolio: snapshot.portfolio,
-        positions: snapshot.positions,
+        positions,
+        assets: snapshot.accountAssets,
         watchlist: snapshot.scan.watchlist,
         systemHealth: snapshot.systemHealth,
       });
@@ -884,14 +922,6 @@ async function main(overrides = {}) {
       `Trading Bot V3 Autonomous\nWeb: http://localhost:${cfg.port}\nHealth: http://localhost:${cfg.port}/health`,
     ),
   );
-  lock.on("error", (error) => {
-    leaseReady = false;
-    logger.error({ error: error.message }, "database lease lost");
-    void engine
-      .config()
-      .then((bot) => bot.update({ state: "DEGRADED" }))
-      .catch(() => {});
-  });
   const shutdown = async (reason) => {
     if (closing) return;
     closing = true;
@@ -904,32 +934,33 @@ async function main(overrides = {}) {
       logger.fatal({ requests }, "active requests remain");
       process.exit(1);
     }
-    await lock.end().catch(() => {});
+    await lock.stop();
     await db.sequelize.close();
     logger.info("shutdown complete");
   };
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
   process.on("unhandledRejection", (error) => {
-    logger.error({ error: String(error) }, "unhandled rejection");
+    logger.error({ error: safeException(error), recentConnections: connectionDiagnostics.snapshot() }, "unhandled rejection");
     void engine
       .fail(error instanceof Error ? error : Error(String(error)))
       .catch(() => {});
   });
   process.on("uncaughtException", (error) => {
     logger.fatal(
-      { message: error.message, stack: error.stack },
+      { error: safeException(error), recentConnections: connectionDiagnostics.snapshot() },
       "uncaught exception",
     );
     void shutdown("uncaughtException");
   });
+  return { server, engine, databaseLease: lock, shutdown };
 }
 const n = (value) => Number(value || 0),
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   randomId = () => require("node:crypto").randomUUID();
 if (require.main === module) main().catch(async (error) => {
   logger.fatal(
-    { message: error.message, stack: error.stack },
+    { error: safeException(error), recentConnections: connectionDiagnostics.snapshot() },
     "startup failed",
   );
   await db.sequelize.close().catch(() => {});

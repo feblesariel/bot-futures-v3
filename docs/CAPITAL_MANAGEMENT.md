@@ -6,7 +6,7 @@ Allocated Capital es un techo autorizado de gasto, no depósito, retiro, gananci
 
 Bot Equity = initialBotEquity + sum(netPnl propio V3) + sum(unrealizedPnl propio V3). Net PnL incluye comisiones, funding, parciales y fees de posiciones abiertas. Externas quedan fuera de esta curva.
 
-Available Capital = max(0,min(allocatedCapital,botEquity,accountEquity) − usedMarginV3), limitado por accountAvailable. Riesgo disponible = maxTotalOpenRiskPct*riskBasis/100 − openRisk; es otro presupuesto. Externas consumen available Binance y exposición, sin restar dos veces su margen al presupuesto V3.
+Available Capital = max(0,min(authorizedCapital,botEquity,accountEquity) − usedMarginV3), limitado por accountAvailable. authorizedCapital es allocation más beneficio neto realizado autorizado para reinversión. Riesgo disponible = maxTotalOpenRiskPct*riskBasis/100 − openRisk; es otro presupuesto. Externas consumen available Binance y exposición, sin restar dos veces su margen al presupuesto V3.
 
 ## First run y cambios administrativos
 
@@ -39,7 +39,17 @@ System Health no pasa UNSAFE por pérdidas. STOPPED sin mercado requerido es REA
 
 Centro de mando y reporte diario usan dailyStartBotEquity real del ledger, no una base inferida restando los trades cerrados al equity actual. “PnL de hoy (con flotante)” incluye variación económica y costes; las estadísticas de cierres, R y 7/30 días siguen siendo de trades cerrados. Así no se confunden resultados realizados con mark-to-market.
 
-Risk basis=min(allocation,Bot Equity,Account Equity); autoCompound OFF añade cap initialBotEquity. Ganancias pueden crecer hasta el techo, nunca encima. No hay martingale ni objetivos monetarios diarios.
+Risk basis=capital operativo; OFF añade cap initialBotEquity. El porcentaje máximo de riesgo, leverage y límites de cartera no cambian al reinvertir.
+
+## Reinversión OFF / AUTOMATIC / MANUAL
+
+Beneficio elegible=max(0,sum(netPnl propio V3)), incluido funding y comisiones registrados, excluido el flotante y cualquier posición externa. AUTOMATIC autoriza ese beneficio; OFF autoriza cero; MANUAL autoriza min(beneficio elegible, importe acumulado aprobado explícitamente). Capital autorizado=allocatedCapital+beneficio reinvertido efectivo. Capital operativo=max(0,min(capital autorizado,Bot Equity,Account Equity)). Siempre se limita el disponible por margen propio y Disponible Binance.
+
+Ejemplo MANUAL: beneficio 125, autorizado 75, pendiente 50. Si las pérdidas reducen beneficio a 20, la reinversión efectiva se reduce a 20. La autorización nunca genera un asiento de PnL ni reescala initial/peak/daily/weekly equity. La API exige STOPPED, modo MANUAL y beneficio realizado suficiente; registra PROFIT_REINVESTMENT_AUTHORIZED. Los datos permanecen separados por entorno y asset en FinancialAccounts.manualReinvestedProfit. El reset PAPER explícito pone la autorización a cero. La migración 014 agrega el campo sin modificar saldos o historia.
+
+El booleano histórico autoCompound se interpreta como AUTOMATIC/OFF mientras no exista reinvestmentMode explícito; no se reescriben configuraciones existentes al arrancar. Una edición desde la nueva UI guarda la modalidad y el booleano compatible.
+
+La validación post-fill también reserva comisión de entrada PAPER y deterioro inmediato de equity por fill adverso contra la referencia. Recalcula capital/base y rechaza si margen o riesgo superarían los mismos límites después de esos costos. Research utiliza esta misma validación. LIVE confirma primero SL/TP, después consulta los fills de la entry propia y su comisión real en userTrades; valida nuevamente el presupuesto neto antes de OPEN_PROTECTED. Si no puede confirmar fills/comisión o el neto viola límites, el flujo de error cierra exclusivamente la exposición propia comprobada. Una comisión en otro asset exige conversión confirmada; no se inventa una tarifa real usando la comisión PAPER.
 
 ## Migraciones financieras y de contexto
 

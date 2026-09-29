@@ -120,6 +120,7 @@ class ExitManager {
     point.at = Date.now();
   }
   async flushAll() {
+    if (require('../config').databaseLeaseReady === false) return;
     for (const id of this.checkpoints.keys()) {
       const position = await db.Position.findByPk(id);
       if (position && position.managedByBot && position.status === 'OPEN_PROTECTED') await this.flush(position);

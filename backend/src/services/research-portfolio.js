@@ -4,6 +4,7 @@ const { StrategyEngine } = require('./strategies');
 const { PortfolioRiskEngine } = require('./portfolio');
 const { score } = require('./scoring');
 const { financialMetrics, periodKeys } = require('./accounting');
+const { reinvestmentMetrics, reinvestmentMode } = require('./reinvestment');
 const { mergePolicy } = require('./policy');
 const ExecutionService = require('./execution');
 const n = x => Number(x || 0);
@@ -26,12 +27,15 @@ function simulatePortfolio(datasets, rawPolicy, selection, evaluationFrom, helpe
     if(!keys||keys.dailyKey!==next.dailyKey){dailyBase=lastEquity;dailyLocked=false;}
     if(!keys||keys.weeklyKey!==next.weeklyKey){weeklyBase=lastEquity;weeklyLocked=false;}
     keys=next;peak=Math.max(peak,equity);
-    const margin=pos.reduce((s,p)=>s+p.margin,0), f=financialMetrics({accountEquity:equity,accountAvailable:equity-margin,allocatedCapital:initial,initialEquity:initial,netPnl:balance-initial,unrealizedPnl:unrealized,usedMargin:margin,peakEquity:peak,dailyStartEquity:dailyBase,weeklyStartEquity:weeklyBase});
+    // Research starts a new experiment: no manual authorizations are imported
+    // from an unrelated live/paper ledger. AUTOMATIC uses realized net profit.
+    const reinvestment=reinvestmentMetrics(policy,balance-initial,0);
+    const margin=pos.reduce((s,p)=>s+p.margin,0), f=financialMetrics({accountEquity:equity,accountAvailable:equity-margin,allocatedCapital:initial,authorizedCapital:reinvestment.authorizedCapital,initialEquity:initial,netPnl:balance-initial,unrealizedPnl:unrealized,usedMargin:margin,peakEquity:peak,dailyStartEquity:dailyBase,weeklyStartEquity:weeklyBase});
     maxEquityDrawdownPct=Math.max(maxEquityDrawdownPct,f.drawdownPct);
     dailyLocked=dailyLocked||f.dailyLossPct>=policy.maxDailyLossPct;weeklyLocked=weeklyLocked||f.weeklyLossPct>=policy.maxWeeklyLossPct;
     const locked=dailyLocked?'DAILY_LOSS':weeklyLocked?'WEEKLY_LOSS':f.drawdownPct>=policy.maxDrawdownPct?'MAX_DRAWDOWN':null;
     const multiplier=locked?0:f.drawdownPct>=policy.maxDrawdownPct*.75?.5:f.drawdownPct>=policy.maxDrawdownPct*.4?.75:1;
-    const riskBasis=policy.autoCompound?f.capital:Math.min(initial,f.capital),openRisk=pos.reduce((s,p)=>s+p.plannedRiskUsd,0),strategyRisk={};
+    const riskBasis=reinvestmentMode(policy)!=='OFF'?f.capital:Math.min(initial,f.capital),openRisk=pos.reduce((s,p)=>s+p.plannedRiskUsd,0),strategyRisk={};
     for(const p of pos)strategyRisk[p.strategy]=(strategyRisk[p.strategy]||0)+p.plannedRiskUsd;
     lastEquity=equity;
     return {...f,riskBasis,openPositionCount:pos.length,openRisk,availableRisk:Math.max(0,riskBasis*policy.maxTotalOpenRiskPct/100-openRisk),longRisk:pos.filter(p=>p.side==='LONG').reduce((s,p)=>s+p.plannedRiskUsd,0),shortRisk:pos.filter(p=>p.side==='SHORT').reduce((s,p)=>s+p.plannedRiskUsd,0),strategyRisk,multiplier,state:locked?'RISK_LOCKED':multiplier<1?'REDUCED_RISK':'NORMAL',reason:locked,freeCapital:f.freeCapital};
@@ -67,9 +71,9 @@ function simulatePortfolio(datasets, rawPolicy, selection, evaluationFrom, helpe
       const plan=status?null:risk.plan(op,policy,portfolio,positions,featureMap,market,time);
       if(!status&&!plan.accepted)status=plan.reason;
       if(status){decisions.push({time,symbol:op.symbol,status,reason:plan?.detail,score:op.score});continue;}
-      const entry=ExecutionService.prototype.paperFill(op,policy).entry, post=risk.validatePostFill({op,fillPrice:entry,quantity:plan.quantity,leverage:plan.leverage,policy,portfolio,positions,featureMap,exchange:market});
+      const entry=ExecutionService.prototype.paperFill(op,policy).entry, entryFee=entry*plan.quantity*fee, post=risk.validatePostFill({op,fillPrice:entry,entryCommission:entryFee,quantity:plan.quantity,leverage:plan.leverage,policy,portfolio,positions,featureMap,exchange:market});
       if(!post.accepted){decisions.push({time,symbol:op.symbol,status:post.reason,violations:post.violations});continue;}
-      const entryFee=entry*plan.quantity*fee;balance-=entryFee;
+      balance-=entryFee;
       open.push({symbol:op.symbol,side:op.direction,strategy:op.strategy,regime:op.regime,score:op.score,opportunity:op,openTime:time,entry,initialStop:op.stopPrice,currentStop:op.stopPrice,target:op.targetCandidates[0],quantity:plan.quantity,remaining:plan.quantity,riskUsd:post.actualRisk,entryFee,fees:entryFee,gross:0,net:-entryFee,funding:0,lastFunding:time,high:entry,low:entry,atr:op.features['15m'].atr,fee,slip,margin:post.margin,notional:post.actualNotional,leverage:plan.leverage});
       decisions.push({time,symbol:op.symbol,status:'EXECUTED',score:op.score,portfolio:portfolioAt(time),plan});
     }

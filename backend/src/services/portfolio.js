@@ -50,7 +50,7 @@ class PortfolioRiskEngine {
       defaults: { baseEquity: botEquity, peakEquity: botEquity, state: 'NORMAL' }
     });
     if (!n(record.baseEquity)) await record.update({ baseEquity: botEquity });
-    const riskBasis = policy.autoCompound ? capital : Math.min(capital, financial ? n(financial.initialEquity) : n(record.baseEquity));
+    const riskBasis = require('./reinvestment').reinvestmentMode(policy) !== 'OFF' ? capital : Math.min(capital, financial ? n(financial.initialEquity) : n(record.baseEquity));
     const peak = financial ? n(financial.peakBotEquity) : Math.max(n(record.peakEquity), botEquity);
     const drawdown = financial ? n(financial.drawdownPct) : peak > 0 ? Math.max(0, peak - botEquity) / peak * 100 : 0;
     const day = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
@@ -85,7 +85,7 @@ class PortfolioRiskEngine {
     const usedMargin = own.reduce((sum, position) => sum + n(position.margin), 0);
     const external = externalExposure(mode === 'LIVE' ? positions : [], policy, accountEquity, openRisk);
     const externalMargin = external.margin;
-    if (!riskLockReason && mode === 'LIVE' && financial && Math.max(0, n(policy.allocatedCapital) - usedMargin) > n(financial.accountAvailable) + 1e-8) {
+    if (!riskLockReason && mode === 'LIVE' && financial && Math.max(0, n(financial.authorizedCapital ?? policy.allocatedCapital) - usedMargin) > n(financial.accountAvailable) + 1e-8) {
       status = 'RISK_LOCKED'; riskLockReason = 'INSUFFICIENT_BINANCE_AVAILABLE'; reason = 'Entradas bloqueadas: el capital V3 no comprometido supera el disponible que informa Binance.';
     }
     if (!riskLockReason && external.count && !external.compatible) {
@@ -225,22 +225,29 @@ class PortfolioRiskEngine {
     return { accepted: true, quantity, notional: actualNotional, margin, leverage, riskUsd: actualRisk, riskPct: actualRisk / portfolio.riskBasis * 100, stopDistancePct: stopPct * 100, qualityMultiplier, volatilityMultiplier, correlationMultiplier, drawdownMultiplier: portfolio.multiplier, historicalMultiplier, liquidityMultiplier, exposure, reason: `Riesgo ${requestedPct.toFixed(3)}%; leverage mínimo ${leverage}x.` };
   }
 
-  validatePostFill({ opportunity, op, fillPrice, quantity, leverage, policy, portfolio, positions, featureMap, exchange = {} }) {
+  validatePostFill({ opportunity, op, fillPrice, quantity, leverage, policy, portfolio, positions, featureMap, exchange = {}, entryCommission = 0 }) {
     const candidate = opportunity || op;
     const actualNotional = n(fillPrice) * n(quantity);
     const actualRisk = Math.abs(n(fillPrice) - n(candidate.stopPrice || candidate.invalidationPrice)) * n(quantity);
     const actualStopPct = Math.abs(n(fillPrice) - n(candidate.stopPrice || candidate.invalidationPrice)) / n(fillPrice);
     const margin = actualNotional / n(leverage);
+    // Commission and an adverse fill-to-reference mark consume equity at once.
+    // Recheck the existing limits against the net budget; never expand them.
+    const markLoss = Math.max(0, (n(fillPrice) - n(candidate.entryReference)) * (candidate.direction === 'LONG' ? 1 : -1) * n(quantity));
+    const equityDebit = Math.max(0, n(entryCommission)) + markLoss;
+    const capitalAfterFill = Math.max(0, Math.min(n(portfolio.capital), n(portfolio.botEquity ?? portfolio.capital) - equityDebit, n(portfolio.accountEquity ?? portfolio.capital) - equityDebit));
+    const riskBasisAfterFill = Math.min(n(portfolio.riskBasis), capitalAfterFill);
+    const freeAfterFill = Math.max(0, Math.min(n(portfolio.freeCapital) - equityDebit, capitalAfterFill - n(portfolio.usedMargin)));
     const exposure = this.exposure(candidate, policy, portfolio, positions, featureMap);
     const violations = [];
     if (![fillPrice, quantity, leverage, candidate.stopPrice || candidate.invalidationPrice].every(v => Number.isFinite(Number(v)) && Number(v) > 0) || !Number.isInteger(Number(leverage))) violations.push('INVALID_FILL_VALUES');
     if (candidate.direction === 'LONG' ? n(fillPrice) <= n(candidate.stopPrice || candidate.invalidationPrice) : n(fillPrice) >= n(candidate.stopPrice || candidate.invalidationPrice)) violations.push('INVALID_STOP_SIDE');
-    const perTrade = portfolio.riskBasis * n(policy.maxRiskPerTradePct) / 100;
-    const total = portfolio.riskBasis * n(policy.maxTotalOpenRiskPct) / 100;
-    const directionCap = portfolio.riskBasis * n(policy.maxDirectionalRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
-    const strategyCap = portfolio.riskBasis * n(policy.maxStrategyRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
-    const correlatedCap = portfolio.riskBasis * n(policy.maxCorrelatedRiskPct ?? policy.maxDirectionalRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
-    const symbolCap = portfolio.riskBasis * n(policy.maxSymbolRiskPct ?? policy.maxRiskPerTradePct) / 100;
+    const perTrade = riskBasisAfterFill * n(policy.maxRiskPerTradePct) / 100;
+    const total = riskBasisAfterFill * n(policy.maxTotalOpenRiskPct) / 100;
+    const directionCap = riskBasisAfterFill * n(policy.maxDirectionalRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
+    const strategyCap = riskBasisAfterFill * n(policy.maxStrategyRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
+    const correlatedCap = riskBasisAfterFill * n(policy.maxCorrelatedRiskPct ?? policy.maxDirectionalRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
+    const symbolCap = riskBasisAfterFill * n(policy.maxSymbolRiskPct ?? policy.maxRiskPerTradePct) / 100;
     const limits = exchangeLimits(exchange, actualNotional);
     const minQty = n(limits.lot?.minQty);
     const maxQty = n(limits.lot?.maxQty || Number.MAX_VALUE);
@@ -259,12 +266,12 @@ class PortfolioRiskEngine {
     if (exposure.directionRisk + actualRisk > directionCap + 1e-8) violations.push('MAX_DIRECTIONAL_RISK');
     if (exposure.strategyRisk + actualRisk > strategyCap + 1e-8) violations.push('MAX_STRATEGY_RISK');
     if (exposure.correlatedRisk + actualRisk > correlatedCap + 1e-8) violations.push('MAX_CORRELATED_RISK');
-    if (margin > portfolio.freeCapital + 1e-8 || margin > portfolio.capital + 1e-8 || actualNotional > portfolio.capital * n(policy.maxLeverage) + 1e-8) violations.push('ALLOCATED_CAPITAL');
+    if (margin > freeAfterFill + 1e-8 || margin > capitalAfterFill + 1e-8 || actualNotional > capitalAfterFill * n(policy.maxLeverage) + 1e-8) violations.push('ALLOCATED_CAPITAL');
     if (n(leverage) > n(policy.maxLeverage) || limits.bracket && n(leverage) > n(limits.bracket.initialLeverage)) violations.push('MAX_LEVERAGE');
     if (limits.bracket && actualNotional >= n(limits.bracket.notionalCap)) violations.push('LEVERAGE_BRACKET_NOTIONAL');
     if (n(quantity) < minQty || n(quantity) > maxQty || actualNotional < limits.minNotional) violations.push('EXCHANGE_FILTER');
     if (actualStopPct * n(policy.liquidationSafetyMultiple ?? 1.5) >= liquidationDistance) violations.push('LIQUIDATION_SAFETY');
-    return { accepted: violations.length === 0, reason: violations.length ? 'REJECTED_POST_FILL_RISK' : 'POST_FILL_RISK_OK', violations, actualEntry: fillPrice, actualNotional, actualRisk, actualRiskPct: portfolio.riskBasis ? actualRisk / portfolio.riskBasis * 100 : 0, actualStopDistancePct: actualStopPct * 100, margin, leverage, exposure, liquidationDistancePct: liquidationDistance * 100 };
+    return { accepted: violations.length === 0, reason: violations.length ? 'REJECTED_POST_FILL_RISK' : 'POST_FILL_RISK_OK', violations, actualEntry: fillPrice, actualNotional, actualRisk, actualRiskPct: riskBasisAfterFill ? actualRisk / riskBasisAfterFill * 100 : 0, actualStopDistancePct: actualStopPct * 100, margin, leverage, exposure, equityDebit, capitalAfterFill, riskBasisAfterFill, liquidationDistancePct: liquidationDistance * 100 };
   }
 }
 

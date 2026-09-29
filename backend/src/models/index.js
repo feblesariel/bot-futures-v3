@@ -10,6 +10,7 @@ const sequelize = new Sequelize(
     dialect: "mysql",
     logging: false,
     pool: { max: 8, min: 0, acquire: 20000, idle: 10000 },
+    dialectOptions: { connectTimeout: 5000, enableKeepAlive: true, keepAliveInitialDelay: 1000 },
   },
 );
 const json = () => ({
@@ -194,6 +195,7 @@ const RiskState = sequelize.define("RiskState", {
   reason: DataTypes.STRING,
 });
 const FinancialAccount = sequelize.define("FinancialAccount", {
+  manualReinvestedProfit: { type: DataTypes.DECIMAL(30, 8), allowNull: false, defaultValue: 0 },
   accountKey: { type: DataTypes.STRING, unique: true, allowNull: false },
   mode: DataTypes.STRING,
   settlementAsset: DataTypes.STRING,

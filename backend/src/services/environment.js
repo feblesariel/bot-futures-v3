@@ -74,7 +74,7 @@ async function decisionsPage(bot, query = {}) {
   const page = Math.max(1, Math.trunc(Number(query.page) || 1)), pageSize = Math.min(100, Math.max(1, Math.trunc(Number(query.pageSize) || 20)));
   const where = scope(bot);
   for (const key of ['symbol', 'strategy', 'regime']) if (query[key]) where[key] = String(query[key]).slice(0, 80);
-  if (query.outcome || query.status) where.status = String(query.outcome || query.status);
+  if (query.outcome || query.status) where.status = (query.outcome || query.status) === 'IMPORTANT' ? { [Op.notIn]: ['NO_SETUP', 'WATCHING'] } : String(query.outcome || query.status);
   if (query.date || query.from || query.to) {
     const from = query.from || query.date, to = query.to || query.date;
     const start = from ? new Date(`${from}T00:00:00Z`) : null, end = to ? new Date(`${to}T23:59:59.999Z`) : null;
@@ -83,7 +83,10 @@ async function decisionsPage(bot, query = {}) {
     if(start && end && start>end)throw fault('La fecha inicial no puede ser posterior a la final.','INVALID_DATE_RANGE');
     where.createdAt = { ...(start ? { [Op.gte]: start } : {}), ...(end ? { [Op.lte]: end } : {}) };
   }
-  const { count, rows } = await db.Decision.findAndCountAll({ where, order: [['createdAt', 'DESC'], ['id', 'DESC']], limit: pageSize, offset: (page - 1) * pageSize });
-  return { mode: bot.mode, settlementAsset: bot.settlementAsset, rows, total: count, page, pageSize, pages: Math.max(1, Math.ceil(count / pageSize)) };
+  const count = await db.Decision.count({ where });
+  const ids = await db.Decision.findAll({ attributes: ['id'], where, order: [['createdAt', 'DESC'], ['id', 'DESC']], limit: pageSize, offset: (page - 1) * pageSize, raw: true });
+  const records = ids.length ? await db.Decision.findAll({ where: { ...where, id: ids.map(p => p.id) }, attributes: { exclude: ['features', 'scoreBreakdown', 'proposal', 'portfolio'] } }) : [];
+  const indexed = new Map(records.map(r => [r.id, r]));
+  return { mode: bot.mode, settlementAsset: bot.settlementAsset, rows: ids.map(p => indexed.get(p.id)).filter(Boolean), total: count, page, pageSize, pages: Math.max(1, Math.ceil(count / pageSize)) };
 }
 module.exports = { active, scope, resetPaper, decisionsPage, validateAllocation, paperCapitalPolicy };

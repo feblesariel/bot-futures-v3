@@ -124,6 +124,7 @@ class ExecutionService {
           ...riskContext,
           op,
           fillPrice: paperFill.entry,
+          entryCommission: paperFill.entry * n(plan.quantity) * n(policy.paperFeePct) / 100,
           quantity: plan.quantity,
           leverage: plan.leverage,
           policy,
@@ -384,6 +385,9 @@ class ExecutionService {
       stopPrice: stop,
       workingType: "MARK_PRICE",
     });
+    const stopRow = (await this.binance.positions()).find(row => row.symbol === position.symbol && Math.abs(n(row.positionAmt)) > 0);
+    const confirmedStop = require('./live-orders').protectiveOrders(stopRow || {}, await this.binance.openOrders(position.symbol), position).stop;
+    if (!confirmedStop || confirmedStop.clientOrderId !== `BOTV3_${position.id}_SL`) throw Error('Hard Stop no confirmado por REST; no se continúa a Take Profit.');
     await this.order(position, "TP", {
       type: "TAKE_PROFIT_MARKET",
       side: long ? "SELL" : "BUY",
@@ -393,12 +397,21 @@ class ExecutionService {
       workingType: "MARK_PRICE",
     });
     const open = await this.binance.openOrders(position.symbol),
-      ids = new Set(open.map((x) => x.clientOrderId));
+      protection = require('./live-orders').protectiveOrders(stopRow, open, position);
     if (
-      !ids.has(`BOTV3_${position.id}_SL`) ||
-      !ids.has(`BOTV3_${position.id}_TP`)
+      protection.stop?.clientOrderId !== `BOTV3_${position.id}_SL` ||
+      protection.target?.clientOrderId !== `BOTV3_${position.id}_TP`
     )
       throw Error("Posición LIVE sin SL/TP confirmados en Binance.");
+    // Do not delay the hard stop for accounting. Once protected, confirm actual
+    // entry commissions and recheck the net budget before OPEN_PROTECTED.
+    const fills = (await this.binance.trades(position.symbol, new Date(position.openedAt).getTime() - 60000)).filter(fill => String(fill.orderId) === String(entry.orderId));
+    if (Math.abs(fills.reduce((sum, fill) => sum + n(fill.qty), 0) - qty) > 1e-8) throw Object.assign(Error('Comisiones/fills de entrada pendientes de confirmar.'), { code: 'LIVE_ENTRY_ACCOUNTING_PENDING' });
+    if (fills.some(fill => n(fill.commission) !== 0 && fill.commissionAsset !== position.settlementAsset)) throw Object.assign(Error('Comisión en otra moneda: requiere conversión confirmada.'), { code: 'COMMISSION_CONVERSION_REQUIRED' });
+    const commission = fills.reduce((sum, fill) => sum + n(fill.commission), 0);
+    const netChecked = this.portfolio.validatePostFill({ ...riskContext, op: { ...op, stopPrice: stop, entryReference: n(stopRow.markPrice) || op.entryReference }, fillPrice: actual, quantity: qty, leverage: plan.leverage, policy: position.policySnapshot, exchange, entryCommission: commission });
+    await position.update({ entryFee: commission, fees: commission, netPnl: -commission, thesis: { ...position.thesis, postFillRisk: netChecked } });
+    if (!netChecked.accepted) throw Object.assign(Error('Riesgo neto LIVE post-comisión fuera de límites.'), { code: 'REJECTED_POST_FILL_RISK', risk: netChecked });
     await position.update({ status: "OPEN_PROTECTED" });
   }
   async flattenUnprotected(position) {
@@ -585,6 +598,8 @@ class ExecutionService {
         throw Error(
           "El stop reemplazante no fue confirmado; se conserva el anterior.",
         );
+      const row = (await this.binance.positions()).find(p => p.symbol === current.symbol && Math.abs(n(p.positionAmt)) > 0);
+      if (!require('./live-orders').protectiveOrders(row || {}, [replacement], current).stop) throw Error('El nuevo stop no cubre la posición. Se conserva la protección anterior.');
       for (const old of open.filter(
         (x) =>
           x.clientOrderId?.startsWith(`BOTV3_${current.id}_SL`) &&

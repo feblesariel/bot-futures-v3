@@ -26,6 +26,4 @@ numérico: los snapshots no guardan el orden canónico de desempate del scanner.
 Esta ampliación requiere un reinicio **manual** del backend para activar la nueva
 respuesta; no reiniciar una validación PAPER en ejecución para aplicar la UI.
 Hasta entonces, la UI es compatible con la respuesta anterior (scores sólo de
-Active Watch). `npm run smoke:scanner-view` valida el caso 30 analizados / 8
-Active Watch sin conexiones a MySQL o Binance. `smoke:visual-scanner` utiliza un
-servidor de fixtures independiente y no accede al backend de la aplicación.
+Active Watch).
