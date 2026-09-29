@@ -184,6 +184,20 @@ const basicLimitKeys = new Set([
   "maxOpenPositions",
 ]);
 
+function engineControls(d, busy) {
+  const state = d.engineState || d.state;
+  const transitioning = Boolean(d.engineTransition) || ['STARTING', 'STOPPING'].includes(state);
+  const liveDisabled = d.mode === 'LIVE' && (d.liveAvailability === 'DISABLED_BY_SERVER' || d.liveAvailable === false || d.privateValidationRequired);
+  const startReason = busy ? 'Hay una operación en curso.' : transitioning ? 'El motor está en transición.' : state === 'RUNNING' ? 'El motor ya está en marcha.' : liveDisabled ? 'Inicio LIVE deshabilitado en el servidor.' : d.policyValidation?.valid === false ? 'Revise la política en Configuración.' : d.mode === 'LIVE' && d.capital?.state === 'RISK_LOCKED' ? d.capital.reason || 'Entradas bloqueadas por riesgo.' : d.mode === 'LIVE' && !(Number(d.policy?.allocatedCapital) > 0) ? 'Asigne capital a V3 antes de iniciar.' : null;
+  return {
+    state, liveDisabled,
+    start: !startReason && ['STOPPED', 'PAUSED', 'DEGRADED', 'ERROR', 'RECONCILING'].includes(state),
+    pause: !busy && !transitioning && state === 'RUNNING',
+    stop: !busy && !transitioning && state !== 'STOPPED',
+    startReason,
+  };
+}
+
 function JsonBlock({ value }) {
   return <pre className="json">{JSON.stringify(value ?? {}, null, 2)}</pre>;
 }
@@ -881,26 +895,29 @@ function RiskLockDetail({ risk, policy }) {
 
 const liveCheckNames = {
   SERVER_ENABLED: 'Habilitación LIVE', DATABASE: 'Conexión MySQL', RISK_POLICY: 'Política de riesgo',
+  DATABASE_LEASE: 'Ownership de la base',
   BINANCE_REST: 'Binance Futures', ACCOUNT_TRADING: 'Cuenta habilitada para operar', POSITION_MODE: 'Modo de posiciones',
   SINGLE_ASSET_MODE: 'Contabilidad por stablecoin', MARGIN_POLICY: 'Política de margen', ALLOCATED_CAPITAL: 'Capital disponible',
   EXTERNAL_POSITIONS: 'Posiciones externas evaluadas', EXCHANGE_FILTERS: 'Reglas del contrato', LEVERAGE_BRACKETS: 'Límites de leverage',
   RECONCILIATION: 'Posiciones V3 protegidas', RISK_UNLOCKED: 'Presupuesto de riesgo', ACCOUNT_EVALUATION: 'Evaluación de cuenta'
 };
-function LivePreparation({ preflight, busy, check }) {
+function LivePreparation({ preflight, busy, check, dirty = false }) {
   return <Card title="Preparación LIVE" className="live-preparation">
-    <p className="hint">Verifica cuenta Futures, disponible real, posiciones externas y seguridad. Sólo consultas de lectura: no envía ni modifica órdenes Binance.</p>
-    <Button variant="ghost" disabled={Boolean(busy)} onClick={check}>{busy === 'preflight' ? 'Comprobando…' : 'Comprobar preparación LIVE'}</Button>
+    <p className="hint">Cuenta, capital y seguridad · consulta de sólo lectura.</p>
+    <Button variant="ghost" disabled={Boolean(busy) || dirty} title={dirty ? 'Guarde los cambios antes de comprobar la preparación.' : undefined} onClick={check}>{busy === 'preflight' ? 'Comprobando…' : 'Comprobar preparación LIVE'}</Button>
+    {dirty && <p className="hint">Guarde los cambios para comprobar la configuración actual.</p>}
     {preflight && <>
       <p className="preflight-summary"><b>{preflight.checks.filter(c => c.ok).length} de {preflight.checks.length} requisitos cumplidos</b></p>
       <div className="preflight-list">{preflight.checks.map(c => {
-        const pending = !c.ok && c.status === 'PENDING', tone = c.ok ? 'good' : pending ? 'warn' : 'danger';
+        const checkStatus = c.status === 'CORRECT' ? 'PASS' : c.status === 'PENDING' ? 'NOT_CHECKED' : c.status || (c.ok ? 'PASS' : 'BLOCKED');
+        const passed = checkStatus === 'PASS', pending = ['WARNING', 'NOT_CHECKED'].includes(checkStatus), tone = passed ? 'good' : pending ? 'warn' : 'danger';
         return <div className={`preflight-row ${tone}`} key={c.code}>
-          <span className="preflight-icon" aria-label={c.ok ? 'Correcto' : pending ? 'Pendiente' : 'Bloqueado'}>{c.ok ? '✓' : pending ? '!' : '×'}</span>
-          <div className="preflight-content"><b>{liveCheckNames[c.code] || status(c.code)}</b><p>{c.message}</p>
+          <span className="preflight-icon" aria-label={passed ? 'Correcto' : pending ? 'Pendiente' : 'Bloqueado'}>{passed ? '✓' : pending ? '!' : '×'}</span>
+          <div className="preflight-content"><b>{liveCheckNames[c.code] || status(c.code)}</b><p>{c.reason || c.message}</p>
             {c.code === 'ALLOCATED_CAPITAL' && c.details && <div className="preflight-values"><span>Disponible Binance: <b>{money(c.details.binanceAvailable,c.details.settlementAsset)}</b></span><span>Capital solicitado V3: <b>{money(c.details.allocatedCapital,c.details.settlementAsset)}</b></span>{c.details.usedV3Margin > 0 && <span>Margen propio comprometido: <b>{money(c.details.usedV3Margin,c.details.settlementAsset)}</b></span>}</div>}
             {c.code === 'EXTERNAL_POSITIONS' && c.details?.count > 0 && <div className="preflight-values"><span>Posiciones externas: <b>{c.details.count}</b></span><span>Riesgo estimado externo: <b>{money(c.details.estimatedRisk)}</b></span><span>Límite de cuenta: <b>{money(c.details.accountRiskLimit)}</b></span></div>}
           </div>
-          <Badge size="sm" tone={tone}>{c.ok ? 'Correcto' : pending ? 'Pendiente' : 'Bloqueado'}</Badge>
+          <Badge size="sm" tone={tone}>{passed ? 'Correcto' : checkStatus === 'WARNING' ? 'Advertencia' : pending ? 'Sin comprobar' : 'Bloqueado'}</Badge>
         </div>;
       })}</div>
       <Alert tone={preflight.ready ? 'good' : 'warn'}>{preflight.ready ? 'Preparación correcta. Iniciar LIVE requiere confirmación de dinero real y datos de mercado frescos.' : 'LIVE no puede iniciar hasta resolver los requisitos pendientes o bloqueados.'}</Alert>
@@ -925,26 +942,20 @@ function CommandCenter({
   lastRefresh,
 }) {
   const [liveConfirmation, setLiveConfirmation] = useState(false), [liveAccepted, setLiveAccepted] = useState(false);
+  const controls = engineControls(d, busy);
+  const primaryMetrics = [
+    { label: d.mode === 'PAPER' ? 'Capital PAPER' : 'Capital V3', value: money(d.mode === 'PAPER' ? risk.accountEquity : p.allocatedCapital), help: d.mode === 'PAPER' ? 'Saldo simulado actual, incluido el PnL flotante.' : 'Capital autorizado al bot. Los balances Binance se consultan en Cartera.' },
+    { label: d.mode === 'PAPER' ? 'Disponible para operar' : 'Disponible V3', value: money(risk.freeCapital), help: 'Presupuesto V3 libre, limitado por margen propio y disponibilidad de la cuenta.' },
+    { label: d.mode === 'PAPER' ? 'PnL total' : 'PnL V3', value: money(Number(risk.netPnl || 0) + Number(risk.unrealizedPnl || 0)), help: 'Resultado neto propio más PnL flotante. Excluye posiciones externas.' },
+    { label: 'Riesgo abierto', value: money(risk.openRisk), sub: `Límite ${money(((risk.riskBasis || 0) * (p.maxTotalOpenRiskPct || 0)) / 100)}`, help: 'Pérdida planificada de las posiciones propias V3. Las externas se evalúan por separado.' },
+    { label: d.mode === 'LIVE' ? 'Posiciones V3' : 'Posiciones', value: `${risk.ownPositionCount ?? positions.filter(p => !p.external).length} / ${p.maxOpenPositions || '—'}`, help: 'Posiciones propias abiertas y máximo permitido.' },
+  ];
   return (
     <>
-      <div className={`metrics capital-metrics ${d.mode.toLowerCase()}`}>
-        <Metric label={d.mode === 'PAPER' ? 'Capital PAPER' : 'Patrimonio Binance'} value={money(risk.accountEquity)} sub={d.mode === 'PAPER' ? 'Saldo simulado actual, incluido el PnL flotante.' : 'Valor de la cuenta Futures, incluido el efecto de posiciones abiertas propias y externas.'} />
-        {d.mode === 'LIVE' && <Metric label="Disponible Binance" value={money(risk.accountAvailable)} sub="Saldo que Binance informa disponible para utilizar nuevo margen." />}
-        {d.mode === 'LIVE' && <Metric label="Capital asignado a V3" value={money(p.allocatedCapital)} sub="Presupuesto autorizado; el resto queda fuera del bot." />}
-        <Metric label={d.mode === 'PAPER' ? 'Disponible para operar' : 'Disponible V3'} value={money(risk.freeCapital)} sub={d.mode === 'PAPER' ? 'Presupuesto simulado libre, descontando el margen de las posiciones PAPER.' : 'Parte libre del presupuesto V3, limitada por margen propio y Disponible Binance.'} />
-        <Metric label={d.mode === 'PAPER' ? 'PnL total' : 'PnL V3'} value={money(Number(risk.netPnl || 0)+Number(risk.unrealizedPnl || 0))} sub={d.mode === 'PAPER' ? 'Resultado neto propio más PnL flotante.' : 'Sólo posiciones V3. El PnL externo modifica el patrimonio Binance, no este resultado.'} />
-        <Metric
-          label={d.mode === 'LIVE' ? 'Riesgo V3' : 'Riesgo abierto'}
-          value={money(risk.openRisk)}
-          sub={`Límite ${money(((risk.riskBasis || 0) * (p.maxTotalOpenRiskPct || 0)) / 100)}`}
-        />
-        <Metric
-          label={d.mode === 'LIVE' ? 'Posiciones V3' : 'Posiciones'}
-          value={`${positions.filter(p => !p.external).length} / ${p.maxOpenPositions || "—"}`}
-        />
-        {d.mode === 'LIVE' && risk.externalExposure?.count > 0 && <Metric label="Exposición externa" value={money(risk.externalExposure.notional)} sub={`${risk.externalExposure.count} posiciones sólo lectura · notional, no riesgo V3.`} />}
+      <div className="metrics command-metrics">
+        {primaryMetrics.map(metric => <Metric key={metric.label} {...metric} />)}
       </div>
-      <div className="metrics">
+      <div className="metrics command-metrics">
         <Metric label="Riesgo LONG" value={money(portfolio.longRisk)} />
         <Metric label="Riesgo SHORT" value={money(portfolio.shortRisk)} />
         <Metric
@@ -958,6 +969,7 @@ function CommandCenter({
       <div className="command-overview">
         <Card
           title="Motor autónomo"
+          className="command-engine"
           extra={
             <Badge tone={d.state === "RUNNING" ? "good" : "warn"}>
               {status(d.state)}
@@ -981,21 +993,13 @@ function CommandCenter({
               Última sincronización: <b>{date(d.lastReconciliation)}</b>
             </span>
           </div>
-          {risk.reason && <div className="alert warn">{risk.reason}</div>}
-          <RiskLockDetail risk={risk} policy={p} />
-          {d.privateValidationRequired && d.mode === "LIVE" && (
-            <div className="alert danger">
-              LIVE está deshabilitado en el servidor. Puede comprobar su preparación en Configuración; habilitarlo requiere una decisión explícita del operador.
-            </div>
-          )}
+          {risk.reason && <div className="engine-risk-notice"><span>{risk.reason}</span><details><summary>Ver límites</summary><RiskLockDetail risk={risk} policy={p} /></details></div>}
+          {controls.liveDisabled && <div className="engine-notice"><span>Inicio LIVE deshabilitado</span><Button variant="small ghost" onClick={() => setPage('settings')}>Ver preparación</Button></div>}
           <div className="button-row">
             <button
               className="button primary"
-              disabled={
-                Boolean(busy) ||
-                d.state === "RUNNING" ||
-                (d.mode === "LIVE" && (d.privateValidationRequired || risk.state === 'RISK_LOCKED'))
-              }
+              disabled={!controls.start}
+              title={controls.startReason || undefined}
               onClick={() => d.mode === 'LIVE' ? setLiveConfirmation(true) :
                 action(
                   "start",
@@ -1007,11 +1011,11 @@ function CommandCenter({
                 )
               }
             >
-              {busy === "start" ? "Iniciando..." : "Iniciar autónomo"}
+              {busy === "start" ? "Iniciando..." : controls.state === 'PAUSED' ? 'Reanudar' : 'Iniciar autónomo'}
             </button>
             <button
               className="button secondary"
-              disabled={Boolean(busy) || d.state !== "RUNNING"}
+              disabled={!controls.pause}
               onClick={() =>
                 action(
                   "pause",
@@ -1024,7 +1028,7 @@ function CommandCenter({
             </button>
             <button
               className="button ghost"
-              disabled={Boolean(busy) || d.state === "STOPPED"}
+              disabled={!controls.stop}
               onClick={() =>
                 action(
                   "stop",
@@ -1124,7 +1128,6 @@ function CommandCenter({
       </Card>
       <Card title="Posiciones abiertas">
         <PositionTable positions={positions.filter(p => !p.external)} close={close} busy={busy} />
-        {positions.some(p => p.external) && <><h3>Posiciones externas · sólo lectura</h3><PositionTable positions={positions.filter(p => p.external)} close={() => {}} busy="readonly" /></>}
       </Card>
       <Card title="Actividad reciente">
         <Table
@@ -1310,36 +1313,23 @@ function Portfolio({ data, close, busy }) {
     detail = data.portfolio || {},
     positions = data.positions || [];
   return (
-    <>
-      <Card title={data.mode === 'LIVE' ? 'Patrimonio de la cuenta Futures' : 'Cuenta simulada PAPER'}>
-        <p className="hint">Qué tiene la cuenta. La autorización de capital V3 se administra en Configuración; el rendimiento del bot excluye posiciones externas.</p>
-        <Table headers={['Asset', 'Wallet', 'Patrimonio', 'Disponible', 'Margen posiciones', 'PnL flotante']} rows={(data.assets || []).map(a => <tr key={a.asset}><td><b>{a.asset}</b></td><td>{money(a.walletBalance,a.asset)}</td><td>{money(a.accountEquity,a.asset)}</td><td>{money(a.availableBalance,a.asset)}</td><td>{money(a.usedMargin,a.asset)}</td><td>{money(a.unrealizedPnl,a.asset)}</td></tr>)} empty="No hay balances disponibles. Reintente la consulta de cuenta." />
+    <div className="portfolio-page">
+      <Card title={data.mode === 'LIVE' ? 'Balances Binance Futures' : 'Balance PAPER'} extra={<span className="context-help" tabIndex="0" title="Saldo: wallet. Patrimonio: saldo más PnL flotante. Disponible: margen utilizable de la cuenta. La asignación a V3 se configura por separado." aria-label="Definición de los balances">ⓘ</span>}>
+        <Table headers={['Moneda', 'Saldo', 'Patrimonio', 'Disponible', 'Margen', 'PnL flotante']} rows={(data.assets || []).map(a => <tr key={a.asset}><td><b>{a.asset}</b></td><td>{money(a.walletBalance,a.asset)}</td><td>{money(a.accountEquity,a.asset)}</td><td>{money(a.availableBalance,a.asset)}</td><td>{money(a.usedMargin,a.asset)}</td><td className={Number(a.unrealizedPnl) >= 0 ? 'positive' : 'negative'}>{money(a.unrealizedPnl,a.asset)}</td></tr>)} empty="Balances aún no disponibles. Revise la conexión de cuenta en Configuración." />
       </Card>
-      <Card title="Patrimonio y resultado atribuible a V3">
-        <div className="summary-list">{[
-          ['Capital inicial V3',money(risk.initialEquity)], ['Capital asignado',money(risk.allocatedCapital)],
-          ['Patrimonio V3',money(risk.botEquity)], ['Resultado realizado neto',money(risk.realizedPnl)],
-          ['PnL flotante V3',money(risk.unrealizedPnl)], ['PnL acumulado V3',money(risk.accumulatedPnl)],
-          ['Beneficio autorizado para reinvertir',money(risk.reinvestedProfit)], ['Beneficio pendiente',money(risk.pendingReinvestment)],
-          ['Capital operativo',money(risk.operatingCapital)], ['Base de riesgo',money(risk.riskBasis)]
-        ].map(([label,value])=><span key={label}>{label}<b>{value}</b></span>)}</div>
-      </Card>
-      <div className="metrics">
-        <Metric label="Disponible" value={money(risk.freeCapital)} />
-        <Metric label="Margen usado" value={money(risk.usedMargin)} />
-        <Metric label={data.mode === 'LIVE' ? 'Riesgo V3' : 'Riesgo abierto'} value={money(risk.openRisk)} />
-        <Metric
-          label="LONG / SHORT"
-          value={`${money(detail.longRisk)} / ${money(detail.shortRisk)}`}
-        />
-        <Metric label="Nocional" value={money(detail.totalNotional)} />
-      </div>
-      <Card title="Cartera activa">
+      <Card title="Posiciones V3">
         <PositionTable positions={positions.filter(p => !p.external)} close={close} busy={busy} />
       </Card>
-      {data.mode === 'LIVE' && positions.some(p => p.external) && <Card title="Posiciones externas · sólo lectura"><p className="hint">Su exposición se evalúa a nivel de cuenta Binance. No consume el presupuesto de riesgo propio V3 ni se incluye en su performance.</p><PositionTable positions={positions.filter(p => p.external)} close={() => {}} busy="readonly" /></Card>}
-      <div className="grid two portfolio-exposure-cards">
-        <Card title="Concentración por estrategia">
+      {data.mode === 'LIVE' && positions.some(p => p.external) && <Card title="Posiciones externas · sólo lectura" extra={<span className="context-help" tabIndex="0" title="Afectan los balances Binance y la seguridad de cuenta. Su PnL no pertenece al resultado V3." aria-label="Tratamiento de posiciones externas">ⓘ</span>}><PositionTable positions={positions.filter(p => p.external)} close={() => {}} busy="readonly" /></Card>}
+      <Card title="Exposición V3">
+        <div className="summary-list exposure-summary">{[
+          ['Riesgo abierto', money(risk.openRisk)], ['Riesgo LONG', money(detail.longRisk)], ['Riesgo SHORT', money(detail.shortRisk)],
+          ['Nocional', money(detail.totalNotional)], ['Margen V3', money(risk.usedMargin)]
+        ].map(([label, value]) => <span key={label}>{label}<b>{value}</b></span>)}</div>
+        <details className="portfolio-exposure-detail"><summary>Concentración y correlación</summary>
+        <div className="grid two portfolio-exposure-cards">
+        <section>
+          <h3>Concentración por estrategia</h3>
           <Table
             headers={["Estrategia", "Riesgo"]}
             rows={Object.entries(detail.byStrategy || {}).map(
@@ -1352,8 +1342,9 @@ function Portfolio({ data, close, busy }) {
             )}
             empty="Sin exposición por estrategia."
           />
-        </Card>
-        <Card title="Correlación entre posiciones">
+        </section>
+        <section>
+          <h3>Correlación entre posiciones</h3>
           <Table
             headers={["Par", "Correlación", "Dirección"]}
             rows={(detail.correlations || []).map((pair) => (
@@ -1367,12 +1358,23 @@ function Portfolio({ data, close, busy }) {
             ))}
             empty="Se necesitan al menos dos posiciones con historial suficiente."
           />
-        </Card>
-      </div>
+        </section>
+        </div></details>
+      </Card>
+      <Card title="Resultado V3" extra={<span className="context-help" tabIndex="0" title="Resultado propio V3, neto de costos registrados. Las posiciones externas quedan fuera." aria-label="Definición de resultado V3">ⓘ</span>}>
+        <div className="summary-list portfolio-result">{[
+          ['Realizado neto', money(risk.realizedPnl)], ['PnL flotante V3', money(risk.unrealizedPnl)], ['Acumulado V3', money(risk.accumulatedPnl)]
+        ].map(([label,value]) => <span key={label}>{label}<b>{value}</b></span>)}</div>
+        <details><summary>Capital y reinversión</summary><div className="summary-list">{[
+          ['Capital inicial V3', money(risk.initialEquity)], ['Capital asignado', money(risk.allocatedCapital)], ['Patrimonio V3', money(risk.botEquity)],
+          ['Beneficio reinvertido', money(risk.reinvestedProfit)], ['Beneficio pendiente', money(risk.pendingReinvestment)],
+          ['Capital operativo', money(risk.operatingCapital)], ['Base de riesgo', money(risk.riskBasis)], ['Disponible V3', money(risk.freeCapital)]
+        ].map(([label,value]) => <span key={label}>{label}<b>{value}</b></span>)}</div></details>
+      </Card>
       <Card title="Historial de operaciones">
         <History />
       </Card>
-    </>
+    </div>
   );
 }
 
@@ -1406,12 +1408,12 @@ function PositionTable({ positions, close, busy }) {
   useEffect(() => { if (selected) { const current = positions.find(p => p.id === selected.id); if (current) setSelected(current); } }, [positions, selected?.id]);
   return <><Table headers={['Contrato / lado','Entrada / mark','PnL vivo','Stop / objetivo','Leverage','Estado','Acciones']}
     rows={positions.map(p => <tr key={p.id}>
-      <td><b>{p.symbol}</b><BadgeGroup><Badge tone={p.side === 'LONG' ? 'good' : 'danger'}>{p.side}</Badge>{p.external && <Badge>EXTERNA</Badge>}</BadgeGroup><small>{p.external ? 'Sólo lectura' : status(p.strategy)}</small></td>
+      <td><b>{p.symbol}</b><BadgeGroup><Badge size="sm" tone={p.side === 'LONG' ? 'good' : 'danger'}>{p.side}</Badge><Badge size="sm">{p.external ? 'EXTERNA' : 'V3'}</Badge></BadgeGroup><small>{p.settlementAsset} · {p.external ? 'Sólo lectura' : status(p.strategy)}</small></td>
       <td>{price(p.entryPrice,p.tickSize)}<small>Mark: {price(p.currentPrice,p.tickSize)}{!p.marketFresh && ' · último dato'}</small></td>
-      <td className={Number(p.unrealizedPnl)>=0?'positive':'negative'}>{money(p.unrealizedPnl,p.settlementAsset)}<small>{percent(p.pnlPct)} · {formatR(p.currentR)}</small></td>
+      <td className={Number(p.unrealizedPnl)>=0?'positive':'negative'}>{money(p.unrealizedPnl,p.settlementAsset)}<small>ROI {percent(p.pnlPct)}{!p.external && ` · ${formatR(p.currentR)}`}</small></td>
       <td>{price(p.currentStop||p.stopPrice,p.tickSize)}<small>TP: {price(p.targetPrice,p.tickSize)}</small></td>
       <td>{p.leverage ? p.leverage+'x' : '—'}{p.external && <small>Liq.: {price(p.liquidationPrice,p.tickSize)}</small>}</td>
-      <td><Badge tone={p.status==='OPEN_PROTECTED'?'good':'warn'}>{status(p.status)}</Badge></td>
+      <td><Badge size="sm" tone={p.status==='OPEN_PROTECTED'?'good':'warn'}>{status(p.status)}</Badge></td>
       <td><ButtonGroup><Button variant="small ghost" onClick={()=>setSelected(p)}>Detalle</Button>{!p.external && <Button variant="small danger" disabled={Boolean(busy)||!['OPEN_PROTECTED','OPEN_UNPROTECTED'].includes(p.status)} onClick={()=>window.confirm('¿Cerrar '+p.mode+' '+p.symbol+' '+p.side+' a mercado?')&&close(p)}>Cerrar</Button>}</ButtonGroup></td>
     </tr>)} empty="No hay posiciones abiertas. El motor espera una oportunidad válida." />
     {selected && <Modal title={selected.symbol+' · '+(selected.external?'Externa / sólo lectura':'Detalle de posición')} close={()=>setSelected(null)}>
@@ -2336,20 +2338,13 @@ function Settings({ config, capital, action, busy }) {
     [tg, setTg] = useState({ token: "", chatId: "", enabled: false }),
     [diagnostic, setDiagnostic] = useState(null),
     [preflight, setPreflight] = useState(null),
-    [liveAccount, setLiveAccount] = useState(null),
-    [resetModal, setResetModal] = useState(false),
-    [resetCapital, setResetCapital] = useState(Number(config.paperInitialEquity) || Number(config.policy?.allocatedCapital) || 1500);
+    [resetModal, setResetModal] = useState(false);
   useEffect(() => {
     setPolicy(config.policy || {});
     setMode(config.mode || "PAPER");
     setSettlementAsset(config.settlementAsset || "USDT");
+    setPreflight(null);
   }, [config.revision]);
-  useEffect(()=>{
-    if(config.mode!=='LIVE')return;
-    let active=true;
-    api.get('/live-account').then(x=>active&&setLiveAccount(x.account)).catch(()=>{});
-    return()=>{active=false;};
-  },[config.mode,config.revision]);
   const dirty =
     mode !== config.mode ||
     settlementAsset !== config.settlementAsset ||
@@ -2365,11 +2360,18 @@ function Settings({ config, capital, action, busy }) {
     const bounds = fieldBounds(key), value = Number(policy[key] ?? 0);
     return !Number.isFinite(value) || (bounds.exclusiveMinimum != null && value <= bounds.exclusiveMinimum) || (bounds.min != null && value < bounds.min) || (bounds.max != null && value > bounds.max);
   });
+  const access = config.configurationAccess || {};
+  const editable = access.editable ?? (config.state === 'STOPPED' && !config.engineTransition);
+  const canChangeMode = access.canChangeMode ?? editable;
+  const canChangeSettlement = access.canChangeSettlement ?? editable;
+  const invalidLabels = invalidPolicyFields.map(key => [...limits, ...scannerFields].find(([field]) => field === key)?.[1].replace('USDT', settlementAsset) || key);
+  const saveReason = busy ? 'Hay una operación en curso.' : !editable ? access.reason || 'Detenga el motor antes de editar la configuración.' : invalidPolicyFields.length ? `Revise los valores: ${invalidLabels.join(', ')}.` : !dirty ? 'No hay cambios pendientes.' : 'Listo para guardar. El inicio LIVE tiene sus propios requisitos.';
   return (
     <>
       {config.mode === 'PAPER' && <Card title="Cuenta PAPER"><Metric label="Capital PAPER actual" value={money(config.paperBalance,config.settlementAsset)}/><p className="hint">El saldo evoluciona con el resultado de las operaciones. Para comenzar otra simulación use el reset total; guardar riesgo no reinicia el saldo.</p><Button variant="danger" disabled={Boolean(busy)||config.state!=='STOPPED'} onClick={()=>setResetModal(true)}>Reiniciar PAPER</Button></Card>}
       {resetModal && <ResetPaperModal config={config} busy={busy} action={action} close={()=>setResetModal(false)}/>}
-      {config.mode === 'LIVE' && <LivePreparation preflight={preflight} busy={busy} check={() => action('preflight', async () => setPreflight(await api.get('/live/preflight')), 'Comprobación LIVE completada.')} />}
+      {config.mode === 'LIVE' && <LivePreparation preflight={preflight} busy={busy} dirty={dirty} check={() => action('preflight', async () => setPreflight(await api.get('/live/preflight')), 'Comprobación LIVE completada.')} />}
+      <fieldset className="configuration-fields" disabled={!editable || Boolean(busy)}>
       <Card
         title="Configuración básica"
         extra={
@@ -2380,12 +2382,7 @@ function Settings({ config, capital, action, busy }) {
           El motor decide contrato, estrategia, dirección, stop, tamaño y
           leverage. Usted fija límites que Learning no puede cambiar.
         </p>
-        {config.mode === "LIVE" && config.privateValidationRequired && (
-          <div className="alert warn">
-            LIVE autónomo está deshabilitado por defecto. El diagnóstico privado
-            es sólo lectura.
-          </div>
-        )}
+        {!editable && <Alert>{access.reason || 'Detenga el motor para editar la configuración.'}</Alert>}
         {dirty && (
           <div className="alert warn">
             Cambios sin guardar. Se aplican al próximo inicio.
@@ -2397,7 +2394,8 @@ function Settings({ config, capital, action, busy }) {
             <select
               aria-label="Modo"
               value={mode}
-              disabled={Boolean(busy)||config.state!=='STOPPED'}
+              disabled={!canChangeMode}
+              title={!canChangeMode ? access.contextChangeReason : undefined}
               onChange={(event) => {
                 const selected=event.target.value;
                 if(selected===config.mode)return;
@@ -2409,24 +2407,22 @@ function Settings({ config, capital, action, busy }) {
               <option>LIVE</option>
             </select>
             <small>
-              PAPER usa mercado real y ejecución ficticia. LIVE requiere
-              habilitación explícita del servidor.
+              {canChangeMode ? 'PAPER simula; LIVE consulta la cuenta real. Configurar LIVE no habilita órdenes.' : access.contextChangeReason || 'Detenga el motor antes de cambiar el entorno.'}
             </small>
           </label>
           <label>
             Moneda de liquidación
             <select
               value={settlementAsset}
-              disabled={config.state !== "STOPPED"}
+              disabled={!canChangeSettlement}
+              title={!canChangeSettlement ? access.contextChangeReason : undefined}
               onChange={(event) => setSettlementAsset(event.target.value)}
             >
               <option value="USDC">USDC</option>
               <option value="USDT">USDT</option>
             </select>
             <small>
-              Define el universo y la moneda de capital, margen, riesgo y PnL.
-              Con USDC se incluyen, por ejemplo, BTCUSDC y ETHUSDC; sus pares
-              USDT quedan fuera.
+              {canChangeSettlement ? 'Define los contratos y la moneda de capital, riesgo y PnL.' : access.contextChangeReason || 'Detenga el motor antes de cambiar la moneda.'}
             </small>
           </label>
           <label>
@@ -2541,8 +2537,8 @@ function Settings({ config, capital, action, busy }) {
         <div className="button-row">
           <button
             className="button primary"
-            disabled={Boolean(busy) || config.state !== "STOPPED" || !dirty || invalidPolicyFields.length > 0}
-            title={invalidPolicyFields.length ? `Valores fuera de rango: ${invalidPolicyFields.join(', ')}` : undefined}
+            disabled={Boolean(busy) || !editable || !dirty || invalidPolicyFields.length > 0}
+            title={saveReason}
             onClick={() =>
               action(
                 "config",
@@ -2552,9 +2548,9 @@ function Settings({ config, capital, action, busy }) {
                     mode,
                     settlementAsset,
                     confirmLive:
-                      mode === "LIVE" &&
+                      mode === "LIVE" && mode !== config.mode &&
                       window.confirm(
-                        "¿Confirma configurar LIVE con dinero real?",
+                        "¿Cambiar al contexto LIVE de sólo lectura?",
                       ),
                   }),
                 "Configuración persistida.",
@@ -2563,9 +2559,10 @@ function Settings({ config, capital, action, busy }) {
           >
             {busy === "config" ? "Guardando..." : "Guardar configuración"}
           </button>
-          <span className="hint">El motor debe estar detenido.</span>
+          <span className="hint" role="status">{saveReason}</span>
         </div>
       </Card>
+      </fieldset>
       <div className="grid two connection-cards">
         <Card className="connection-card" title={config.mode === "LIVE" ? "Binance LIVE" : "Conexión Binance (común)"}>
           <p className="hint connection-description">

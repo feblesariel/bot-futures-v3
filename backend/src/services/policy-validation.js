@@ -23,11 +23,12 @@ const policyLimits = {
   paperAdaptiveSlippageMaxPct: { min: 0 },
 };
 
-function policyIssues(policy) {
+function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
   const issues = [];
   for (const [field, limit] of Object.entries(policyLimits)) {
     const raw = policy[field], value = Number(raw ?? 0);
     const add = (rule, message) => issues.push({ field, value: raw ?? null, rule, allowed: { ...limit, ...(limit.maxField ? { maxFieldValue: policy[limit.maxField] } : {}) }, message: `${field}=${String(raw)}: ${message}` });
+    if (field === 'allocatedCapital' && allowUnallocatedCapital && raw != null && value === 0) continue;
     if (!Number.isFinite(value)) add('FINITE_NUMBER', 'debe ser un número finito.');
     else if (limit.exclusiveMinimum != null && value <= limit.exclusiveMinimum) add('MIN_EXCLUSIVE', `debe ser mayor que ${limit.exclusiveMinimum}.`);
     else if (limit.min != null && value < limit.min) add('MIN', `debe ser mayor o igual a ${limit.min}.`);
@@ -37,8 +38,8 @@ function policyIssues(policy) {
   return issues;
 }
 
-function validateRiskPolicy(policy) {
-  const validationErrors = policyIssues(policy);
+function validateRiskPolicy(policy, options) {
+  const validationErrors = policyIssues(policy, options);
   if (validationErrors.length) throw Object.assign(Error(validationErrors.map(item => item.message).join(' ')), {
     status: 400, code: 'INVALID_POLICY', validationErrors,
   });

@@ -188,15 +188,24 @@ async function main() {
         tg = await db.TelegramConfiguration.findOne({
           attributes: ["enabled", "status"],
         });
+      const transitioning = Boolean(engine.contextBusy || engine.starting || engine.stopping);
+      const managedOpenPositions = await db.Position.count({ where: { mode: bot.mode, managedByBot: true, status: active } });
+      const editable = bot.state === 'STOPPED' && !transitioning;
+      const reasonCode = transitioning ? 'CONTEXT_BUSY' : bot.state !== 'STOPPED' ? 'ENGINE_MUST_STOP' : null;
+      const reason = transitioning ? 'Espere a que termine la transición del motor.' : bot.state !== 'STOPPED' ? `Detenga el motor para editar; está ${bot.state === 'RUNNING' ? 'en marcha' : bot.state === 'PAUSED' ? 'pausado' : 'en estado ' + bot.state}.` : null;
+      const positionReason = managedOpenPositions ? 'V3 mantiene posiciones propias abiertas. Ciérrelas antes de cambiar el entorno o la moneda.' : null;
       res.json({
         mode: bot.mode,
         state: bot.state,
+        engineTransition: engine.starting ? 'STARTING' : engine.stopping ? 'STOPPING' : engine.contextBusy ? 'CONFIGURING' : null,
+        liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER',
+        configurationAccess: { editable, reasonCode, reason, managedOpenPositions, canChangeMode: editable && !managedOpenPositions, canChangeSettlement: editable && !managedOpenPositions, contextChangeReason: reason || positionReason },
         revision: bot.revision,
         settlementAsset: bot.settlementAsset || "USDT",
         onboardingCompleted: Boolean(bot.onboardingCompleted),
         ...(bot.mode === "PAPER" ? { paperBalance: bot.paperBalance, paperInitialEquity: bot.paperInitialEquity } : {}),
         policy: mergePolicy(bot.policy),
-        policyLimits: require('./services/policy-validation').policyLimits,
+        policyLimits: { ...require('./services/policy-validation').policyLimits, ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0 } } : {}) },
         champion: bot.champion,
         challenger: bot.challenger,
         binance: credential,
@@ -209,7 +218,7 @@ async function main() {
   app.put(
     "/api/config",
     wrap(async (req, res) => {
-      if (engine.contextBusy || engine.starting) throw fault('Espere a que termine la operación del motor.', 'CONTEXT_BUSY', 409);
+      if (engine.contextBusy || engine.starting || engine.stopping) throw fault('Espere a que termine la operación del motor.', 'CONTEXT_BUSY', 409);
       engine.contextBusy = true;
       try {
       const bot = await engine.config();
@@ -240,7 +249,7 @@ async function main() {
         if(req.body.policy?.allocatedCapital!=null && Number(req.body.policy.allocatedCapital)!==Number(bot.paperInitialEquity))throw fault('Para cambiar el capital PAPER utilice Reiniciar PAPER. Guardar límites no modifica el saldo ni el experimento actual.','PAPER_CAPITAL_REQUIRES_RESET',409);
         policy.allocatedCapital=Number(bot.paperInitialEquity);
       }
-      if (!(modeChanged && !req.body.policy && nextMode === "LIVE" && policy.allocatedCapital === 0)) engine.validatePolicy(policy);
+      engine.validatePolicy(policy, { allowUnallocatedCapital: nextMode === 'LIVE' });
       const nextSettlement = requestedSettlement;
       if (!["USDT", "USDC"].includes(nextSettlement))
         throw fault(
@@ -253,10 +262,10 @@ async function main() {
       const previousSettlement = bot.settlementAsset;
       if (
         settlementChanged &&
-        (await db.Position.count({ where: { mode: nextMode, status: active } }))
+        (await db.Position.count({ where: { mode: nextMode, managedByBot: true, status: active } }))
       )
         throw fault(
-          "Existen posiciones abiertas. Cierre o gestione las posiciones antes de cambiar la moneda de liquidación.",
+          "V3 mantiene posiciones propias abiertas. Ciérrelas antes de cambiar la moneda de liquidación.",
           "OPEN_POSITIONS_BLOCK_SETTLEMENT_CHANGE",
           409,
         );
@@ -280,7 +289,7 @@ async function main() {
       const firstOnboarding = !bot.onboardingCompleted && req.body.onboardingCompleted === true;
       const previousAllocation = Number(bot.policy.allocatedCapital);
       if (firstOnboarding && await hasPaperActivity()) throw fault('La cuenta ya tiene actividad PAPER. Conserve su saldo y use la configuración normal.', 'PAPER_ACTIVITY_BEFORE_ONBOARDING', 409);
-      if (nextMode === 'LIVE') {
+      if (nextMode === 'LIVE' && Number(policy.allocatedCapital) > 0) {
         // Selecting the read-only LIVE context is not permission to trade.
         // Private execution gates remain in start/livePreflight.
         try { await engine.reconcileLive(); }

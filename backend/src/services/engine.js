@@ -346,8 +346,8 @@ class AutonomousEngine {
       this.marketRecoveryBusy = false;
     }
   }
-  validatePolicy(policy) {
-    validateRiskPolicy(policy);
+  validatePolicy(policy, options) {
+    validateRiskPolicy(policy, options);
     if (!['OFF', 'AUTOMATIC', 'MANUAL'].includes(require('./reinvestment').reinvestmentMode(policy))) throw Object.assign(Error('Seleccione reinversión OFF, AUTOMATIC o MANUAL.'), { status: 400, code: 'INVALID_POLICY' });
     const mean = policy.strategyPolicies?.MEAN_REVERSION || {};
     if (
@@ -504,18 +504,27 @@ class AutonomousEngine {
       await this.binance.exchangeWithBrackets(symbol);
   }
   async liveReadiness(policy) {
-    const checks = [], add = (code, ok, message, details = null, pending = false) => checks.push({ code, ok: Boolean(ok), message, details, status: ok ? 'CORRECT' : pending ? 'PENDING' : 'BLOCKED' });
-    add('SERVER_ENABLED', cfg.liveEnabled, cfg.liveEnabled ? 'Servidor habilitado para LIVE con confirmación explícita.' : 'LIVE_AUTONOMOUS_ENABLED está desactivado. La habilitación requiere una decisión explícita del operador.', null, true);
-    add('DATABASE', await db.sequelize.authenticate().then(() => true).catch(() => false), 'Conexión con MySQL.');
-    add('RISK_POLICY', await Promise.resolve().then(() => { this.validatePolicy(policy); return true; }).catch(() => false), 'Política de riesgo válida.');
+    const checks = [], add = (code, ok, message, details = null, failureStatus = 'BLOCKED') => checks.push({ id: code, code, ok: Boolean(ok), message, reason: message, details, status: ok ? 'PASS' : failureStatus });
+    add('SERVER_ENABLED', cfg.liveEnabled, cfg.liveEnabled ? 'Inicio LIVE habilitado; requiere confirmación explícita.' : 'Inicio LIVE deshabilitado en el servidor. Puede configurar la cuenta y comprobar su preparación.');
+    const databaseReady = await db.sequelize.authenticate().then(() => true).catch(() => false);
+    add('DATABASE', databaseReady, databaseReady ? 'Base de datos disponible.' : 'No se pudo conectar con MySQL.');
+    add('DATABASE_LEASE', cfg.databaseLeaseReady === true, cfg.databaseLeaseReady === true ? 'Ownership de la base confirmado.' : 'La conexión exclusiva de V3 con la base no está confirmada.');
+    try {
+      // A zero budget is an editable LIVE configuration. Capital readiness is
+      // checked separately; every entry still uses the strict validator.
+      this.validatePolicy(policy, { allowUnallocatedCapital: true });
+      add('RISK_POLICY', true, 'Política de riesgo válida.');
+    } catch (error) {
+      add('RISK_POLICY', false, `Política de riesgo inválida: ${error.message}`, { code: error.code, validationErrors: error.validationErrors || [] });
+    }
     let diagnostic = null, capital = null, external = null;
     try {
       diagnostic = await this.binance.privateDiagnostic(policy.settlementAsset);
       add('BINANCE_REST', true, 'Autenticación y acceso Futures confirmados mediante consultas de lectura.');
-      add('ACCOUNT_TRADING', diagnostic.canTrade, 'Binance informa si la cuenta puede operar. El permiso de envío de órdenes de la API requiere validación privada aparte.');
-      add('POSITION_MODE', diagnostic.positionMode === 'ONE_WAY', 'La ejecución autónoma actual requiere ONE-WAY. HEDGE se muestra en sólo lectura.');
-      add('SINGLE_ASSET_MODE', !diagnostic.multiAssetsMargin, 'Se requiere contabilidad de margen por stablecoin, sin Multi-Assets Margin.');
-      add('MARGIN_POLICY', policy.marginMode === 'ISOLATED', 'La política autónoma requiere ISOLATED.');
+      add('ACCOUNT_TRADING', diagnostic.canTrade, diagnostic.canTrade ? 'Binance informa una cuenta habilitada para operar; el permiso de envío de la API no se certifica con esta lectura.' : 'Binance informa que la cuenta no está habilitada para operar.');
+      add('POSITION_MODE', diagnostic.positionMode === 'ONE_WAY', diagnostic.positionMode === 'ONE_WAY' ? 'Modo ONE-WAY confirmado.' : `Modo ${diagnostic.positionMode}: V3 requiere ONE-WAY para iniciar.`);
+      add('SINGLE_ASSET_MODE', !diagnostic.multiAssetsMargin, diagnostic.multiAssetsMargin ? 'Multi-Assets Margin está activo; V3 requiere margen por stablecoin.' : 'Margen por stablecoin confirmado.');
+      add('MARGIN_POLICY', policy.marginMode === 'ISOLATED', policy.marginMode === 'ISOLATED' ? 'Política ISOLATED configurada.' : `Política ${policy.marginMode}: V3 requiere ISOLATED.`);
       const asset = diagnostic.assets.find(a => a.asset === policy.settlementAsset);
       // Fresh REST reconciliation is read-only on Binance. It updates only our
       // imported-position cache, without adopting or modifying external orders.
@@ -527,16 +536,17 @@ class AutonomousEngine {
       external = capital.externalExposure;
       const requestedAvailable = Math.max(0, n(policy.allocatedCapital) - capital.usedMargin);
       const capitalValid = asset && n(policy.allocatedCapital) > 0 && requestedAvailable <= capital.accountAvailable + 1e-8 && n(policy.allocatedCapital) <= capital.accountEquity;
-      add('ALLOCATED_CAPITAL', capitalValid, 'El presupuesto V3 no comprometido debe caber en Disponible Binance, no sólo en el patrimonio de la cuenta.', { settlementAsset: policy.settlementAsset, binanceAvailable: capital.accountAvailable, allocatedCapital: n(policy.allocatedCapital), usedV3Margin: capital.usedMargin, requestedAvailable, riskLockReason: capitalValid ? null : 'INSUFFICIENT_BINANCE_AVAILABLE' });
+      add('ALLOCATED_CAPITAL', capitalValid, capitalValid ? 'Capital V3 compatible con Disponible Binance.' : n(policy.allocatedCapital) <= 0 ? 'Asigne un capital mayor que cero para iniciar LIVE.' : `Capital V3 insuficientemente respaldado por Disponible Binance en ${policy.settlementAsset}.`, { settlementAsset: policy.settlementAsset, binanceAvailable: capital.accountAvailable, allocatedCapital: n(policy.allocatedCapital), usedV3Margin: capital.usedMargin, requestedAvailable, riskLockReason: capitalValid ? null : 'INSUFFICIENT_BINANCE_AVAILABLE' });
       add('EXTERNAL_POSITIONS', external.compatible, external.count ? external.compatible ? 'Exposición externa evaluada: conserva presupuesto de seguridad de cuenta. Cada entrada comprobará contrato, dirección y correlación.' : external.reasons.join(' ') : 'No hay posiciones externas en la stablecoin seleccionada.', { count: external.count, estimatedRisk: external.estimatedRisk, accountRisk: external.accountRisk, accountRiskLimit: external.limits.totalRisk, riskLockReason: external.compatible ? null : 'EXTERNAL_EXPOSURE' });
-      add('EXCHANGE_FILTERS', diagnostic.exchangeSample?.tick && diagnostic.exchangeSample?.step, 'Filtros de precio y cantidad obtenidos de Binance.');
-      add('LEVERAGE_BRACKETS', diagnostic.exchangeSample?.brackets > 0, 'Tramos de notional y leverage cargados.');
+      const filtersReady = diagnostic.exchangeSample?.tick && diagnostic.exchangeSample?.step;
+      add('EXCHANGE_FILTERS', filtersReady, filtersReady ? 'Filtros de precio y cantidad cargados.' : 'No se confirmaron los filtros de precio y cantidad.');
+      add('LEVERAGE_BRACKETS', diagnostic.exchangeSample?.brackets > 0, diagnostic.exchangeSample?.brackets > 0 ? 'Tramos de notional y leverage cargados.' : 'No se confirmaron los tramos de leverage.');
       const unsafe = await db.Position.count({ where: { mode: 'LIVE', managedByBot: true, status: ['RECONCILING', 'OPEN_UNPROTECTED'] } });
-      add('RECONCILIATION', !unsafe, 'Las posiciones propias deben estar reconciliadas y protegidas. Las externas permanecen sólo lectura.');
+      add('RECONCILIATION', !unsafe, unsafe ? 'Existen posiciones propias sin reconciliar o con protección incompleta.' : 'Posiciones propias reconciliadas. Las externas permanecen sólo lectura.');
       add('RISK_UNLOCKED', capital.state !== 'RISK_LOCKED', capital.reason || 'Sin bloqueos financieros propios ni exposición externa incompatible.', { riskLockReason: capital.riskLockReason });
     } catch (error) { add(diagnostic ? 'ACCOUNT_EVALUATION' : 'BINANCE_REST', false, error.message); }
     const market = this.market.snapshot();
-    return { ready: checks.every(c => c.ok), checks, fulfilled: checks.filter(c => c.ok).length, total: checks.length, capital, externalExposure: external, readOnly: true, marketReady: market.state === 'CONNECTED', marketNote: 'Al iniciar se conectará el WebSocket y se exigirán datos frescos antes de RUNNING.', diagnostic, requiresExplicitConfirmation: true, orderPermissionsValidated: false };
+    return { ready: checks.every(c => c.ok), status: checks.every(c => c.ok) ? 'READY' : 'BLOCKED', liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER', checks, fulfilled: checks.filter(c => c.ok).length, total: checks.length, capital, externalExposure: external, readOnly: true, marketReady: market.state === 'CONNECTED', marketNote: 'Al iniciar se conectará el WebSocket y se exigirán datos frescos antes de RUNNING.', diagnostic, requiresExplicitConfirmation: true, orderPermissionsValidated: false };
   }
   async pause() {
     const bot = await this.config();
@@ -1633,7 +1643,7 @@ class AutonomousEngine {
     const bot = await this.config();
     const policy = this.policy(bot);
     let policyValidation = { valid: true };
-    try { this.validatePolicy(policy); }
+    try { this.validatePolicy(policy, { allowUnallocatedCapital: bot.mode === 'LIVE' }); }
     catch (error) { policyValidation = { valid: false, code: error.code, message: error.message, errors: error.validationErrors || [] }; }
     const open = await db.Position.findAll({
       where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
@@ -1674,6 +1684,9 @@ class AutonomousEngine {
         bot.state === "RUNNING" && market.state !== "CONNECTED"
           ? "DEGRADED"
           : bot.state,
+      engineState: bot.state,
+      engineTransition: this.starting ? 'STARTING' : this.stopping ? 'STOPPING' : this.contextBusy ? 'CONFIGURING' : null,
+      liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER',
       systemHealth: health,
       policyValidation,
       engineBlockReason: policyValidation.valid ? null : policyValidation.code,
