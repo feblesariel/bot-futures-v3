@@ -41,11 +41,11 @@ Centro de mando y reporte diario usan dailyStartBotEquity real del ledger, no un
 
 Risk basis=capital operativo; OFF añade cap initialBotEquity. El porcentaje máximo de riesgo, leverage y límites de cartera no cambian al reinvertir.
 
-## Reinversión OFF / AUTOMATIC / MANUAL
+## Reinvertir ganancias ON / OFF
 
-Beneficio elegible=max(0,sum(netPnl propio V3)), incluido funding y comisiones registrados, excluido el flotante y cualquier posición externa. AUTOMATIC autoriza ese beneficio; OFF autoriza cero; MANUAL autoriza min(beneficio elegible, importe acumulado aprobado explícitamente). Capital autorizado=allocatedCapital+beneficio reinvertido efectivo. Capital operativo=max(0,min(capital autorizado,Bot Equity,Account Equity)). Siempre se limita el disponible por margen propio y Disponible Binance.
+Beneficio elegible=max(0,sum(netPnl propio V3)), incluido funding y comisiones registrados, excluido el flotante y cualquier posición externa. ON (internamente AUTOMATIC) autoriza todo ese beneficio; OFF autoriza cero. Capital autorizado=allocatedCapital+beneficio reinvertido efectivo. Capital operativo=max(0,min(capital autorizado,Bot Equity,Account Equity)). Siempre se limita el disponible por margen propio y Disponible Binance.
 
-Ejemplo MANUAL: beneficio 125, autorizado 75, pendiente 50. Si las pérdidas reducen beneficio a 20, la reinversión efectiva se reduce a 20. La autorización nunca genera un asiento de PnL ni reescala initial/peak/daily/weekly equity. La API exige STOPPED, modo MANUAL y beneficio realizado suficiente; registra PROFIT_REINVESTMENT_AUTHORIZED. Los datos permanecen separados por entorno y asset en FinancialAccounts.manualReinvestedProfit. El reset PAPER explícito pone la autorización a cero. La migración 014 agrega el campo sin modificar saldos o historia.
+Ejemplo: base 1.200 y beneficio neto realizado 100: ON autoriza 1.300; OFF autoriza 1.200. El patrimonio efectivo puede reducir ambas cifras. La autorización nunca genera un asiento de PnL ni reescala initial/peak/daily/weekly equity. La migración 015 exige STOPPED, convierte las políticas MANUAL activas y guardadas a OFF y registra la conversión. No amplía automáticamente una autorización anterior; el operador puede activar ON después. Conserva FinancialAccounts.manualReinvestedProfit y todos los eventos, snapshots y saldos históricos; el endpoint de autorización manual se retira.
 
 El booleano histórico autoCompound se interpreta como AUTOMATIC/OFF mientras no exista reinvestmentMode explícito; no se reescriben configuraciones existentes al arrancar. Una edición desde la nueva UI guarda la modalidad y el booleano compatible.
 

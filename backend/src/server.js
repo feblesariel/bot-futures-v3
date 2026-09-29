@@ -51,7 +51,7 @@ const logger = pino({
 async function main() {
   connectionDiagnostics.configure({ mysqlHost: cfg.db.host, mysqlPort: cfg.db.port });
   await db.sequelize.authenticate();
-  if (!(await db.SchemaMigration.findByPk("014-v3-reinvestment-history")))
+  if (!(await db.SchemaMigration.findByPk("015-v3-simple-reinvestment")))
     throw Error("Run npm run migrate before starting V3.");
   let engine, leaseReady = false;
   cfg.databaseLeaseReady = false;
@@ -549,26 +549,23 @@ async function main() {
   );
   app.get('/api/positions/:id', wrap(async (req, res) => {
     const bot = await engine.config();
-    const position = await db.Position.findOne({ where: { id: req.params.id, ...scope(bot) } });
+    // LIVE portfolio displays both account assets. Detail is read-only and
+    // stays mode-scoped, including external positions in the other stablecoin.
+    const position = await db.Position.findOne({ where: { id: req.params.id, mode: bot.mode, ...(bot.mode === 'PAPER' ? { settlementAsset: bot.settlementAsset } : {}) } });
     if (!position) throw fault('Posición no encontrada.', 'NOT_FOUND', 404);
     const [orders, fills] = await Promise.all([db.Order.findAll({ where: { positionId: position.id, mode: bot.mode } }), db.Fill.findAll({ where: { positionId: position.id, mode: bot.mode } })]);
-    res.json({ ...engine.positionView(position), Orders: orders, Fills: fills });
-  }));
-  app.post('/api/portfolio/reinvest', wrap(async (req, res) => {
-    const amount = Number(req.body.amount);
-    await db.sequelize.transaction(async transaction => {
-      const bot = await db.Configuration.findOne({ where: { singletonKey: 1 }, transaction, lock: transaction.LOCK.UPDATE });
-      if (bot.state !== 'STOPPED' || engine.contextBusy || engine.starting) throw fault('Detenga el motor antes de autorizar reinversión.', 'ENGINE_MUST_STOP', 409);
-      if (require('./services/reinvestment').reinvestmentMode(bot.policy) !== 'MANUAL') throw fault('Seleccione reinversión MANUAL en Configuración.', 'MANUAL_REINVESTMENT_REQUIRED');
-      const where = { ...scope(bot), managedByBot: true, strategy: { [require('sequelize').Op.ne]: 'IMPORTED' }, ...(bot.mode === 'PAPER' ? { paperGeneration: bot.paperGeneration } : {}) };
-      const profit = Math.max(0, Number(await db.Position.sum('netPnl', { where, transaction }) || 0));
-      const ledger = await db.FinancialAccount.findOne({ where: { accountKey: `${bot.mode}:${bot.settlementAsset}` }, transaction, lock: transaction.LOCK.UPDATE });
-      const previous = Number(ledger?.manualReinvestedProfit || 0);
-      if (!ledger || !Number.isFinite(amount) || amount <= 0 || previous + amount > profit + 1e-8) throw fault('La reinversión supera el beneficio neto realizado pendiente.', 'INSUFFICIENT_REINVESTMENT_PROFIT');
-      await ledger.update({ manualReinvestedProfit: previous + amount }, { transaction });
-      await db.Event.create({ mode: bot.mode, type: 'PROFIT_REINVESTMENT_AUTHORIZED', level: 'INFO', message: 'Beneficio V3 autorizado para reinversión.', metadata: { settlementAsset: bot.settlementAsset, amount, totalAuthorized: previous + amount, changesPerformance: false } }, { transaction });
-    });
-    res.json({ success: true });
+    let entryContext = null;
+    if (position.managedByBot !== false && position.strategy !== 'IMPORTED') {
+      const saved = position.thesis || {};
+      entryContext = { opportunity: saved.opportunity || null, allocation: saved.allocation || null };
+      if (!saved.opportunity) {
+        // Only an executed entry snapshot is valid evidence. Never reconstruct
+        // entry from today's market or a still-evolving opportunity record.
+        const decision = await db.Decision.findOne({ where: { positionId: position.id, mode: position.mode, settlementAsset: position.settlementAsset, status: 'EXECUTED' }, attributes: ['proposal', 'portfolio'], order: [['id', 'ASC']] });
+        if (decision) entryContext = { opportunity: decision.proposal, allocation: decision.portfolio?.plan || decision.portfolio?.allocation || null };
+      }
+    }
+    res.json({ ...engine.positionView(position), entryContext, recordedCloseReason: position.closeReason, closeReason: position.closeReason === 'STOP_LOSS' ? require('./services/exit').stopCloseReason(position) : position.closeReason, Orders: orders, Fills: fills });
   }));
   app.get(
     "/api/portfolio",

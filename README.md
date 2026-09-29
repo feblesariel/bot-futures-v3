@@ -39,4 +39,6 @@ Estado del producto: [consolidación de producto](docs/PRODUCT_CONSOLIDATION.md)
 
 Referencias vigentes: [capital/DD](docs/CAPITAL_MANAGEMENT.md), [LIVE](docs/LIVE_MODE.md), [fórmulas exactas](docs/DECISION_ENGINE_AUDIT.md) y [mantenimiento del repositorio](docs/REPOSITORY_MAINTENANCE.md). Los resultados locales de diagnóstico pueden contener datos privados: `reports/` está excluido de Git.
 
-Reinversión: OFF, AUTOMATIC o MANUAL, sólo con beneficio neto realizado propio. La migración 014 conserva saldos e historia. Después de pérdida del lease MySQL se exige START explícito; un 500/503 no elimina la sesión web. La [auditoría final](V3_FINAL_AUDIT_AND_LIVE_CERTIFICATION.md) se conserva como evidencia histórica de alcance y limitaciones, no como certificación de órdenes LIVE.
+La navegación principal contiene Centro de mando, Mercados, Cartera y Configuración. Learning aparece como indicador en el dashboard; cada posición explica su contexto de entrada persistido. Oportunidades, decisiones, Shadow y Research se conservan internamente, sin pantallas cuantitativas en el flujo normal.
+
+Reinversión: ON/OFF, sólo con beneficio neto realizado propio. Aplique `npm run migrate` con el motor detenido: la migración 015 convierte MANUAL a OFF, sin modificar patrimonio ni historia. Después de pérdida del lease MySQL se exige START explícito; un 500/503 no elimina la sesión web. La [auditoría final](V3_FINAL_AUDIT_AND_LIVE_CERTIFICATION.md) se conserva como evidencia histórica de alcance y limitaciones, no como certificación de órdenes LIVE.

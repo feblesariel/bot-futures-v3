@@ -84,6 +84,10 @@ const labels = {
   TREND_PULLBACK: "Retroceso en tendencia",
   BREAKOUT: "Ruptura / momentum",
   IMPORTED: "Posiciones externas",
+  ISOLATED: "Aislado",
+  isolated: "Aislado",
+  CROSSED: "Cruzado",
+  cross: "Cruzado",
   PAPER_RECOVERED: "Posiciones PAPER recuperadas",
   NEAR_EMA: "Cerca de EMA, sin corrección previa confirmada",
   TREND_OBSERVED: "Tendencia observada, sin acercamiento a EMA",
@@ -129,10 +133,11 @@ export const status = (value) =>
   String(value || "—")
     .replaceAll("_", " ")
     .toLowerCase();
-export const formatContextLabel = value => {
-  if (!value) return '—';
-  const [kind, ...parts] = String(value).split(':');
-  const names = { strategy: 'Estrategia', regime: 'Régimen', symbol: 'Contrato', settlement: 'Moneda', direction: 'Dirección', volatility: 'Volatilidad', score: 'Rango de score', strategy_regime: 'Estrategia y régimen', strategy_regime_direction: 'Estrategia, régimen y dirección' };
-  const text = parts.map(part => labels[part] || ({ LOW: 'Baja', HIGH: 'Alta', UNKNOWN: 'Sin contexto' })[part] || part).join(' · ');
-  return names[kind] ? `${names[kind]}: ${text}` : String(value);
+export const formatEntryReason = value => {
+  if (typeof value !== 'string' || /^(Candidato |Candidate |ID[: ]|REJECTED_|[A-Z_]+:)/.test(value)) return null;
+  return value
+    .replace('Tendencia 1h/4h alineada.', 'Tendencia alineada en 1 y 4 horas.')
+    .replace(/Pullback 15m a (.+?) ATR de EMA20 preservó estructura\./, 'Precio a $1 ATR de EMA20 (15 min), con estructura compatible.')
+    .replace(/Momentum 5m recuperó (LONG|SHORT)\./, 'Momentum de 5 minutos a favor de $1.')
+    .replace('Ruptura de rango 15m a favor de tendencia.', 'Ruptura del rango de 15 minutos a favor de la tendencia.');
 };

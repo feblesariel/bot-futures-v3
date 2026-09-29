@@ -8,7 +8,7 @@ stop, tamaño y leverage dentro de esos límites. PAPER es el modo inicial.
 
 Una instalación nueva abre un asistente de primera ejecución. PAPER está seleccionado por seguridad. La **moneda de liquidación** puede ser USDC o USDT y determina simultáneamente el universo Futures y la unidad de capital, margen, riesgo, fees, funding y resultados. Con USDC, por ejemplo, BTCUSDC puede ser elegible y BTCUSDT queda fuera.
 
-El filtro utiliza `contractType`, `status`, `quoteAsset` y `marginAsset` de ExchangeInfo oficial. No confía únicamente en el nombre del contrato. Cambiar la stablecoin exige motor STOPPED y cero posiciones abiertas; luego se descartan oportunidades anteriores y se reconstruyen universe, broad scan y Active Watch. Las instalaciones existentes migran con USDT para preservar el comportamiento previo.
+El filtro utiliza `contractType`, `status`, `quoteAsset` y `marginAsset` de ExchangeInfo oficial. No confía únicamente en el nombre del contrato. Cambiar la stablecoin exige motor STOPPED y cero posiciones propias abiertas; luego se descartan oportunidades anteriores y se reconstruyen universe, broad scan y Active Watch. Las posiciones externas no se adoptan ni modifican. Las instalaciones existentes migran con USDT para preservar el comportamiento previo.
 
 ## Entornos independientes
 
@@ -17,7 +17,7 @@ El selector PAPER/LIVE cambia todo el contexto; exige STOPPED y ninguna posició
 ## Capital y riesgo
 
 - **Capital asignado**: máximo de equity que V3 puede administrar. El resto de
-  la cuenta no se considera capital disponible.
+  la cuenta no se considera capital disponible, salvo beneficios propios cuya reinversión se autorice.
 - **Riesgo máximo por operación**: pérdida máxima planificada si se ejecuta el
   stop. Es un techo; calidad, volatilidad, correlación y drawdown sólo pueden
   reducirlo.
@@ -29,8 +29,7 @@ El selector PAPER/LIVE cambia todo el contexto; exige STOPPED y ninguna posició
   el notional aprobado; leverage no aumenta el presupuesto de riesgo.
 - **Posiciones máximas**: límite concurrente. También se aplican límites por
   símbolo, dirección, estrategia y grupo correlacionado.
-- **Auto Compound**: usa el equity PAPER actualizado para dimensionar, sin
-  superar capital asignado ni cambiar el porcentaje de riesgo.
+- **Reinvertir ganancias ON/OFF**: ON incorpora todo el beneficio neto realizado propio al presupuesto base; OFF no lo incorpora. Ambos respetan patrimonio, margen disponible y límites duros. El flotante y resultados externos no se reinvierten. MANUAL se migra a OFF conservando historia.
 
 ## Scanner y selección
 

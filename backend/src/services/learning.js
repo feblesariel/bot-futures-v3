@@ -15,12 +15,23 @@ function summarize(key, items, minimumSampleSize, halfLifeDays) {
   return { key, count: items.length, effectiveSample: Number(weight.toFixed(2)), wins, winRate: items.length ? wins / items.length * 100 : 0, netPnl: items.reduce((s, p) => s + n(p.netPnl), 0), netR: items.reduce((s, p) => s + n(p.realizedR), 0), maxDrawdown, weightedNetPnl: weight ? weightedNet / weight : 0, expectancyR: items.length ? items.reduce((s, p) => s + n(p.realizedR), 0) / items.length : 0, weightedExpectancyR: weight ? weightedR / weight : 0, profitFactor: grossLoss ? grossWins / grossLoss : null, eligibleForAdjustment: items.length >= minimumSampleSize };
 }
 class LearningEngine {
-  async stats(minimumSampleSize = 50, policy = {}, filters = {}) {
+  async closedTrades(policy = {}, filters = {}, attributes) {
     const mode = policy.mode || filters.environment || 'PAPER';
     const where = { mode, status: 'CLOSED', managedByBot: true };
     if (mode === 'PAPER') { const bot = await db.Configuration.findOne({ where: { singletonKey: 1 } }); where.paperGeneration = n(bot.paperGeneration); }
     if (policy.settlementAsset) where.settlementAsset = policy.settlementAsset;
-    const rows = await db.Position.findAll({ where, order: [['closedAt', 'DESC']], limit: n(policy.learningWindowTrades || 500) });
+    return db.Position.findAll({ where, attributes, order: [['closedAt', 'DESC']], limit: n(policy.learningWindowTrades || 500) });
+  }
+  async status(policy = {}) {
+    const rows = await this.closedTrades(policy, {}, ['strategy']);
+    const counts = new Map();
+    for (const row of rows) counts.set(row.strategy, (counts.get(row.strategy) || 0) + 1);
+    const largestStrategySample = Math.max(0, ...counts.values());
+    const minimumSampleSize = Number(policy.minimumSampleSize ?? 50);
+    return { state: !rows.length ? 'NO_DATA' : largestStrategySample >= minimumSampleSize ? 'ACTIVE' : 'COLLECTING', sampleCount: rows.length, largestStrategySample, minimumSampleSize, windowTrades: n(policy.learningWindowTrades || 500) };
+  }
+  async stats(minimumSampleSize = 50, policy = {}, filters = {}) {
+    const rows = await this.closedTrades(policy, filters);
     const groups = new Map();
     for (const p of rows) {
       const op = p.thesis?.opportunity || {}, regime = op.regime || 'UNKNOWN', volatility = volatilityBucket(op.volatility), score = bucket(op.score), settlement = p.settlementAsset || op.settlementAsset || 'USDT';

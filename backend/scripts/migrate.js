@@ -111,8 +111,10 @@ const { defaults, mergePolicy } = require("../src/services/policy");
       policy: defaults,
     },
   });
+  if (!(await db.SchemaMigration.findByPk('015-v3-simple-reinvestment')) && bot.state !== 'STOPPED')
+    throw Error('Detenga el motor antes de aplicar la simplificación de reinversión.');
   const policy = mergePolicy(
-    bot.policy?.allocatedCapital ? bot.policy : defaults,
+    bot.policy?.allocatedCapital != null ? bot.policy : defaults,
   );
   const champion = bot.champion?.version
     ? {
@@ -205,7 +207,28 @@ const { defaults, mergePolicy } = require("../src/services/policy");
     // no speculative indexes or destructive data conversions are necessary.
     await db.SchemaMigration.create({ name: '014-v3-reinvestment-history' });
   }
-  console.log("V3 migrations 001-014 applied; existing financial data preserved.");
+  if (!(await db.SchemaMigration.findByPk('015-v3-simple-reinvestment'))) {
+    await db.sequelize.transaction(async transaction => {
+      await bot.reload({ transaction, lock: transaction.LOCK.UPDATE });
+      if (bot.state !== 'STOPPED') throw Error('Detenga el motor antes de aplicar la simplificación de reinversión.');
+      const { simplifyReinvestmentPolicy, reinvestmentMode } = require('../src/services/reinvestment');
+      const policies = { ...(bot.environmentPolicies || {}) };
+      const conversions = [];
+      const normalize = (previous, environment, source) => {
+        const next = simplifyReinvestmentPolicy(previous);
+        if (reinvestmentMode(previous) === 'MANUAL') conversions.push({ environment, source, previousMode: 'MANUAL', newMode: 'OFF' });
+        return next;
+      };
+      const nextPolicy = normalize(bot.policy, bot.mode, 'active');
+      for (const [environment, saved] of Object.entries(policies)) {
+        if (saved?.policy) policies[environment] = { ...saved, policy: normalize(saved.policy, environment, 'saved') };
+      }
+      await bot.update({ policy: nextPolicy, environmentPolicies: policies, revision: bot.revision + 1 }, { transaction });
+      if (conversions.length) await db.Event.create({ mode: bot.mode, type: 'REINVESTMENT_SIMPLIFIED', level: 'INFO', message: 'Reinversión manual retirada: configuraciones migradas a OFF. Historial y patrimonio conservados.', metadata: { conversions, changesPerformance: false, preservesManualLedger: true } }, { transaction });
+      await db.SchemaMigration.create({ name: '015-v3-simple-reinvestment' }, { transaction });
+    });
+  }
+  console.log("V3 migrations 001-015 applied; existing financial data preserved.");
 })()
   .catch((error) => {
     console.error("Migration failed:", error.message);

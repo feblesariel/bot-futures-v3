@@ -348,7 +348,7 @@ class AutonomousEngine {
   }
   validatePolicy(policy, options) {
     validateRiskPolicy(policy, options);
-    if (!['OFF', 'AUTOMATIC', 'MANUAL'].includes(require('./reinvestment').reinvestmentMode(policy))) throw Object.assign(Error('Seleccione reinversión OFF, AUTOMATIC o MANUAL.'), { status: 400, code: 'INVALID_POLICY' });
+    if (!['OFF', 'AUTOMATIC'].includes(require('./reinvestment').reinvestmentMode(policy))) throw Object.assign(Error('Seleccione Reinvertir ganancias ON u OFF. Las configuraciones MANUAL requieren npm run migrate.'), { status: 400, code: 'INVALID_POLICY' });
     const mean = policy.strategyPolicies?.MEAN_REVERSION || {};
     if (
       !(
@@ -1657,6 +1657,7 @@ class AutonomousEngine {
             .state(bot.mode, policy, equity, open)
             .catch(() => null);
     const performance = await this.learning.report(bot.mode, equity);
+    const learning = await this.learning.status({ ...policy, mode: bot.mode }).catch(() => ({ state: 'UNAVAILABLE' }));
     const market = this.market.snapshot();
     const requiresMarket =
       bot.state === "RUNNING" ||
@@ -1725,6 +1726,7 @@ class AutonomousEngine {
       ),
       positions: open.map(p => this.positionView(p)),
       performance,
+      learning,
       lastReconciliation: this.lastReconciliation,
       lastError: this.lastError,
       liveAvailable: cfg.liveEnabled,
