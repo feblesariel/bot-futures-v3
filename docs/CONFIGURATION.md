@@ -29,6 +29,7 @@ El selector PAPER/LIVE cambia todo el contexto; exige STOPPED y ninguna posició
   el notional aprobado; leverage no aumenta el presupuesto de riesgo.
 - **Posiciones máximas**: límite concurrente. También se aplican límites por
   símbolo, dirección, estrategia y grupo correlacionado.
+- **Fracción mínima de riesgo concedido** (avanzado): minimumEffectiveRiskFraction, default0,50 en `(0,1]`. Compara riesgo autorizado contra solicitado después de multiplicadores, incluyendo reducción por capital/step/costos PAPER. Rechaza remanentes con INSUFFICIENT_MEANINGFUL_RISK. No es mínimo fijo en dólares ni umbral optimizado. [Fundamento](PORTFOLIO_RISK.md#riesgo-significativo-y-trazabilidad).
 - **Reinvertir ganancias ON/OFF**: ON incorpora todo el beneficio neto realizado propio al presupuesto base; OFF no lo incorpora. Ambos respetan patrimonio, margen disponible y límites duros. El flotante y resultados externos no se reinvierten. MANUAL se migra a OFF conservando historia.
 
 ## Scanner y selección
@@ -101,6 +102,8 @@ con buffer ATR.
 Los tokens/API keys se guardan cifrados desde la interfaz, no como texto visible
 en `.env`. Consulte [PAPER](PAPER_MODE.md), [LIVE](LIVE_MODE.md) y
 [riesgo de cartera](PORTFOLIO_RISK.md).
+
+Leverage, posiciones, topN/watchN y conteos Learning deben ser enteros; no se admite maxPositions2,5 que pudiera permitir3. La policy publicada incluye estos bounds; defaults complementan JSON antiguos sin migración ni cambio de balances. Al actualizar se aplica la nueva regla de admisión a futuras entradas; posiciones existentes conservan policySnapshot. No cambió ningún default de estrategia/minScore ni habilitación LIVE. Suite/build/DB/UI operativa: **NOT_TESTED_IN_THIS_ENVIRONMENT**.
 # Capital y preparación LIVE
 
 En LIVE, Allocated Capital limita gasto; no cambia Account/Bot Equity, high-water mark ni PnL. PAPER utiliza un solo capital inicial para cuenta y presupuesto: se modifica mediante reset total confirmado, no mediante un campo Allocation independiente. First run inicializa la cuenta desde Capital inicial PAPER. Reiniciar PAPER es una acción aparte, confirmada, que elimina toda la simulación y fija saldo/asignación al nuevo capital. No toca LIVE. [Fórmulas](CAPITAL_MANAGEMENT.md).

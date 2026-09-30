@@ -6,15 +6,16 @@ const n = value => Number(value || 0);
 
 function correlationDetails(a, b, minimumSample = 20) {
   // Hourly log returns are keyed by the candle opening timestamp, never by index.
-  const left = new Map((a || []).filter(x => x && Number.isFinite(Number(x.time)) && Number.isFinite(Number(x.value))).map(x => [Number(x.time), Number(x.value)]));
-  const pairs = (b || []).filter(x => x && left.has(Number(x.time)) && Number.isFinite(Number(x.value))).map(x => ({ time: Number(x.time), x: left.get(Number(x.time)), y: Number(x.value) })).sort((a,b) => a.time-b.time).slice(-60);
+  const left = new Map((a || []).filter(x => x && x.time != null && x.value != null && Number.isFinite(Number(x.time)) && Number.isFinite(Number(x.value))).map(x => [Number(x.time), Number(x.value)]));
+  const right = new Map((b || []).filter(x => x && x.time != null && x.value != null && Number.isFinite(Number(x.time)) && Number.isFinite(Number(x.value))).map(x => [Number(x.time), Number(x.value)]));
+  const pairs = [...right].filter(([time]) => left.has(time)).map(([time, y]) => ({ time, x: left.get(time), y })).sort((a,b) => a.time-b.time).slice(-60);
   const count = pairs.length;
   if (count < minimumSample) return { value: null, status: 'INSUFFICIENT_DATA', sample: count, minimumSample };
   const mx = pairs.reduce((s,p) => s+p.x,0)/count, my = pairs.reduce((s,p) => s+p.y,0)/count;
   let xy=0,xx=0,yy=0;
   for (const p of pairs) { xy+=(p.x-mx)*(p.y-my); xx+=(p.x-mx)**2; yy+=(p.y-my)**2; }
   if (!xx || !yy) return { value: null, status: 'INSUFFICIENT_VARIANCE', sample: count, minimumSample };
-  return { value: Math.max(-1,Math.min(1,xy/Math.sqrt(xx*yy))), status: 'OK', sample: count, minimumSample };
+  return { value: Math.max(-1,Math.min(1,xy/Math.sqrt(xx*yy))), status: 'OK', sample: count, minimumSample, from: pairs[0].time, to: pairs.at(-1).time };
 }
 function correlation(a,b) { return correlationDetails(a,b).value; }
 
@@ -148,7 +149,7 @@ class PortfolioRiskEngine {
       const sameDirection = position.side === opportunity.direction;
       const external = isExternal(position);
       const risk = external ? externalPositionExposure(position, policy).estimatedRisk : positionRisk(position);
-      pairs.push({ symbol: position.symbol, external, correlation: value === null ? null : Number(value.toFixed(4)), status: metric.status, sample: metric.sample, conservativeAssumption: value === null && sameDirection, sameDirection, riskUsd: risk });
+      pairs.push({ positionId: position.id ?? null, symbol: position.symbol, external, correlation: value === null ? null : Number(value.toFixed(4)), status: metric.status, sample: metric.sample, from: metric.from ?? null, to: metric.to ?? null, conservativeAssumption: value === null && sameDirection, sameDirection, includedInCorrelatedRisk: sameDirection && (value === null || value >= n(policy.correlationThreshold ?? 0.7)), riskUsd: risk });
       if (sameDirection && (value === null || value >= n(policy.correlationThreshold ?? 0.7))) {
         if (external) externalCorrelatedRisk += risk;
         else correlatedRisk += risk;
@@ -170,35 +171,63 @@ class PortfolioRiskEngine {
     const reject = (reason, detail, extra = {}) => ({ accepted: false, reason, detail, ...extra });
     if (positions.some(p => p.symbol === opportunity.symbol && isExternal(p))) return reject('REJECTED_EXTERNAL_POSITION_CONFLICT', 'Existe una posición externa en este contrato. V3 no combinará su entrada con ella.', { riskLockReason: 'EXTERNAL_POSITION_CONFLICT' });
     if (portfolio.state === 'RISK_LOCKED') return reject('RISK_LOCKED', portfolio.reason, { riskLockReason: portfolio.riskLockReason });
-    if (positions.filter(p => !isExternal(p)).length >= n(policy.maxOpenPositions)) return reject('REJECTED_EXPOSURE', 'Límite de posiciones propias abiertas.');
-    if (positions.some(position => position.symbol === opportunity.symbol)) return reject('REJECTED_EXPOSURE', 'Ya existe una posición en este contrato.');
-    if (opportunity.validUntil < now) return reject('EXPIRED', 'La oportunidad venció.');
+    if (positions.filter(p => !isExternal(p)).length >= n(policy.maxOpenPositions)) return reject('REJECTED_MAX_POSITIONS', 'Límite de posiciones propias abiertas.', { riskLockReason: 'MAX_POSITIONS' });
+    if (positions.some(position => position.symbol === opportunity.symbol)) return reject('REJECTED_SYMBOL_CONCENTRATION', 'Ya existe una posición en este contrato.');
+    if (!Number.isFinite(Number(opportunity.validUntil)) || opportunity.validUntil <= now) return reject('EXPIRED', 'La oportunidad venció o no tiene vencimiento válido.');
     if (opportunity.spreadPct > n(policy.maxSpreadPct)) return reject('REJECTED_SPREAD', 'Spread superior al permitido.');
     if (Math.abs(opportunity.funding) > n(policy.maxFundingAbs ?? 0.002)) return reject('REJECTED_FUNDING', 'Funding extremo.');
     if (opportunity.expectedRR < 1.5) return reject('REJECTED_LOW_RR', 'Relación beneficio/riesgo insuficiente.');
     const stopPct = Math.abs(opportunity.entryReference - opportunity.invalidationPrice) / opportunity.entryReference;
+    if (![opportunity.entryReference, opportunity.invalidationPrice, portfolio.riskBasis, policy.maxLeverage].every(v => Number.isFinite(Number(v)) && Number(v) > 0) || !Number.isInteger(Number(policy.maxLeverage)) || !Number.isFinite(Number(opportunity.expectedRR))) return reject('REJECTED_RISK', 'Entradas de sizing inválidas.');
+    if (![portfolio.freeCapital, portfolio.capital].every(v => v != null && Number.isFinite(Number(v)) && Number(v) >= 0)) return reject('REJECTED_RISK', 'Capital de sizing ausente o inválido.');
+    if (opportunity.direction === 'LONG' ? opportunity.invalidationPrice >= opportunity.entryReference : opportunity.direction !== 'SHORT' || opportunity.invalidationPrice <= opportunity.entryReference) return reject('REJECTED_RISK', 'El Stop Loss no está del lado de invalidación.');
     if (stopPct < 0.001 || stopPct > 0.15) return reject('REJECTED_RISK', 'Distancia al Stop Loss fuera de rango seguro.');
     const exposure = this.exposure(opportunity, policy, portfolio, positions, featureMap);
     const directionCap = portfolio.riskBasis * n(policy.maxDirectionalRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
     const strategyCap = portfolio.riskBasis * n(policy.maxStrategyRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
     const correlatedCap = portfolio.riskBasis * n(policy.maxCorrelatedRiskPct ?? policy.maxDirectionalRiskPct ?? policy.maxTotalOpenRiskPct) / 100;
     const symbolCap = portfolio.riskBasis * n(policy.maxSymbolRiskPct ?? policy.maxRiskPerTradePct) / 100;
-    if (exposure.directionRisk >= directionCap) return reject('REJECTED_EXPOSURE', 'Presupuesto direccional V3 agotado.', { exposure, riskLockReason: 'DIRECTIONAL_EXPOSURE' });
-    if (exposure.strategyRisk >= strategyCap) return reject('REJECTED_EXPOSURE', 'Concentración máxima de estrategia alcanzada.', { exposure });
-    if (exposure.correlatedRisk >= correlatedCap) return reject('REJECTED_CORRELATION', 'Presupuesto de riesgo correlacionado agotado.', { exposure });
     const external = portfolio.externalExposure;
     const accountDirectionRemaining = external?.count ? external.limits.directionalRisk - exposure.directionRisk - exposure.externalDirectionRisk : Infinity;
     const accountCorrelationRemaining = external?.count ? external.limits.correlatedRisk - exposure.correlatedRisk - exposure.externalCorrelatedRisk : Infinity;
-    if (accountDirectionRemaining <= 0) return reject('REJECTED_EXPOSURE', 'La exposición direccional externa agota el límite de seguridad de la cuenta.', { exposure, riskLockReason: 'DIRECTIONAL_EXPOSURE' });
-    if (accountCorrelationRemaining <= 0) return reject('REJECTED_CORRELATION', 'La exposición externa correlacionada agota el límite de seguridad de la cuenta.', { exposure, riskLockReason: 'CORRELATED_EXTERNAL_EXPOSURE' });
     const qualityMultiplier = Math.max(0.35, Math.min(1, (n(opportunity.score) - 55) / 35));
     const volatilityMultiplier = opportunity.volatility > 2 ? 0.7 : opportunity.volatility < 0.05 ? 0.75 : 1;
     const correlationMultiplier = exposure.maxCorrelation >= n(policy.correlationThreshold ?? 0.7) ? 0.65 : 1;
     const historicalMultiplier = Math.max(0.8, Math.min(1.1, n(opportunity.historicalMultiplier) || 1));
     const liquidityMultiplier = opportunity.spreadPct > n(policy.maxSpreadPct) * 0.65 ? 0.8 : 1;
     const requestedPct = n(policy.maxRiskPerTradePct) * qualityMultiplier * volatilityMultiplier * correlationMultiplier * portfolio.multiplier * historicalMultiplier * liquidityMultiplier;
-    const riskUsd = Math.min(portfolio.riskBasis * requestedPct / 100, portfolio.availableRisk, Math.max(0, directionCap - exposure.directionRisk), Math.max(0, strategyCap - exposure.strategyRisk), Math.max(0, correlatedCap - exposure.correlatedRisk), symbolCap, external?.count ? external.availableAccountRisk : Infinity, accountDirectionRemaining, accountCorrelationRemaining);
-    if (riskUsd <= 0) return reject('REJECTED_RISK', 'Presupuesto de riesgo agotado.', { exposure });
+    const requestedRiskUsd = portfolio.riskBasis * requestedPct / 100;
+    const budgets = {
+      MAX_RISK_PER_TRADE: portfolio.riskBasis * n(policy.maxRiskPerTradePct) / 100,
+      MAX_TOTAL_OPEN_RISK: Math.max(0, portfolio.availableRisk),
+      MAX_DIRECTIONAL_RISK: Math.max(0, directionCap - exposure.directionRisk),
+      MAX_STRATEGY_RISK: Math.max(0, strategyCap - exposure.strategyRisk),
+      MAX_SYMBOL_RISK: symbolCap,
+      MAX_CORRELATED_RISK: Math.max(0, correlatedCap - exposure.correlatedRisk),
+      ...(external?.count ? { EXTERNAL_EXPOSURE: external.availableAccountRisk, DIRECTIONAL_EXPOSURE: accountDirectionRemaining, CORRELATED_EXTERNAL_EXPOSURE: accountCorrelationRemaining } : {}),
+    };
+    const sizing = {
+      version: '3.5', riskBasis: portfolio.riskBasis, maxRiskPerTradePct: n(policy.maxRiskPerTradePct),
+      riskBeforeMultipliersUsd: portfolio.riskBasis * n(policy.maxRiskPerTradePct) / 100,
+      requestedRiskUsd, requestedRiskPct: requestedPct, stopFraction: stopPct,
+      requestedNotional: requestedRiskUsd / stopPct,
+      multipliers: { quality: qualityMultiplier, volatility: volatilityMultiplier, correlation: correlationMultiplier, drawdown: portfolio.multiplier, historical: historicalMultiplier, liquidity: liquidityMultiplier },
+      budgets, freeCapital: portfolio.freeCapital, authorizedRiskUsd: 0, effectiveRiskPct: 0,
+      effectiveRiskFraction: 0, minimumEffectiveRiskFraction: n(policy.minimumEffectiveRiskFraction ?? 0.5),
+      bindingConstraint: 'REQUESTED_RISK', bindingConstraints: [],
+    };
+    const capped = Math.min(requestedRiskUsd, ...Object.values(budgets));
+    if (!Number.isFinite(capped) || !(requestedRiskUsd > 0) || Object.values(budgets).some(v => !Number.isFinite(v))) return reject('REJECTED_RISK', 'Presupuestos de sizing inválidos.', { exposure, sizing });
+    const riskUsd = Math.max(0, capped);
+    sizing.portfolioAuthorizedRiskUsd = riskUsd;
+    sizing.bindingConstraints = Object.keys(budgets).filter(key => budgets[key] <= requestedRiskUsd && Math.abs(budgets[key] - riskUsd) < 1e-8);
+    sizing.bindingConstraint = sizing.bindingConstraints[0] || 'REQUESTED_RISK';
+    const residual = () => reject('REJECTED_INSUFFICIENT_MEANINGFUL_RISK', `El portfolio concede ${(sizing.effectiveRiskFraction * 100).toFixed(2)}% del riesgo solicitado; mínimo ${(sizing.minimumEffectiveRiskFraction * 100).toFixed(0)}%. Limitante: ${sizing.bindingConstraint}.`, { riskLockReason: 'INSUFFICIENT_MEANINGFUL_RISK', exposure, sizing });
+    sizing.authorizedRiskUsd = riskUsd;
+    sizing.effectiveRiskPct = riskUsd / portfolio.riskBasis * 100;
+    sizing.effectiveRiskFraction = riskUsd / requestedRiskUsd;
+    if (riskUsd <= 0) return reject(sizing.bindingConstraint === 'MAX_DIRECTIONAL_RISK' ? 'REJECTED_DIRECTIONAL_RISK' : sizing.bindingConstraint === 'MAX_STRATEGY_RISK' ? 'REJECTED_STRATEGY_RISK' : sizing.bindingConstraint === 'MAX_CORRELATED_RISK' ? 'REJECTED_CORRELATION' : 'REJECTED_RISK_BUDGET', 'Presupuesto de riesgo agotado.', { exposure, sizing, riskLockReason: sizing.bindingConstraint });
+    if (sizing.effectiveRiskFraction + 1e-10 < sizing.minimumEffectiveRiskFraction) return residual();
     let notional = riskUsd / stopPct;
     const free = Math.max(0, portfolio.freeCapital);
     let leverage = 1;
@@ -206,31 +235,92 @@ class PortfolioRiskEngine {
     if (notional / leverage > free) {
       notional = free * n(policy.maxLeverage);
       leverage = n(policy.maxLeverage);
+      sizing.bindingConstraint = 'AVAILABLE_CAPITAL';
+      sizing.bindingConstraints.push('AVAILABLE_CAPITAL');
     }
-    const limits = exchangeLimits(exchange, notional);
-    if (limits.bracket && leverage > n(limits.bracket.initialLeverage)) leverage = n(limits.bracket.initialLeverage);
-    if (notional / leverage > free || leverage > n(policy.maxLeverage) || notional <= 0) return reject('REJECTED_RISK', 'Capital o leverage disponible insuficiente.', { exposure });
+    let limits = exchangeLimits(exchange, notional);
+    if (exchange.brackets?.length && !limits.bracket) return reject('REJECTED_RISK', 'Nocional fuera de los brackets confirmados.', { exposure, sizing });
+    if (limits.bracket && leverage > n(limits.bracket.initialLeverage)) {
+      leverage = n(limits.bracket.initialLeverage);
+      if (notional / leverage > free) {
+        notional = free * leverage;
+        sizing.bindingConstraint = 'LEVERAGE_BRACKET';
+        sizing.bindingConstraints.push('LEVERAGE_BRACKET');
+        limits = exchangeLimits(exchange, notional);
+      }
+    }
+    sizing.budgets.AVAILABLE_CAPITAL = free * leverage * stopPct;
+    Object.assign(sizing, { authorizedRiskUsd: notional * stopPct, effectiveRiskPct: notional * stopPct / portfolio.riskBasis * 100, effectiveRiskFraction: notional * stopPct / requestedRiskUsd, authorizedNotional: notional, leverage, margin: notional / leverage });
+    if (notional / leverage > free || leverage > n(policy.maxLeverage) || notional <= 0) return reject('REJECTED_INSUFFICIENT_CAPITAL', 'Capital o leverage disponible insuficiente.', { exposure, sizing });
     const maintenance = n(limits.bracket?.maintMarginRatio || limits.bracket?.maintMarginRate || 0.005);
-    const liquidationDistance = Math.max(0, 1 / leverage - maintenance);
-    if (stopPct * n(policy.liquidationSafetyMultiple ?? 1.5) >= liquidationDistance) return reject('REJECTED_RISK', 'El Stop Loss no conserva distancia segura respecto de liquidación aproximada.', { exposure });
     const step = n(limits.lot?.stepSize || 0.001);
     const minQty = n(limits.lot?.minQty);
     const maxQty = n(limits.lot?.maxQty || Number.MAX_VALUE);
     const quantity = Math.floor((notional / opportunity.entryReference) / step + 1e-9) * step;
     const actualNotional = quantity * opportunity.entryReference;
     const actualRisk = actualNotional * stopPct;
+    // Quantization can make a lower leverage sufficient. Never keep a larger
+    // integer merely because the unrounded proposal required it.
+    leverage = Math.max(1, Math.ceil(actualNotional / Math.max(free, 1e-12) - 1e-10));
     const margin = actualNotional / leverage;
-    if (quantity < minQty || quantity > maxQty || actualNotional < limits.minNotional) return reject('REJECTED_EXCHANGE_FILTER', 'Cantidad fuera de mínimos/máximos de Binance.', { exposure });
-    if (actualRisk > riskUsd + 1e-8 || actualNotional > portfolio.capital * n(policy.maxLeverage) || margin > free + 1e-8) return reject('REJECTED_RISK', 'La cantidad cuantizada excedería límites duros.', { exposure });
-    return { accepted: true, quantity, notional: actualNotional, margin, leverage, riskUsd: actualRisk, riskPct: actualRisk / portfolio.riskBasis * 100, stopDistancePct: stopPct * 100, qualityMultiplier, volatilityMultiplier, correlationMultiplier, drawdownMultiplier: portfolio.multiplier, historicalMultiplier, liquidityMultiplier, exposure, reason: `Riesgo ${requestedPct.toFixed(3)}%; leverage mínimo ${leverage}x.` };
+    Object.assign(sizing, { authorizedRiskUsd: actualRisk, effectiveRiskPct: actualRisk / portfolio.riskBasis * 100, effectiveRiskFraction: actualRisk / requestedRiskUsd, authorizedNotional: actualNotional, quantity, leverage, margin, quantizationRiskReductionUsd: notional * stopPct - actualRisk });
+    if (sizing.bindingConstraint === 'REQUESTED_RISK' && sizing.quantizationRiskReductionUsd > 1e-8) sizing.bindingConstraint = 'EXCHANGE_STEP_SIZE';
+    if (sizing.effectiveRiskFraction + 1e-10 < sizing.minimumEffectiveRiskFraction) return residual();
+    if (stopPct * n(policy.liquidationSafetyMultiple ?? 1.5) >= Math.max(0, 1 / leverage - maintenance)) return reject('REJECTED_LIQUIDATION_SAFETY', 'El Stop Loss no conserva distancia segura respecto de liquidación aproximada.', { exposure, sizing });
+    if (quantity < minQty || quantity > maxQty || actualNotional < limits.minNotional) return reject('REJECTED_EXCHANGE_FILTER', 'Cantidad fuera de mínimos/máximos de Binance.', { exposure, sizing });
+    if (actualRisk > riskUsd + 1e-8 || actualNotional > portfolio.capital * n(policy.maxLeverage) || margin > free + 1e-8) return reject('REJECTED_RISK', 'La cantidad cuantizada excedería límites duros.', { exposure, sizing });
+    return { accepted: true, quantity, notional: actualNotional, margin, leverage, riskUsd: actualRisk, riskPct: actualRisk / portfolio.riskBasis * 100, stopDistancePct: stopPct * 100, qualityMultiplier, volatilityMultiplier, correlationMultiplier, drawdownMultiplier: portfolio.multiplier, historicalMultiplier, liquidityMultiplier, exposure, sizing, reason: `Riesgo solicitado ${requestedRiskUsd.toFixed(4)}, autorizado ${actualRisk.toFixed(4)} (${sizing.bindingConstraint}); leverage mínimo ${leverage}x.` };
   }
 
-  validatePostFill({ opportunity, op, fillPrice, quantity, leverage, policy, portfolio, positions, featureMap, exchange = {}, entryCommission = 0 }) {
+  preparePaperPlan(op, plan, policy, portfolio, positions, featureMap, exchange = {}) {
+    if (!plan.accepted) return plan;
+    const cost = require('./paper-costs').paperExecutionPrice(op.entryReference, op.direction, policy, op, 'ENTRY');
+    const fill = cost.price, stop = n(op.stopPrice || op.invalidationPrice), unit = Math.abs(fill - stop);
+    const debitPerQty = fill * n(policy.paperFeePct) / 100 + Math.max(0, (fill - op.entryReference) * (op.direction === 'LONG' ? 1 : -1));
+    const exposure = this.exposure(op, policy, portfolio, positions, featureMap);
+    const budgetBase = Math.min(n(portfolio.riskBasis), n(portfolio.capital), n(portfolio.botEquity ?? portfolio.capital), n(portfolio.accountEquity ?? portfolio.capital));
+    const caps = [
+      ['MAX_RISK_PER_TRADE', n(policy.maxRiskPerTradePct), 0],
+      ['MAX_TOTAL_OPEN_RISK', n(policy.maxTotalOpenRiskPct), n(portfolio.openRisk)],
+      ['MAX_DIRECTIONAL_RISK', n(policy.maxDirectionalRiskPct), exposure.directionRisk],
+      ['MAX_STRATEGY_RISK', n(policy.maxStrategyRiskPct), exposure.strategyRisk],
+      ['MAX_SYMBOL_RISK', n(policy.maxSymbolRiskPct), 0],
+      ['MAX_CORRELATED_RISK', n(policy.maxCorrelatedRiskPct), exposure.correlatedRisk],
+    ];
+    // q*stopUnit <= (basis - q*knownDebit)*cap - existingRisk.
+    // Solving for q reserves entry commission + adverse mark without relaxing
+    // the cap. This anticipates our deterministic PAPER model, not a live fill.
+    const bounds = caps.map(([key,pct,used]) => [key, Math.max(0,budgetBase*pct/100-used)/(unit+debitPerQty*pct/100)]);
+    const limits = exchangeLimits(exchange, plan.notional);
+    const step = n(limits.lot?.stepSize || 0.001);
+    let qty = plan.quantity, constraint = plan.sizing.bindingConstraint;
+    for (const [key,maximum] of bounds) if(maximum<qty){qty=maximum;constraint=key;}
+    const capitalQty = Math.max(0,Math.min(n(portfolio.freeCapital),n(portfolio.capital)-n(portfolio.usedMargin))) / (fill/plan.leverage+debitPerQty);
+    if(capitalQty<qty){qty=capitalQty;constraint='AVAILABLE_CAPITAL';}
+    qty = Math.floor(qty/step+1e-9)*step;
+    const authorizedRiskUsd = Math.abs(op.entryReference-stop)*qty;
+    const sizing = {...plan.sizing,bindingConstraint:constraint,authorizedRiskUsd,effectiveRiskPct:authorizedRiskUsd/portfolio.riskBasis*100,effectiveRiskFraction:authorizedRiskUsd/plan.sizing.requestedRiskUsd,
+      quantity:qty,authorizedNotional:qty*op.entryReference,estimatedEntryCost:cost,estimatedPostFillRiskUsd:qty*unit,estimatedEquityDebit:qty*debitPerQty,estimatedPostFillBudgetByConstraint:Object.fromEntries(bounds.map(([key,value])=>[key,value*unit])),
+      executionCostRiskReductionUsd:plan.riskUsd-authorizedRiskUsd};
+    sizing.bindingConstraints = [...new Set([...sizing.bindingConstraints,constraint])];
+    if(sizing.effectiveRiskFraction+1e-10<sizing.minimumEffectiveRiskFraction) return {accepted:false,reason:'REJECTED_INSUFFICIENT_MEANINGFUL_RISK',riskLockReason:'INSUFFICIENT_MEANINGFUL_RISK',detail:'El riesgo restante después de reservar costos de entrada PAPER no conserva la fracción mínima solicitada.',exposure,sizing};
+    let leverage=1;
+    while(leverage<plan.leverage && qty*(fill/leverage+debitPerQty)>portfolio.freeCapital+1e-8)leverage++;
+    Object.assign(sizing,{leverage,margin:qty*op.entryReference/leverage});
+    const result={...plan,quantity:qty,notional:qty*op.entryReference,margin:sizing.margin,leverage,riskUsd:authorizedRiskUsd,riskPct:sizing.effectiveRiskPct,sizing};
+    const checked=this.validatePostFill({op,plan:result,fillPrice:fill,quantity:qty,leverage,entryCommission:fill*qty*n(policy.paperFeePct)/100,policy,portfolio,positions,featureMap,exchange});
+    if(!checked.accepted)return {...result,accepted:false,reason:checked.reason,detail:`Fill PAPER estimado inseguro: ${checked.violations.join(', ')}.`,estimatedPostFill:checked};
+    return {...result,estimatedPostFill:checked,reason:`Riesgo solicitado ${sizing.requestedRiskUsd.toFixed(4)}, autorizado ${authorizedRiskUsd.toFixed(4)} (${constraint}); costos PAPER reservados; leverage mínimo ${leverage}x.`};
+  }
+
+  validatePostFill({ opportunity, op, fillPrice, quantity, leverage, policy, portfolio, positions, featureMap, exchange = {}, entryCommission = 0, plan = null }) {
     const candidate = opportunity || op;
     const actualNotional = n(fillPrice) * n(quantity);
     const actualRisk = Math.abs(n(fillPrice) - n(candidate.stopPrice || candidate.invalidationPrice)) * n(quantity);
     const actualStopPct = Math.abs(n(fillPrice) - n(candidate.stopPrice || candidate.invalidationPrice)) / n(fillPrice);
     const margin = actualNotional / n(leverage);
+    const target = n(candidate.targetCandidates?.[0]);
+    const actualRR = Math.abs(target - n(fillPrice)) / Math.abs(n(fillPrice) - n(candidate.stopPrice || candidate.invalidationPrice));
     // Commission and an adverse fill-to-reference mark consume equity at once.
     // Recheck the existing limits against the net budget; never expand them.
     const markLoss = Math.max(0, (n(fillPrice) - n(candidate.entryReference)) * (candidate.direction === 'LONG' ? 1 : -1) * n(quantity));
@@ -240,6 +330,11 @@ class PortfolioRiskEngine {
     const freeAfterFill = Math.max(0, Math.min(n(portfolio.freeCapital) - equityDebit, capitalAfterFill - n(portfolio.usedMargin)));
     const exposure = this.exposure(candidate, policy, portfolio, positions, featureMap);
     const violations = [];
+    if (!(target > 0) || (candidate.direction === 'LONG' ? target <= n(fillPrice) : target >= n(fillPrice)) || !Number.isFinite(actualRR) || actualRR < 1.5) violations.push('INVALID_TARGET_OR_RR');
+    if (actualStopPct < 0.001 || actualStopPct > 0.15) violations.push('INVALID_STOP_DISTANCE');
+    if (portfolio.state === 'RISK_LOCKED') violations.push('RISK_LOCKED');
+    const requestedRiskUsd = plan?.sizing?.requestedRiskUsd;
+    if (requestedRiskUsd > 0 && actualRisk / requestedRiskUsd + 1e-10 < n(policy.minimumEffectiveRiskFraction ?? 0.5)) violations.push('INSUFFICIENT_MEANINGFUL_RISK');
     if (![fillPrice, quantity, leverage, candidate.stopPrice || candidate.invalidationPrice].every(v => Number.isFinite(Number(v)) && Number(v) > 0) || !Number.isInteger(Number(leverage))) violations.push('INVALID_FILL_VALUES');
     if (candidate.direction === 'LONG' ? n(fillPrice) <= n(candidate.stopPrice || candidate.invalidationPrice) : n(fillPrice) >= n(candidate.stopPrice || candidate.invalidationPrice)) violations.push('INVALID_STOP_SIDE');
     const perTrade = riskBasisAfterFill * n(policy.maxRiskPerTradePct) / 100;
@@ -261,7 +356,8 @@ class PortfolioRiskEngine {
       if (exposure.directionRisk + exposure.externalDirectionRisk + actualRisk > external.limits.directionalRisk + 1e-8) violations.push('DIRECTIONAL_EXPOSURE');
       if (exposure.correlatedRisk + exposure.externalCorrelatedRisk + actualRisk > external.limits.correlatedRisk + 1e-8) violations.push('CORRELATED_EXTERNAL_EXPOSURE');
     }
-    if (actualRisk > perTrade + 1e-8 || actualRisk > symbolCap + 1e-8) violations.push('MAX_RISK_PER_TRADE');
+    if (actualRisk > perTrade + 1e-8) violations.push('MAX_RISK_PER_TRADE');
+    if (actualRisk > symbolCap + 1e-8) violations.push('MAX_SYMBOL_RISK');
     if (portfolio.openRisk + actualRisk > total + 1e-8) violations.push('MAX_TOTAL_OPEN_RISK');
     if (exposure.directionRisk + actualRisk > directionCap + 1e-8) violations.push('MAX_DIRECTIONAL_RISK');
     if (exposure.strategyRisk + actualRisk > strategyCap + 1e-8) violations.push('MAX_STRATEGY_RISK');
@@ -269,9 +365,10 @@ class PortfolioRiskEngine {
     if (margin > freeAfterFill + 1e-8 || margin > capitalAfterFill + 1e-8 || actualNotional > capitalAfterFill * n(policy.maxLeverage) + 1e-8) violations.push('ALLOCATED_CAPITAL');
     if (n(leverage) > n(policy.maxLeverage) || limits.bracket && n(leverage) > n(limits.bracket.initialLeverage)) violations.push('MAX_LEVERAGE');
     if (limits.bracket && actualNotional >= n(limits.bracket.notionalCap)) violations.push('LEVERAGE_BRACKET_NOTIONAL');
+    if (exchange.brackets?.length && !limits.bracket) violations.push('LEVERAGE_BRACKET_NOTIONAL');
     if (n(quantity) < minQty || n(quantity) > maxQty || actualNotional < limits.minNotional) violations.push('EXCHANGE_FILTER');
     if (actualStopPct * n(policy.liquidationSafetyMultiple ?? 1.5) >= liquidationDistance) violations.push('LIQUIDATION_SAFETY');
-    return { accepted: violations.length === 0, reason: violations.length ? 'REJECTED_POST_FILL_RISK' : 'POST_FILL_RISK_OK', violations, actualEntry: fillPrice, actualNotional, actualRisk, actualRiskPct: riskBasisAfterFill ? actualRisk / riskBasisAfterFill * 100 : 0, actualStopDistancePct: actualStopPct * 100, margin, leverage, exposure, equityDebit, capitalAfterFill, riskBasisAfterFill, liquidationDistancePct: liquidationDistance * 100 };
+    return { accepted: violations.length === 0, reason: violations.length ? 'REJECTED_POST_FILL_RISK' : 'POST_FILL_RISK_OK', violations, requestedRiskUsd: requestedRiskUsd ?? null, effectiveRiskFraction: requestedRiskUsd > 0 ? actualRisk / requestedRiskUsd : null, actualEntry: fillPrice, actualNotional, actualRisk, actualRiskPct: riskBasisAfterFill ? actualRisk / riskBasisAfterFill * 100 : 0, actualStopDistancePct: actualStopPct * 100, margin, leverage, exposure, equityDebit, capitalAfterFill, riskBasisAfterFill, liquidationDistancePct: liquidationDistance * 100 };
   }
 }
 

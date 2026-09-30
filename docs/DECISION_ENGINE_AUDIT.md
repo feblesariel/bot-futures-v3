@@ -1,6 +1,35 @@
 # Auditoría exacta del motor de decisiones V3
 
-Lectura del código al 28/09/2026. No es una descripción aspiracional ni una validación de rentabilidad. Los valores guardados en cada operación prevalecen sobre defaults actuales. Consulte [consolidación de producto](PRODUCT_CONSOLIDATION.md) y [pruebas reproducibles](REPOSITORY_MAINTENANCE.md). Esta revisión documenta reglas del código, no resultados privados de una cuenta.
+## Mapa de hallazgos previo a los cambios — 30/09/2026
+
+Revisión sobre `b34c59c`, exclusivamente fuentes y documentación. No hay DB, dependencias ni instalación operativa en esta PC. La observación de 22,53 USDT de otra PC no permite atribuir retrospectivamente un cap concreto sin su Decision/Position/policy.
+
+| Subsistema | Clase | Evidencia en HEAD anterior / resolución prevista |
+|---|---|---|
+| Sizing | B DESIGN / C STRUCTURAL | `plan` acepta cualquier remanente positivo que pase filtros; falta proporción mínima respecto de riesgo solicitado. Registrar presupuestos y constraint; agregar policy relativa, sin mínimo nocional absoluto. |
+| Historial | A BUG | `closePaper` pone margin/notional a cero; Detalle muestra esos remanentes como tamaño histórico. Snapshot confirmado de entrada y proyección de evidencia antigua, sin fabricar margen/leverage ausentes. |
+| Concurrencia | A BUG | `decide` activa decisionBusy después de await config; dos callers pueden pasar el guard. Adquirir antes de await y comprobar cupos persistidos dentro de ejecución. |
+| LIVE cantidad | A BUG | `reconcileLive` reemplaza quantity propia con remaining; MFE/MAE e historial pierden cantidad original tras parciales. Preservar exposición inicial. |
+| PAPER contabilidad | A BUG | Configuration se lee antes de la cola transaccional: callbacks distintos pueden escribir desde el mismo balance viejo. Recargar con lock dentro de la transacción. |
+| Ejecución / ownership | A BUG / C STRUCTURAL | STOP o pérdida de lease entre preparación y fill/espera de cola requieren revalidación. Guard transaccional PAPER y ownership al comenzar la tarea; target LIVE cuantizado incluido en post-fill. |
+| PAPER costos | B DESIGN | Entrada adaptativa, salida base; el cero configurable del adaptive max se sustituye por default mediante `||`. Compartir modelo adverso auditable y stress Research. |
+| Research temporal | A BUG | Cada símbolo detecta antes de que todos los features del timestamp estén actualizados; la posición puede usar correlación del minuto anterior según orden de datasets. Separar fases de timeline. |
+| Research exits | A BUG / E LIMITATION | Stop en gap llena al stop incluso si open es peor; MFE/MAE incluye toda la vela aunque el stop cerró antes. Modelar gap adverso y etiquetar excursiones OHLC aproximadas. |
+| Research evidencia | A BUG / B DESIGN | API etiqueta backtest con versión Challenger pero simula policy Champion; gate acepta conteo IS o Shadow incompleto. Vincular configuración evaluada y exigir evidencia OOS para promoción. |
+| Research funding | A BUG | Bloques fijos300d pueden superar limit1000 cuando intervalo<8h; avanzar por timestamp del último evento y fallar ante descarga/datos inválidos. |
+| Trend Pullback | B DESIGN / D HYPOTHESIS | Traza conserva pullback anterior mientras dirección no cambia; producción admite cercanía EMA sin pullback. Acotar continuidad del diagnóstico; conservar baseline y variantes explícitas Research. |
+| MR | B DESIGN / D HYPOTHESIS | Candidato armado sobrevive régimen incompatible sin evaluación; close/HIGH_VOL/regime transitions son hipótesis. Invalidar lifecycle incompatible, investigar variantes sin alterar RSI75/25. |
+| Breakout | D HYPOTHESIS | Compresión<=1 y ATR entre timeframes son proxies; agregar variantes y métricas, sin tuning productivo. |
+| Scanner | C STRUCTURAL / D HYPOTHESIS | Top N por volumen limita recall. Escalas spread/funding fijas ya documentadas: conservar comparabilidad y publicar referencias; diagnóstico exige panel ampliado independiente. |
+| Score | C STRUCTURAL / D HYPOTHESIS | Calidades de familia parcialmente constantes; buckets10p actuales no permiten comparación70–74,etc. Etiquetar componentes y agregar calibración descriptiva/OOS. |
+| Correlación | C STRUCTURAL / E LIMITATION | Unknown conservador correcto; falta id de posición/ventana/impacto explícito; ventanas cortas no garantizan estabilidad bajo stress. |
+| Learning | B DESIGN / C STRUCTURAL | effectiveSample es suma de pesos, no ESS Kish; adjustment.sample suma grupos solapados. Mostrar count, peso, ESS y muestra única; conservar fórmula de ajuste y hard limits. |
+| Capital / docs | B DESIGN / DOCUMENTATION | LIVE_MODE da fórmula anterior de disponible; audit riskBasis ignora cash realizado y funding dice8h fijo aunque Exit usa metadata. Unificar semántica de HEAD. |
+| Tests | C STRUCTURAL / TECHNICAL DEBT | No existe suite permanente. Agregar Node test runner, dobles aislados y pruebas de invariantes; no ejecutar suite dependiente aquí. |
+
+A=bug demostrable; B=inconsistencia de diseño; C=mejora estructural; D=hipótesis que requiere evidencia; E=limitación. Ninguna clasificación implica rentabilidad ni ejecución validada. Estado inicial de pruebas operativas: **NOT_TESTED_IN_THIS_ENVIRONMENT**.
+
+Lectura y cambios al 30/09/2026: HEAD base `b34c59c` más el diff sin commit de esta auditoría. Describe las fuentes resultantes; Git HEAD no se modifica hasta que el usuario las integre. No es validación de rentabilidad. Los snapshots históricos prevalecen sobre defaults actuales. Consulte [consolidación](PRODUCT_CONSOLIDATION.md) y [suite/plan operativo](REPOSITORY_MAINTENANCE.md).
 
 ## 1. Universo y datos
 
@@ -58,6 +87,7 @@ Active Watch default 5, máximo 10. Orden: priority descendente, después volume
 | HH/HL/LH/LL | compara esas 5 con las 5 previas; no pivots confirmados con velas futuras |
 | Compresión | media high-low de últimas 5 / media de primeras 15 del rango previo20 |
 | Returns | últimos 60 log(close/previousClose) con timestamp de candle, usados para correlación |
+| ATR expansion ratio | ATR actual / media de los 20 ATR anteriores del mismo timeframe; diagnóstico y variante Research, sin decisión productiva nueva |
 
 No hay ADX, MACD ni nuevos indicadores. Distancia EMA/ATR y extensión breakout se calculan en las estrategias/preview. Bid/ask/funding/spread viven en metadata del mercado y oportunidad, no en el cálculo OHLC.
 
@@ -146,15 +176,15 @@ Positivos suman96; no se añade 4 por ausencia de correlación. `base=sum positi
 
 Volatility suitability MR/TP =85 cuando ATR%5m>0,08 y<3, restante55; Breakout85. Muchas calidades son constantes de familia, no estimaciones de éxito aprendidas.
 
-Minimum score default70, configurable. Ranking se agrupa en ventana3s (`engine.onTick`); compara **score**, RR, liquidez, menor spread, menor abs(funding), en ese orden. No hay banda de empate ±X puntos: RR interviene sólo si score exactamente igual. No hay desempate histórico extra ni concentración fuera de score/risk. Score se prepara contra portfolio inicial del batch; después de cada apertura se recalcula el presupuesto para la siguiente, no se reordena todo el batch desde cero.
+Minimum score default70, configurable. Ranking se agrupa en ventana3s (`engine.onTick`); compara **score**, RR, liquidez, menor spread, menor abs(funding), símbolo y estrategia, en ese orden. No hay banda de empate ±X puntos: RR interviene sólo si score exactamente igual. Candidatos de una misma tesis se deduplican; batchSelection persiste alternativas/rangos/criterios. No hay desempate histórico extra. Score se prepara contra portfolio inicial del batch; después de cada apertura se recalcula el presupuesto para la siguiente, no se reordena todo el batch desde cero. Se revalida elegibilidad actual/régimen/frescura/precio y RR antes de cada plan; signalEntryReference conserva la referencia de detección.
 
 ## 10. Portfolio, sizing, leverage y post-fill
 
 `PortfolioRiskEngine` (`portfolio.js`): Pearson de hasta60 returns1h, mínimo20. Se emparejan únicamente timestamps compartidos, con mínimo 20 y máximo 60 observations. Sample menor al mínimo devuelve value=null/status=INSUFFICIENT_DATA; varianza cero produce INSUFFICIENT_VARIANCE, nunca coeficiente cero ficticio. Correlación desconocida de la misma dirección se trata conservadoramente como 1 para presupuesto/scoring, y se muestra desconocida en UI.
 
-Sumas propias: openRisk=sum(plannedRiskUsd) sólo de posiciones V3; un cero explícito válido sigue siendo cero, no se convierte en 5% del nocional. Sólo riesgo propio ausente/inválido usa fallback=5% nocional. LONG/SHORT propios suman riesgos por lado; net=LONG-SHORT. Las externas se excluyen también de maxPositions y concentración por estrategia; se evalúan separadamente con riesgo mark-stop confirmado o proxy de 5% del notional, límites de cuenta sobre patrimonio Binance y disponible real. No tienen R propio V3. [Fórmulas externas y motivos](LIVE_MODE.md#patrimonio-disponible-y-riesgo-externo). La correlación reserva riesgo cuando misma dirección y corr>=policy.threshold(default0,7); presupuesto correlacionado V3 y presupuesto correlacionado de cuenta externa son independientes. Pares con riesgo/coeficiente y marca external quedan auditables. Se conserva **penalización de score y reducción de sizing**, dos mecanismos intencionalmente distintos; no existe modelo VaR.
+Sumas propias: openRisk=sum(plannedRiskUsd) sólo de posiciones V3; un cero explícito válido sigue siendo cero, no se convierte en 5% del nocional. Sólo riesgo propio ausente/inválido usa fallback=5% nocional. LONG/SHORT propios suman riesgos por lado; net=LONG-SHORT. Las externas se excluyen también de maxPositions y concentración por estrategia; se evalúan separadamente con riesgo mark-stop confirmado o proxy de 5% del notional, límites de cuenta sobre patrimonio Binance y disponible real. No tienen R propio V3. [Fórmulas externas y motivos](LIVE_MODE.md#patrimonio-disponible-y-riesgo-externo). La correlación reserva riesgo cuando misma dirección y corr>=policy.threshold(default0,7); presupuesto correlacionado V3 y presupuesto correlacionado de cuenta externa son independientes. Pares con positionId, riesgo, coeficiente, sample, rango temporal, supuesto conservador e inclusión en presupuesto quedan auditables. Se conservan tres mecanismos intencionales: penalización de ranking (threshold fijo0,7), multiplier de sizing0,65 (threshold policy) y hard cap agregado correlacionado. No son muestras independientes ni probabilidades; no existe modelo VaR.
 
-Risk basis=`min(allocated,botEquity,accountEquity)`; OFF autoCompound añade cap initialBotEquity. OPEN risk máximo=riskBasis*maxTotalOpenRiskPct/100. Máximos directional/strategy/correlated/symbol tienen misma base. Cuenta de posiciones y conflicto de símbolo bloquean entradas. Externas nunca contribuyen a Bot Equity; sí consumen exposición/riesgo y Binance available, no se resta dos veces su margen del presupuesto propio.
+Risk basis=`capital` operativo calculado por AccountingService; OFF añade cap initialBotEquity. Capital=`max(0,min(realizedCapital,botEquity,accountEquity))`; realizedCapital no incluye flotante ni ganancias externas. OPEN risk máximo=riskBasis*maxTotalOpenRiskPct/100. Máximos directional/strategy/correlated/symbol tienen la misma base. Cuenta de posiciones y conflicto de símbolo bloquean entradas. Externas afectan exposición y Binance disponible sin restar dos veces margen. Fórmula única: [Capital](CAPITAL_MANAGEMENT.md).
 
 ```
 quality = clamp((score-55)/35, 0.35, 1)
@@ -164,18 +194,18 @@ drawdown = normal 1; DD>=0.4*hardDD 0.75; DD>=0.75*hardDD 0.5
 historical = clamp(learningMultiplier,0.8,1.1)  // Learning produce como máximo1.05
 liquidity = spread>0.65*maxSpread ? 0.8 : 1
 requestedRiskPct = maxPerTradePct * producto de multiplicadores
-riskUSD = min(requestedRiskPct*riskBasis/100, presupuesto total restante,
+riskUSD = min(requestedRiskPct*riskBasis/100, maxPerTradeRisk, presupuesto total restante,
               presupuesto directional/strategy/correlated restantes, symbolCap)
 stopFraction = abs(entry-invalidation)/entry
 notional = riskUSD/stopFraction
 quantity = floor((notional/entry)/stepSize)*stepSize
 ```
 
-`maxSymbolRiskPct<=maxRiskPerTradePct` actúa como cap final incluso si el multiplicador histórico positivo eleva requestedPct. Se rechaza stopFraction<0,001 o>0,15 y RR<1,5.
+MaxPerTrade y símbolo tienen caps explícitos incluso si Learning positivo eleva requestedPct. Se rechaza stopFraction<0,001 o>0,15 y RR<1,5. authorizedRisk/requestedRisk debe ser >=minimumEffectiveRiskFraction (default0,5) tras caps, capital, quantization y reserva de costos PAPER. Un remanente positivo menor se rechaza con REJECTED_INSUFFICIENT_MEANINGFUL_RISK; un presupuesto cero tiene motivo direccional/estrategia/correlación/riesgo específico. No se etiqueta todo como capital insuficiente. Véase justificación y budgets en [Portfolio Risk](PORTFOLIO_RISK.md).
 
 Leverage: menor entero empezando1 que permite notional/leverage<=freeCapital, hasta maxLeverage. Si no cabe, reduce notional a free*maxLeverage. Bracket limita initialLeverage; liquidationDistance aproximada=`1/leverage-maintenanceRatio` (fallback0,005); requiere stopFraction*liquidationSafetyMultiple(default1,5)<liquidationDistance. No es el precio exacto de liquidación Binance: no utiliza `cum`, comisiones ni fórmula completa de tiers.
 
-Quantization aplica MARKET_LOT_SIZE con step positivo o LOT_SIZE; verifica minQty/maxQty/minNotional. Tras redondear se recalculan notional/margin/risk. PAPER obtiene fill adverso y **valida otra vez** maxPerTrade/total/directional/strategy/correlated/positions/allocated/leverage/bracket/liquidation. Post-fill inadmisible: no posición PAPER, `REJECTED_POST_FILL_RISK`. LIVE confirma fill y, si viola límites, intenta flatten reduce-only de cantidad propia; una exposición ajena mezclada bloquea la mutación y exige revisión.
+Quantization aplica MARKET_LOT_SIZE con step positivo o LOT_SIZE; verifica minQty/maxQty/minNotional. Tras redondear se recalculan notional/margin/risk y menor leverage entero suficiente. PAPER preparePaperPlan anticipa comisión/mark adverso del modelo determinista y reduce cantidad resolviendo el presupuesto neto; jamás relaja caps. Valida otra vez maxPerTrade/symbol/total/directional/strategy/correlated/positions/allocated/leverage/bracket/liquidation/RR/fracción. Post-fill inadmisible: no posición PAPER financiada, REJECTED_POST_FILL_RISK. Execution comprueba además cupos persistidos dentro del lock de entrada. LIVE confirma fill y SL/TP cuantizados; si viola límites intenta flatten reduce-only de cantidad propia; una exposición ajena mezclada bloquea la mutación y exige revisión. La comisión LIVE se confirma con trades({startTime,limit}) y revalida después de proteger.
 
 Riesgo planificado es distancia al stop * qty: **no incluye fees ni gaps futuros**. Por eso un Stop Loss puede perder más de1R neto sin violar el sizing inicial. Esto debe considerarse antes de interpretar resultados como una brecha post-fill.
 
@@ -195,15 +225,15 @@ Trailing SWING ahora recibe estructura fresca del MarketService, no el swing con
 
 LIVE hard SL/TP viven en Binance y son closePosition con workingType MARK_PRICE. Los triggers avanzados de parcial/BE/trailing reciben el precio de contrato del WS; el PnL mostrado procede del mark Binance. Parcial reduce-only; BE/trailing crean y confirman stop nuevo antes de cancelar viejo. Externa no se modifica. Restart usa intenciones y clientOrderId propios. Semántica de cierre: STOP_LOSS, BREAK_EVEN, TRAILING_STOP, PROTECTED_STOP, TAKE_PROFIT, TIME_STOP, MANUAL. Motivos históricos corregidos en presentación sin borrar el dato registrado original.
 
-PAPER entry slippage = base + min(adaptiveMax, spreadFraction*0,35 + (liquidity<50M?0,0003:0) + min(0,0005,ATR%/10000)). Exit usa slippage base. Fees por fill; funding PAPER usa tasa/nextFundingTime guardados y luego supone8h: intervalos y tasas posteriores variables requieren mejora, no se afirma contabilidad funding exacta a largo plazo. Funding histórico Research usa los eventos reales descargados.
+PAPER entrada y salida comparten `paper-costs.js`: base + min(adaptiveMax, spreadFraction*0,35 + (quoteVolume<50M?0,0003:0) + min(0,0005,ATR%/10000)), siempre adverso. Liquidez usa volumen cotizado, no liquidityProxy inflado al dividir por spread. Cero adaptiveMax se respeta. Salida usa último scan público/features actuales o fallback de entrada etiquetado; cada Fill conserva referencia/slippage y exitState el contexto del último costo. No emula profundidad completa ni gaps intratick. Funding PAPER usa intervalHours de metadata guardada, fallback8h; sigue manteniendo tasa de entrada y usa precio observado al contabilizar: estimación explícita, no funding exacto. Research usa eventos históricos disponibles y un fallo de descarga termina ERROR.
 
 ## 12. Learning, versionado y Research
 
 `LearningEngine.stats`: últimas500 cerradas propias del modo y stablecoin activos (PAPER limita además a la generación actual), half-life90d, minimum50 operaciones por grupo. `weight=0.5^(ageDays/halfLifeDays)`. ExpectancyR simple=media realizedR; weighted= sum(R*w)/sumw. PF=sum net positivos/abs(sum net negativos), null si no pérdidas. Buckets score10puntos; volatilidad LOW<0,3, HIGH>1,5, NORMAL restante. Grupos strategy, regime, symbol, settlement, direction, volatility, score, strategy+regime, strategy+regime+direction.
 
-Adjustment sólo usa los3 grupos strategy/regime/direction, strategy/regime, strategy con sample suficiente. Promedia weightedExpectancyR; points=`clamp(round(expectancy*300)/100,-5,5)`; sizing=`clamp(1+expectancy*0.1,0.8,1.05)`. Grupos se solapan: sample agregado puede contar mismo trade varias veces, **no es muestra independiente**. Mínimo usa count sin decay, no effectiveSample. Cache5min. No cambia hard limits, indicadores ni código fuente. Sin muestra suficiente no aplica ajuste.
+Adjustment usa los3 grupos anidados strategy/regime/direction, strategy/regime, strategy con count suficiente. Promedia weightedExpectancyR; points=`clamp(round(expectancy*300)/100,-5,5)`; sizing=`clamp(1+expectancy*0.1,0.8,1.05)`. Se conserva esa fórmula. `sample=max(count)` de los grupos elegibles evita contar el mismo trade tres veces; `contextEvidence` informa cada perspectiva y `independentSamples=false`. `weightSum=sum(w)` y `effectiveSampleSize=(sum(w))²/sum(w²)` (Kish) se distinguen; `effectiveSample` conserva el viejo weightSum como compatibilidad. ESS no corrige autocorrelación ni crea independencia. El gate sigue usando count bruto: cambiarlo requiere evidencia. Cache5min; nunca cambia hard limits.
 
-Champion/Challenger guarda weights/policies/minScore versionados. Promoción requiere evidencia backtest/shadow con sample mínimo y confirmación humana; no es automática. Shadow usa config independiente y mercado compartido, 0 órdenes Binance; sus outcomes simulados no certifican performance LIVE.
+Champion/Challenger guarda weights/policies/minScore versionados. La API Research evalúa Champion por defecto; `useChallenger=true` evalúa realmente su policy/pesos. Guarda hash de configuración completa. Promoción requiere motor detenido, PROMOVER y walk-forward compartido OOS del Challenger exacto, >=3 ventanas, minimumSampleSize cierres OOS y sin advertencias de evidencia. Este gate mínimo no certifica edge ni sustituye revisión OOS/stress. Shadow hard SL/TP conserva valor diagnóstico y cero órdenes; su conteo solo ya no autoriza promoción. No hay auto-promote.
 
 Research `simulate` reutiliza StrategyEngine, score, PortfolioRiskEngine.plan/postFill y cálculo trailing. Histórico1m aproxima intravela5m; contextos mayores cerrados, sin velas futuras. Stop gana si stop/target coinciden en misma1m. Se corrigió expiración histórica comparada erróneamente con Date.now del host y saldo que omitía funding. Holdout local ejecuta simulaciones separadas sin posiciones heredadas desde in-sample.
 
@@ -219,7 +249,7 @@ Una penalización de correlación y un rechazo REJECTED_CORRELATION son resultad
 
 ## 14. Instrumentación Trend Pullback, sin tuning productivo
 
-`PullbackTrace.observe` registra trendDetectedAt, pullbackStartedAt, extremo previo, máxima profundidad adversa, distancia EMA20, EMA touch/cross, higherLow/lowerHigh, ROC5/RSI/volume ratio/volumen medio, recoveryEventAt y confirmationAt. Conserva hasta 48 slots de vela (actualizaciones de la misma vela reemplazan el slot), no un array infinito por tick. Se persiste en features.setupTrace del candidato y en decisiones NO_SETUP deduplicadas por símbolo/vela 5m.
+`PullbackTrace.observe` v2 registra trendDetectedAt, pullbackStartedAt, extremo previo, máxima profundidad adversa, distancia EMA20, EMA touch/cross, higherLow/lowerHigh, ROC5/RSI/volume ratio/volumen medio, recoveryEventAt y confirmationAt. Conserva hasta 48 slots de vela (actualizaciones de la misma vela reemplazan el slot), no un array infinito por tick. Reinicia ante gap>5min, pullback con edad>=48×5min, pérdida de elegibilidad, cierre o reset de contexto. Se persiste en features.setupTrace del candidato y en decisiones NO_SETUP deduplicadas por símbolo/vela 5m.
 
 TREND_OBSERVED, NEAR_EMA, REAL_PULLBACK_OCCURRED y RECOVERY_CONFIRMED son diagnóstico. La corrección observada es movimiento adverso de precio, no una certificación de swing estructural. El requisito de un pullback previo o higherLow estricto sólo se aplica a variantes Research solicitadas explícitamente; no modifica thresholds productivos (1,1 ATR, RSI48/52, volumen0,35, buffer0,45 ATR). El detalle muestra tiempos, profundidad, volumen candidato al primer acercamiento a EMA, volumen de recuperación y volumen trigger sólo cuando pasan todos los filtros del setup. Una recuperación inferida por trayectoria no prueba que el trade ganará.
 
@@ -228,3 +258,187 @@ TREND_OBSERVED, NEAR_EMA, REAL_PULLBACK_OCCURRED y RECOVERY_CONFIRMED son diagn�
 PAPER/LIVE poseen políticas, stablecoin, versiones Champion/Challenger y datasets separados. Migración 013 normaliza el presupuesto PAPER al initial capital simulado sin reset de rendimiento; LIVE conserva una asignación independiente. Cambiar contexto exige STOPPED y ninguna posición propia abierta; cancela timers/callbacks, espera jobs en vuelo, vacía caches/WS/watchlist y recarga el nuevo contexto. Requests del modo anterior son rechazados por el backend, y React descarta respuestas antiguas mediante epoch.
 
 Reset total PAPER es transaccional, con confirmación RESET PAPER y aceptación adicional de posiciones simuladas abiertas. Borra Position/Order/Fill, Decision/Opportunity/Event/MarketSnapshot/BacktestRun/FinancialAccount/RiskState PAPER, reinicia capital y versiones PAPER, y vacía runtime/cooldowns/shadow. No toca filas LIVE ni secrets/login. Research en ejecución bloquea reset/cambio de entorno para evitar que un job repueble el dataset borrado.
+
+## 16. Informe de cierre de auditoría — 30/09/2026
+
+### 16.1 Resumen ejecutivo
+
+Se revisaron las rutas relevantes V3 de datos/scanner/features, selector/detectores/scoring, cartera/riesgo/capital, ejecución/gestión/reconciliación, accounting/Learning, Research/worker/API y frontend financiero, contrastadas con los17 documentos obligatorios. Base Git: b34c59c; cambios sin commit. Esta PC no tiene instalación operativa, dependencias, DB, historia PAPER ni posiciones del caso observado. No se utilizó Binance, ni siquiera para obtener datos públicos.
+
+El resultado implementado concentra las mejoras productivas en invariantes: riesgo significativo relativo, sizing reconstruible, contabilidad serializada, guards de ejecución, historial inicial y trazabilidad. Las variantes estratégicas permanecen en Research. No se modificaron los defaults de RSI75/25, TP1,1ATR/RSI48–52/volumen0,35, Breakout, targets/parcial/BE/trailing, minScore70, topN20, leverage ni maxPositions. El nuevo default de admisión relativo0,50 es una decisión operativa explícita; no proviene de optimización ni acredita que sea el óptimo económico.
+
+**No hay resultados de rentabilidad ni pruebas de producción PASS.** Build, suite, MySQL, worker real, navegador, PAPER, recovery y cualquier ejecución LIVE: **NOT_TESTED_IN_THIS_ENVIRONMENT**. Este informe describe implementación/revisión estática, no certificación operativa.
+
+### 16.2 Hallazgos clasificados y resolución
+
+| Clasificación final | Hallazgo | Resolución / evidencia pendiente |
+|---|---|---|
+| BUG (A) | Detalle CLOSED confundía notional/margin remanentes con historia; LIVE sobrescribía quantity al reconciliar | Snapshot confirmado, proyección de fills/evidencia y separación remaining; registros antiguos sin evidencia siguen desconocidos |
+| BUG (A) | decisionBusy después de await permitía callers concurrentes; faltaba guard de cupos persistidos dentro de ejecución | Guard síncrono, exclusión de entradas y count persistido; suite de concurrencia creada, no ejecutada |
+| BUG (A) | Balance PAPER leído antes de cola; funding/cierre manual podían sobrescribir netPnl/cantidad de una instancia vieja | Configuration y Position frescos bajo locks en cola transaccional; test de cash events concurrentes; integración MySQL pendiente |
+| BUG / STRUCTURAL (A/C) | STOP/lease perdido entre preparación y tarea encolada; validación de target LIVE sin tick final | PAPER verifica RUNNING dentro de transacción y lease al comenzar la tarea; post-fill usa target cuantizado; LIVE no ejecutado |
+| BUG (A) | Parámetro numérico startTime de trades se descartaba al expandir args | Objeto {startTime,limit}; confirmación REST privada pendiente, sin conexión aquí |
+| BUG (A) | Adaptive max cero sustituido por default; liquidez proxy podía subestimar costo PAPER | Nullish default y quoteVolume real en modelo compartido; costo futuro sigue siendo proxy |
+| BUG (A) | Research dependía del orden de datasets para correlación contemporánea; cooldown RSI usaba reloj del host | Dos fases por timestamp y reloj histórico; pruebas de orden/prefijo temporal preparadas |
+| BUG (A) | Research omitía gap adverso de stop, usaba extrema posteriores al cierre, cortaba trades completos a2.000 | Stop desde open adverso, excursiones de salida conservadoras y muestra íntegra; limitación OHLC explícita |
+| BUG (A) | Funding Research podía truncarse a1.000 eventos; errores de descarga devenían financiación cero | Paginación por evento/deduplicación, ERROR ante fallo; test creado, descarga pendiente |
+| BUG / DESIGN (A/B) | Etiqueta Challenger con policy Champion y promoción por conteo IS/Shadow | Evaluación real/versionada/hash, gate de OOS exacto; no auto-promote ni certificación estadística |
+| DESIGN / STRUCTURAL (B/C) | Cualquier remanente positivo podía consumir un slot y carecía de explicación financiera | minimumEffectiveRiskFraction, presupuestos/multiplicadores/constraint y detalle humano |
+| DESIGN (B) | Extremo MR sobrevivía a régimen incompatible; PullbackTrace reutilizaba observación vieja | Invalidación MR y trazas acotadas/reset; RSI/condiciones baseline conservadas |
+| STRUCTURAL (C) | Score aparentaba precisión sin explicar constantes; correlación sin posición/ventana; muestra Learning inflada | Fuentes de componentes, pairs completos, count único/weightSum/ESS, diagnósticos por bucket |
+| DOCUMENTATION (B/C) | Disponible/Utilizable/riskBasis/funding describían generaciones distintas; link de informe ausente; suite retirada | Semántica de código unificada en documentación existente, link reparado, suite permanente documentada |
+| STRATEGY HYPOTHESIS (D) | Pullback real/HL, MR close/HIGH_VOL, compresión/expansión BO, TopN, calibración score, exits/costos | Variantes/diagnósticos explícitos Research; sin cambio silencioso de producción |
+| TECHNICAL DEBT / LIMITATION (E) | Paridad histórica de book/filtros/Learning, Shadow reducido, datos antiguos, ejecución exacta/liquidación/stress | Delimitado abajo; no se fabricó evidencia ni se añadió VaR/ML para ocultarlo |
+
+### 16.3 Micro posiciones y sizing
+
+La observación externa de22,53 USDT es compatible con un remanente de presupuesto, pero no demuestra qué límite actuó ni su stop/margen/leverage. Sin su policy y journal no se atribuye causa real. El ejemplo de la suite es sólo mecánico: base10.000, pedido50, remanente direccional0,4506, stop2% ⇒ nocional22,53 y fracción0,9012%; el nuevo guard debe rechazarlo antes de crear una posición financiada.
+
+Se mantiene Stop→riesgo→nocional→cantidad→menor leverage entero necesario. requestedRisk ya incorpora multiplicadores; authorizedRisk refleja caps/capital/redondeo/costos de entrada PAPER. El default0,50 permite recortar como máximo la mitad del pedido adicionalmente a esos multiplicadores. Está justificado como límite simple de uso del slot y conservación de intención, no como edge estimado. No se añade un mínimo absoluto ni otra barrera riesgo/base o notional/base sin fundamento de costo fijo/edge.
+
+plan.sizing y postFillRisk permiten reconstruir pedido, base, presupuestos antes/después de costo y resultado final. La comisión/mark adverso determinista PAPER se reserva antes de abrir para que un plan al límite no viole automáticamente los caps tras su propio fill. LIVE siempre depende del fill/comisión confirmados y puede requerir flatten; jamás aumenta límites para aceptarlo. Un nocional pequeño intencional puede continuar siendo válido: la policy prohíbe residuos relativos, no importes pequeños universalmente.
+
+### 16.4 Análisis por subsistema
+
+| Subsistema | Comportamiento resultante / siguiente evidencia |
+|---|---|
+| Trend Pullback | Baseline conserva trend continuation near EMA. PullbackTrace v2, volúmenes candidato/recovery/trigger, profundidad/touch/cross/HL-LH persistidos. Research compara baseline/pullback real/HL-LH/sin fallback y sensibilidad; HL y quitar fallback pueden coincidir por la estructura lógica actual. No equivale a validar un pivot ni edge |
+| Mean Reversion | RSI5m intrabar, extremo/expiry/cooldown/reset conservados. Régimen incompatible invalida candidato armado; luego exige nueva salida/reentrada. Research close-only/veto HIGH_VOL y agrupación por cambio observado de régimen; restart no reconstruye extremo intrabar |
+| Breakout | Compresión<=1 y ATR5m>=0,45×ATR1h se conservan como proxies. Research compresión, ATR temporal del mismo timeframe, volumen/extensión, retorno al rango, stop-outs y MAE/MFE; sin tuning |
+| Scanner | Universo→TopN volumen→análisis→Watch→ActiveWatch conservado. Escalas spread/funding fijas se publican y documentan. Recall20/30/50 sólo con panel independiente completo/timestamps; adquirirlo sigue pendiente, no se infiere desde Top20 |
+| Opportunity Score | Ranking explicable, constantes de familia etiquetadas; ningún score/confidence es probabilidad. Buckets70–74/75–79/80–84/85–89/90+ incluyen sample/win rate/R/net/PF/DD cierres/MAE/MFE; admitidos/cerrados tienen sesgo de selección |
+| Correlación | Pearson1h20–60 timestamps únicos/alineados; null desconocido conserva supuesto conservador mismo lado. positionId/coeficiente/status/sample/ventana/riesgo incluido y multipliers permiten reconstruir impacto. Penalidad ranking, sizing y cap tienen fines distintos; ventanas cortas no garantizan estabilidad bajo stress |
+| Exits | Parcial/BE/trailing/time stop y prioridad se conservan. Suite cubre gestión productiva PAPER y cálculo Research; exitEvents/stopUpdates y contrafactuales NO_PARTIAL/NO_BE/NO_TRAILING permiten estudiar captura. MFE/MAE no es cash ni trayectoria de ticks reconstruida |
+| PAPER | ENTRY/EXIT usan costo adverso común, inputs por salida ligados a orderId y fees separadas. Spread del último scan no es book de cada tick. Funding interval metadata/fallback8h existe en HEAD; tasa inicial/precio observado/downtime siguen estimados. Cost stress×1,5/2 sólo Research |
+| Learning | Fórmula points±5/sizing0,8–1,05 y count gate conservados; count/weightSum/Kish ESS separados. Grupos anidados no se suman; ESS no crea independencia ni corrige autocorrelación. No ML/LLM ni modificación de hard limits |
+| Accounting / capital | Una fuente financiera: realizado/cash/reserva/utilizable separados. Ganancia flotante no reinvertida, pérdida flotante limita capacidad sin asiento ficticio. Locks de balance/posición evitan escrituras desde snapshot financiero viejo; semántica UI/API/docs alineada |
+| Decision Journal / UI | Guarda batch comparado, score, original signal reference, plan/multiplicadores/caps/constraints y cambio post-fill. Detalle progressive disclosure con explicación humana, score/Learning/correlación/trace, gestión/fills y tamaño histórico. Datos antiguos ausentes: No disponible |
+
+### 16.5 Cambios no realizados y fundamento
+
+No se promueve ninguna variante, no se modifica minScore ni thresholds por resultados recientes, no se optimizan stops/targets/leverage y no se afirma rentabilidad. No hay muestra local ni OOS para respaldar esos cambios. No se cambia producción a candle-close MR ni se exige pullback real TP; únicamente se completan lifecycle/trazas y herramientas para probar hipótesis.
+
+No se implementa VaR/covariance matrix ni ML/LLM: la información y el alcance actuales no justifican su costo ni permiten entrenar/calibrar sin leakage. No se añade otro suelo económico absoluto. No se inventa margen/leverage inicial LIVE antiguo desde exposición actual. No se emula order book/funding exacto ni ticks faltantes. Shadow no se reescribe como una segunda cartera completa; por eso su conteo no sustituye la nueva evidencia OOS.
+
+V2, lockfiles, dependencias y migraciones existentes no se modifican. No se crea DB, cuenta, usuario, posición local, configuración operativa ni fixture de producción. No se ejecutan setup, install, migrate, build, doctor, servidor/frontend/motor, PAPER, Reset PAPER ni Binance. No commit ni push.
+
+### 16.6 Archivos modificados y nuevos
+
+Archivos existentes modificados (41; sólo V3):
+
+```text
+README.md
+package.json
+backend/package.json
+backend/src/server.js
+backend/src/services/engine.js
+backend/src/services/execution.js
+backend/src/services/exit.js
+backend/src/services/features.js
+backend/src/services/learning.js
+backend/src/services/legacy-rsi.js
+backend/src/services/policy-validation.js
+backend/src/services/policy.js
+backend/src/services/portfolio.js
+backend/src/services/pullback-trace.js
+backend/src/services/research-portfolio.js
+backend/src/services/research-worker.js
+backend/src/services/research.js
+backend/src/services/scanner-view.js
+backend/src/services/scanner.js
+backend/src/services/scoring.js
+backend/src/services/strategies.js
+frontend/src/App.jsx
+frontend/src/format.js
+docs/ARCHITECTURE.md
+docs/AUTONOMOUS_ENGINE.md
+docs/BACKTESTING.md
+docs/CAPITAL_MANAGEMENT.md
+docs/CONFIGURATION.md
+docs/DECISION_ENGINE_AUDIT.md
+docs/GLOSSARY.md
+docs/LEARNING_ENGINE.md
+docs/LIVE_MODE.md
+docs/MARKET_SCANNER.md
+docs/OPPORTUNITY_SCORING.md
+docs/PAPER_MODE.md
+docs/PORTFOLIO_RISK.md
+docs/PRODUCT_CONSOLIDATION.md
+docs/REPOSITORY_MAINTENANCE.md
+docs/STRATEGIES.md
+docs/TROUBLESHOOTING.md
+docs/USER_MANUAL.md
+```
+
+Archivos nuevos (10):
+
+```text
+backend/src/services/paper-costs.js
+backend/src/services/position-history.js
+backend/src/services/research-analysis.js
+backend/test/helpers.js
+backend/test/risk.test.js
+backend/test/execution.test.js
+backend/test/exits.test.js
+backend/test/accounting-learning-history.test.js
+backend/test/research.test.js
+backend/test/market-strategies.test.js
+```
+
+**Migraciones nuevas: ninguna.** Se reutilizan JSON existentes thesis/allocation/features/proposal/portfolio/exitState y policy con default normalizado. La nueva policy aplica al cargar una configuración heredada que no tenga el campo; no altera snapshots antiguos ni exige backfill. Revisar este nuevo default al actualizar la PC operativa. Las migraciones001–015 siguen siendo las existentes.
+
+### 16.7 Suite permanente y estado
+
+Se agregan43 declaraciones de test en6 archivos, más helpers, usando node:test. npm test raíz delega a backend. No se agregan dependencias; requiere las normales ya declaradas. Helpers sustituye models/config antes de importar servicios, falla ante DB no prevista y usa guard de red. No necesita una instalación financiera operativa ni DB para la corrida unitaria en un entorno con dependencias.
+
+Cobertura preparada: sizing/fracción/caps/post-fill/quantization; maxPositions/concurrencia/STOP/lease; stale y HTF cerradas; ownership e idempotencia; historial cerrado/fills/parciales; parcial/BE/trailing/time stop; balance y funding/cierre concurrentes; realizado/flotante/reinversión; Learning count/ESS/solapamiento; Research prefijo temporal/capital compartido/orden/cooldown/OOS/costos/funding/buckets/evidencia Challenger. Matriz por archivo en [mantenimiento](REPOSITORY_MAINTENANCE.md#suite-permanente).
+
+**Todos estos tests están NOT_TESTED_IN_THIS_ENVIRONMENT.** El conteo anterior es estático, no tests aprobados. Los dobles mecánicos no simulan una DB productiva para declarar que funciona. El build JSX y la QA visual también requieren el entorno preparado.
+
+### 16.8 Validado en esta PC
+
+Controles realmente ejecutados, sin evaluar servicios:
+
+- Lectura/contraste de fuentes y documentación relevante; búsqueda de usos, fórmulas, imports/exports y persistencia; revisión del diff.
+- Node v20.18.0: node --check en57 archivos .js de backend/tests/scripts y syntax-only ESM por stdin para .js frontend;0 errores. No valida JSX, resolución de paquetes externos ni comportamiento.
+- Búsqueda estática de140 referencias relativas require/import:0 archivos destino ausentes. No equivale a ejecutar imports ni garantiza compatibilidad de SDK.
+- Parse JSON de5 manifests/lockfiles con herramientas builtin;0 errores. Lockfiles sin cambios; no resolución/instalación de dependencias.
+- Revisión de links locales README/docs: sin destinos de archivo ausentes. No certifica anchors o URLs externas.
+- git diff --check sin errores; git status/diff revisados. Cambios confinados al repo V3, sin commit/push. No se crearon artefactos operativos.
+
+Estos resultados autorizan únicamente la conclusión de coherencia/sintaxis estática en el alcance indicado.
+
+### 16.9 Requiere validación en la PC operativa
+
+| Pendiente | Motivo / comprobación exacta |
+|---|---|
+| npm test | Dependencias ausentes aquí; ejecutar los43 casos y registrar resultado real, corrigiendo fallos antes de PAPER |
+| build/JSX/UI | Dependencias y navegador; compilar y revisar Detalle nuevo/antiguo, unidades y disclosure desktop/móvil |
+| migrate/doctor | DB/instalación ausentes; comprobar esquema existente, backups, migraciones y conservación del ledger |
+| MySQL/worker/API | Aislamiento/locks/cola/recovery reales no reproducidos aquí; validar transacciones y Research en instalación preparada |
+| Scanner/PAPER/exits | Requieren servicios/datos públicos; esperar triggers reales o dejar integración pendiente; tests técnicos no prueban oportunidad espontánea |
+| Research/OOS/recall/costos | Faltan datasets/panel ampliado; obtener muestra temporal independiente, hashes y análisis por símbolo/régimen |
+| LIVE/privada | No autorizado en esta tarea; queda fuera del procedimiento PAPER y requiere validación/autorización separadas |
+
+Estado de todas las filas: **NOT_TESTED_IN_THIS_ENVIRONMENT**. El [procedimiento operativo de21 pasos](REPOSITORY_MAINTENANCE.md#validación-en-la-pc-operativa) especifica backup/versión/policy, deps, migrations, build, doctor, suite, PAPER/scanner/señal/sizing normal/micro rejection/SL-TP/parcial/BE/trailing/time stop/cierre/historia/accounting/Learning/Research y restart/ownership. No se ejecutó ningún paso operativo aquí. Registrar PASS sólo con evidencia ejecutada; señal/triggers ausentes permanecen pendientes, sin forzarlos mediante tuning.
+
+### 16.10 Riesgos residuales e hipótesis pendientes
+
+1. El nuevo suelo0,50 puede rechazar oportunidades que antes entraban y bajar frecuencia. Debe observarse admisión/utilización/slot/costos; no se justifica bajarlo para producir más trades ni subirlo por ganadores recientes. No certifica relevancia económica absoluta.
+2. PAPER slippage sigue siendo un proxy; spread/liquidez del scan pueden envejecerse durante stress. Stops/gaps/latencia/libro real pueden perder más de1R y fees/funding futuros no están incluidos en el riesgo al SL. No existe garantía de liquidación exacta.
+3. Funding PAPER mantiene tasa de entrada y precio observado, no mark/time exactos de cada evento perdido. Recovery/downtime no fabrica ticks ni pagos exactos. Corregir fidelidad requiere evidencia temporal/ledger de funding independiente.
+4. Correlación20–60 horas no controla cambios de régimen/stress ni relaciones no lineales. Unknown conserva supuesto prudente. ESS Kish sólo corrige concentración de pesos, no dependencia entre trades.
+5. Research aproxima intravela desde OHLC1m; gaps/datos incompletos, proxies de book, filtros actuales, supervivencia de símbolos y falta de reentrenamiento Learning impiden equivalencia exacta productiva. Guardar hashes identifica el dataset, no demuestra su integridad de mercado.
+6. OOS por ventana reinicia capital y posiciones; agregado de cierres no es una trayectoria capitalizada continua. Buckets tienen selección/censura de abiertos y DD de cierres. Sensibilidad sobre el holdout consume esa evidencia: confirmar en otro período no inspeccionado.
+7. Shadow conserva hard SL/TP simples sin todas las salidas/costos/cartera del Research compartido. No basta para promoción. El gate OOS implementado es un mínimo de identidad/muestra/ventanas, no exige significancia ni rentabilidad positiva por sí mismo: revisión humana indispensable.
+8. Top20 puede omitir setups; no hay medición real de recall en esta PC. El collector Top50 independiente y sus costos/observaciones aún deben obtenerse; un panel de conteos no prueba su propio lifecycle.
+9. Datos iniciales LIVE antiguos sobrescritos sin fills/snapshot pueden ser irrecuperables; se muestra desconocido. No se hace reparación retrospectiva ficticia de registros antiguos.
+10. Exclusión de entradas/cupos y cola financiera se probarán mecánicamente y en MySQL. Portfolio/marks tienen timestamps de observación, no atomicidad universal con ticks o confirmaciones remotas. Integración debe validar cambios de saldo, STOP/lease, gestión/cierre concurrentes y recovery; PAPER no demuestra LIVE.
+
+Hipótesis D prioritarias: pullback real vs proximidad EMA; HL-LH/fallback; MR close/HIGH_VOL/cambio cercano de régimen; compresión/expansión temporal/false breakout; recall TopN; discriminación de score por bucket; costos stress; aporte marginal de parcial/BE/trailing. Exigen más muestra PAPER y OOS temporal, control de leakage/múltiples comparaciones, robustness por símbolo/régimen y revisión manual. No se infiere edge por intuición ni por esta implementación.
+
+### 16.11 Documentación y estado Git final
+
+Se actualizaron los17 documentos obligatorios, además de README y GLOSSARY, manteniendo este documento como auditoría y REPOSITORY_MAINTENANCE como suite/procedimiento. Funding ya era metadata+fallback8h en HEAD base; la divergencia antigua era documental. Disponible/Utilizable/riskBasis se corrigieron según AccountingService, no se alteró su fórmula para fabricar capital. Versiones de ejecución/modelos se conservan por snapshot; no se reetiqueta historia.
+
+Estado final esperado/revisado:41 archivos tracked modificados +10 nuevos (51 paths). Git HEAD sigue en b34c59c; ningún archivo staged, ningún commit/push. git diff --stat describe sólo tracked; los10 nuevos se muestran con git status --short --untracked-files=all y no deben omitirse al revisar/integrar. git diff --check limpio. El worktree es deliberadamente no limpio porque contiene esta implementación pendiente de revisión y validación operativa.

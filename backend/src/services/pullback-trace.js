@@ -5,8 +5,11 @@ class PullbackTrace {
   observe(symbol, direction, features, now, near, recovery) {
     const m = features['5m'], s = features['15m'], long = direction === 'LONG';
     let state = this.states.get(symbol);
+    // Trace retention is 48 candle slots (4h). An unobserved gap or expired
+    // correction cannot qualify a new Research setup as a prior pullback.
+    if (state && (now - (state.samples.at(-1)?.at ?? now) > 300000 || state.pullbackStartedAt && now - state.pullbackStartedAt >= 48 * 300000)) state = null;
     if (!state || state.direction !== direction) {
-      state = { direction, trendDetectedAt: now, trendReference: m.close, localExtreme: m.close, maxPullbackDepth: 0, samples: [], stage: near ? 'NEAR_EMA' : 'TREND_OBSERVED' };
+      state = { version: '2', diagnosticOnly: true, direction, trendDetectedAt: now, trendReference: m.close, localExtreme: m.close, maxPullbackDepth: 0, samples: [], stage: near ? 'NEAR_EMA' : 'TREND_OBSERVED' };
       this.states.set(symbol, state);
     }
     const previous = state.samples.at(-1), price = Number(m.close);

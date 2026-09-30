@@ -41,8 +41,8 @@ y errores de bootstrap tienen vistas recuperables, no un fondo vacío.
 
 ## Alcance de validación
 
-Los antiguos scripts de auditoría y QA se retiraron del repositorio para reducir
-artefactos no operativos; consulte [mantenimiento](REPOSITORY_MAINTENANCE.md). Fixtures/mock no equivalen a entradas
+Los antiguos scripts aislados de auditoría y QA se retiraron; ahora se mantiene
+una suite mínima en backend/test. Consulte [mantenimiento](REPOSITORY_MAINTENANCE.md). Fixtures/mock no equivalen a entradas
 espontáneas ni certifican ejecución LIVE. Un diagnóstico privado sólo valida
 lectura. PAPER es el modo inicial y LIVE permanece deshabilitado por defecto.
 
@@ -50,3 +50,7 @@ Límites documentados: reconstrucción OHLC intrabar, proxies históricos de
 spread/profundidad, filters actuales en Research, liquidación aproximada y
 funding PAPER estimado entre eventos. No se afirma rentabilidad, validación de
 24 horas ni autorización de órdenes por el hecho de compilar/pasar smokes.
+
+La revisión30/09 evita residuos de riesgo relativo, archiva presupuestos/constraints, conserva tamaño inicial frente a remanente cerrado y explica sizing en Detalle con disclosure progresivo. Reconciliación propia conserva quantity inicial; operaciones antiguas sólo usan fills/snapshots verificables, con No disponible si falta evidencia. Centro de mando/Cartera usan semántica única de cash V3/utilizable.
+
+Research amplía sensibilidad TP/MR/BO/costos/exits y buckets de score sin promoción automática ni tuning productivo. Promoción exige OOS de configuración efectivamente evaluada. Scanner mantiene escalas fijas documentadas y ofrece análisis de recall sólo con panel independiente completo. Learning muestra ESS/desduplicación de muestra sin cambiar su fórmula. Estado de suite/build/UI/DB/mercado: **NOT_TESTED_IN_THIS_ENVIRONMENT**; la auditoría sólo ejecuta controles estáticos.

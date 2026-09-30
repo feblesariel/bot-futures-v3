@@ -17,7 +17,7 @@ Un cambio a `DEGRADED` bloquea entradas nuevas, pero no bloquea completar SL/TP 
 - **Patrimonio Binance**: `marginBalance` de `assets[]` para la stablecoin elegida; si falta, `walletBalance + unrealizedProfit`. Incluye el efecto de posiciones propias y externas. No representa margen libre.
 - **Disponible Binance**: `availableBalance` de ese mismo asset. Binance ya contempla margen y obligaciones externas; V3 no vuelve a descontarlos.
 - **Capital asignado V3**: autorización del usuario, limitada por saldo utilizable. Configurar 7 con disponible 7,22 es válido; configurar 10 no lo es.
-- **Disponible V3**: `max(0, min(availableBalance, min(allocatedCapital, botEquity, accountEquity) - margenPropioV3))`.
+- **Disponible V3 (cash)**: `max(0,realizedCapital-reservaV3)`, donde `realizedCapital=max(0,min(authorizedCapital,realizedBotEquity,walletBalance))`. Reserva=`sum(entryPrice*remainingQuantity/leverage)`. No incorpora flotante. **Utilizable**=`max(0,min(DisponibleV3,capitalEfectivo-usedMarginV3,availableBalance))`; capital efectivo=`max(0,min(realizedCapital,botEquity,accountEquity))`. La reserva a entrada y el margen nativo son cifras distintas. [Fuente única](CAPITAL_MANAGEMENT.md).
 - **Riesgo V3**: suma de `plannedRiskUsd` exclusivamente de posiciones propias. Externas no consumen el número máximo de posiciones V3 ni su concentración por estrategia, ni generan R propio/performance.
 - **Exposición externa**: notional, margen, PnL externo y riesgo estimado separados. El PnL externo afecta patrimonio Binance, nunca PnL V3.
 
@@ -32,3 +32,5 @@ Un rechazo de START por política/capital/exposición mantiene el motor detenido
 Al reiniciar en contexto LIVE con credenciales configuradas, la recuperación consulta la cuenta/posiciones/protecciones antes del primer dashboard. No espera al timer periódico para importar exposición externa y no envía órdenes. Un error de lectura se registra y el preflight sigue exigiendo confirmación REST fresca antes de permitir entradas.
 
 Los antiguos runners de certificación y QA se retiraron del repositorio. `npm run doctor` es diagnóstico operativo, no certificación de ejecución LIVE.
+
+La nueva suite permanente usa dobles unitarios y no envía órdenes: [mantenimiento](REPOSITORY_MAINTENANCE.md). LIVE conserva validación separada **NOT_TESTED_IN_THIS_ENVIRONMENT**. Las entradas nuevas guardan snapshot financiero inicial en thesis.initialExecution; reconciliación sólo cambia remainingQuantity, nocional/margen actuales y stop vigente. Quantity propia permanece inicial; al cerrar exposición/riesgo remanentes son cero y el detalle histórico usa evidencia de entrada/fills. Registros antiguos sin leverage inicial verificable muestran No disponible.

@@ -1,10 +1,12 @@
 const db = require("../models");
 const { quantize } = require("./binance");
+const { paperExecutionPrice } = require('./paper-costs');
 const active = [
   "PENDING_ENTRY",
   "OPEN_UNPROTECTED",
   "OPEN_PROTECTED",
   "CLOSING",
+  "RECONCILING",
 ];
 const n = (value) => Number(value || 0);
 class ExecutionService {
@@ -15,10 +17,17 @@ class ExecutionService {
     this.paperAccountingQueue = Promise.resolve();
   }
   paperTransaction(work) {
-    const turn = this.paperAccountingQueue.then(
-      () => db.sequelize.transaction(work),
-      () => db.sequelize.transaction(work),
-    );
+    const assertLease = () => {
+      if (require('../config').databaseLeaseReady === false) throw Object.assign(Error('Ownership exclusivo de la DB no confirmado.'), { code:'DATABASE_LEASE_LOST' });
+    };
+    const execute = () => {
+      assertLease(); // Recheck when this queued task actually starts.
+      return db.sequelize.transaction(async transaction => {
+        assertLease(); // Acquiring a transaction can also yield to lease loss.
+        return work(transaction);
+      });
+    };
+    const turn = this.paperAccountingQueue.then(execute, execute);
     this.paperAccountingQueue = turn.catch(() => {});
     return turn;
   }
@@ -95,20 +104,15 @@ class ExecutionService {
     return { remote, local };
   }
   paperFill(op, policy) {
-    const spread = n(op.spreadPct) / 100,
-      adaptive = Math.min(
-        n(policy.paperAdaptiveSlippageMaxPct || 0.12) / 100,
-        spread * 0.35 +
-          (n(op.liquidity) < 5e7 ? 0.0003 : 0) +
-          Math.min(0.0005, n(op.volatility) / 10000),
-      ),
-      slip = n(policy.paperSlippagePct) / 100 + adaptive,
-      entry =
-        n(op.entryReference) * (op.direction === "LONG" ? 1 + slip : 1 - slip);
-    return { entry, slippagePct: slip * 100 };
+    const cost = paperExecutionPrice(op.entryReference, op.direction, policy, op, 'ENTRY');
+    return { entry: cost.price, slippagePct: cost.slippagePct, cost };
   }
   async open(op, plan, policy, mode, exchange, riskContext = {}) {
     return this.exclusive(async () => {
+      // Serialized with all entry paths. The engine's portfolio may have been
+      // read before another caller completed an opening; enforce persisted slots.
+      if (await db.Position.count({ where: { mode, settlementAsset: op.settlementAsset || policy.settlementAsset || 'USDT', managedByBot: true, status: active } }) >= n(policy.maxOpenPositions))
+        throw Object.assign(Error('Límite de posiciones propias abiertas.'), { code: 'REJECTED_MAX_POSITIONS' });
       if (
         await db.Position.count({
           where: { mode, symbol: op.symbol, status: active },
@@ -129,6 +133,7 @@ class ExecutionService {
           leverage: plan.leverage,
           policy,
           exchange,
+          plan,
         });
         if (risk && !risk.accepted)
           throw Object.assign(
@@ -163,11 +168,11 @@ class ExecutionService {
         thesis: { opportunity: op, allocation: plan },
         policySnapshot: policy,
         versionSnapshot: {
-          app: "3.3.0",
-          strategy: "2.0",
-          risk: "2.1",
-          scoring: "2.1",
-          exit: "2.1",
+          app: "3.5.0",
+          strategy: "2.1",
+          risk: "2.2",
+          scoring: "2.2",
+          exit: "2.2",
           regime: "1.1",
         },
         exitState: { partialTaken: false, stopUpdates: [] },
@@ -229,8 +234,10 @@ class ExecutionService {
       qty = n(plan.quantity),
       fee = (entry * qty * n(policy.paperFeePct)) / 100,
       risk = Math.abs(entry - n(op.stopPrice)) * qty,
-      bot = await db.Configuration.findOne({ where: { singletonKey: 1 } });
+      initialExecution = { entryPrice: entry, quantity: qty, notional: entry * qty, margin: entry * qty / n(plan.leverage), leverage: plan.leverage, riskUsd: risk, entryCost: fill.cost, source: 'CONFIRMED_PAPER_FILL' };
     await this.paperTransaction(async (transaction) => {
+      const bot = await db.Configuration.findOne({ where: { singletonKey: 1 }, transaction, lock: transaction.LOCK.UPDATE });
+      if (bot.mode !== 'PAPER' || bot.state !== 'RUNNING') throw Object.assign(Error('Entradas PAPER detenidas antes del fill.'), {code:'REJECTED_ENTRY_GUARD'});
       await position.update(
         {
           entryPrice: entry,
@@ -245,7 +252,7 @@ class ExecutionService {
           highestPrice: entry,
           lowestPrice: entry,
           status: "OPEN_PROTECTED",
-          thesis: { ...position.thesis, postFillRisk: fill.risk },
+          thesis: { ...position.thesis, initialExecution, postFillRisk: fill.risk },
         },
         { transaction },
       );
@@ -303,7 +310,7 @@ class ExecutionService {
     if (remoteBefore.some(p => p.symbol === position.symbol)) throw Object.assign(Error('Binance tiene una posición previa en el contrato; la entrada se cancela.'), { code: 'REJECTED_EXTERNAL_POSITION_CONFLICT' });
     const asset = (await this.binance.account()).assets?.find(a => a.asset === position.settlementAsset);
     if (!asset || n(asset.availableBalance) < n(plan.margin)) throw Object.assign(Error('El margen disponible real cambió antes de la orden.'), { code: 'INSUFFICIENT_CAPITAL' });
-    const preOrder = this.portfolio.validatePostFill({ ...riskContext, opportunity: op, fillPrice: op.entryReference, quantity: plan.quantity, leverage: plan.leverage, policy: position.policySnapshot, exchange });
+    const preOrder = this.portfolio.validatePostFill({ ...riskContext, opportunity: op, fillPrice: op.entryReference, quantity: plan.quantity, leverage: plan.leverage, policy: position.policySnapshot, exchange, plan });
     if (!preOrder.accepted) throw Object.assign(Error(`Validación final previa a la orden: ${preOrder.violations.join(', ')}.`), { code: 'REJECTED_PRE_ORDER_RISK', risk: preOrder });
     const mode = await this.binance.positionMode();
     if (mode.dualSidePosition === true || mode.dualSidePosition === "true")
@@ -346,12 +353,13 @@ class ExecutionService {
       target = quantize(op.targetCandidates[0], tick, "round"),
       checked = this.portfolio?.validatePostFill({
         ...riskContext,
-        op: { ...op, stopPrice: stop },
+        op: { ...op, stopPrice: stop, targetCandidates: [target] },
         fillPrice: actual,
         quantity: qty,
         leverage: plan.leverage,
         policy: position.policySnapshot,
         exchange,
+        plan,
       });
     await position.update({
       entryPrice: actual,
@@ -407,12 +415,12 @@ class ExecutionService {
       throw Error("Posición LIVE sin SL/TP confirmados en Binance.");
     // Do not delay the hard stop for accounting. Once protected, confirm actual
     // entry commissions and recheck the net budget before OPEN_PROTECTED.
-    const fills = (await this.binance.trades(position.symbol, new Date(position.openedAt).getTime() - 60000)).filter(fill => String(fill.orderId) === String(entry.orderId));
+    const fills = (await this.binance.trades(position.symbol, {startTime:new Date(position.openedAt).getTime() - 60000,limit:1000})).filter(fill => String(fill.orderId) === String(entry.orderId));
     if (Math.abs(fills.reduce((sum, fill) => sum + n(fill.qty), 0) - qty) > 1e-8) throw Object.assign(Error('Comisiones/fills de entrada pendientes de confirmar.'), { code: 'LIVE_ENTRY_ACCOUNTING_PENDING' });
     if (fills.some(fill => n(fill.commission) !== 0 && fill.commissionAsset !== position.settlementAsset)) throw Object.assign(Error('Comisión en otra moneda: requiere conversión confirmada.'), { code: 'COMMISSION_CONVERSION_REQUIRED' });
     const commission = fills.reduce((sum, fill) => sum + n(fill.commission), 0);
-    const netChecked = this.portfolio.validatePostFill({ ...riskContext, op: { ...op, stopPrice: stop, entryReference: n(stopRow.markPrice) || op.entryReference }, fillPrice: actual, quantity: qty, leverage: plan.leverage, policy: position.policySnapshot, exchange, entryCommission: commission });
-    await position.update({ entryFee: commission, fees: commission, netPnl: -commission, thesis: { ...position.thesis, postFillRisk: netChecked } });
+    const netChecked = this.portfolio.validatePostFill({ ...riskContext, op: { ...op, stopPrice: stop, targetCandidates: [target], entryReference: n(stopRow.markPrice) || op.entryReference }, fillPrice: actual, quantity: qty, leverage: plan.leverage, policy: position.policySnapshot, exchange, entryCommission: commission, plan });
+    await position.update({ entryFee: commission, fees: commission, netPnl: -commission, thesis: { ...position.thesis, postFillRisk: netChecked, initialExecution: { entryPrice: actual, quantity: qty, notional: actual * qty, margin: actual * qty / n(plan.leverage), leverage: plan.leverage, riskUsd: risk, source: 'CONFIRMED_BINANCE_FILL' } } });
     if (!netChecked.accepted) throw Object.assign(Error('Riesgo neto LIVE post-comisión fuera de límites.'), { code: 'REJECTED_POST_FILL_RISK', risk: netChecked });
     await position.update({ status: "OPEN_PROTECTED" });
   }
@@ -444,29 +452,24 @@ class ExecutionService {
     if (close.status !== "FILLED")
       throw Error("Cierre automático no confirmado por REST.");
   }
-  async closePaper(position, price, reason = "MANUAL", fraction = 1) {
+  async closePaper(position, price, reason = "MANUAL", fraction = 1, executionContext = null) {
+    if (position.managedByBot === false || position.strategy === 'IMPORTED' || position.mode !== 'PAPER') throw Object.assign(Error('Sólo se cierran posiciones PAPER propias.'), { code: 'IMPORTED_READ_ONLY' });
     if (this.closing.has(position.id)) return false;
     this.closing.add(position.id);
     try {
-      const current = await db.Position.findByPk(position.id);
-      if (current.status !== "OPEN_PROTECTED") return false;
-      const remaining = n(current.remainingQuantity),
-        qty = Math.min(
-          remaining,
-          remaining * Math.max(0, Math.min(1, fraction)),
-        );
-      if (qty <= 0) return false;
-      const policy = current.policySnapshot || {},
-        slip = n(policy.paperSlippagePct) / 100,
-        fill = n(price) * (current.side === "LONG" ? 1 - slip : 1 + slip),
-        fee = (fill * qty * n(policy.paperFeePct)) / 100,
-        gross =
-          (fill - n(current.entryPrice)) *
-          qty *
-          (current.side === "LONG" ? 1 : -1),
-        final = remaining - qty < 1e-10,
-        bot = await db.Configuration.findOne({ where: { singletonKey: 1 } });
-      await this.paperTransaction(async (transaction) => {
+      let current, final = false, closedQty = 0;
+      const applied = await this.paperTransaction(async (transaction) => {
+        const bot = await db.Configuration.findOne({ where: { singletonKey: 1 }, transaction, lock: transaction.LOCK.UPDATE });
+        current = await db.Position.findByPk(position.id, { transaction, lock: transaction.LOCK.UPDATE });
+        if (!current || current.managedByBot === false || current.strategy === 'IMPORTED' || current.mode !== 'PAPER' || current.status !== 'OPEN_PROTECTED') return false;
+        const remaining = n(current.remainingQuantity), qty = remaining * Math.max(0, Math.min(1, fraction));
+        if (qty <= 0) return false;
+        const policy = current.policySnapshot || {},
+          cost = paperExecutionPrice(price, current.side, policy, executionContext || { ...(current.thesis?.opportunity || {}), source: 'ENTRY_SNAPSHOT_FALLBACK' }, 'EXIT'),
+          fill = cost.price, fee = fill * qty * n(policy.paperFeePct) / 100,
+          gross = (fill - n(current.entryPrice)) * qty * (current.side === 'LONG' ? 1 : -1);
+        final = remaining - qty < 1e-10;
+        closedQty = qty;
         const nextNet = n(current.netPnl) + gross - fee,
           nextGross = n(current.grossPnl) + gross,
           nextFees = n(current.fees) + fee,
@@ -509,6 +512,8 @@ class ExecutionService {
               partialTaken: !final || current.partialTaken,
               lastExitReason: reason,
               lastExitAt: new Date().toISOString(),
+              lastExecutionCost: cost,
+              executionCosts: [...(current.exitState?.executionCosts || []), { orderId: order.id, quantity: qty, at: new Date().toISOString(), ...cost }],
             },
           },
           { transaction },
@@ -530,7 +535,7 @@ class ExecutionService {
             commissionAsset: current.settlementAsset || "USDT",
             realizedPnl: gross,
             expectedPrice: price,
-            slippagePct: slip * 100,
+            slippagePct: cost.slippagePct,
             executedAt: new Date(),
           },
           { transaction },
@@ -543,7 +548,9 @@ class ExecutionService {
               transaction,
             },
           );
+        return true;
       });
+      if (!applied) return false;
       if (final) {
         await this.events.add(
           "POSITION_CLOSED",
@@ -559,7 +566,7 @@ class ExecutionService {
       } else
         await this.events.add(
           "POSITION_PARTIAL",
-          `${current.symbol}: salida parcial ${qty}.`,
+          `${current.symbol}: salida parcial ${closedQty}.`,
           "INFO",
           { positionId: current.id },
         );

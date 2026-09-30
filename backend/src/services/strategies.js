@@ -11,20 +11,35 @@ function opportunity({symbol,strategy,direction,regime,features,market,entry,sto
 }
 
 class StrategyEngine{
-  constructor(){this.contexts=new Map();this.selector=new StrategySelector();this.pullbackTrace=new PullbackTrace();}
+  constructor({researchRules={}}={}){this.contexts=new Map();this.selector=new StrategySelector();this.pullbackTrace=new PullbackTrace();this.researchRules=researchRules;this.regimeHistory=new Map();}
   context(symbol){if(!this.contexts.has(symbol))this.contexts.set(symbol,new LegacyRsi());return this.contexts.get(symbol);}
-  reset(symbol){if(symbol)this.contexts.delete(symbol);else {this.contexts.clear();this.pullbackTrace.clear();}}
-  invalidate(symbol){if(symbol){this.context(symbol).invalidate();this.pullbackTrace.states.delete(symbol);}else{for(const state of this.contexts.values())state.invalidate();this.pullbackTrace.clear();}}
+  reset(symbol){if(symbol){this.contexts.delete(symbol);this.pullbackTrace.states.delete(symbol);this.regimeHistory.delete(symbol);}else {this.contexts.clear();this.pullbackTrace.clear();this.regimeHistory.clear();}}
+  invalidate(symbol){if(symbol){this.context(symbol).invalidate();this.pullbackTrace.states.delete(symbol);this.regimeHistory.delete(symbol);}else{for(const state of this.contexts.values())state.invalidate();this.pullbackTrace.clear();this.regimeHistory.clear();}}
   setCooldown(symbol,closedAt,minutes){const until=new Date(closedAt).getTime()+n(minutes)*60000;if(until>Date.now())this.context(symbol).setCooldown(until);}
   selectorResult(regime,features,policy){return this.selector.select({regime,features,policy});}
   preview(symbol,regime,f,market,policy={}){const selections=this.selectorResult(regime,f,policy),m=f['5m'],s=f['15m'];let proximity=0;for(const item of selections.filter(x=>x.eligible)){if(item.strategy==='MEAN_REVERSION'){const c=policy.strategyPolicies.MEAN_REVERSION,zone=Math.min(Math.abs(m.rsi-c.overbought),Math.abs(m.rsi-c.oversold));proximity=Math.max(proximity,Math.max(0,100-zone*5));}if(item.strategy==='TREND_PULLBACK'){const distance=Math.abs(s.close-s.ema20)/Math.max(s.atr,1e-12);proximity=Math.max(proximity,Math.max(0,100-distance*45));}if(item.strategy==='BREAKOUT'){const level=regime.name==='TREND_UP'?s.rangeHigh:s.rangeLow,distance=Math.abs(m.close-level)/Math.max(m.atr,1e-12);proximity=Math.max(proximity,Math.max(0,100-distance*35));}}return {selections,proximity};}
   detectDetailed(symbol,regime,f,market,rawPolicy={},now=Date.now()){
     const policy=mergePolicy(rawPolicy),selections=this.selectorResult(regime,f,policy),outcomes=[],opportunities=[];
+    const previousRegime=this.regimeHistory.get(symbol);
+    if(!previousRegime || previousRegime.name!==regime.name) this.regimeHistory.set(symbol,{name:regime.name,from:previousRegime?.name || null,at:now});
+    const regimeTransition=this.regimeHistory.get(symbol);
+    if(this.researchRules.meanReversionHighVolatilityVeto && regime.volatility==='HIGH_VOLATILITY') {
+      const selected=selections.find(x=>x.strategy==='MEAN_REVERSION');
+      selected.eligible=false;selected.reason='Research: veto MR durante HIGH_VOLATILITY.';
+    }
+    // A candidate belongs to its eligible lifecycle, not to a symbol forever.
+    if (!selections.some(x => x.strategy === 'MEAN_REVERSION' && x.eligible)) {
+      const context = this.contexts.get(symbol);
+      if (context && !['COOLDOWN', 'POSITION_OPEN', 'WAITING_RESET'].includes(context.status)) context.invalidate('REGIME_INCOMPATIBLE');
+    }
+    if (!selections.some(x => x.strategy === 'TREND_PULLBACK' && x.eligible)) this.pullbackTrace.states.delete(symbol);
     for(const selected of selections){if(!selected.eligible){outcomes.push({...selected,status:'DISABLED'});continue;}const method=selected.strategy==='MEAN_REVERSION'?'meanReversion':selected.strategy==='TREND_PULLBACK'?'trendPullback':'breakout',result=this[method](symbol,selected,regime,f,market,policy,now);outcomes.push({strategy:selected.strategy,direction:result.direction||selected.direction,status:result.opportunity?'TRIGGERED':'NO_SETUP',reason:result.reason,transition:result.transition||null,armed:result.armed||null,expired:result.expired||null,strategyState:result.strategyState||null,setupTrace:result.setupTrace||null});if(result.opportunity)opportunities.push(result.opportunity);}
+    for(const op of opportunities) op.regimeTransition={...regimeTransition,minutesSinceChange:(now-regimeTransition.at)/60000};
     return {opportunities,outcomes,selections};
   }
   detect(...args){return this.detectDetailed(...args).opportunities;}
   meanReversion(symbol,selected,regime,f,market,policy,now){
+    if(this.researchRules.meanReversionCandleClose && f['5m'].openTime+300000>now) return {reason:'Research: se requiere cierre de vela 5m.'};
     const c=policy.strategyPolicies.MEAN_REVERSION,state=this.context(symbol),signal=state.evaluate({symbol,rsi:f['5m'].rsi},{overbought:c.overbought,oversold:c.oversold,shortMediumThreshold:c.shortMediumThreshold,shortExtremeThreshold:c.shortExtremeThreshold,longMediumThreshold:c.longMediumThreshold,longExtremeThreshold:c.longExtremeThreshold,dynamicEnabled:c.dynamicEnabled,fixedTrail:c.fixedTrail,trailMin:c.trailMin,trailMed:c.trailMed,trailMax:c.trailMax,maxExtremeTimeMs:n(c.extremeValidityMinutes)*60000,allowLong:true,allowShort:true},now);
     if(signal.action==='NONE')return {reason:`RSI ${n(f['5m'].rsi).toFixed(1)} · estado ${state.status}.`,direction:state.candidate?.direction||state.waitingSide||null,transition:signal.transition,armed:signal.armed,expired:signal.expired,strategyState:state.snapshot(f['5m'].rsi,{...c,maxExtremeTimeMs:n(c.extremeValidityMinutes)*60000},now)};
     const direction=signal.action,entry=f['5m'].close,atr=f['15m'].atr,buffer=atr*n(c.stopAtrBuffer),structure=direction==='LONG'?f['15m'].recentLow:f['15m'].recentHigh,stop=direction==='LONG'?Math.min(structure-buffer,entry-atr):Math.max(structure+buffer,entry+atr),target=direction==='LONG'?entry+n(c.targetR)*Math.abs(entry-stop):entry-n(c.targetR)*Math.abs(entry-stop);
@@ -44,6 +59,7 @@ class StrategyEngine{
   breakout(symbol,selected,regime,f,market,policy,now){
     const c=policy.strategyPolicies.BREAKOUT,direction=selected.direction,m=f['5m'],s=f['15m'],long=direction==='LONG',level=long?s.rangeHigh:s.rangeLow,broke=long?m.close>level:m.close<level,extension=Math.abs(m.close-level)/Math.max(m.atr,1e-12),expanded=m.atrPct>=f['1h'].atrPct*.45,missing=[];
     if(!broke)missing.push('nivel 15m aún no fue superado');if(s.compression>n(c.maxCompression))missing.push('sin compresión previa suficiente');if(m.volumeRatio<n(c.minVolumeRatio))missing.push('ruptura sin volumen');if(!expanded)missing.push('sin expansión de volatilidad');if(extension>n(c.maxExtensionAtr))missing.push('ruptura demasiado extendida');if(missing.length)return {reason:missing.join('; ')};
+    if(this.researchRules.breakoutTemporalAtrRatio && !(m.atrExpansionRatio>=this.researchRules.breakoutTemporalAtrRatio))return {reason:'Research: expansión temporal ATR insuficiente.'};
     const entry=m.close,stop=long?level-s.atr*n(c.stopAtrBuffer):level+s.atr*n(c.stopAtrBuffer),target=long?entry+n(c.targetR)*Math.abs(entry-stop):entry-n(c.targetR)*Math.abs(entry-stop);
     return {opportunity:opportunity({symbol,strategy:'BREAKOUT',direction,regime,features:f,market,entry,stop,target,policy,now,reasons:['Ruptura de rango 15m a favor de tendencia.',`Volumen ${m.volumeRatio.toFixed(2)}x y expansión de ATR confirmados.`,`Extensión ${extension.toFixed(2)} ATR: no se persigue una ruptura tardía.`],risks:['Una falsa ruptura puede regresar dentro del rango.'],quality:{setup:88,structure:90,momentum:80,volatility:85}})};
   }

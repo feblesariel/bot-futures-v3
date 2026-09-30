@@ -8,6 +8,14 @@ El motor gestiona varias posiciones PAPER por símbolo. Según la policy ejecuta
 
 El fill PAPER aplica slippage base más spread/liquidez/volatilidad. Después del fill se repiten todos los hard limits; si empeora el riesgo se registra `REJECTED_POST_FILL_RISK` y no nace una posición. La contabilidad multi-símbolo se serializa transaccionalmente para no perder actualizaciones de balance.
 
+Entrada y salidas (incluyendo parcial, stop y time stop) comparten el modelo adverso `ADVERSE_PROXY_V1`: base + min(adaptiveMax, spread/100*0,35 + penalidad0,0003 si quoteVolume<50M + min(0,0005,ATR%/10000)). Cero adaptiveMax desactiva esa parte. Salidas usan metadata del último scan y ATR vigente; si no están disponibles usan contexto de entrada identificado como fallback. Es un proxy, no libro histórico ni certificación de fill durante stress. Fill guarda referencia/slippage; thesis.initialExecution y exitState.executionCosts por orderId/cantidad/timestamp conservan los inputs del modelo en cada salida, además del último costo.
+
+Antes de ejecutar, preparePaperPlan reserva comisión de entrada y pérdida inmediata por precio adverso dentro de los mismos caps; reduce cantidad, nunca amplía riesgo. Después repite validación post-fill, incluida fracción mínima del riesgo solicitado. Fees/slippage/gaps futuros no forman parte de 1R planificado al SL.
+
+Funding HEAD ya usa intervalo de metadata (fallback8h), no8h fijo siempre. La tasa de entrada se mantiene para pagos posteriores y el precio utilizado es el observado al contabilizar; rateSource/estimated lo declaran. Cambios posteriores de tasa/intervalo y downtime siguen siendo limitaciones. No se fabrican ticks/fills ni funding exacto ausente. Research stress x1,5/x2 evalúa costos separadamente.
+
+Al cerrar, margin/notional/remainingQuantity actuales pueden ser cero; Detalle usa tamaño financiero inicial confirmado y muestra remanente por separado. El historial antiguo se reconstruye sólo desde datos persistidos fiables; margen/leverage ausentes muestran No disponible. Todo el circuito operativo está **NOT_TESTED_IN_THIS_ENVIRONMENT**.
+
 La herramienta **Prueba técnica PAPER** genera un LONG/SHORT con precio WS real y pasa por ranking, riesgo y ejecución PAPER. Omite el detector estratégico y el cooldown de reentrada de pruebas; respeta capital, exposición, lock y filtros. Es útil para verificar el circuito, no para evaluar rentabilidad. Los antiguos scripts aislados de auditoría fueron retirados; esta función de la aplicación permanece.
 
 PAPER y LIVE son contextos independientes. En PAPER no se consulta ni se muestra la cuenta Binance privada, sus posiciones ni sus métricas financieras. Una posición LIVE externa no bloquea la simulación. Para consultar Binance se cambia explícitamente a LIVE con el motor detenido y sin posiciones propias abiertas.

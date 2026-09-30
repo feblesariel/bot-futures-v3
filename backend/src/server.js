@@ -570,7 +570,7 @@ async function main() {
         if (decision) entryContext = { opportunity: decision.proposal, allocation: decision.portfolio?.plan || decision.portfolio?.allocation || null };
       }
     }
-    res.json({ ...engine.positionView(position), entryContext, recordedCloseReason: position.closeReason, closeReason: position.closeReason === 'STOP_LOSS' ? require('./services/exit').stopCloseReason(position) : position.closeReason, Orders: orders, Fills: fills });
+    res.json({ ...engine.positionView(position), historicalSize: require('./services/position-history').historicalSize(position, orders, fills), entryContext: entryContext ? { ...entryContext, postFillRisk: position.thesis?.postFillRisk || null, initialExecution: position.thesis?.initialExecution || null } : null, recordedCloseReason: position.closeReason, closeReason: position.closeReason === 'STOP_LOSS' ? require('./services/exit').stopCloseReason(position) : position.closeReason, Orders: orders, Fills: fills });
   }));
   app.get(
     "/api/portfolio",
@@ -634,8 +634,7 @@ async function main() {
   const promotionEligibility = async (bot) => {
     if (!bot.challenger?.version)
       return { eligible: false, reasons: ["No existe challenger."] };
-    const min = n(bot.policy.minimumSampleSize || 50),
-      shadowRows = await db.Decision.findAll({
+    const shadowRows = await db.Decision.findAll({
         where: { ...scope(bot), status: "SHADOW_CLOSED" },
         order: [["id", "DESC"]],
         limit: 2000,
@@ -648,23 +647,8 @@ async function main() {
         order: [["id", "DESC"]],
         limit: 50,
       }),
-      backtest = runs.find(
-        (run) =>
-          n(run.metrics?.trades) >= min &&
-          run.parameters?.options?.configVersion === bot.challenger.version,
-      );
-    return {
-      eligible: Boolean(backtest || shadow >= min),
-      shadowSamples: shadow,
-      backtestId: backtest?.id || null,
-      minimumSampleSize: min,
-      reasons:
-        backtest || shadow >= min
-          ? []
-          : [
-              `Se requieren ${min} outcomes shadow o backtest challenger con esa muestra.`,
-            ],
-    };
+      evidence = require('./services/research-analysis').promotionEvidence(runs, bot.challenger, bot.policy, bot.mode, bot.settlementAsset);
+    return { ...evidence, shadowSamples: shadow, shadowCompleteness: 'HARD_STOP_TARGET_ONLY' };
   };
   app.get(
     "/api/learning",
@@ -706,6 +690,7 @@ async function main() {
           bot.champion?.strategyPolicies ||
           mergePolicy(bot.policy).strategyPolicies,
       };
+      engine.validatePolicy(mergePolicy({ ...bot.policy, minScore, strategyPolicies: challenger.strategyPolicies }));
       await bot.update({ challenger, revision: bot.revision + 1 });
       res.json({ success: true, challenger });
     }),
@@ -732,6 +717,7 @@ async function main() {
         minScore: bot.challenger.minScore,
         strategyPolicies: bot.challenger.strategyPolicies,
       });
+      engine.validatePolicy(policy);
       await bot.update({
         champion: bot.challenger,
         policy,
@@ -767,8 +753,8 @@ async function main() {
     "/api/backtests",
     wrap(async (req, res) => {
       const bot = await engine.config(),
-        to = Date.now(),
-        from = to - n(req.body.days || 21) * 86400000,
+        to = req.body.to == null ? Date.now() : new Date(req.body.to).getTime(),
+        from = req.body.from == null ? to - n(req.body.days || 21) * 86400000 : new Date(req.body.from).getTime(),
         symbols = Array.isArray(req.body.symbols)
           ? req.body.symbols
           : String(
@@ -776,6 +762,13 @@ async function main() {
             ).split(",");
       if (research.running)
         throw fault("Ya existe un backtest en curso.", "RESEARCH_BUSY", 409);
+      if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to || to > Date.now()) throw fault('Período Research inválido.', 'INVALID_RESEARCH_PERIOD', 400);
+      if (req.body.useChallenger && !bot.challenger?.version) throw fault('No existe Challenger para evaluar.', 'CHALLENGER_REQUIRED', 400);
+      const version = req.body.useChallenger ? bot.challenger : bot.champion;
+      const evaluatedPolicy = mergePolicy({ ...bot.policy, ...(req.body.useChallenger ? { minScore: version.minScore, strategyPolicies: version.strategyPolicies } : {}), scoringWeights: version?.scoringWeights || {}, settlementAsset: bot.settlementAsset });
+      engine.validatePolicy(evaluatedPolicy);
+      const researchFamilies = req.body.researchFamilies || ['TREND_PULLBACK'];
+      if (!Array.isArray(researchFamilies) || researchFamilies.some(x => !['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT','COSTS','EXITS'].includes(x))) throw fault('Familias de sensibilidad inválidas.', 'INVALID_RESEARCH_OPTIONS', 400);
       const options = {
         mode: bot.mode,
         sensitivity: Boolean(req.body.sensitivity),
@@ -783,7 +776,10 @@ async function main() {
         trainDays: n(req.body.trainDays || 30),
         testDays: n(req.body.testDays || 10),
         stepDays: n(req.body.stepDays || 10),
-        configVersion: bot.challenger?.version || bot.champion?.version,
+        researchFamilies,
+        scannerPanel: req.body.scannerPanel || null,
+        evaluationKind: req.body.useChallenger ? 'CHALLENGER' : 'CHAMPION',
+        configVersion: version?.version || null,
         settlementAsset: String(
           req.body.settlementAsset || bot.settlementAsset || "USDT",
         ).toUpperCase(),
@@ -793,7 +789,7 @@ async function main() {
           symbols,
           from,
           to,
-          { ...mergePolicy(bot.policy), settlementAsset: options.settlementAsset },
+          { ...evaluatedPolicy, settlementAsset: options.settlementAsset },
           req.body.strategy || "AUTO",
           options,
         )

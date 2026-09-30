@@ -13,3 +13,7 @@ Las protecciones USD-M se consultan mediante `GET /fapi/v1/openAlgoOrders` y se 
 `Configuration` es singleton; al abrir una posición se guardan política y oportunidad originales. Las ediciones de configuración requieren motor detenido. MySQL no se cierra con STOP/PAUSE. El servidor usa lock MySQL para impedir dos procesos V3 sobre la misma base. Shutdown deja intactas las órdenes protectoras Binance.
 
 El modo LIVE autónomo está deshabilitado por defecto y no se probó con dinero real en este entorno. Consulte [LIVE_MODE](LIVE_MODE.md).
+
+La auditoría agrega módulos pequeños: paper-costs (modelo adverso compartido), position-history (proyección financiera basada en evidencia) y research-analysis (buckets, recall/hash/gate OOS). Se reutilizan thesis/portfolio/scoreBreakdown/exitState JSON existentes, sin nuevas tablas/migraciones. allocation.sizing y thesis.initialExecution separan intención y fill confirmado de exposición remanente.
+
+La suite backend/test usa Node test runner con modelos/config reemplazados antes de importar servicios; no abre DB, servidor ni cuenta. Requiere las dependencias normales ya instaladas para importar indicadores/librerías, pero no necesita una base. No se ejecutó aquí. Research mantiene worker/cartera compartida y fases de observación→features completos→detección→ranking→ejecución. ML/LLM permanece fuera del pipeline. [Estado/validación](REPOSITORY_MAINTENANCE.md).

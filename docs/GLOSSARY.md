@@ -7,7 +7,8 @@ La interfaz incluye este glosario desde **Ayuda**. Estas definiciones describen 
 - **Margen**: garantía usada para sostener una posición. **Nocional**: exposición total.
 - **Leverage**: relación entre exposición y margen; no reemplaza el Stop Loss ni aumenta el riesgo permitido.
 - **R:R**: beneficio esperado relativo al riesgo inicial. **R**: resultado neto dividido por ese riesgo.
-- **Capital asignado**: techo administrable. **Equity**: balance más resultado no realizado. **Capital disponible**: porción aún utilizable dentro de los límites.
+- **Capital asignado**: presupuesto inicial administrable. **Capital autorizado**: asignado más beneficio neto realizado reinvertible cuando ON. **Bot Equity**: patrimonio inicial más neto realizado y flotante propio. **Reserva V3**: margen comprometido; **Disponible V3**: cash realizado V3 menos reserva; **Utilizable**: capacidad limitada además por pérdidas flotantes y disponible de cuenta. Fórmulas completas en [Capital](CAPITAL_MANAGEMENT.md).
+- **Riesgo solicitado/autorizado**: presupuesto que la señal pide tras multiplicadores y riesgo concedido tras caps/capital/quantization/costos PAPER. **Fracción efectiva**: autorizado/solicitado; evita consumir un slot con riesgo residual, sin mínimo nocional absoluto.
 - **Riesgo abierto total**: suma de pérdidas planificadas hasta Stop de todas las posiciones.
 - **Drawdown**: caída desde el máximo de equity previo.
 - **Correlación**: semejanza de movimientos entre mercados. **Exposición direccional**: riesgo acumulado LONG/SHORT.
@@ -18,13 +19,14 @@ La interfaz incluye este glosario desde **Ayuda**. Estas definiciones describen 
 - **Régimen**: tendencia alcista/bajista, lateral o sin dirección clara. Su confianza no es probabilidad de ganar.
 - **Opportunity Score**: ranking explicable para comparar tesis; no es probabilidad de éxito.
 - **RSI** mide momentum; **EMA** describe promedio/tendencia; **ATR** aproxima movimiento típico o volatilidad.
-- **Reversión a la media** busca retorno desde un extremo en mercado compatible. **Retroceso en tendencia** espera corrección y reanudación. **Ruptura/Momentum** busca salida confirmada de una estructura.
+- **Reversión a la media** busca retorno desde un extremo en mercado compatible. **Retroceso en tendencia** es el nombre de familia: el baseline admite cercanía EMA y recovery sin exigir un retroceso previo real. Ese requisito sólo se investiga en Research. **Ruptura/Momentum** busca salida confirmada de una estructura.
 - **Funding** es un pago periódico entre participantes; **spread** es la diferencia bid/ask; **slippage** es la diferencia entre precio esperado y fill.
 
 ## Performance y research
 
 - **MFE/MAE**: máximo avance favorable/adverso mientras el trade estuvo abierto.
-- **Profit Factor**: ganancias brutas divididas por pérdidas brutas. **Expectancy**: resultado promedio observado.
+- **Profit Factor** en V3: suma de resultados netos positivos dividida por valor absoluto de los netos negativos; sin pérdidas es null, no rentabilidad infinita confirmada. **Expectancy**: resultado promedio observado.
 - **Champion**: configuración vigente. **Challenger**: versión candidata. **Shadow**: decisiones hipotéticas con cero órdenes reales.
-- **Backtest**: simulación histórica. **Walk-forward**: calibra en train y valida en períodos posteriores out-of-sample.
+- **Backtest**: simulación histórica. **Walk-forward** de V3: evalúa una configuración fija en train y períodos posteriores OOS; no calibra ni promueve parámetros automáticamente.
 - **Decay / half-life**: ponderación gradual que da más relevancia a evidencia reciente.
+- **ESS**: tamaño efectivo por pesos (Kish); describe concentración de pesos, no independencia temporal. Contextos Learning superpuestos no crean trades nuevos.

@@ -10,6 +10,10 @@ El spread se calcula `(ask-bid)/mid × 100`; funding y próximo funding se regis
 
 ## Observabilidad en Mercados
 
+Watch Score conserva escalas fijas spread0,12% y abs funding0,002. Los filtros configurables gobiernan elegibilidad; cambiar esos filtros no redefine la escala histórica del ranking. `referenceScales` en /api/scanner publica esa distinción. Se eligió conservar comparabilidad y documentar la separación, sin alterar ranking a partir de pérdidas recientes. Active Watch sigue con residencia/histéresis actuales.
+
+Recall Top20/30/50 requiere observación ampliada contemporánea Top50 con detector independiente/lifecycle completo y tiempos medidos. [scannerRecall en Research](BACKTESTING.md) devuelve INSUFFICIENT_DATA si el panel falta/incompleto; previews aislados no prueban oportunidades perdidas. El costo informado suma tiempos de análisis, no latencia concurrente del scanner. No cambia automáticamente topN20, watchN5 ni añade streams. Adquisición del panel y performance real: **NOT_TESTED_IN_THIS_ENVIRONMENT**.
+
 `GET /api/scanner` expone `analyzed` con los scores y desgloses que el motor ya
 guardó en `MarketSnapshot`, filtrados por modo, stablecoin y `cycleId` vigente.
 No vuelve a calcular prioridades ni selecciona contratos. Las lecturas de un

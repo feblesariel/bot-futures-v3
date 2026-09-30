@@ -121,7 +121,7 @@ class AutonomousEngine {
     clearInterval(this.scanTimer); this.scanTimer = null;
     this.market.stop(); this.pendingTicks.clear();
     await Promise.allSettled([this.scanPromise, this.decidePromise, this.maintenancePromise, this.marketDegradePromise]);
-    while (this.tickBusy.size || this.manualPositionActions || this.execution.lock || this.execution.closing.size) await wait(25);
+    while (this.decisionBusy || this.tickBusy.size || this.manualPositionActions || this.execution.lock || this.execution.closing.size) await wait(25);
     await this.execution.paperAccountingQueue;
     await this.exits.flushAll();
     this.market.books.clear(); this.market.frameUpdated.clear(); this.market.initialized = false;
@@ -225,6 +225,7 @@ class AutonomousEngine {
     this.exits.checkpoints.delete(position.id);
     this.cachedLearning = null;
     this.strategies.context(position.symbol).releasePosition();
+    this.strategies.pullbackTrace.states.delete(position.symbol);
     const minutes = n(
       position.policySnapshot?.strategyPolicies?.MEAN_REVERSION
         ?.cooldownMinutes || position.policySnapshot?.symbolCooldownMinutes,
@@ -744,7 +745,10 @@ class AutonomousEngine {
         this.pendingTicks.delete(symbol);
         let managementFeatures = null;
         try { if (this.market.timeframeFresh(symbol)) managementFeatures = this.market.features(symbol); } catch { /* Hard stops remain active without optional trailing structure. */ }
-        await this.exits.onPrice(symbol, current.close, Date.now(), managementFeatures);
+        if (!this.market.fresh(symbol)) continue;
+        const exitMarket = this.universe.get(symbol);
+        const executionContext = exitMarket ? { spreadPct: exitMarket.spreadPct, quoteVolume: exitMarket.quoteVolume, volatility: managementFeatures?.['5m']?.atrPct ?? exitMarket.volatility, source: 'LAST_PUBLIC_SCAN_AND_CURRENT_FEATURES' } : null;
+        await this.exits.onPrice(symbol, current.close, Date.now(), managementFeatures, executionContext);
         await this.shadow.onPrice(symbol, current.close);
         const bot = await this.config();
         if (
@@ -806,7 +810,7 @@ class AutonomousEngine {
               raw,
             ),
             op = scoring.score(
-              { ...raw, historicalMultiplier: historical.multiplier },
+              { ...raw, historicalMultiplier: historical.multiplier, learning: historical },
               {
                 historicalAdjustment: historical.points,
                 weights: bot.champion?.scoringWeights || {},
@@ -849,8 +853,8 @@ class AutonomousEngine {
         reason: "Los datos de mercado o algún timeframe están desactualizados.",
       };
     const market = this.universe.get(op.symbol),
-      regime = this.regimes.get(op.symbol),
       features = this.market.features(op.symbol) || this.features.get(op.symbol),
+      regime = features ? classify(features) : null,
       price = n(
         features?.["5m"]?.close ||
           this.market.books.get(op.symbol)?.["5m"]?.at(-1)?.close,
@@ -867,6 +871,8 @@ class AutonomousEngine {
         status: "INVALIDATED",
         reason: `El régimen cambió de ${op.regime} a ${regime?.name || "desconocido"}.`,
       };
+    if (op.strategy !== 'PAPER_TEST' && !this.strategies.selectorResult(regime, features, policy).some(item => item.strategy === op.strategy && item.eligible && (!item.direction || item.direction === op.direction)))
+      return { valid: false, status: 'INVALIDATED', reason: 'La estrategia dejó de ser elegible en el régimen/volatilidad actual.' };
     if (n(market.spreadPct) > n(policy.maxSpreadPct))
       return {
         valid: false,
@@ -906,6 +912,10 @@ class AutonomousEngine {
     op.funding = n(market.funding);
     op.nextFundingTime = market.nextFundingTime;
     op.liquidity = n(market.liquidityProxy);
+    op.quoteVolume = n(market.quoteVolume);
+    op.volatility = n(features?.['5m']?.atrPct);
+    op.fundingIntervalHours = market.fundingIntervalHours || 8;
+    op.fundingIntervalSource = market.fundingIntervalSource || 'ESTIMATED_8H';
     return { valid: true };
   }
   opportunityView(opportunity) {
@@ -946,24 +956,25 @@ class AutonomousEngine {
         });
       return;
     }
-    const bot = await this.config();
-    if (
-      this.databaseBlocked || cfg.databaseLeaseReady === false ||
-      this.stopping ||
-      bot.state !== "RUNNING" ||
-      this.market.lock ||
-      (!explicit && !this.opportunities.size)
-    )
-      return;
     this.decisionBusy = true;
     try {
+      // Acquire synchronously, before the first await: all entry paths share it.
+      const bot = await this.config();
+      if (this.databaseBlocked || cfg.databaseLeaseReady === false || this.stopping || this.contextBusy || bot.state !== 'RUNNING' || this.market.lock || (!explicit && !this.opportunities.size)) return;
       const policy = this.policy(bot);
       this.validatePolicy(policy);
       await this.learningStatistics(bot, policy);
-      const candidates = explicit
+      const observedCandidates = explicit
         ? [explicit]
         : [...this.opportunities.values()];
       if (!explicit) this.opportunities.clear();
+      // Intrabar updates of one thesis are not independent opportunities.
+      const latest = new Map();
+      for (const op of observedCandidates) {
+        const key = op.dbId || `${op.symbol}:${op.strategy}:${op.direction}`;
+        if (!latest.has(key) || n(op.timestamp) >= n(latest.get(key).timestamp)) latest.set(key,op);
+      }
+      const candidates = [...latest.values()];
       let positions = await db.Position.findAll({
         where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
       });
@@ -1006,7 +1017,7 @@ class AutonomousEngine {
           raw,
         );
         const op = scoring.score(
-          { ...raw, historicalMultiplier: historical.multiplier },
+          { ...raw, historicalMultiplier: historical.multiplier, learning: historical },
           {
             historicalAdjustment: historical.points,
             correlation: exposure.maxCorrelation,
@@ -1022,11 +1033,17 @@ class AutonomousEngine {
           b.op.expectedRR - a.op.expectedRR ||
           b.op.liquidity - a.op.liquidity ||
           a.op.spreadPct - b.op.spreadPct ||
-          Math.abs(a.op.funding) - Math.abs(b.op.funding),
+          Math.abs(a.op.funding) - Math.abs(b.op.funding) ||
+          a.op.symbol.localeCompare(b.op.symbol) || a.op.strategy.localeCompare(b.op.strategy),
       );
+      const batchId = randomUUID();
+      const comparison = prepared.map(({op}) => ({symbol:op.symbol,strategy:op.strategy,direction:op.direction,score:op.score,expectedRR:op.expectedRR,liquidity:op.liquidity,spreadPct:op.spreadPct,funding:op.funding}));
+      prepared.forEach(({op},index) => { op.batchSelection={id:batchId,rank:index+1,comparedAt:new Date().toISOString(),tieBreakOrder:['score','expectedRR','liquidity','spreadPct','absFunding','symbol','strategy'],candidates:comparison}; });
 
       for (const { op } of prepared) {
         if ((await this.config()).state !== "RUNNING") break;
+        const finalValidity = this.validateOpportunity(op, policy);
+        if (!finalValidity.valid) { await this.rejectOpportunity(op, finalValidity.status, finalValidity.reason, { portfolio }); continue; }
         if (op.score < n(policy.minScore)) {
           await this.rejectOpportunity(
             op,
@@ -1073,6 +1090,7 @@ class AutonomousEngine {
           this.features,
           exchange,
         );
+        if (bot.mode === 'PAPER' && plan.accepted) plan = this.portfolio.preparePaperPlan(op, plan, policy, portfolio, positions, this.features, exchange);
         if (!plan.accepted) {
           await this.rejectOpportunity(op, plan.reason, plan.detail, {
             portfolio,
@@ -1145,12 +1163,9 @@ class AutonomousEngine {
             positions,
           );
         } catch (error) {
-          const status =
-            error.code === "REJECTED_POST_FILL_RISK"
-              ? "REJECTED_POST_FILL_RISK"
-              : "REJECTED_EXECUTION";
+          const status = String(error.code || '').startsWith('REJECTED_') ? error.code : "REJECTED_EXECUTION";
           await this.rejectOpportunity(op, status, error.message, {
-            risk: error.risk,
+            portfolio, plan, risk: error.risk,
           });
           await this.fail(error);
           if (status !== "REJECTED_POST_FILL_RISK") break;
@@ -1428,7 +1443,7 @@ class AutonomousEngine {
       await position.update({
         settlementAsset: exchange.marginAsset,
         entryPrice: entry,
-        quantity,
+        quantity: position.managedByBot ? position.quantity : quantity,
         remainingQuantity: quantity,
         notional,
         margin: n(accountPosition?.positionInitialMargin || accountPosition?.initialMargin || row.positionInitialMargin) || (row.marginType === 'isolated' && n(row.isolatedWallet) > 0 ? n(row.isolatedWallet) : notional / Math.max(1, n(row.leverage))),
@@ -1505,6 +1520,9 @@ class AutonomousEngine {
         await position.update({
           status: "CLOSED",
           remainingQuantity: 0,
+          margin: 0,
+          notional: 0,
+          plannedRiskUsd: 0,
           closedAt: accounting.lastTradeAt || new Date(),
           closeReason: position.closeReason || accounting.exitReason || "BINANCE_CONFIRMED_CLOSE",
         });
@@ -1607,7 +1625,7 @@ class AutonomousEngine {
     // normal EXECUTED links. Never infer ownership from just symbol or status.
     const unlinkedOpportunity = alias => `NOT EXISTS (SELECT 1 FROM Positions AS retainedPosition WHERE retainedPosition.id = ${alias}.positionId OR JSON_UNQUOTE(JSON_EXTRACT(retainedPosition.thesis, '$.opportunity.dbId')) = CAST(${alias}.id AS CHAR))`;
     const unlinkedDecision = db.sequelize.literal(`NOT EXISTS (SELECT 1 FROM Opportunities AS retainedOpportunity WHERE retainedOpportunity.id = Decisions.opportunityId AND (retainedOpportunity.positionId IS NOT NULL OR retainedOpportunity.status = 'EXECUTED' OR NOT (${unlinkedOpportunity('retainedOpportunity')})))`);
-    const terminal = ['EXPIRED', 'INVALIDATED', 'COOLDOWN', 'REJECTED_LOW_SCORE', 'REJECTED_STALE', 'REJECTED_SPREAD', 'REJECTED_FUNDING', 'REJECTED_LOW_RR', 'REJECTED_RISK', 'REJECTED_EXPOSURE', 'REJECTED_CORRELATION', 'REJECTED_EXCHANGE_FILTER', 'RISK_LOCKED'];
+    const terminal = ['EXPIRED', 'INVALIDATED', 'COOLDOWN', 'REJECTED_LOW_SCORE', 'REJECTED_STALE', 'REJECTED_SPREAD', 'REJECTED_FUNDING', 'REJECTED_LOW_RR', 'REJECTED_RISK', 'REJECTED_EXPOSURE', 'REJECTED_CORRELATION', 'REJECTED_EXCHANGE_FILTER', 'REJECTED_MAX_POSITIONS', 'REJECTED_SYMBOL_CONCENTRATION', 'REJECTED_DIRECTIONAL_RISK', 'REJECTED_STRATEGY_RISK', 'REJECTED_RISK_BUDGET', 'REJECTED_INSUFFICIENT_MEANINGFUL_RISK', 'REJECTED_INSUFFICIENT_CAPITAL', 'REJECTED_LIQUIDATION_SAFETY', 'RISK_LOCKED'];
     await db.sequelize.transaction(async transaction => {
       await db.Decision.destroy({ where: { mode, positionId: null, [Op.and]: unlinkedDecision, [Op.or]: [
         { status: ['NO_SETUP', 'WATCHING'], createdAt: cutoff(retentionDays.routineDecisions) },
@@ -1779,7 +1797,7 @@ class AutonomousEngine {
     this.pendingTicks.clear();
     await Promise.allSettled([this.scanPromise, this.decidePromise, this.maintenancePromise, this.marketDegradePromise]);
     // DB remains open until market callbacks already in flight finish.
-    while (this.tickBusy.size || this.manualPositionActions || this.execution.lock || this.execution.closing.size) await wait(25);
+    while (this.decisionBusy || this.tickBusy.size || this.manualPositionActions || this.execution.lock || this.execution.closing.size) await wait(25);
     await this.execution.paperAccountingQueue;
     await this.exits.flushAll();
   }

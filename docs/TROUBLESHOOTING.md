@@ -16,7 +16,7 @@ Si doctor informa que la DB configurada no existe, restaure/verifique la instala
 
 Cambiar de PAPER/USDT a un contexto LIVE/USDC previamente guardado restaura la moneda de LIVE, no la cambia. Posiciones externas LIVE no bloquean cambios dentro de PAPER. El modo actual debe estar detenido y sin posiciones propias para salir de él. Un START rechazado por LIVE deliberadamente deshabilitado no cambia un motor STOPPED a DEGRADED; una falla técnica real sí puede degradarlo. El diagnóstico Binance común informa autenticación/modo técnico sin mostrar balances o posiciones del otro entorno.
 
-- `npm run doctor`: Node, `.env`, secretos, MySQL, esquema 001–014 y frontend build. No revela secretos.
+- `npm run doctor`: Node, `.env`, secretos, MySQL, esquema 001–015 y frontend build. No revela secretos.
 - PAPER con saldo pero presupuesto heredado demasiado pequeño: aplique la migración 013 con el motor detenido. Alinea el techo PAPER a su capital inicial, sin borrar ni reiniciar rendimiento. No confundir con Reiniciar PAPER, que sí elimina toda la simulación.
 - Research tarda y antes cortaba consultas: el cálculo ahora corre en worker thread; la API y gestión de posiciones siguen respondiendo. Una ejecución interrumpida al apagar queda ERROR y puede repetirse.
 - Decisiones antiguas: use filtros y paginación del servidor; los días del filtro son UTC. Para ver otro entorno cambie modo con el motor detenido y sin posiciones propias.
@@ -43,3 +43,14 @@ Si `Riesgo V3 = 0` y aparece `EXTERNAL_EXPOSURE`, no se atribuyó la posición e
 `INSUFFICIENT_BINANCE_AVAILABLE`: revise asignación V3 frente a availableBalance, considerando margen propio ya comprometido. `EXTERNAL_POSITION_CONFLICT`: otra posición ya ocupa el contrato, aunque el resto de la cartera sea compatible. `MAX_V3_OPEN_RISK`: sí se agotó el riesgo **propio** V3. Dirección/correlación pueden rechazar un candidato concreto sin bloquear todos los mercados. La mera presencia de una externa no impide iniciar si los requisitos financieros y de seguridad se cumplen.
 
 La actualización del dashboard comparte una única consulta por contexto entre polling y acciones. Un timeout cancela la consulta; sus timers se limpian al finalizar. Errores de un contexto anterior no reemplazan datos ya recuperados. Si una actualización tarda más de 15 segundos, se conservan los últimos datos y se reintenta automáticamente; no implica que el motor se haya detenido.
+
+## Sizing e historial
+
+- REJECTED_INSUFFICIENT_MEANINGFUL_RISK: hay presupuesto positivo, pero insuficiente respecto del solicitado. Revisar sizing.requestedRiskUsd/authorizedRiskUsd/effectiveRiskFraction/bindingConstraint; no equivale a capital insuficiente. Capital, riesgo total, dirección, estrategia, símbolo, correlación y step/costos se distinguen.
+- REJECTED_MAX_POSITIONS: cupos propios configurados agotados, incluidos pendientes/reconciling. No inferir maxPositions desde capturas; consultar policy vigente. La suite ensaya concurrencia sin escribir DB.
+- REJECTED_DIRECTIONAL_RISK / REJECTED_STRATEGY_RISK / REJECTED_RISK_BUDGET: presupuesto cero del cap indicado. Datos insuficientes de correlación mantienen supuesto conservador, con coefficient null/status/sample.
+- Histórico con exposición restante cero: revisar tamaño inicial en Detalle; No disponible indica falta de evidencia antigua, no una posición de tamaño cero. No ejecutar RESET PAPER para corregir presentación.
+- REJECTED_POST_FILL_RISK: incluye ahora RR/target/lado SL/fracción significativa además de caps/costos. PAPER reserva su fill estimado antes de ejecutar; LIVE mantiene guard tras fill real. Revisar violations exactas; no relajar límites para ocultarlas.
+- Gate Challenger sin evidencia: un viejo run etiquetado con versión pero sin hash/policy efectivamente evaluada y OOS compartido ya no sirve. Repetir Research explícito con useChallenger en PC preparada; un conteo de Shadow SL/TP no valida trailing/parciales.
+
+Todos esos escenarios operativos están **NOT_TESTED_IN_THIS_ENVIRONMENT**. No se ejecutó doctor aquí porque requiere DB/dependencias. [Validación posterior](REPOSITORY_MAINTENANCE.md#validación-en-la-pc-operativa).

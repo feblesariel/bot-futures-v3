@@ -5,7 +5,7 @@ class StrategyService{
   constructor(){this.reset();}
   reset(){this.status='WAITING_RESET';this.candidate=null;this.waitingSide=null;this.lastRsi=null;this.cooldownUntil=0;this.lastTransition=null;}
   invalidate(reason='MARKET_RECONNECT'){const from=this.status;this.candidate=null;this.status='WAITING_RESET';this.waitingSide=null;this.lastRsi=null;this.lastTransition={from,to:'WAITING_RESET',reason};return this.lastTransition;}
-  setCooldown(until){const time=until?new Date(until).getTime():0;if(time>Date.now()){if(this.status!=='COOLDOWN')this.lastTransition={from:this.status,to:'COOLDOWN',reason:'POSITION_CLOSED'};this.status='COOLDOWN';this.candidate=null;this.lastRsi=null;this.cooldownUntil=time;return this.lastTransition;}return null;}
+  setCooldown(until,now=Date.now()){const time=until?new Date(until).getTime():0;if(time>now){if(this.status!=='COOLDOWN')this.lastTransition={from:this.status,to:'COOLDOWN',reason:'POSITION_CLOSED'};this.status='COOLDOWN';this.candidate=null;this.lastRsi=null;this.cooldownUntil=time;return this.lastTransition;}return null;}
   holdPosition(){if(this.status!=='POSITION_OPEN')this.lastTransition={from:this.status,to:'POSITION_OPEN',reason:'POSITION_OPENED'};this.status='POSITION_OPEN';this.candidate=null;this.lastRsi=null;this.cooldownUntil=0;return this.lastTransition;}
   releasePosition(){if(this.status==='POSITION_OPEN'){this.status='WAITING_RESET';this.candidate=null;this.lastRsi=null;this.waitingSide=null;this.lastTransition={from:'POSITION_OPEN',to:'WAITING_RESET',reason:'POSITION_CLOSED'};return this.lastTransition;}return null;}
   trail(extreme,side,c){

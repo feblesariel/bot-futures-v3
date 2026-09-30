@@ -15,9 +15,7 @@ class ExitManager {
   }
   async applyFunding(position, price, now) {
     const state = position.fundingState || {},
-      next = n(state.nextFundingTime),
-      rate = n(state.rate),
-      intervalHours = Math.max(1, n(state.intervalHours || position.thesis?.opportunity?.fundingIntervalHours || 8));
+      next = n(state.nextFundingTime);
     if (
       position.mode !== "PAPER" ||
       !next ||
@@ -25,22 +23,26 @@ class ExitManager {
       state.lastAppliedTime === next
     )
       return position;
-    const payment =
-        n(position.remainingQuantity) *
-        n(price) *
-        rate *
-        (position.side === "LONG" ? -1 : 1),
-      bot = await db.Configuration.findOne({ where: { singletonKey: 1 } });
-    await this.execution.paperTransaction(async (transaction) => {
-      await position.update(
+    let payment = 0;
+    const applied = await this.execution.paperTransaction(async (transaction) => {
+      const bot = await db.Configuration.findOne({ where: { singletonKey: 1 }, transaction, lock: transaction.LOCK.UPDATE });
+      const current = await db.Position.findByPk(position.id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!current || current.mode !== 'PAPER' || !current.managedByBot || current.status !== 'OPEN_PROTECTED') return false;
+      const currentState = current.fundingState || {}, currentNext = n(currentState.nextFundingTime);
+      if (!currentNext || currentNext > now || currentState.lastAppliedTime === currentNext) return false;
+      const currentInterval = Math.max(1,n(currentState.intervalHours || current.thesis?.opportunity?.fundingIntervalHours || 8));
+      payment = n(current.remainingQuantity) * n(price) * n(currentState.rate) * (current.side === 'LONG' ? -1 : 1);
+      await current.update(
         {
-          funding: n(position.funding) + payment,
-          netPnl: n(position.netPnl) + payment,
+          funding: n(current.funding) + payment,
+          netPnl: n(current.netPnl) + payment,
           fundingState: {
-            ...state,
-            lastAppliedTime: next,
-            intervalHours,
-            nextFundingTime: next + intervalHours * 3600000,
+            ...currentState,
+            lastAppliedTime: currentNext,
+            intervalHours: currentInterval,
+            estimated: true,
+            rateSource: 'ENTRY_RATE_HELD_CONSTANT',
+            nextFundingTime: currentNext + currentInterval * 3600000,
           },
         },
         { transaction },
@@ -49,7 +51,9 @@ class ExitManager {
         { paperBalance: n(bot.paperBalance) + payment },
         { transaction },
       );
+      return true;
     });
+    if (!applied) return db.Position.findByPk(position.id);
     await this.events.add(
       "PAPER_FUNDING",
       `${position.symbol}: funding simulado ${payment.toFixed(4)}.`,
@@ -129,7 +133,7 @@ class ExitManager {
       else this.checkpoints.delete(id);
     }
   }
-  async onPrice(symbol, price, now = Date.now(), currentFeatures = null) {
+  async onPrice(symbol, price, now = Date.now(), currentFeatures = null, executionContext = null) {
     if (this.busy.has(symbol)) return;
     this.busy.add(symbol);
     try {
@@ -138,6 +142,7 @@ class ExitManager {
       });
       for (let position of positions) {
         position = await this.applyFunding(position, price, now);
+        if (!position || position.status !== 'OPEN_PROTECTED') continue;
         const cached = this.checkpoints.get(position.id);
         if (cached) position.set(cached.values);
         const entry = n(position.entryPrice),
@@ -175,13 +180,13 @@ class ExitManager {
         if (position.mode === "PAPER") {
           if (long ? n(price) <= stop : n(price) >= stop) {
             await this.flush(position);
-            await this.execution.closePaper(position, price, stopCloseReason(position));
+            await this.execution.closePaper(position, price, stopCloseReason(position), 1, executionContext);
             await this.onClosed(position, new Date());
             continue;
           }
           if (long ? n(price) >= target : n(price) <= target) {
             await this.flush(position);
-            await this.execution.closePaper(position, price, "TAKE_PROFIT");
+            await this.execution.closePaper(position, price, "TAKE_PROFIT", 1, executionContext);
             await this.onClosed(position, new Date());
             continue;
           }
@@ -196,6 +201,7 @@ class ExitManager {
               price,
               "PARTIAL_TAKE_PROFIT",
               n(rules.partialFraction || 0.5),
+              executionContext,
             );
             position = await db.Position.findByPk(position.id);
           }
@@ -221,7 +227,7 @@ class ExitManager {
             r < 0.25
           ) {
             await this.flush(position);
-            await this.execution.closePaper(position, price, "TIME_STOP");
+            await this.execution.closePaper(position, price, "TIME_STOP", 1, executionContext);
             await this.onClosed(position, new Date());
           }
         } else {

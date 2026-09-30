@@ -7,6 +7,7 @@ function capture(engine) {
     last: engine.lastScan,
     cycleId: engine.cycleId || null,
     inProgress: Boolean(engine.scanPromise),
+    referenceScales: require('./scanner').WATCH_REFERENCE_SCALES,
     rows: engine.universe.rows.slice(0, 100),
     regimes: Object.fromEntries(engine.regimes),
     watchlist: engine.watchRows.map(item => ({

@@ -15,6 +15,7 @@ import {
   formatR,
   formatDuration,
   formatEntryReason,
+  sizingExplanation,
 } from "./format";
 import { Card, MetricCard as Metric, EmptyState as Empty, Badge, DataTable as Table, LoadingState as SectionLoading, ErrorState as SectionError, Pagination as Pager, Button, Modal, Alert, FormField, AppShell, Sidebar, PageContainer, BadgeGroup, ButtonGroup } from './components/ui';
 
@@ -26,6 +27,7 @@ const pages = [
   ["help", "Ayuda"],
 ];
 const limits = [
+  ['minimumEffectiveRiskFraction', 'Fracción mínima de riesgo concedido (0–1)', 'Después de los multiplicadores, el tamaño debe conservar esta fracción del riesgo solicitado. Default 0,50; rechaza remanentes pequeños, sin mínimo fijo de nocional.'],
   [
     "allocatedCapital",
     "Capital a operar (USDT)",
@@ -1213,6 +1215,9 @@ function EntryExplanation({ position }) {
   const plan = context.allocation || {};
   const raw = Array.isArray(entry?.reasons) ? entry.reasons : entry?.reasons?.items || [];
   const reasons = raw.map(formatEntryReason).filter(Boolean);
+  const sizing = plan.sizing, post = context.postFillRisk;
+  const trace = entry?.featuresSnapshot?.setupTrace || entry?.setupTrace;
+  const detailMoney = v => v == null ? 'No disponible' : money(v, position.settlementAsset);
   return <section className="entry-explanation">
     <h3>Por qué abrió esta operación</h3>
     {!entry || !Object.keys(entry).length ? <p className="hint">Contexto de entrada no disponible en este registro.</p> : <>
@@ -1220,10 +1225,36 @@ function EntryExplanation({ position }) {
       {reasons.length > 0 && <div className="entry-signal"><h4>Señal detectada</h4><p>{reasons[0]}</p></div>}
       {reasons.length > 1 && <><h4>Factores principales</h4><ul className="entry-reasons">{reasons.slice(1).map((reason,i) => <li key={i}><span aria-hidden="true">✓</span> {reason}</li>)}</ul></>}
       <div className="entry-plan">{[
-        ['Riesgo inicial', money(position.initialRiskUsd ?? plan.riskUsd, position.settlementAsset)],
-        ['Stop inicial', price(entry.stopPrice ?? entry.invalidationPrice,position.tickSize)],
-        ['Objetivo inicial', price(entry.targetCandidates?.[0] ?? entry.targetPrice,position.tickSize)]
+        ['Riesgo inicial', detailMoney(position.initialRiskUsd ?? plan.riskUsd)],
+        ['Stop inicial', price(position.stopPrice ?? entry.stopPrice ?? entry.invalidationPrice,position.tickSize)],
+        ['Objetivo inicial', price(position.targetPrice ?? entry.targetCandidates?.[0] ?? entry.targetPrice,position.tickSize)]
       ].map(([label,value]) => <div key={label}><span>{label}</span><b>{value}</b></div>)}</div>
+      <p className="hint">{sizingExplanation(sizing, entry.direction)}</p>
+      <details><summary>Detalle de señal, score y sizing</summary>
+        <div className="summary-list">
+          <span>Señal detectada<b>{date(entry.createdAt || entry.timestamp)}</b></span>
+          <span>Entrada de referencia<b>{price(entry.entryReference,position.tickSize)}</b></span>
+          <span>R:R inicial<b>{num(entry.expectedRR)}</b></span>
+          <span>Capital usado como base de riesgo<b>{detailMoney(sizing?.riskBasis)}</b></span>
+          <span>Riesgo antes de multiplicadores<b>{detailMoney(sizing?.riskBeforeMultipliersUsd)}</b></span>
+          <span>Riesgo solicitado<b>{detailMoney(sizing?.requestedRiskUsd)}</b></span>
+          <span>Riesgo solicitado sobre la base<b>{sizing ? percent(sizing.requestedRiskPct) : 'No disponible'}</b></span>
+          <span>Riesgo autorizado antes del fill<b>{detailMoney(sizing?.authorizedRiskUsd)}</b></span>
+          <span>Riesgo efectivo sobre la base<b>{sizing ? percent(sizing.effectiveRiskPct) : 'No disponible'}</b></span>
+          <span>Fracción concedida / solicitada<b>{sizing ? percent(sizing.effectiveRiskFraction*100) : 'No disponible'}</b></span>
+          <span>Fracción mínima exigida<b>{sizing ? percent(sizing.minimumEffectiveRiskFraction*100) : 'No disponible'}</b></span>
+          <span>Margen utilizable al dimensionar<b>{detailMoney(sizing?.freeCapital)}</b></span>
+          <span>Riesgo inicial hasta SL tras el fill<b>{detailMoney(post?.actualRisk ?? position.initialRiskUsd)}</b></span>
+          <span>Base de riesgo tras costos del fill<b>{detailMoney(post?.riskBasisAfterFill)}</b></span>
+          <span>Limitante<b>{sizing ? status(sizing.bindingConstraint) : 'No disponible'}</b></span>
+        </div>
+        {sizing && <><small>Código: {sizing.bindingConstraint}. El riesgo al SL excluye fees y gaps futuros.</small><div className="summary-list">{Object.entries(sizing.budgets || {}).map(([key,value]) => <span key={key}>{status(key)} · riesgo permitido<b>{detailMoney(value)}</b></span>)}{Object.entries(sizing.multipliers || {}).map(([key,value]) => <span key={key}>Multiplicador {status(key)}<b>{num(value,3)}x</b></span>)}</div></>}
+        <h4>Score al decidir · ranking, no probabilidad</h4>
+        <div className="summary-list">{Object.entries(entry.scoreBreakdown || {}).filter(([,value]) => typeof value === 'number').map(([key,value]) => <span key={key}>{status(key)}{entry.scoreBreakdown?.componentSources?.[key] === 'FAMILY_CONSTANT' ? ' · referencia de familia' : ''}<b>{num(value,3)}</b></span>)}</div>
+        {entry.learning && <><p className="hint">Learning: {entry.learning.sample} operaciones únicas en {entry.learning.overlappingContextCount} contextos superpuestos. No son muestras independientes.</p><div className="summary-list">{(entry.learning.contextEvidence || []).map(item => <span key={item.key}>{item.key}<b>n={item.count} · peso={num(item.weightSum)} · ESS={num(item.effectiveSampleSize)}</b></span>)}</div></>}
+        {plan.exposure?.pairs?.length > 0 && <><h4>Correlación al decidir</h4><div className="summary-list">{plan.exposure.pairs.map((pair,i) => <span key={i}>{pair.symbol} · posición {pair.positionId ?? 'No disponible'}<b>{pair.correlation == null ? status(pair.status) : num(pair.correlation,4)} · n={pair.sample}{pair.conservativeAssumption ? ' · supuesto conservador' : ''}</b></span>)}</div></>}
+        {trace && <><h4>Trayectoria del setup · diagnóstico</h4><div className="summary-list">{[['Etapa',status(trace.stage)],['Tendencia observada',date(trace.trendDetectedAt)],['Corrección observada',date(trace.pullbackStartedAt)],['Recuperación observada',date(trace.confirmationTimestamp)],['Confirmación de señal',date(trace.triggerTimestamp)],['Profundidad observada',price(trace.maxPullbackDepth,position.tickSize)],['Volumen candidato',num(trace.candidateVolumeRatio)],['Volumen recuperación',num(trace.recoveryVolumeRatio)],['Volumen trigger',num(trace.triggerVolumeRatio)]].map(([label,value]) => <span key={label}>{label}<b>{value}</b></span>)}</div></>}
+      </details>
     </>}
   </section>;
 }
@@ -1232,9 +1263,13 @@ function PositionDetail({ position: p, close }) {
   const closed = p.status === 'CLOSED', external = p.external || p.managedByBot === false || p.strategy === 'IMPORTED';
   const duration = p.openedAt && (closed ? p.closedAt : true) ? (new Date(closed ? p.closedAt : Date.now()) - new Date(p.openedAt)) / 1000 : null;
   const pnl = closed ? p.netPnl : p.unrealizedPnl;
+  const historical = p.historicalSize || {};
+  const exitRules = p.policySnapshot?.strategyPolicies?.[p.strategy] || p.policySnapshot?.exitRules?.[p.strategy] || {};
+  const historicalMoney = value => value == null ? 'No disponible' : money(value,p.settlementAsset);
+  const initialLeverage = historical.leverage == null ? 'No disponible' : historical.leverage+'x';
   const groups = [
-    ['Tamaño y margen', [['Tamaño',money(p.notional,p.settlementAsset)], ['Margen',money(p.margin,p.settlementAsset)], ['Cantidad',quantity(closed ? p.quantity : p.remainingQuantity ?? p.quantity,p.stepSize)], ['Apalancamiento',p.leverage ? p.leverage+'x' : '—'], ['Tipo de margen',status(p.marginMode)]]],
-    ['Mercado', [['Entrada',price(p.entryPrice,p.tickSize)], [closed ? 'Salida' : p.mode === 'LIVE' ? 'Precio de marca' : 'Precio actual',price(closed ? p.exitPrice : p.markPrice ?? p.currentPrice,p.tickSize)], ['Liquidación',p.mode === 'PAPER' ? '—' : price(p.liquidationPrice,p.tickSize)]]],
+    [closed ? 'Tamaño histórico de entrada' : 'Tamaño y margen', [[closed ? 'Nocional inicial' : 'Tamaño',closed ? historicalMoney(historical.notional) : money(p.notional,p.settlementAsset)], [closed ? 'Margen inicial' : 'Margen',closed ? historicalMoney(historical.margin) : money(p.margin,p.settlementAsset)], [closed ? 'Cantidad inicial' : 'Cantidad restante',closed && historical.quantity == null ? 'No disponible' : quantity(closed ? historical.quantity : p.remainingQuantity ?? p.quantity,p.stepSize)], [closed ? 'Leverage inicial' : 'Apalancamiento',closed ? initialLeverage : p.leverage ? p.leverage+'x' : '—'], ['Tipo de margen',status(p.marginMode)]]],
+    ['Mercado', [[closed ? 'Entrada media confirmada' : 'Entrada',closed && historical.entryPrice == null ? 'No disponible' : price(closed ? historical.entryPrice : p.entryPrice,p.tickSize)], [closed ? 'Salida media confirmada' : p.mode === 'LIVE' ? 'Precio de marca' : 'Precio actual',closed && historical.averageExitPrice == null ? 'No disponible' : price(closed ? historical.averageExitPrice : p.markPrice ?? p.currentPrice,p.tickSize)], ['Liquidación',p.mode === 'PAPER' ? '—' : price(p.liquidationPrice,p.tickSize)]]],
     ['Protección', [['SL',price(p.currentStop ?? p.stopPrice,p.tickSize)], ['TP',price(p.targetPrice,p.tickSize)], ...(closed ? [['Motivo de cierre',status(p.closeReason)]] : [])]],
     ...(!external ? [['Costos', [['Comisiones',money(p.fees,p.settlementAsset)], ['Funding',signedMoney(p.funding,p.settlementAsset)]]]] : []),
     ['Tiempo', [['Apertura',date(p.openedAt)], ['Duración',formatDuration(duration)], ...(closed ? [['Cierre',date(p.closedAt)]] : [])]],
@@ -1249,9 +1284,18 @@ function PositionDetail({ position: p, close }) {
     <div className="position-groups">{groups.map(([title,fields]) => <section key={title}><h3>{title}</h3><dl>{fields.map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>)}</div>
     {external ? <p className="hint">Posición externa a V3. No se administra ni se incluye en sus resultados.</p> : <EntryExplanation position={p} />}
     {!external && <details><summary>Recorrido de la operación</summary><div className="summary-list">
+      <span>Cantidad inicial<b>{historical.quantity == null ? 'No disponible' : quantity(historical.quantity,p.stepSize)}</b></span>
+      <span>Cantidad cerrada<b>{historical.closedQuantity == null ? 'No disponible' : quantity(historical.closedQuantity,p.stepSize)}</b></span>
+      <span>Cantidad restante<b>{quantity(p.remainingQuantity,p.stepSize)}</b></span>
+      <span>Nocional inicial<b>{historicalMoney(historical.notional)}</b></span>
+      <span>Margen inicial<b>{historicalMoney(historical.margin)}</b></span>
+      <span>Leverage inicial<b>{initialLeverage}</b></span>
+      <span>Time stop del plan<b>{exitRules.timeStopHours == null ? 'No disponible' : exitRules.timeStopHours+' h (sólo con R<0,25)'}</b></span>
+      <span>Parcial tomada<b>{p.partialTaken ? 'Sí' : 'No'}</b></span>
+      <span>Último precio de salida<b>{price(p.exitPrice,p.tickSize)}</b></span>
       <span title="Máximo resultado favorable observado">MFE<b>{money(p.mfe,p.settlementAsset)}</b></span>
       <span title="Máximo movimiento adverso observado">MAE<b>{money(p.mae,p.settlementAsset)}</b></span>
-    </div></details>}
+    </div><div className="summary-list">{(p.exitState?.stopUpdates || []).map((update,i) => <span key={'stop'+i}>{status(update.reason)} · {date(update.at)}<b>{price(update.price,p.tickSize)}</b></span>)}{(historical.exits || []).map((fill,i) => <span key={'fill'+i}>Salida {i+1} · {date(fill.at)}<b>{quantity(fill.quantity,p.stepSize)} @ {price(fill.price,p.tickSize)}</b></span>)}</div><p className="hint">Margen inicial: nocional de entrada / leverage confirmado. Fuente: {historical.source || 'No disponible'}. Los datos históricos ausentes no se reconstruyen desde el mercado actual.</p></details>}
   </Modal>;
 }
 
@@ -1687,7 +1731,7 @@ const glossaryGroups = [
       ],
       [
         "Pérdida diaria/semanal",
-        "Límite de pérdida realizada que bloquea nuevas entradas durante el período correspondiente.",
+        "Límite de pérdida del equity propio, incluidas pérdidas flotantes y costos, que bloquea entradas nuevas durante el período UTC.",
       ],
       [
         "Drawdown",
@@ -1695,7 +1739,7 @@ const glossaryGroups = [
       ],
       [
         "Auto Compound",
-        "Ajusta el tamaño al equity actual sin aumentar el porcentaje de riesgo.",
+        "Autoriza reinvertir sólo beneficio neto realizado propio. El flotante no amplía el presupuesto.",
       ],
       [
         "Correlación",
@@ -1754,7 +1798,7 @@ const glossaryGroups = [
       ],
       [
         "Retroceso en tendencia",
-        "Espera una corrección dentro de una tendencia intacta y entra cuando el movimiento principal parece reanudarse.",
+        "Comprueba cercanía a EMA20, estructura compatible y momentum a favor de tendencia. La regla actual no exige una corrección previa real.",
       ],
       [
         "Ruptura / Momentum",
@@ -1924,7 +1968,7 @@ function Settings({ config, action, busy }) {
   };
   const invalidPolicyFields = Object.keys(config.policyLimits || {}).filter(key => {
     const bounds = fieldBounds(key), value = Number(policy[key] ?? 0);
-    return !Number.isFinite(value) || (bounds.exclusiveMinimum != null && value <= bounds.exclusiveMinimum) || (bounds.min != null && value < bounds.min) || (bounds.max != null && value > bounds.max);
+    return !Number.isFinite(value) || (bounds.integer && !Number.isInteger(value)) || (bounds.exclusiveMinimum != null && value <= bounds.exclusiveMinimum) || (bounds.min != null && value < bounds.min) || (bounds.max != null && value > bounds.max);
   });
   const access = config.configurationAccess || {};
   const editable = access.editable ?? (config.state === 'STOPPED' && !config.engineTransition);
