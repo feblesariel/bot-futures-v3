@@ -9,6 +9,7 @@ import {
   date,
   status,
   num,
+  compactNumber,
   setMoneyAsset,
   quantity,
   formatR,
@@ -927,7 +928,6 @@ function CommandCenter({
       <div className="metrics command-metrics">
         {primaryMetrics.map(metric => <Metric key={metric.label} {...metric} />)}
       </div>
-      <RealizedMovements movements={account.realizedMovementsToday} total={account.realizedPnlToday} asset={d.settlementAsset} />
       <div className="metrics command-metrics">
         <Metric
           label="Mercados"
@@ -1157,8 +1157,7 @@ function Scanner({ data = {}, market = {}, refresh, busy, action, settlementAsse
         <Table
           headers={[
             "Contrato",
-            "Activo / liquidación",
-            "Volumen 24 h",
+            `Volumen 24 (${settlementAsset})`,
             "Spread",
             "Funding",
             "Régimen",
@@ -1172,11 +1171,7 @@ function Scanner({ data = {}, market = {}, refresh, busy, action, settlementAsse
                 <div className="market-symbol"><b>{row.symbol}</b>
                 </div>
               </td>
-              <td>
-                {row.baseAsset || "—"} /{" "}
-                {row.settlementAsset || row.quoteAsset || settlementAsset}
-              </td>
-              <td>{money(row.quoteVolume)}</td>
+              <td>{compactNumber(row.quoteVolume)}</td>
               <td>{percent(row.spreadPct, 2, 2)}</td>
               <td>{percent(row.funding == null || row.funding === '' ? null : Number(row.funding) * 100, 2, 2)}</td>
               <td>{status(data.regimes?.[row.symbol]?.name)}</td>
@@ -1210,7 +1205,6 @@ function Portfolio({ data, close, busy }) {
         tone={summary.realizedPnlToday > 0 ? 'positive' : summary.realizedPnlToday < 0 ? 'negative' : ''}
         help="Ejecuciones propias de hoy UTC, menos comisiones del día. Incluye parciales, excluye funding y posiciones externas. En LIVE suma USDT/USDC a 1:1." />
     </div>
-    <RealizedMovements movements={summary.realizedMovementsToday} total={summary.realizedPnlToday} asset={data.mode === 'PAPER' ? data.settlementAsset : 'USD'} />
     <Card title="Activos">
       <div className="wallet-assets">{assets.map(a => <section className="asset-balance" key={a.asset}>
         <h3>{a.asset}</h3>
@@ -1234,24 +1228,6 @@ function Portfolio({ data, close, busy }) {
     </Card>}
     <Card title="Historial V3"><History /></Card>
   </div>;
-}
-
-function RealizedMovements({ movements = [], total, asset }) {
-  return <details className="realized-breakdown">
-    <summary>Ver movimientos del PnL realizado de hoy</summary>
-    <div className="realized-movements">
-      {movements.length ? movements.map(movement => <div className="realized-movement" key={movement.id}>
-        <div><b>{movement.symbol}</b><small>{status(movement.type)} · {date(movement.at)}</small></div>
-        <div className="realized-components">
-          {Number(movement.grossPnl) !== 0 && <span>PnL bruto <b className={Number(movement.grossPnl) > 0 ? 'positive' : 'negative'}>{signedMoney(movement.grossPnl,movement.asset)}</b></span>}
-          {Number(movement.commissions) !== 0 && <span>Comisión <b className="negative">-{money(movement.commissions,movement.asset)}</b></span>}
-          <span>Aporte neto <b className={Number(movement.netPnl) > 0 ? 'positive' : Number(movement.netPnl) < 0 ? 'negative' : ''}>{signedMoney(movement.netPnl,movement.asset)}</b></span>
-        </div>
-      </div>) : <p className="hint">No hay fills propios registrados hoy.</p>}
-      <div className="realized-total"><span>Total realizado hoy</span><b className={Number(total) > 0 ? 'positive' : Number(total) < 0 ? 'negative' : ''}>{signedMoney(total,asset)}</b></div>
-      <p className="hint">Suma exacta de PnL bruto de fills menos sus comisiones, en UTC. Funding no forma parte de esta tarjeta.</p>
-    </div>
-  </details>;
 }
 
 function PositionTable({ positions, close, busy }) {

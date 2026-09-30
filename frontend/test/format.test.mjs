@@ -10,4 +10,6 @@ test('mobile formatters preserve money and quantity units at exchange precision'
   assert.equal(format.quantity(39.27, '0.01'), '39,27');
   assert.equal(format.price(5.071757, '0.001'), '5,072');
   assert.equal(format.percent(32.8), '32,8%');
+  assert.equal(format.compactNumber(50300000), '50.30M');
+  assert.equal(format.compactNumber(1250000000), '1.25B');
 });

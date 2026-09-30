@@ -38,4 +38,4 @@ Detalle separa Estado actual, Exposición, Resultado hasta ahora, Gestión autom
 
 Resultado realizado neto = PnL bruto realizado − comisiones + funding. Resultado neto acumulado abierto = realizado neto + no realizado de la cantidad restante. Riesgo al stop se muestra separado y no incluye slippage, gaps, fees ni funding futuros.
 
-La timeline usa sólo snapshots, Orders, Fills, stop updates y eventos de funding/reconciliación persistidos. Registros sin evidencia muestran **No disponible**. **PnL realizado hoy V3 → Ver movimientos** desglosa fills y comisiones del día UTC; la suma coincide con la tarjeta y excluye funding.
+La timeline usa sólo snapshots, Orders, Fills, stop updates y eventos de funding/reconciliación persistidos. Registros sin evidencia muestran **No disponible**. **PnL realizado hoy V3** conserva la suma de fills y comisiones del día UTC y excluye funding; Centro de mando y Cartera muestran sólo la cifra compacta.

@@ -15,6 +15,12 @@ export const money = (value, asset = settlementAsset) =>
   !missing(value) && Number.isFinite(Number(value))
     ? `${new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value))} ${asset}`
     : "—";
+export const compactNumber = value => {
+  if (missing(value) || !Number.isFinite(Number(value))) return '—';
+  const amount = Number(value), absolute = Math.abs(amount);
+  const [divisor,suffix] = absolute >= 1e12 ? [1e12,'T'] : absolute >= 1e9 ? [1e9,'B'] : absolute >= 1e6 ? [1e6,'M'] : absolute >= 1e3 ? [1e3,'K'] : [1,''];
+  return suffix ? `${(amount / divisor).toFixed(2)}${suffix}` : num(amount, 2, 0);
+};
 const precision = (step, fallback) => {
   if (!(Number(step) > 0)) return fallback;
   const [coefficient, exponent = '0'] = String(Number(step)).toLowerCase().split('e');

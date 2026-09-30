@@ -68,4 +68,4 @@ Evolución observada sin intervención diagnóstica: Event 54 registró salida p
 
 Compare en sólo lectura Position, Orders y Fills. Una cantidad restante menor necesita un Order/Fill de salida para describir precio, fee y PnL; un stop distinto necesita `exitState.stopUpdates` para atribuir el motivo. Funding antiguo sin `fundingState.events` sólo puede mostrarse acumulado. No edite JSON ni cree eventos retrospectivos. Si la evidencia no existe, **No disponible** es el resultado correcto.
 
-Si PnL realizado hoy parece inesperado, abra **Ver movimientos**: cada aporte muestra bruto, comisión y neto. La suma debe coincidir con la tarjeta. Funding no pertenece a esa tarjeta. Margen liberado tras parcial no debe aparecer como ganancia.
+Si PnL realizado hoy parece inesperado, compare en sólo lectura los Fills ejecutados desde 00:00 UTC: suma de `realizedPnl` menos `commission`. Funding no pertenece a esa tarjeta. Margen liberado tras parcial no debe aparecer como ganancia.

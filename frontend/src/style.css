@@ -1013,7 +1013,7 @@ td .badge {
 .position-section > h3 { margin: 0 0 var(--space-3); font-size: 1rem; }
 .position-groups h4 { margin: 0 0 var(--space-3); font-size: .86rem; }
 .position-groups details { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid #26384c; }
-.position-groups summary, .advanced-position > summary, .realized-breakdown > summary { color: #8fc4ef; cursor: pointer; font-size: .82rem; font-weight: 600; }
+.position-groups summary, .advanced-position > summary { color: #8fc4ef; cursor: pointer; font-size: .82rem; font-weight: 600; }
 .exposure-groups { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
 .management-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: var(--space-3); }
 .management-grid > div { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-3); border: 1px solid #26384c; border-radius: 10px; }
@@ -1032,15 +1032,6 @@ td .badge {
 .timeline-event dd { margin: 0; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
 .advanced-position { margin-top: var(--space-5); padding-top: var(--space-3); border-top: 1px solid #26384c; }
 .advanced-position .position-groups { margin-top: var(--space-3); }
-.realized-breakdown { margin: calc(-1 * var(--space-2)) 0 var(--space-4); padding: var(--space-2) var(--space-3); border: 1px solid #26384c; border-radius: 10px; background: rgba(14, 28, 42, .25); }
-.realized-movements { margin-top: var(--space-3); }
-.realized-movement { display: grid; grid-template-columns: minmax(130px, .7fr) minmax(0, 1.3fr); gap: var(--space-3); padding: var(--space-3) 0; border-top: 1px solid #26384c; }
-.realized-movement > div:first-child { display: flex; flex-direction: column; gap: var(--space-1); }
-.realized-movement small { color: var(--muted); }
-.realized-components { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2) var(--space-4); font-size: .8rem; }
-.realized-components span { color: var(--muted); }
-.realized-components b { margin-left: var(--space-1); color: var(--text); }
-.realized-total { display: flex; justify-content: space-between; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid #35506a; font-size: .86rem; }
 .entry-explanation { margin-block: var(--space-4); }
 .entry-explanation > h3 { margin-bottom: var(--space-3); }
 .entry-context { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: .82rem; }
@@ -1058,8 +1049,6 @@ td .badge {
   .entry-plan { grid-template-columns: minmax(0, 1fr); }
   .position-timeline li { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-left: var(--space-3); }
   .timeline-event dl { grid-template-columns: minmax(0, 1fr); }
-  .realized-movement { grid-template-columns: minmax(0, 1fr); }
-  .realized-components { justify-content: flex-start; }
 }
 .command-performance .metrics.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .command-performance .metrics.compact { margin-bottom: var(--space-3); }
@@ -1127,15 +1116,19 @@ th, td { padding: var(--space-3) var(--space-2); overflow-wrap: anywhere; white-
 }
 .table-wrap { min-width: 0; }
 @media (min-width: 1001px) {
-  .markets-scanner th:nth-child(6),
-  .markets-scanner td:nth-child(6) {
-    width: 210px;
-    min-width: 210px;
+  .markets-scanner th:nth-child(1), .markets-scanner td:nth-child(1) { width: 15%; }
+  .markets-scanner th:nth-child(2), .markets-scanner td:nth-child(2) { width: 14%; }
+  .markets-scanner th:nth-child(3), .markets-scanner td:nth-child(3),
+  .markets-scanner th:nth-child(4), .markets-scanner td:nth-child(4) { width: 8%; }
+  .markets-scanner th:nth-child(5),
+  .markets-scanner td:nth-child(5) {
+    width: 20%;
     white-space: nowrap;
     overflow-wrap: normal;
   }
-  .markets-scanner th:nth-child(4),
-  .markets-scanner th:nth-child(5) { width: 6.6667%; }
+  .markets-scanner th:nth-child(6), .markets-scanner td:nth-child(6) { width: 9%; }
+  .markets-scanner th:nth-child(7), .markets-scanner td:nth-child(7) { width: 10%; }
+  .markets-scanner th:nth-child(8), .markets-scanner td:nth-child(8) { width: 16%; }
 }
 .section-loading, .section-error { min-height: 120px; padding: var(--space-4); }
 .main > * { min-width: 0; }
