@@ -82,7 +82,11 @@ class BinanceService{
   }
   async openOrders(symbol){const regular=await this.read('futuresOpenOrders',symbol?{symbol}:{});const algo=await this.read('futuresGetOpenAlgoOrders',symbol?{symbol}:{});return [...regular.map(x=>normalizeOrder(x)),...(Array.isArray(algo)?algo:algo.orders||[]).map(x=>normalizeOrder(x,true))];}
   async orderByClientId(symbol,clientOrderId,algo=false){
-    try{return normalizeOrder(await this.read(algo?'futuresGetAlgoOrder':'futuresGetOrder',algo?{clientAlgoId:clientOrderId}:{symbol,origClientOrderId:clientOrderId}),algo);}
+    try{
+      const order=normalizeOrder(await this.read(algo?'futuresGetAlgoOrder':'futuresGetOrder',algo?{clientAlgoId:clientOrderId}:{symbol,origClientOrderId:clientOrderId}),algo);
+      if(order.symbol!==symbol || order.clientOrderId!==clientOrderId)throw Object.assign(fail('Binance devolvió una orden de otro contrato o identificador.','BINANCE_ORDER_IDENTITY_MISMATCH'),{requestedSymbol:symbol,responseSymbol:order.symbol,clientOrderId,exchangeOrderId:order.orderId});
+      return order;
+    }
     catch(error){if(['-2013','-2011'].includes(error.code))return null;throw error;}
   }
   async assertTrading(context,purpose='ENTRY'){

@@ -37,6 +37,10 @@ export const quantity = (value, stepSize) => !missing(value) && Number.isFinite(
 export const formatMoney = money;
 export const nativeFeesText = items => (items || []).map(item => `${String(item.nativeAmount ?? item.amount).replace('.', ',')} ${item.nativeAsset ?? item.asset}`).join(' + ');
 export const commissionValue = (value, asset=settlementAsset) => missing(value) ? 'Valoración pendiente' : `≈ ${num(value,8,4)} ${asset}`;
+export const pnlPresentation = (value, pending=false, fees=[]) => ({
+  value: pending ? 'Pendiente' : signedMoney(value),
+  sub: pending ? `Fee ${[...new Set(fees.map(f=>f.nativeAsset??f.asset))].join('/') || 'nativa'} por valorar` : undefined,
+});
 export const formatPrice = price;
 export const formatQuantity = quantity;
 export const formatPercent = value => percent(value);
@@ -160,6 +164,9 @@ const labels = {
   PAPER_TEST: "Prueba PAPER",
   TAKE_PROFIT: "Take Profit",
   STOP_LOSS: "Stop Loss",
+  SAFETY_FLATTEN_PROTECTION_UNCONFIRMED: 'Cierre de seguridad: no se pudo confirmar la protección SL/TP en Binance.',
+  SAFETY_FLATTEN_POST_FILL_RISK: 'Cierre de seguridad: riesgo fuera de límites tras la entrada.',
+  PROTECTION_FAILED: 'Protección Binance fallida',
   BREAK_EVEN: "Break-even",
   TRAILING_STOP: "Trailing Stop",
   PROTECTED_STOP: "Stop de protección",

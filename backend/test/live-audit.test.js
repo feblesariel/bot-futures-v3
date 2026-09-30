@@ -66,6 +66,14 @@ test('USD-M algo response keeps algoId/clientAlgoId distinct from ordinary order
   const item=normalizeOrder({algoId:2000001477720082,clientAlgoId:'BOTV3_5_SL',orderType:'STOP_MARKET',algoStatus:'NEW',triggerPrice:'122.26',closePosition:true,positionSide:'BOTH'},true);
   assert.equal(item.orderId,'2000001477720082');assert.equal(item.clientOrderId,'BOTV3_5_SL');assert.equal(item.stopPrice,'122.26');assert.equal(item.status,'NEW');assert.equal(item.algo,true);
 });
+test('incident replay: account-wide clientAlgoId cannot return an expired LIT order for PUMP',async()=>{
+ const b=new Binance({},{});b.read=async()=>({algoId:'2000001478449951',clientAlgoId:'BOTV3_1_SL',symbol:'LITUSDT',algoStatus:'EXPIRED'});
+ await assert.rejects(b.orderByClientId('PUMPUSDT','BOTV3_1_SL',true),{code:'BINANCE_ORDER_IDENTITY_MISMATCH',responseSymbol:'LITUSDT'});
+ const {orderClientId,protectiveOrders}=service('live-orders');
+ const p={id:1,thesis:{orderNamespace:'first-position'}};
+ const id=orderClientId(p,'SL');assert.ok(id.length<=36);assert.equal(orderClientId(p,'SL'),id);assert.notEqual(orderClientId({...p,thesis:{orderNamespace:'after-db-reset'}},'SL'),id);
+ assert.equal(protectiveOrders({symbol:'PUMPUSDT',positionAmt:'6484'},[{symbol:'PUMPUSDT',side:'SELL',closePosition:true,stopPrice:0.005789,type:'STOP_MARKET',status:'EXPIRED'}],{managedByBot:false}).stop,null);
+});
 
 test('signed read resynchronizes one timestamp error and pauses on rate limit',async()=>{
   const b=new Binance({},{});let calls=0,sync=0;

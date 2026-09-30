@@ -1,4 +1,12 @@
 const n=value=>Number(value||0);
+const {createHash}=require('node:crypto');
+function orderClientId(position,kind,unique='') {
+  const prefix=`BOTV3_${position.id}_${kind}`;
+  const namespace=position.thesis?.orderNamespace;
+  if (!namespace) return `${prefix}${unique?`_${unique}`:''}`.slice(0,36);
+  const identity=createHash('sha256').update(`${namespace}:${unique}`).digest('hex');
+  return `${prefix}_${identity.slice(0,36-prefix.length-1)}`;
+}
 
 function coversPosition(order,quantity){
   if(order.closePosition===true)return true;
@@ -11,6 +19,7 @@ function protectiveOrders(row,orders,position){
   const closingSide=n(row.positionAmt)>0?'SELL':'BUY';
   const positionSide=String(row.positionSide||'BOTH');
   const matching=orders.filter(order=>{
+    if(order.status && !['NEW','WORKING','PARTIALLY_FILLED'].includes(order.status))return false;
     if(order.symbol!==row.symbol||order.side!==closingSide||String(order.positionSide||'BOTH')!==positionSide)return false;
     if(!coversPosition(order,quantity)||n(order.stopPrice)<=0)return false;
     if(position.managedByBot&&order.clientOrderId?.startsWith(`BOTV3_${position.id}_`)!==true)return false;
@@ -22,4 +31,4 @@ function protectiveOrders(row,orders,position){
   };
 }
 
-module.exports={protectiveOrders,coversPosition};
+module.exports={protectiveOrders,coversPosition,orderClientId};

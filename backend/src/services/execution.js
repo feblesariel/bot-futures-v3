@@ -2,6 +2,8 @@ const db = require("../models");
 const { quantize } = require("./binance");
 const { paperExecutionPrice } = require('./paper-costs');
 const {valueCommissions,pendingMessage} = require('./commissions');
+const {randomUUID}=require('node:crypto');
+const {orderClientId,protectiveOrders}=require('./live-orders');
 const active = [
   "PENDING_ENTRY",
   "OPEN_UNPROTECTED",
@@ -49,11 +51,7 @@ class ExecutionService {
     }
   }
   async order(position, kind, params, unique = "") {
-    const clientOrderId =
-        `BOTV3_${position.id}_${kind}${unique ? `_${unique}` : ""}`.slice(
-          0,
-          36,
-        ),
+    const clientOrderId = orderClientId(position,kind,unique),
       algo = kind.startsWith("SL") || kind.startsWith("TP");
     let [local, created] = await db.Order.findOrCreate({
       where: { clientOrderId },
@@ -98,6 +96,7 @@ class ExecutionService {
         if (error.code === 'BINANCE_ORDER_REJECTED') await local.update({status:'REJECTED',filledQuantity:0});
         throw error;
       }
+    if (algo && remote.status && !['NEW','WORKING'].includes(remote.status)) throw Object.assign(Error('La protección Binance no está activa.'),{code:'PROTECTION_FAILED',clientOrderId,exchangeOrderId:remote.orderId});
     if(remote?.orderId)await local.update({exchangeOrderId:String(remote.orderId),status:remote.status,filledQuantity:remote.executedQty,averagePrice:remote.avgPrice});
     remote = await this.binance.poll(
       position.symbol,
@@ -175,7 +174,7 @@ class ExecutionService {
         plannedRiskUsd: plan.riskUsd,
         initialRiskUsd: plan.riskUsd,
         openedAt: new Date(),
-        thesis: { opportunity: op, allocation: plan },
+        thesis: { opportunity: op, allocation: plan, ...(mode==='LIVE'?{orderNamespace:randomUUID()}: {}) },
         policySnapshot: policy,
         versionSnapshot: {
           app: "3.5.0",
@@ -216,7 +215,7 @@ class ExecutionService {
           error.positionIds = [position.id];
           await position.update({thesis:{...position.thesis,executionFailure:{code:error.code || 'UNKNOWN',binanceCode:error.binanceCode||null,clientOrderId:error.clientOrderId||null,message:error.message,at:new Date().toISOString()},executionState:{...position.thesis?.executionState,orderStatus:error.code==='BINANCE_ORDER_REJECTED'?'REJECTED':position.thesis?.executionState?.orderStatus||'SUBMITTING',fillConfirmed:false,historicalFillState:'UNKNOWN',orderResolutionState:'AWAITING_RECONCILIATION'}}});
           const entry = await this.binance
-            .orderByClientId(position.symbol, `BOTV3_${position.id}_ENTRY`)
+            .orderByClientId(position.symbol, orderClientId(position,'ENTRY'))
             .catch(() => null);
           if (position.status === 'OPEN_UNPROTECTED' || n(entry?.executedQty) > 0)
             try {
@@ -318,6 +317,42 @@ class ExecutionService {
       );
     });
   }
+  async confirmProtections(position, kinds) {
+    let lastReadCode=null;
+    const deadline=Date.now()+5000;
+    const bounded=async promise=>{let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('Ventana de confirmación de protección agotada.'),{code:'PROTECTION_CONFIRMATION_TIMEOUT'})),Math.max(1,deadline-Date.now()));})]);}finally{clearTimeout(timer);}};
+    for(let attempt=0;attempt<4;attempt++) {
+      try {
+        const [rows,listing]=await bounded(Promise.all([this.binance.positions(),this.binance.openOrders(position.symbol).then(open=>({open}),error=>({open:[],error}))]));
+        const open=listing.open;
+        if(listing.error)lastReadCode=listing.error.code || 'BINANCE_READ_ERROR';
+        const row=rows.find(r=>r.symbol===position.symbol && Math.abs(n(r.positionAmt))>0);
+        if(!row)throw Object.assign(Error('La exposición cambió mientras se confirmaban protecciones.'),{code:'EXECUTION_STATE_UNKNOWN'});
+        const candidates=[...open];
+        for(const kind of kinds) {
+          const id=orderClientId(position,kind);
+          if(!candidates.some(o=>o.clientOrderId===id && ['NEW','WORKING'].includes(o.status))) {
+            const point=await bounded(this.binance.orderByClientId(position.symbol,id,true));
+            if(point)candidates.push(point);
+          }
+        }
+        const protection=protectiveOrders(row,candidates.filter(o=>kinds.some(kind=>o.clientOrderId===orderClientId(position,kind))),position);
+        if(kinds.every(kind=>{
+          const order=kind==='SL'?protection.stop:protection.target;
+          return order?.clientOrderId===orderClientId(position,kind) && ['NEW','WORKING'].includes(order.status) && Math.abs(n(order.stopPrice)-n(kind==='SL'?position.stopPrice:position.targetPrice))<1e-12;
+        })) {
+          await this.events.add('LIVE_PROTECTION_CONFIRMED',`${position.symbol}: ${kinds.join('/')} confirmado por REST.`,'INFO',{positionId:position.id,attempts:attempt+1,orders:kinds.map(kind=>{const o=kind==='SL'?protection.stop:protection.target;return {symbol:o.symbol,clientOrderId:o.clientOrderId,orderId:o.orderId,status:o.status};})});
+          return row;
+        }
+      } catch(error) {
+        if(['EXECUTION_STATE_UNKNOWN','BINANCE_ORDER_IDENTITY_MISMATCH'].includes(error.code))throw error;
+        lastReadCode=error.code || 'BINANCE_READ_ERROR';
+      }
+      if(Date.now()>=deadline)break;
+      if(attempt<3)await (this.protectionWait || (ms=>new Promise(r=>setTimeout(r,ms))))(Math.min(250*2**attempt,deadline-Date.now()));
+    }
+    throw Object.assign(Error(`No se pudo confirmar ${kinds.join('/')} en Binance.`),{code:'PROTECTION_UNCONFIRMED',protectionKinds:kinds,lastReadCode});
+  }
   async openLive(position, op, plan, exchange, riskContext) {
     await this.binance.assertTrading(position);
     const remoteBefore = (await this.binance.positions()).filter(p => Math.abs(n(p.positionAmt)) > 0);
@@ -414,9 +449,7 @@ class ExecutionService {
       stopPrice: stop,
       workingType: "MARK_PRICE",
     });
-    const stopRow = (await this.binance.positions()).find(row => row.symbol === position.symbol && Math.abs(n(row.positionAmt)) > 0);
-    const confirmedStop = require('./live-orders').protectiveOrders(stopRow || {}, await this.binance.openOrders(position.symbol), position).stop;
-    if (!confirmedStop || confirmedStop.clientOrderId !== `BOTV3_${position.id}_SL`) throw Error('Hard Stop no confirmado por REST; no se continúa a Take Profit.');
+    await this.confirmProtections(position,['SL']);
     await this.order(position, "TP", {
       type: "TAKE_PROFIT_MARKET",
       side: long ? "SELL" : "BUY",
@@ -425,14 +458,8 @@ class ExecutionService {
       stopPrice: target,
       workingType: "MARK_PRICE",
     });
-    const open = await this.binance.openOrders(position.symbol),
-      protection = require('./live-orders').protectiveOrders(stopRow, open, position);
-    if (
-      protection.stop?.clientOrderId !== `BOTV3_${position.id}_SL` ||
-      protection.target?.clientOrderId !== `BOTV3_${position.id}_TP`
-    )
-      throw Error("Posición LIVE sin SL/TP confirmados en Binance.");
-    await position.update({status:'OPEN_PROTECTED',thesis:{...position.thesis,executionState:{orderStatus:'FILLED',fillConfirmed:true,exposure:'PROTECTED',protectionsConfirmed:true,entryOrderId:String(entry.orderId),clientOrderId:`BOTV3_${position.id}_ENTRY`}}});
+    const stopRow=await this.confirmProtections(position,['SL','TP']);
+    await position.update({status:'OPEN_PROTECTED',thesis:{...position.thesis,executionState:{orderStatus:'FILLED',fillConfirmed:true,exposure:'PROTECTED',protectionsConfirmed:true,entryOrderId:String(entry.orderId),clientOrderId:orderClientId(position,'ENTRY')}}});
     // Do not delay the hard stop for accounting. Once protected, confirm actual
     // entry commissions and recheck the net budget before authorizing entries.
     let fills=[];
@@ -463,11 +490,14 @@ class ExecutionService {
     );
     if (!remote) return;
     if (Math.abs(n(remote.positionAmt)) > n(position.remainingQuantity) + 1e-8 || (n(remote.positionAmt) > 0) !== (position.side === 'LONG')) throw Object.assign(Error('La posición Binance no coincide con la cantidad/lado propios. Requiere revisión manual; no se modifica exposición externa.'), { code: 'LIVE_OWNERSHIP_CONFLICT' });
+    const cause=position.thesis?.executionFailure?.code || 'REJECTED_POST_FILL_RISK';
+    const reason=cause==='REJECTED_POST_FILL_RISK'?'SAFETY_FLATTEN_POST_FILL_RISK':'SAFETY_FLATTEN_PROTECTION_UNCONFIRMED';
+    await position.update({closeReason:reason,thesis:{...position.thesis,safetyClose:{reason,cause,at:new Date().toISOString()}}});
     await this.events.add(
       "UNPROTECTED_AUTO_CLOSE",
       `${position.symbol}: cierre reduce-only por riesgo post-fill o protección incompleta.`,
       "CRITICAL",
-      {positionId:position.id,cause:position.thesis?.executionFailure?.code || 'EXECUTION_OR_RISK_FAILURE'},
+      {positionId:position.id,cause,reason},
     );
     const close = (
       await this.order(
@@ -634,7 +664,7 @@ class ExecutionService {
         replacement = open.find(
           (x) =>
             x.clientOrderId ===
-            `BOTV3_${current.id}_SL_REPLACE_${revision}`.slice(0, 36),
+            orderClientId(current,'SL_REPLACE',revision),
         );
       if (!replacement)
         throw Error(

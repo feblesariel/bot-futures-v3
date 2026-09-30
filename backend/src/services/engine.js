@@ -1441,7 +1441,15 @@ class AutonomousEngine {
     const intentByExchangeId = new Map(intents.filter(o => o.exchangeOrderId && !o.kind.startsWith('SL') && !o.kind.startsWith('TP')).map(o => [String(o.exchangeOrderId), o]));
     const protectiveKinds = new Map();
     for (const intent of intents.filter(o => o.kind.startsWith('SL') || o.kind.startsWith('TP'))) {
-      const remote = await this.binance.orderByClientId(position.symbol, intent.clientOrderId, true);
+      if(intent.status==='INVALID_REFERENCE')continue;
+      let remote;
+      try {remote=await this.binance.orderByClientId(position.symbol, intent.clientOrderId, true);}
+      catch(error) {
+        if(error.code!=='BINANCE_ORDER_IDENTITY_MISMATCH')throw error;
+        await intent.update({status:'INVALID_REFERENCE'});
+        await this.events.add('LIVE_PROTECTION_IDENTITY_MISMATCH','Referencia histórica de protección de otro contrato; no se atribuye a esta posición.','WARN',{positionId:position.id,clientOrderId:intent.clientOrderId,exchangeOrderId:error.exchangeOrderId,requestedSymbol:position.symbol,responseSymbol:error.responseSymbol});
+        continue;
+      }
       if (remote && intent.status !== remote.status) await intent.update({status:remote.status});
       if (remote?.actualOrderId) { ownIds.add(String(remote.actualOrderId)); protectiveKinds.set(String(remote.actualOrderId), intent.kind); intentByExchangeId.set(String(remote.actualOrderId), intent); }
     }
@@ -1561,6 +1569,7 @@ class AutonomousEngine {
       this.binance.positions(),
       db.Position.findAll({ where: { mode: "LIVE", [Op.or]: [{status:activeStatuses},{status:'CLOSED',netPnl:null},
         {status:'CLOSED',[Op.and]:where(json('thesis.executionState.orderResolutionState'),'AWAITING_RECONCILIATION')},
+        {status:'CLOSED',closeReason:'BINANCE_CONFIRMED_CLOSE',[Op.and]:where(json('thesis.executionFailure.message'),'Hard Stop no confirmado por REST; no se continúa a Take Profit.')},
         ...(this.degradation?.component==='EXECUTION' && this.degradation.positionIds?.length ? [{id:this.degradation.positionIds}] : []),
       ] } }),
     ]);
@@ -1735,6 +1744,7 @@ class AutonomousEngine {
           if ((await this.binance.openOrders(position.symbol)).some(order => order.clientOrderId?.startsWith(`BOTV3_${position.id}_`))) throw Object.assign(Error('Protecciones propias huérfanas pendientes de confirmar.'), { code: 'LIVE_ORPHAN_PROTECTION_PENDING' });
         }
         const alreadyClosed = position.status === 'CLOSED';
+        const safetyEvents=position.closeReason==='BINANCE_CONFIRMED_CLOSE' && position.thesis?.executionFailure ? await db.Event.findAll({where:{mode:'LIVE',type:'UNPROTECTED_AUTO_CLOSE',[Op.and]:where(json('metadata.positionId'),Number(position.id))}}) : [];
         await position.update({
           status: "CLOSED",
           remainingQuantity: 0,
@@ -1742,7 +1752,7 @@ class AutonomousEngine {
           notional: 0,
           plannedRiskUsd: 0,
           closedAt: accounting.lastTradeAt || new Date(),
-          closeReason: position.closeReason || accounting.exitReason || "BINANCE_CONFIRMED_CLOSE",
+          closeReason: require('./position-history').resolvedCloseReason(position,safetyEvents) || accounting.exitReason || "BINANCE_CONFIRMED_CLOSE",
           thesis:{...position.thesis,executionState:{...position.thesis?.executionState,fillConfirmed:true,exposure:'NONE',exchangeCurrentlyFlat:true,exchangeFlatConfirmed:true,historicalFillState:'CONFIRMED',orderResolutionState:'CLOSE_CONFIRMED',orderStatus:'FILLED',reconciliationPending:false,nextRetryAt:null,resolvedAt:position.thesis?.executionState?.resolvedAt || new Date().toISOString()}},
         });
         if (!alreadyClosed) await this.positionClosed(position, position.closedAt);

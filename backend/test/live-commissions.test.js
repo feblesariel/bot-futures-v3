@@ -38,7 +38,7 @@ test('persisted DECIMAL trailing zeros retain verified FX evidence',async()=>{
   assert.equal(valuedFillCommission(fill,{settlementAsset:'USDC',thesis:{commissionAccounting:accounting}}),0.00002087*900);
 });
 
-function executionFixture({asset='BNB',resolver,entryStatus='FILLED',qty='0.37',failStop=false}={}) {
+function executionFixture({asset='BNB',resolver,entryStatus='FILLED',qty='0.37',failStop=false,unconfirmedStop=false}={}) {
   let exposure=0,seq=15;
   const positions=[],intents=[],fills=[],sent=[],records=[],remotes=new Map();
   resetModels({
@@ -50,7 +50,7 @@ function executionFixture({asset='BNB',resolver,entryStatus='FILLED',qty='0.37',
   const binance={
     assertTrading:async()=>{},positions:async()=>exposure?[{symbol:'SOLUSDC',positionSide:'BOTH',positionAmt:String(exposure),markPrice:'121.62'}]:[],
     account:async()=>({assets:[{asset:'USDC',availableBalance:'1000'}]}),positionMode:async()=>({dualSidePosition:false}),configure:async()=>{},validate:async()=>{},qQty:async(_symbol,value)=>String(value),
-    orderByClientId:async(symbol,id)=>remotes.get(id)||null,
+    orderByClientId:async(symbol,id)=>unconfirmedStop && intents.find(o=>o.clientOrderId===id)?.kind==='SL'?null:remotes.get(id)||null,
     submit:async(params,position,purpose)=>{
       sent.push(purpose);
       if(purpose==='SL'&&failStop)throw Object.assign(Error('Stop rejected'),{code:'PROTECTION_REJECTED'});
@@ -59,11 +59,12 @@ function executionFixture({asset='BNB',resolver,entryStatus='FILLED',qty='0.37',
       if(purpose==='CLOSE'){remote={...remote,status:'FILLED',executedQty:params.quantity,avgPrice:'121.63'};exposure=0;}
       remotes.set(params.newClientOrderId,remote);return remote;
     },
-    poll:async(symbol,id,clientId)=>remotes.get(clientId),openOrders:async()=>protective(),
-    trades:async()=>[{...trade(asset),orderId:remotes.get('BOTV3_5_ENTRY').orderId}],
+    poll:async(symbol,id,clientId)=>remotes.get(clientId),openOrders:async()=>protective().filter(o=>!unconfirmedStop || o.type!=='STOP_MARKET'),
+    trades:async()=>[{...trade(asset),orderId:remotes.get(intents.find(o=>o.kind==='ENTRY').clientOrderId).orderId}],
   };
   const execution=new Execution(binance,{add:async(...args)=>records.push(args)},{send:async()=>{}},{validatePostFill:()=>({accepted:true,violations:[]})});
   execution.commissionResolver=resolver;
+  execution.protectionWait=async()=>{};
   const policy=mergePolicy({settlementAsset:'USDC',maxOpenPositions:3}),op={symbol:'SOLUSDC',settlementAsset:'USDC',direction:'SHORT',strategy:'MEAN_REVERSION',entryReference:121.59,stopPrice:122.26,targetCandidates:[120.23]},plan={quantity:0.37,notional:44.9883,margin:44.9883,leverage:1,riskUsd:0.2463};
   return{execution,positions,intents,fills,sent,records,remotes,open:()=>execution.open(op,plan,policy,'LIVE',{}),params:{op,plan,policy}};
 }
@@ -85,6 +86,16 @@ test('accepted order without fill remains uncertain and never invents exposure',
 });
 test('confirmed fill with stop failure follows reduce-only emergency close',async()=>{
   const f=executionFixture({failStop:true});await assert.rejects(f.open(),{code:'PROTECTION_REJECTED'});assert.deepEqual(f.sent,['ENTRY','SL','CLOSE']);assert.equal(f.remotes.get(f.intents.find(o=>o.kind==='CLOSE').clientOrderId).reduceOnly,true);assert.equal(f.positions[0].status,'RECONCILING');
+});
+test('protection absent from both REST views after bounded retries preserves safety close reason',async()=>{
+ const f=executionFixture({unconfirmedStop:true});await assert.rejects(f.open(),{code:'PROTECTION_UNCONFIRMED'});
+ assert.deepEqual(f.sent,['ENTRY','SL','CLOSE']);assert.equal(f.positions[0].closeReason,'SAFETY_FLATTEN_PROTECTION_UNCONFIRMED');assert.equal(f.positions[0].thesis.safetyClose.cause,'PROTECTION_UNCONFIRMED');
+});
+test('eventual active protection confirmation succeeds within bounded read retries without flatten',async()=>{
+ const p={id:5,symbol:'SOLUSDC',managedByBot:true,stopPrice:122.26,thesis:{}},waits=[];let reads=0;
+ const stop={symbol:p.symbol,clientOrderId:'BOTV3_5_SL',orderId:'99',type:'STOP_MARKET',side:'BUY',positionSide:'BOTH',closePosition:true,stopPrice:'122.26',status:'NEW'};
+ const execution=Object.create(Execution.prototype);Object.assign(execution,{binance:{positions:async()=>[{symbol:p.symbol,positionAmt:'-0.37'}],openOrders:async()=>++reads===3?[stop]:[],orderByClientId:async()=>null},events:{add:async()=>{}},protectionWait:async ms=>waits.push(ms),flattenUnprotected:()=>assert.fail('no flatten')});
+ await execution.confirmProtections(p,['SL']);assert.equal(reads,3);assert.deepEqual(waits,[250,500]);
 });
 test('partial fill is recorded before emergency close uses actual filled quantity',async()=>{
   const f=executionFixture({entryStatus:'PARTIALLY_FILLED',qty:'0.1'});await assert.rejects(f.open(),{code:'EXECUTION_STATE_UNKNOWN'});assert.equal(f.positions[0].quantity,0.1);assert.equal(f.intents.find(o=>o.kind==='CLOSE').quantity,'0.1');
@@ -143,6 +154,15 @@ test('order absent from point lookup but present in allOrders links earlier entr
 });
 test('userTrades foreign commission persists native data, and verified conversion restores net',async()=>{
   const f=reconciliationFixture({resolver:quote});await f.engine.reconcileLive();assert.equal(f.p.status,'CLOSED');assert.equal(f.p.fees,2*0.00002087*900);assert.equal(f.persisted[0].commissionAsset,'BNB');assert.equal(f.engine.accountingWarnings.length,0);assert.equal(f.p.netPnl,-0.0037-2*0.00002087*900);
+});
+test('legacy foreign SL reference cannot block confirmed close accounting or erase the safety cause',async()=>{
+ const f=reconciliationFixture({resolver:quote});f.p.status='CLOSED';f.p.closeReason='BINANCE_CONFIRMED_CLOSE';f.p.thesis.executionFailure={message:'Hard Stop no confirmado por REST; no se continúa a Take Profit.'};
+ f.intents.push(row({id:20,kind:'SL',clientOrderId:'BOTV3_5_SL',exchangeOrderId:'old-algo',status:'EXPIRED'}));
+ const lookup=f.engine.binance.orderByClientId;
+ f.engine.binance.orderByClientId=async(symbol,id,algo)=>algo?Promise.reject(Object.assign(Error('foreign LIT order'),{code:'BINANCE_ORDER_IDENTITY_MISMATCH',responseSymbol:'LITUSDT',exchangeOrderId:'old-algo'})):lookup(symbol,id);
+ require('../src/models').Event.findAll=async()=>[{type:'UNPROTECTED_AUTO_CLOSE',metadata:{positionId:5}}];
+ await f.engine.reconcileLive();assert.equal(f.p.closeReason,'SAFETY_FLATTEN_PROTECTION_UNCONFIRMED');assert.equal(f.intents.at(-1).status,'INVALID_REFERENCE');assert.equal(f.p.thesis.commissionAccounting.status,'VALUED');
+ await f.engine.reconcileLive();assert.equal(f.records.filter(e=>e[0]==='LIVE_PROTECTION_IDENTITY_MISMATCH').length,1);
 });
 test('protected live position plus unvalued native fee remains RUNNING with an accounting warning',async()=>{
   const f=reconciliationFixture({remoteOpen:true,trades:[trade()]});await f.engine.reconcileLive();assert.equal(f.p.status,'OPEN_PROTECTED');assert.equal(f.p.remainingQuantity,0.37);assert.equal(f.engine.accountingWarnings[0].exposure,'PROTECTED');assert.equal(f.transitions.length,0);assert.equal(f.bot.state,'RUNNING');assert.ok(f.p.thesis.commissionAccounting.provisionalReserve>0);

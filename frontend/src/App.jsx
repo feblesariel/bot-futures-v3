@@ -5,6 +5,7 @@ import {
   money,
   nativeFeesText,
   commissionValue,
+  pnlPresentation,
   signedMoney,
   price,
   percent,
@@ -19,6 +20,7 @@ import {
 } from "./format";
 import { Card, MetricCard as Metric, EmptyState as Empty, Badge, DataTable as Table, LoadingState as SectionLoading, ErrorState as SectionError, Pagination as Pager, Button, Modal, Alert, FormField, AppShell, Sidebar, PageContainer, BadgeGroup, ButtonGroup } from './components/ui';
 import PositionDetail, { ManagementBadges } from './components/position-detail';
+import PerformanceCards from './components/performance-cards';
 
 const pages = [
   ["center", "Centro de mando"],
@@ -926,7 +928,7 @@ function CommandCenter({
   const primaryMetrics = [
     { label: 'Balance de margen', value: money(account.marginBalance), help: 'Saldo de cartera más PnL no realizado de la cuenta, incluidas posiciones externas en LIVE. Moneda seleccionada.' },
     { label: 'PnL no realizado V3', value: signedMoney(risk.unrealizedPnl), tone: pnlTone(risk.unrealizedPnl), help: 'Valoración actual de posiciones propias abiertas; no descuenta costos futuros ni incluye externas.' },
-    { label: 'PnL realizado hoy V3', value: account.valuationPending ? 'Pendiente de valoración' : signedMoney(account.realizedPnlToday), tone: pnlTone(account.realizedPnlToday), help: 'Ejecuciones propias de hoy UTC, incluidas parciales, menos comisiones registradas hoy. Funding separado.' },
+    { label: 'PnL realizado hoy V3', ...pnlPresentation(account.realizedPnlToday,account.valuationPending,account.feesNativeToday), tone: account.valuationPending?'':pnlTone(account.realizedPnlToday), help: 'Ejecuciones propias de hoy UTC, incluidas parciales, menos comisiones registradas hoy. Funding separado.' },
     { label: 'Disponible V3', value: money(risk.cashFreeCapital), sub: risk.botEquityEstimated ? 'Con reserva estimada por comisiones' : risk.freeCapital != null && risk.cashFreeCapital != null && Number(risk.freeCapital) + .005 < Number(risk.cashFreeCapital) ? `Utilizable: ${money(risk.freeCapital)}` : undefined, help: 'Capital realizado y autorizado, menos margen propio reservado a precio de entrada. El flotante no genera cash; pérdidas flotantes y disponibilidad Binance pueden limitar cuánto es utilizable.' },
     { label: 'Riesgo abierto', value: money(risk.openRisk), sub: `Límite ${money(((risk.riskBasis || 0) * (p.maxTotalOpenRiskPct || 0)) / 100)}`, help: `Riesgo propio V3. LONG: ${money(portfolio.longRisk)} · SHORT: ${money(portfolio.shortRisk)}. Las externas se evalúan por separado.` },
     { label: d.mode === 'LIVE' ? 'Posiciones V3' : 'Posiciones', value: `${risk.ownPositionCount ?? positions.filter(p => !p.external).length} / ${p.maxOpenPositions || '—'}`, help: 'Posiciones propias abiertas y máximo permitido.' },
@@ -1023,12 +1025,7 @@ function CommandCenter({
           </div>
         </Card>
         <Card title="Rendimiento V3" className="command-performance">
-          <div className="metrics compact">
-            <Metric label="Últimos 7 días" value={signedMoney(performance.days7?.netPnl)} tone={pnlTone(performance.days7?.netPnl)} help="Neto completo de operaciones cerradas en los últimos 7 días; incluye sus comisiones y funding." />
-            <Metric label="Últimos 30 días" value={signedMoney(performance.days30?.netPnl)} tone={pnlTone(performance.days30?.netPnl)} help="Neto completo de operaciones cerradas en los últimos 30 días; incluye sus comisiones y funding." />
-            <Metric label="Drawdown" value={percent(performance.botDrawdownPct ?? risk.drawdownPct)} help="Caída desde el máximo patrimonial propio de V3. Incluye flotante; no compara saldo Binance con asignación." />
-            <Metric label={d.mode==='LIVE'?'Comisiones Binance hoy':'Comisiones hoy'} value={d.mode==='LIVE'?account.valuationPending ? nativeFeesText(account.feesNativeToday) : commissionValue(account.feesToday):money(account.feesToday)} sub={d.mode==='LIVE'?account.valuationPending ? 'Equivalente pendiente de valoración' : nativeFeesText(account.feesNativeToday):undefined} help={d.mode==='LIVE'?'Importes nativos cobrados por Binance. El equivalente usa evidencia histórica; una reserva de riesgo no es una comisión contabilizada.':'Comisiones simuladas de ejecuciones propias registradas hoy UTC.'} />
-          </div>
+          <PerformanceCards performance={performance} account={account} risk={risk} mode={d.mode}/>
           <details className="performance-detail"><summary>Detalle del rendimiento</summary>
             <div className="inline-stats">
               <span>Operaciones cerradas hoy: <b>{performance.today?.trades ?? 0}</b></span>

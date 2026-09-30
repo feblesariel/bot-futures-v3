@@ -60,7 +60,13 @@ async function valueCommissions(fills, settlementAsset, previous = {}, resolver,
 function valuedFillCommission(fill, position) {
   if (Number(fill.commission || 0) === 0) return 0;
   if (fill.commissionAsset === position.settlementAsset) return Number(fill.commission);
-  const saved = position.thesis?.commissionAccounting?.commissions?.find(item=>item.tradeId === key(fill) && item.status === 'VALUED' && canonical(item.amount) === canonical(fill.commission) && validQuote({asset:item.asset,settlementAsset:item.settlementAsset,asOf:item.executedAt,price:item.conversionPrice,source:item.source,reference:item.reference},fill,position.settlementAsset));
+  const saved = position.thesis?.commissionAccounting?.commissions?.find(item=>{
+    // Legacy SQL DATETIME columns truncate milliseconds. Only an identified
+    // persisted trade may reuse its immutable Binance millisecond timestamp.
+    const sameTime=item.executedAt===timestamp(fill) || (fill.time==null && fill.exchangeTradeId!=null && Math.floor(item.executedAt/1000)*1000===timestamp(fill));
+    return item.tradeId===key(fill) && item.status==='VALUED' && sameTime && canonical(item.amount)===canonical(fill.commission) &&
+      validQuote({asset:item.asset,settlementAsset:item.settlementAsset,asOf:item.executedAt,price:item.conversionPrice,priceTimestamp:item.priceTimestamp,source:item.source,reference:item.reference},{...fill,time:item.executedAt},position.settlementAsset);
+  });
   return saved ? Number(fill.commission)*saved.conversionPrice : null;
 }
 module.exports = {valueCommissions,valuedFillCommission,pendingError,pendingMessage,nativeTotals};

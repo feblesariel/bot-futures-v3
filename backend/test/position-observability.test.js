@@ -102,6 +102,19 @@ test('duplicate persisted partial evidence produces one timeline event', () => {
   const audit = projectPositionHistory(sample({ remainingQuantity: 80, partialTaken: true }), [entryOrder, partial, partial], [entryFill, fill], [], now);
   assert.equal(audit.managementTimeline.filter(event => event.type === 'PARTIAL_EXIT').length, 1);
 });
+test('safety close projection merges its order and summary, keeps actual cause and never triggers time stop',()=>{
+ const p=sample({status:'CLOSED',remainingQuantity:0,closedAt:'2026-09-30T09:00:06Z',closeReason:'BINANCE_CONFIRMED_CLOSE',thesis:{executionFailure:{message:'Hard Stop no confirmado por REST; no se continúa a Take Profit.'}}});
+ const close={id:3,kind:'CLOSE',filledQuantity:120,updatedAt:'2026-09-30T09:00:07Z'},fill={...entryFill,orderId:3,side:'SELL',realizedPnl:-1,executedAt:'2026-09-30T09:00:06Z'};
+ const events=[{id:10,type:'UNPROTECTED_AUTO_CLOSE',metadata:{positionId:2}}];
+ const audit=projectPositionHistory(p,[entryOrder,close],[entryFill,fill],events,now);
+ const closes=audit.managementTimeline.filter(e=>e.type==='POSITION_CLOSED');assert.equal(closes.length,1);assert.equal(closes[0].orderId,3);assert.equal(closes[0].data.exitPrice,5);assert.equal(closes[0].reason,'SAFETY_FLATTEN_PROTECTION_UNCONFIRMED');assert.equal(audit.managementState.timeStop.state,'NOT_TRIGGERED');
+ p.closeReason='TIME_STOP';assert.equal(projectPositionHistory(p,[entryOrder,close],[entryFill,fill],events,now).managementState.timeStop.state,'TRIGGERED');
+});
+test('persisted numeric net is unavailable until native commission has historical valuation',()=>{
+ const p=sample({mode:'LIVE',status:'CLOSED',remainingQuantity:0,netPnl:-.07,fees:.03,thesis:{commissionAccounting:{status:'PENDING',commissions:[]}}});
+ const pending=projectPositionHistory(p,[],[],[],now);assert.equal(pending.realizedResult.netPnl,null);assert.equal(pending.realizedResult.commissions,null);
+ p.thesis.commissionAccounting.status='VALUED';assert.equal(projectPositionHistory(p,[],[],[],now).realizedResult.netPnl,-.07);
+});
 
 test('daily realized movements reconcile exactly to the headline without funding', async () => {
   const models = [

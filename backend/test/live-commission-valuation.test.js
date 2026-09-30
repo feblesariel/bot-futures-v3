@@ -2,7 +2,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {service,resetModels,row}=require('./helpers');
 const Prices=service('commission-prices');
-const {valueCommissions}=service('commissions');
+const {valueCommissions,valuedFillCommission}=service('commissions');
 const {AccountingService,riskNet,periodKeys}=service('accounting');
 const {PortfolioRiskEngine}=service('portfolio');
 const Engine=service('engine'),Learning=service('learning');
@@ -23,6 +23,14 @@ test('USDT fee in USDT settlement uses native evidence with no price provider',a
 test('BNB to USDT direct uses a completed historical 1m close with full raw evidence',async()=>{
  const p=provider(),v=await valueCommissions([fill()],'USDT',{},p.resolve);
  assert.equal(v.convertedTotal,0.00000297*768.45);assert.equal(v.commissions[0].conversionPath[0].symbol,'BNBUSDT');assert.equal(v.commissions[0].priceTimestamp,minute+59999);assert.equal(v.commissions[0].fillTimestamp,at);assert.equal(v.commissions[0].evidence.conversionPath[0].candle[4],'768.45');assert.equal(p.requests[1].args.startTime,minute);
+});
+test('SQL second precision reuses the identified native trade millisecond evidence for daily PnL',async()=>{
+ const p=provider(),accounting=await valueCommissions([fill()],'USDT',{},p.resolve),position={settlementAsset:'USDT',thesis:{commissionAccounting:accounting}};
+ const persisted={exchangeTradeId:'1',commission:'0.000002970000',commissionAsset:'BNB',executedAt:new Date(Math.floor(at/1000)*1000)};
+ assert.equal(valuedFillCommission(persisted,position),accounting.convertedTotal);
+ assert.equal(valuedFillCommission({...persisted,executedAt:new Date(at+1000)},position),null);
+ assert.equal(valuedFillCommission({...persisted,time:at+1},position),null);
+ assert.equal(valuedFillCommission({...persisted,commission:'0.000003'},position),null);
 });
 test('BTW real fill timestamps wait for their UTC minute, then value the Binance candle once',async()=>{
  const times=[1790804776513,1790804776513,1790804781395],fees=['0.00000235','0.00000156','0.00000391'];

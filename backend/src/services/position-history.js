@@ -50,9 +50,18 @@ function closeEventType(reason) {
     MANUAL: 'MANUAL_CLOSE', MANUAL_CLOSE: 'MANUAL_CLOSE', TIME_STOP: 'TIME_STOP_TRIGGERED',
   })[reason] || 'POSITION_CLOSED';
 }
+function resolvedCloseReason(position, events=[]) {
+  const p=plain(position);
+  if(p.closeReason && p.closeReason!=='BINANCE_CONFIRMED_CLOSE')return p.closeReason;
+  if(p.thesis?.safetyClose?.reason)return p.thesis.safetyClose.reason;
+  const safety=events.map(plain).find(e=>e.type==='UNPROTECTED_AUTO_CLOSE' && Number(e.metadata?.positionId)===Number(p.id));
+  if(safety?.metadata?.reason)return safety.metadata.reason;
+  if(safety && p.thesis?.executionFailure?.message==='Hard Stop no confirmado por REST; no se continúa a Take Profit.')return 'SAFETY_FLATTEN_PROTECTION_UNCONFIRMED';
+  return p.closeReason || null;
+}
 
 function projectPositionHistory(position, orders = [], fills = [], operationalEvents = [], now = new Date()) {
-  const p = plain(position);
+  const p = {...plain(position),closeReason:resolvedCloseReason(position,operationalEvents)};
   orders = orders.map(plain); fills = fills.map(plain); operationalEvents = operationalEvents.map(plain);
   if (p.managedByBot === false || p.strategy === 'IMPORTED') return null;
   const historical = historicalSize(p, orders, fills) || {};
@@ -89,7 +98,8 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
   const convertedFees = fills.map(fill=>require('./commissions').valuedFillCommission(fill,p));
   const fillFees = fills.length && convertedFees.every(value=>value !== null) ? convertedFees.reduce((total,value)=>total+value,0) : null;
   const fillGross = exitFills.length ? sum(exitFills, 'realizedPnl') : null;
-  const fees = finite(p.fees) ?? fillFees;
+  const valuationPending=p.thesis?.commissionAccounting?.status && p.thesis.commissionAccounting.status!=='VALUED' || convertedFees.some(value=>value===null);
+  const fees = valuationPending ? null : finite(p.fees) ?? fillFees;
   const gross = finite(p.grossPnl) ?? fillGross ?? (entryFills.length ? 0 : null);
   const funding = finite(p.funding) ?? 0;
   const commissionAssetsValid = convertedFees.every(value=>value !== null);
@@ -97,9 +107,9 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
   const realizedResult = {
     grossPnl: gross, commissions: fees, funding,
     nativeFees:p.thesis?.commissionAccounting?.feesNative||[],valuationStatus:p.thesis?.commissionAccounting?.status||'VALUED',pendingFees:p.thesis?.commissionAccounting?.commissions?.filter(item=>item.status==='PENDING')||[],
-    netPnl: finite(p.netPnl) ?? calculatedNet,
+    netPnl: valuationPending ? null : finite(p.netPnl) ?? calculatedNet,
     formula: 'grossRealizedPnl - commissions + funding',
-    source: finite(p.netPnl) != null ? 'POSITION_ACCOUNTING' : calculatedNet != null ? 'PERSISTED_FILLS' : 'UNAVAILABLE',
+    source: valuationPending ? 'UNAVAILABLE' : finite(p.netPnl) != null ? 'POSITION_ACCOUNTING' : calculatedNet != null ? 'PERSISTED_FILLS' : 'UNAVAILABLE',
     commissionAssetsValid,
     commissionValuationStatus:p.thesis?.commissionAccounting?.status || (commissionAssetsValid?'VALUED':'PENDING'),
     nativeCommissions:fills.map(fill=>({amount:fill.commission,asset:fill.commissionAsset})),
@@ -158,7 +168,7 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     timeStop: {
       hours: positive(rules.timeStopHours), expiresAt,
       remainingMs: !closed && expiresAt ? Math.max(0, new Date(expiresAt).getTime() - new Date(now).getTime()) : null,
-      state: closed && p.closeReason === 'TIME_STOP' ? 'TRIGGERED' : closed ? 'FINISHED' : expiresAt && new Date(expiresAt) <= new Date(now) ? 'ELIGIBLE_IF_BELOW_0_25R' : positive(rules.timeStopHours) ? 'PENDING' : 'NOT_CONFIGURED',
+      state: closed && p.closeReason === 'TIME_STOP' ? 'TRIGGERED' : closed ? 'NOT_TRIGGERED' : expiresAt && new Date(expiresAt) <= new Date(now) ? 'ELIGIBLE_IF_BELOW_0_25R' : positive(rules.timeStopHours) ? 'PENDING' : 'NOT_CONFIGURED',
     },
   };
 
@@ -229,7 +239,13 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     if (!/(RECOVER|RECONCIL)/.test(String(event.type || ''))) continue;
     timeline.push({ id: `event:${event.id}`, type: 'RECOVERY_RECONCILIATION', at: iso(event.createdAt), reason: event.type, data: { message: event.message || null } });
   }
-  if (closed) timeline.push({
+  const finalExit=closed ? timeline.filter(e=>e.orderId && e.type!=='PARTIAL_EXIT' && e.data?.remainingQuantity===0).at(-1) : null;
+  if(finalExit) {
+    finalExit.isFinalClose=true;
+    finalExit.closeIdentifier=`${p.id}:${finalExit.orderId}`;
+    Object.assign(finalExit.data,{exitPrice:finalExit.data.price ?? positive(p.exitPrice) ?? historical.averageExitPrice,grossPnl:gross,commissions:fees,funding,netPnl:realizedResult.netPnl});
+  }
+  if (closed && !finalExit) timeline.push({
     id: `closed:${p.id}`, type: 'POSITION_CLOSED', at: iso(p.closedAt) || iso(p.updatedAt), reason: p.closeReason || p.exitState?.lastExitReason || null,
     data: { exitPrice: positive(p.exitPrice) ?? historical.averageExitPrice, remainingQuantity: remainingQuantity ?? 0, grossPnl: gross, commissions: fees, funding, netPnl: realizedResult.netPnl },
   });
@@ -244,7 +260,7 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     lastReason: lastStopUpdate?.reason || (initialStop === currentStop ? 'INITIAL_STOP' : null),
     updates: stopUpdates.map(update => ({ at: iso(update.at), price: Number(update.price), reason: update.reason || null })),
   };
-  return { initialExposure, currentExposure, realizedResult, unrealizedResult, riskEvolution, stopEvolution, managementState, managementTimeline };
+  return { closeReason:p.closeReason,initialExposure, currentExposure, realizedResult, unrealizedResult, riskEvolution, stopEvolution, managementState, managementTimeline };
 }
 
-module.exports = { historicalSize, projectPositionHistory };
+module.exports = { historicalSize, projectPositionHistory, resolvedCloseReason };
