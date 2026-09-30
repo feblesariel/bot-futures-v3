@@ -58,28 +58,53 @@ class AccountingService {
     const { day } = periodKeys(now);
     const own = { mode: bot.mode, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } };
     if (bot.mode === 'PAPER') own.paperGeneration = n(bot.paperGeneration);
-    const rows = await db.Fill.findAll({
-      attributes: [[db.sequelize.col('Position.settlementAsset'), 'asset'], 'commissionAsset',
-        [db.sequelize.fn('SUM', db.sequelize.col('Fill.realizedPnl')), 'grossPnl'],
-        [db.sequelize.fn('SUM', db.sequelize.col('Fill.commission')), 'fees']],
+    const fills = await db.Fill.findAll({
+      attributes: ['id', 'positionId', 'orderId', 'symbol', 'commissionAsset', 'realizedPnl', 'commission', 'executedAt'],
       where: { mode: bot.mode, executedAt: { [Op.gte]: day, [Op.lte]: now } },
-      include: [{ model: db.Position, attributes: [], required: true, where: own }],
-      group: ['Position.settlementAsset', 'Fill.commissionAsset'], raw: true,
+      include: [{ model: db.Position, attributes: ['id', 'symbol', 'settlementAsset', 'closeReason'], required: true, where: own }],
+      order: [['executedAt', 'ASC'], ['id', 'ASC']],
     });
+    const orderIds = [...new Set(fills.map(fill => fill.orderId).filter(Boolean))];
+    const orders = orderIds.length ? await db.Order.findAll({ where: { id: { [Op.in]: orderIds }, mode: bot.mode }, attributes: ['id', 'kind'] }) : [];
+    const kinds = new Map(orders.map(order => [String(order.id), order.kind]));
     const daily = new Map();
-    for (const row of rows) {
-      const item = daily.get(row.asset) || { grossPnl: 0, fees: 0, valid: true };
-      item.grossPnl += n(row.grossPnl);
-      item.fees += n(row.fees);
-      if (n(row.fees) !== 0 && row.commissionAsset !== row.asset) item.valid = false;
-      daily.set(row.asset, item);
+    const grouped = new Map();
+    for (const model of fills) {
+      const fill = model.toJSON ? model.toJSON() : model;
+      const position = fill.Position || model.Position || {};
+      const asset = position.settlementAsset;
+      if (!asset) continue;
+      const key = `${fill.positionId}:${fill.orderId || fill.id}`;
+      const movement = grouped.get(key) || {
+        id: key, positionId: fill.positionId, symbol: position.symbol || fill.symbol,
+        asset, orderKind: kinds.get(String(fill.orderId)) || 'UNKNOWN', closeReason: position.closeReason || null,
+        at: fill.executedAt, grossPnl: 0, commissions: 0, commissionAssetsValid: true,
+      };
+      movement.grossPnl += n(fill.realizedPnl);
+      movement.commissions += n(fill.commission);
+      if (n(fill.commission) !== 0 && fill.commissionAsset !== asset) movement.commissionAssetsValid = false;
+      if (new Date(fill.executedAt) > new Date(movement.at)) movement.at = fill.executedAt;
+      grouped.set(key, movement);
+    }
+    for (const movement of grouped.values()) {
+      movement.type = movement.orderKind === 'PARTIAL' ? 'PARTIAL_EXIT'
+        : movement.orderKind === 'ENTRY' ? 'ENTRY_COMMISSION'
+          : movement.orderKind === 'CLOSE' ? movement.closeReason || 'POSITION_CLOSE' : 'EXECUTION';
+      movement.netPnl = movement.commissionAssetsValid ? movement.grossPnl - movement.commissions : null;
+      const item = daily.get(movement.asset) || { grossPnl: 0, fees: 0, valid: true, movements: [] };
+      item.grossPnl += movement.grossPnl;
+      item.fees += movement.commissions;
+      item.valid &&= movement.commissionAssetsValid;
+      item.movements.push(movement);
+      daily.set(movement.asset, item);
     }
     const balances = assets.filter(a => ['USDT', 'USDC'].includes(a.asset)).map(a => {
-      const realized = daily.get(a.asset) || { grossPnl: 0, fees: 0, valid: true };
+      const realized = daily.get(a.asset) || { grossPnl: 0, fees: 0, valid: true, movements: [] };
       return { ...a, marginBalance: a.accountEquity, positionMargin: a.usedMargin,
         orderMargin: n(a.orderMargin),
         realizedTradingPnlToday: realized.grossPnl, feesToday: realized.valid ? realized.fees : null,
-        realizedPnlToday: realized.valid ? realized.grossPnl - realized.fees : null };
+        realizedPnlToday: realized.valid ? realized.grossPnl - realized.fees : null,
+        realizedMovementsToday: realized.movements };
     });
     const selected = balances.find(a => a.asset === bot.settlementAsset) || null;
     return { assets: balances, selected, timezone: 'UTC',
@@ -88,7 +113,8 @@ class AccountingService {
         // Supported stablecoins only; this is a stated 1:1 approximation, not FX.
         totalMarginBalance: financial && balances.length ? balances.reduce((sum, a) => sum + n(a.marginBalance), 0) : null,
         realizedPnlToday: financial && balances.length && balances.every(a => a.realizedPnlToday !== null)
-          ? balances.reduce((sum, a) => sum + a.realizedPnlToday, 0) : null },
+          ? balances.reduce((sum, a) => sum + a.realizedPnlToday, 0) : null,
+        realizedMovementsToday: balances.flatMap(a => a.realizedMovementsToday || []).sort((a, b) => new Date(a.at) - new Date(b.at)) },
     };
   }
   async snapshot(bot, account, positions, now = new Date()) {

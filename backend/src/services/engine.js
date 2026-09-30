@@ -11,6 +11,7 @@ const scoring = require("./scoring");
 const { mergePolicy } = require("./policy");
 const { validateRiskPolicy } = require('./policy-validation');
 const { AccountingService, positionMetrics } = require("./accounting");
+const { projectPositionHistory } = require('./position-history');
 const {
   PortfolioRiskEngine,
   correlationDetails,
@@ -1025,7 +1026,9 @@ class AutonomousEngine {
     const view = positionMetrics(position, last, this.market.fresh(position.symbol));
     const metadata = this.universe.get(position.symbol), filters = metadata?.filters || [];
     const cached = this.binance.filters?.get(position.symbol);
-    return { ...view, ...(this.exits.checkpoints.get(position.id)?.values || {}), ...(isExternal(position) ? { external: true, currentR: null, externalExposure: externalPositionExposure(position) } : {}), tickSize: view.tickSize || cached?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: view.stepSize || cached?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE' && n(f.stepSize) > 0)?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize };
+    const enriched = { ...view, ...(this.exits.checkpoints.get(position.id)?.values || {}), ...(isExternal(position) ? { external: true, currentR: null, externalExposure: externalPositionExposure(position) } : {}), tickSize: view.tickSize || cached?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: view.stepSize || cached?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE' && n(f.stepSize) > 0)?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize };
+    const audit = projectPositionHistory(enriched);
+    return audit ? { ...enriched, initialExposure: audit.initialExposure, currentExposure: audit.currentExposure, realizedResult: audit.realizedResult, unrealizedResult: audit.unrealizedResult, riskEvolution: audit.riskEvolution, stopEvolution: audit.stopEvolution, managementState: audit.managementState } : enriched;
   }
   async financial(bot, positions) {
     const views = positions.map(p => this.positionView(p));
@@ -1406,15 +1409,17 @@ class AutonomousEngine {
     ]);
     const intents = await db.Order.findAll({ where: { mode: 'LIVE', positionId: position.id } });
     const ownIds = new Set(intents.filter(o => o.exchangeOrderId && !o.kind.startsWith('SL') && !o.kind.startsWith('TP')).map(o => String(o.exchangeOrderId)));
+    const intentByExchangeId = new Map(intents.filter(o => o.exchangeOrderId && !o.kind.startsWith('SL') && !o.kind.startsWith('TP')).map(o => [String(o.exchangeOrderId), o]));
     const protectiveKinds = new Map();
     for (const intent of intents.filter(o => o.kind.startsWith('SL') || o.kind.startsWith('TP'))) {
       const remote = await this.binance.orderByClientId(position.symbol, intent.clientOrderId, true);
-      if (remote?.actualOrderId) { ownIds.add(String(remote.actualOrderId)); protectiveKinds.set(String(remote.actualOrderId), intent.kind); }
+      if (remote?.actualOrderId) { ownIds.add(String(remote.actualOrderId)); protectiveKinds.set(String(remote.actualOrderId), intent.kind); intentByExchangeId.set(String(remote.actualOrderId), intent); }
     }
     const ownedTrades = trades.filter(t => ownIds.has(String(t.orderId)));
     if (trades.length >= 1000) throw Object.assign(Error('El historial LIVE requiere paginación adicional antes de confirmar contabilidad.'), { code: 'LIVE_TRADES_INCOMPLETE' });
     for (const trade of ownedTrades) {
-      await db.Fill.findOrCreate({
+      const intent = intentByExchangeId.get(String(trade.orderId));
+      const [fill] = await db.Fill.findOrCreate({
         where: {
           mode: "LIVE",
           symbol: position.symbol,
@@ -1423,6 +1428,7 @@ class AutonomousEngine {
         },
         defaults: {
           positionId: position.id,
+          orderId: intent?.id || null,
           mode: "LIVE",
           symbol: position.symbol,
           exchangeTradeId: String(trade.id),
@@ -1440,6 +1446,7 @@ class AutonomousEngine {
           executedAt: new Date(n(trade.time)),
         },
       });
+      if (!fill.orderId && intent?.id) await fill.update({ orderId: intent.id });
     }
     if (ownedTrades.some(t => t.commissionAsset !== position.settlementAsset && n(t.commission) !== 0)) throw Object.assign(Error('Comisión LIVE en otra moneda: falta conversión confirmada para calcular PnL neto.'), { code: 'COMMISSION_CONVERSION_REQUIRED' });
     const commissions = ownedTrades.reduce(
@@ -1450,6 +1457,16 @@ class AutonomousEngine {
     const funding = income
       .filter((item) => item.incomeType === "FUNDING_FEE" && n(item.time) >= new Date(position.openedAt || position.createdAt).getTime() && (!position.closedAt || n(item.time) <= new Date(position.closedAt).getTime()))
       .reduce((sum, item) => sum + n(item.income), 0);
+    const fundingEvents = income
+      .filter((item) => item.incomeType === "FUNDING_FEE" && n(item.time) >= new Date(position.openedAt || position.createdAt).getTime() && (!position.closedAt || n(item.time) <= new Date(position.closedAt).getTime()))
+      .map(item => ({
+        id: `LIVE:${item.tranId || `${item.time}:${item.income}`}`,
+        at: new Date(n(item.time)).toISOString(),
+        amount: n(item.income),
+        asset: item.asset || position.settlementAsset,
+        source: 'BINANCE_INCOME_HISTORY',
+      }));
+    const durableFunding = new Map([...(position.fundingState?.events || []), ...fundingEvents].map(event => [event.id, event]));
     const closingSide = position.side === "LONG" ? "SELL" : "BUY";
     const exits = ownedTrades.filter(
       (trade) => trade.side === closingSide,
@@ -1464,6 +1481,7 @@ class AutonomousEngine {
       funding,
       grossPnl: gross,
       netPnl: gross - commissions + funding,
+      fundingState: { ...(position.fundingState || {}), events: [...durableFunding.values()].sort((a, b) => new Date(a.at) - new Date(b.at)) },
       realizedR: n(position.initialRiskUsd)
         ? (gross - commissions + funding) / n(position.initialRiskUsd)
         : null,

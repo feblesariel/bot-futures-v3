@@ -458,3 +458,9 @@ Build JSX y revisión visual en navegador: **NOT_TESTED_IN_THIS_ENVIRONMENT**. E
 
 ENGINE_STATE_CHANGED registra transiciones deduplicadas con causa, componente, código y política. Event/Decision correlacionan el ciclo; un Event sin stack/SQL no identifica la sentencia del deadlock. En 2026-09-30 10:17 UTC hubo ENGINE_ERROR por deadlock MySQL y DEGRADED persistido, sin evidencia registrada de pérdida de lease. fail() era un latch sin retry; scan/exits continuaban. Mantenimiento nuevo valida infraestructura, scanner, posiciones, riesgo y contexto antes de recuperación PAPER conocida; causas desconocidas, lease perdido y LIVE requieren START/reconciliación.
 En el mismo proceso anterior, NEARUSDT ejecutó partial y break-even mientras DEGRADED (Events 54/55), hubo un START explícito recibido a las 10:42 UTC (Events 58/61), y NEARUSDT cerró por TAKE_PROFIT a las 10:52 UTC (Event 68). El código nuevo aún no estaba cargado. El historial no atribuye el actor del START.
+
+## Auditoría de trazabilidad de posiciones
+
+La inspección read-only de NEARUSDT confirmó evidencia suficiente para reconstruir: apertura 119 a 5,071757, margen 603,5391, SL inicial 4,962020, riesgo 13,0588; parcial 39,27 a 5,235213 con PnL bruto 6,4189, comisión 0,0925, margen liberado 199,1679 y remanente 79,73; BE a 5,076322 tres segundos después; cierre final por TAKE_PROFIT. No se modificó la operación para obtener esta evidencia.
+
+La API no fabrica pasos ausentes. Initial exposure usa fill/snapshot confirmado; current exposure usa remanente persistido; timeline agrupa fills por Order y ordena stop/funding/recovery. El neto de posición conserva la fuente de verdad `Position.netPnl` y se verifica contra bruto − fees + funding. El desglose diario se obtiene directamente de fills del día.

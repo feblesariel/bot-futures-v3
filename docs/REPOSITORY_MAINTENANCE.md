@@ -59,3 +59,9 @@ Registrar cada caso como PASS **sólo si se ejecutó**, FAIL con evidencia o NOT
 ## Mantenimiento de estados y evidencia
 
 Tests de recuperación usan mocks y no acceden a DB operativa. Antes de editar/reiniciar PAPER abierto, capturar /health, Event, Configuration, Position e IS_USED_LOCK en solo lectura. npm test, npm run build y npm run doctor no resetean PAPER; doctor inspecciona configuración, esquema y conectividad. Restart carga código, restaura posiciones, deja entradas STOPPED y exige START. Eventos operativos: retención 180 días. No borrar historia de posiciones, órdenes ni ownership.
+
+## Suite de trazabilidad de posiciones
+
+`position-observability.test.js` cubre initial=current, parcial, inmutabilidad inicial, margen liberado, PnL realizado, flotante sobre remaining, riesgo inicial/actual, BE, trailing deduplicado, orden temporal, restart determinista, closed con historia, legacy desconocido, fees/funding una vez, parcial idempotente y reconciliación exacta del desglose diario. `frontend/test/format.test.mjs` verifica unidades/precisión de dinero, cantidad, precio y porcentaje. El `npm test` raíz ejecuta backend y frontend.
+
+Validación operativa: consultar posiciones existentes sólo en lectura; abrir el detalle de una posición sin parcial, una con gestión y una cerrada; verificar desktop/móvil; comparar la suma de Ver movimientos con la tarjeta. No cerrar posiciones, no resetear PAPER y no esperar triggers para aprobar la mecánica.

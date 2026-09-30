@@ -2,7 +2,7 @@
   "name": "trading-bot-v3-autonomous",
   "private": true,
   "scripts": {
-    "test": "npm --prefix backend test",
+    "test": "npm --prefix backend test && npm --prefix frontend test",
     "setup": "node scripts/setup.js",
     "install:all": "npm --prefix backend install && npm --prefix frontend install",
     "migrate": "node backend/scripts/migrate.js",

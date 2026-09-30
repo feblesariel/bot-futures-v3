@@ -1,22 +1,29 @@
-const positive = value => value != null && value !== '' && Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null;
-// A read-only evidence projection. Never use remaining notional/margin as the
-// historical trade, and never backfill a planned entry as an actual fill.
+const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value)) ? Number(value) : null;
+const positive = value => finite(value) > 0 ? Number(value) : null;
+const iso = value => value && Number.isFinite(new Date(value).getTime()) ? new Date(value).toISOString() : null;
+const sum = (rows, field) => rows.reduce((total, row) => total + Number(row[field] || 0), 0);
+
+function plain(value) { return value?.toJSON ? value.toJSON() : value; }
+
+// Historical exposure uses only confirmed execution evidence. A planned entry
+// is never promoted to a fill and remaining=0 never replaces the original size.
 function historicalSize(position, orders = [], fills = []) {
-  const p = position.toJSON ? position.toJSON() : position;
+  const p = plain(position);
   if (p.managedByBot === false || p.strategy === 'IMPORTED') return null;
+  orders = orders.map(plain); fills = fills.map(plain);
   const initial = p.thesis?.initialExecution;
   const entryIds = new Set(orders.filter(o => o.kind === 'ENTRY').map(o => String(o.id)));
   const entries = fills.filter(f => entryIds.has(String(f.orderId)));
-  const fillQuantity = entries.reduce((s, f) => s + Number(f.quantity || 0), 0);
-  const fillNotional = entries.reduce((s, f) => s + Number(f.quantity || 0) * Number(f.price || 0), 0);
+  const fillQuantity = sum(entries, 'quantity');
+  const fillNotional = entries.reduce((total, fill) => total + Number(fill.quantity || 0) * Number(fill.price || 0), 0);
   const post = p.thesis?.postFillRisk;
   const confirmedPost = post?.accepted === true && positive(post.actualEntry) && positive(post.actualNotional);
   let quantity = positive(initial?.quantity), entryPrice = positive(initial?.entryPrice), leverage = positive(initial?.leverage), source = initial ? initial.source : null;
   if (!quantity && fillQuantity > 0 && fillNotional > 0) { quantity = fillQuantity; entryPrice = fillNotional / fillQuantity; source = 'OWNED_ENTRY_FILLS'; }
   if (!quantity && confirmedPost) { quantity = post.actualNotional / post.actualEntry; entryPrice = Number(post.actualEntry); source = 'CONFIRMED_POST_FILL'; }
   if (!leverage && confirmedPost) leverage = positive(post.leverage);
-  // PAPER has never changed these initial fields during partials/reconciliation.
-  // Old LIVE quantity/leverage were mutable: without evidence they stay unknown.
+  // PAPER has always kept quantity/leverage as the initial values. Historical
+  // LIVE rows were mutable, so the same fallback would invent their history.
   if (p.mode === 'PAPER') {
     quantity ??= positive(p.quantity); entryPrice ??= positive(p.entryPrice); leverage ??= positive(p.leverage);
     source ||= quantity && entryPrice ? 'PERSISTED_PAPER_ENTRY' : null;
@@ -24,11 +31,215 @@ function historicalSize(position, orders = [], fills = []) {
   const notional = positive(initial?.notional) ?? (quantity && entryPrice ? quantity * entryPrice : null);
   const margin = positive(initial?.margin) ?? (notional && leverage ? notional / leverage : null);
   const closingSide = p.side === 'LONG' ? 'SELL' : 'BUY';
-  const exits = fills.filter(f => f.side === closingSide && !entryIds.has(String(f.orderId)));
-  const closedQuantity = exits.reduce((s, f) => s + Number(f.quantity || 0), 0);
-  const averageExitPrice = closedQuantity > 0 ? exits.reduce((s, f) => s + Number(f.quantity || 0) * Number(f.price || 0), 0) / closedQuantity : null;
-  return { quantity, notional, margin, leverage, entryPrice, source,
-    closedQuantity: exits.length ? closedQuantity : null, remainingQuantity: p.remainingQuantity == null ? null : Number(p.remainingQuantity),
-    averageExitPrice, exits: exits.map(f => ({ quantity: Number(f.quantity), price: Number(f.price), commission: f.commission == null ? null : Number(f.commission), at: f.executedAt, orderId: f.orderId })) };
+  const exits = fills.filter(f => !entryIds.has(String(f.orderId)) && f.side === closingSide);
+  const closedQuantity = sum(exits, 'quantity');
+  const averageExitPrice = closedQuantity > 0 ? exits.reduce((total, fill) => total + Number(fill.quantity || 0) * Number(fill.price || 0), 0) / closedQuantity : null;
+  return {
+    quantity, notional, margin, leverage, entryPrice, source,
+    closedQuantity: exits.length ? closedQuantity : null,
+    remainingQuantity: finite(p.remainingQuantity),
+    averageExitPrice,
+    exits: exits.map(f => ({ quantity: finite(f.quantity), price: finite(f.price), realizedPnl: finite(f.realizedPnl), commission: finite(f.commission), commissionAsset: f.commissionAsset || null, at: iso(f.executedAt), orderId: f.orderId })),
+  };
 }
-module.exports = { historicalSize };
+
+function closeEventType(reason) {
+  return ({
+    TAKE_PROFIT: 'TAKE_PROFIT', STOP_LOSS: 'STOP_LOSS', TRAILING_STOP: 'TRAILING_STOP',
+    BREAK_EVEN: 'BREAK_EVEN_CLOSE', BREAK_EVEN_CLOSE: 'BREAK_EVEN_CLOSE',
+    MANUAL: 'MANUAL_CLOSE', MANUAL_CLOSE: 'MANUAL_CLOSE', TIME_STOP: 'TIME_STOP_TRIGGERED',
+  })[reason] || 'POSITION_CLOSED';
+}
+
+function projectPositionHistory(position, orders = [], fills = [], operationalEvents = [], now = new Date()) {
+  const p = plain(position);
+  orders = orders.map(plain); fills = fills.map(plain); operationalEvents = operationalEvents.map(plain);
+  if (p.managedByBot === false || p.strategy === 'IMPORTED') return null;
+  const historical = historicalSize(p, orders, fills) || {};
+  const entryOrders = orders.filter(order => order.kind === 'ENTRY');
+  const entryIds = new Set(entryOrders.map(order => String(order.id)));
+  const entryFills = fills.filter(fill => entryIds.has(String(fill.orderId)));
+  const exitFills = fills.filter(fill => !entryIds.has(String(fill.orderId)));
+  const remainingQuantity = finite(p.remainingQuantity);
+  const initialStop = positive(p.stopPrice) ?? positive(p.thesis?.opportunity?.stopPrice);
+  const initialTarget = positive(p.thesis?.initialExecution?.targetPrice) ?? positive(p.thesis?.opportunity?.targetCandidates?.[0]) ?? positive(p.targetPrice);
+  const initialRisk = positive(p.thesis?.initialExecution?.riskUsd) ?? positive(p.initialRiskUsd);
+  const currentStop = positive(p.currentStop) ?? initialStop;
+  const currentTarget = positive(p.targetPrice) ?? initialTarget;
+  const currentNotional = finite(p.notional);
+  const currentMargin = finite(p.margin);
+  const closedQuantity = historical.quantity != null && remainingQuantity != null
+    ? Math.max(0, historical.quantity - remainingQuantity)
+    : historical.closedQuantity;
+  const reductionPct = historical.quantity > 0 && closedQuantity != null ? Math.min(100, Math.max(0, closedQuantity / historical.quantity * 100)) : null;
+  const marginReleased = historical.margin != null && currentMargin != null ? Math.max(0, historical.margin - currentMargin) : null;
+  const initialExposure = {
+    quantity: historical.quantity, notional: historical.notional, margin: historical.margin,
+    leverage: historical.leverage, entryPrice: historical.entryPrice, stopPrice: initialStop,
+    targetPrice: initialTarget, riskUsd: initialRisk, source: historical.source,
+  };
+  const currentExposure = {
+    quantity: remainingQuantity, closedQuantity, notional: currentNotional, margin: currentMargin,
+    reservedMargin: historical.entryPrice != null && remainingQuantity != null && historical.leverage > 0
+      ? historical.entryPrice * remainingQuantity / historical.leverage : null,
+    leverage: positive(p.leverage) ?? historical.leverage, stopPrice: currentStop, targetPrice: currentTarget,
+    reductionPct, marginReleased,
+  };
+
+  const fillFees = fills.length ? sum(fills, 'commission') : null;
+  const fillGross = exitFills.length ? sum(exitFills, 'realizedPnl') : null;
+  const fees = finite(p.fees) ?? fillFees;
+  const gross = finite(p.grossPnl) ?? fillGross ?? (entryFills.length ? 0 : null);
+  const funding = finite(p.funding) ?? 0;
+  const commissionAssetsValid = fills.every(fill => !Number(fill.commission || 0) || !fill.commissionAsset || fill.commissionAsset === p.settlementAsset);
+  const calculatedNet = gross != null && fees != null && commissionAssetsValid ? gross - fees + funding : null;
+  const realizedResult = {
+    grossPnl: gross, commissions: fees, funding,
+    netPnl: finite(p.netPnl) ?? calculatedNet,
+    formula: 'grossRealizedPnl - commissions + funding',
+    source: finite(p.netPnl) != null ? 'POSITION_ACCOUNTING' : calculatedNet != null ? 'PERSISTED_FILLS' : 'UNAVAILABLE',
+    commissionAssetsValid,
+    reconciles: calculatedNet == null || finite(p.netPnl) == null ? null : Math.abs(calculatedNet - finite(p.netPnl)) < 1e-8,
+  };
+  const unrealizedResult = {
+    pnl: finite(p.unrealizedPnl), quantity: remainingQuantity,
+    formula: p.mode === 'LIVE' ? 'Binance mark PnL for remaining quantity' : '(currentPrice - entryPrice) x remainingQuantity x side',
+  };
+
+  const stopUpdates = [...new Map([...(p.exitState?.stopUpdates || [])]
+    .filter(update => positive(update.price) && iso(update.at))
+    .map(update => [`${iso(update.at)}:${Number(update.price)}:${update.reason || ''}`, update])).values()]
+    .sort((a, b) => new Date(a.at) - new Date(b.at));
+  const quantityReduced = p.partialTaken === true || orders.some(order => order.kind === 'PARTIAL');
+  const stopImproved = initialStop != null && currentStop != null && (p.side === 'LONG' ? currentStop > initialStop : currentStop < initialStop);
+  const calculatedCurrentRisk = historical.entryPrice != null && currentStop != null && remainingQuantity != null
+    ? Math.max(0, (historical.entryPrice - currentStop) * (p.side === 'LONG' ? 1 : -1)) * remainingQuantity : null;
+  const currentRisk = finite(p.plannedRiskUsd) ?? calculatedCurrentRisk;
+  const riskReduction = initialRisk != null && currentRisk != null ? Math.max(0, initialRisk - currentRisk) : null;
+  const riskEvolution = {
+    initialRiskUsd: initialRisk, currentRiskUsd: currentRisk, reductionUsd: riskReduction,
+    reductionPct: initialRisk > 0 && riskReduction != null ? Math.min(100, riskReduction / initialRisk * 100) : null,
+    reasons: [quantityReduced && 'PARTIAL_EXIT', stopImproved && 'STOP_MOVED'].filter(Boolean),
+    note: 'El riesgo al stop no incluye slippage, gaps, comisiones ni funding futuros.',
+  };
+
+  const rules = p.policySnapshot?.strategyPolicies?.[p.strategy] || p.policySnapshot?.exitRules?.[p.strategy] || {};
+  const partialOrders = orders.filter(order => order.kind === 'PARTIAL');
+  const partialQuantity = partialOrders.reduce((total, order) => {
+    const related = exitFills.filter(fill => String(fill.orderId) === String(order.id));
+    return total + (related.length ? sum(related, 'quantity') : Number(order.filledQuantity || 0));
+  }, 0);
+  const breakEvenUpdate = stopUpdates.find(update => update.reason === 'BREAK_EVEN') || null;
+  const trailingUpdates = stopUpdates.filter(update => String(update.reason || '').includes('TRAILING'));
+  const expiresAt = positive(rules.timeStopHours) && iso(p.openedAt)
+    ? new Date(new Date(p.openedAt).getTime() + Number(rules.timeStopHours) * 3600000).toISOString() : null;
+  const closed = p.status === 'CLOSED';
+  const managementState = {
+    partial: {
+      state: partialQuantity > 0 || p.partialTaken ? 'COMPLETED' : positive(rules.partialAtR) ? 'PENDING' : 'NOT_CONFIGURED',
+      triggerR: positive(rules.partialAtR), configuredFraction: finite(rules.partialFraction),
+      actualQuantity: partialQuantity || null,
+      actualPct: historical.quantity > 0 && partialQuantity > 0 ? partialQuantity / historical.quantity * 100 : null,
+    },
+    breakEven: {
+      state: breakEvenUpdate ? closed ? 'ACTIVATED' : 'ACTIVE' : positive(rules.breakEvenAtR) ? 'PENDING' : 'NOT_CONFIGURED',
+      triggerR: positive(rules.breakEvenAtR), stopPrice: breakEvenUpdate ? Number(breakEvenUpdate.price) : null,
+    },
+    trailing: {
+      state: trailingUpdates.length ? closed ? 'ACTIVATED' : 'ACTIVE' : positive(rules.trailingAtR) ? 'PENDING' : 'NOT_CONFIGURED',
+      triggerR: positive(rules.trailingAtR), mode: rules.trailingMode || null,
+      lastStop: trailingUpdates.length ? Number(trailingUpdates.at(-1).price) : null,
+    },
+    target: { initialPrice: initialTarget, currentPrice: currentTarget, changed: initialTarget != null && currentTarget != null ? Math.abs(initialTarget - currentTarget) > Math.max(1e-12, Math.abs(initialTarget) * 1e-10) : null },
+    timeStop: {
+      hours: positive(rules.timeStopHours), expiresAt,
+      remainingMs: !closed && expiresAt ? Math.max(0, new Date(expiresAt).getTime() - new Date(now).getTime()) : null,
+      state: closed && p.closeReason === 'TIME_STOP' ? 'TRIGGERED' : closed ? 'FINISHED' : expiresAt && new Date(expiresAt) <= new Date(now) ? 'ELIGIBLE_IF_BELOW_0_25R' : positive(rules.timeStopHours) ? 'PENDING' : 'NOT_CONFIGURED',
+    },
+  };
+
+  const timeline = [];
+  const openedAt = entryFills.map(fill => iso(fill.executedAt)).filter(Boolean).sort()[0] || iso(p.openedAt) || iso(p.createdAt);
+  timeline.push({
+    id: `opened:${p.id}`, type: 'POSITION_OPENED', at: openedAt,
+    reason: 'CONFIRMED_ENTRY',
+    data: { side: p.side, symbol: p.symbol, quantity: historical.quantity, entryPrice: historical.entryPrice, notional: historical.notional, margin: historical.margin, stopPrice: initialStop, targetPrice: initialTarget, riskUsd: initialRisk },
+  });
+
+  let beforeQuantity = historical.quantity;
+  const filledExitOrders = orders
+    .filter(order => ['PARTIAL', 'CLOSE'].includes(order.kind) || String(order.kind || '').startsWith('SL') || String(order.kind || '').startsWith('TP'))
+    .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+  for (const order of filledExitOrders) {
+    const related = exitFills.filter(fill => String(fill.orderId) === String(order.id));
+    if (!related.length && !positive(order.filledQuantity)) continue;
+    const quantity = related.length ? sum(related, 'quantity') : Number(order.filledQuantity);
+    const price = related.length && quantity > 0 ? related.reduce((total, fill) => total + Number(fill.quantity || 0) * Number(fill.price || 0), 0) / quantity : finite(order.averagePrice);
+    const grossPnl = related.length ? sum(related, 'realizedPnl') : null;
+    const commission = related.length ? sum(related, 'commission') : null;
+    const netPnl = grossPnl != null && commission != null ? grossPnl - commission : null;
+    const afterQuantity = beforeQuantity != null ? Math.max(0, beforeQuantity - quantity) : null;
+    const marginBefore = historical.margin != null && historical.quantity > 0 && beforeQuantity != null ? historical.margin * beforeQuantity / historical.quantity : null;
+    const marginAfter = historical.margin != null && historical.quantity > 0 && afterQuantity != null ? historical.margin * afterQuantity / historical.quantity : null;
+    const riskBefore = initialRisk != null && historical.quantity > 0 && beforeQuantity != null ? initialRisk * beforeQuantity / historical.quantity : null;
+    const riskAfter = initialRisk != null && historical.quantity > 0 && afterQuantity != null ? initialRisk * afterQuantity / historical.quantity : null;
+    const eventAt = related.map(fill => iso(fill.executedAt)).filter(Boolean).sort().at(-1) || iso(order.updatedAt) || iso(order.createdAt);
+    const reason = order.kind === 'PARTIAL' ? 'PARTIAL_TAKE_PROFIT' : String(order.kind).startsWith('TP') ? 'TAKE_PROFIT' : p.closeReason || p.exitState?.lastExitReason || (String(order.kind).startsWith('SL') ? 'STOP_LOSS' : 'CLOSE');
+    timeline.push({
+      id: `exit:${order.id}`, type: order.kind === 'PARTIAL' ? 'PARTIAL_EXIT' : closeEventType(reason), at: eventAt,
+      reason, orderId: order.id,
+      data: {
+        triggerR: order.kind === 'PARTIAL' ? positive(rules.partialAtR) : null,
+        quantity, percentage: historical.quantity > 0 ? quantity / historical.quantity * 100 : null,
+        price, grossPnl, commission, funding: null, netPnl,
+        remainingQuantity: afterQuantity, marginBefore, marginAfter,
+        marginReleased: marginBefore != null && marginAfter != null ? marginBefore - marginAfter : null,
+        riskBefore, riskAfter, riskReduced: riskBefore != null && riskAfter != null ? riskBefore - riskAfter : null,
+      },
+    });
+    beforeQuantity = afterQuantity;
+  }
+
+  let previousStop = initialStop;
+  let trailingActivated = false;
+  for (let index = 0; index < stopUpdates.length; index++) {
+    const update = stopUpdates[index], trailing = String(update.reason || '').includes('TRAILING');
+    const type = update.reason === 'BREAK_EVEN' ? 'BREAK_EVEN_ACTIVATED' : trailing && !trailingActivated ? 'TRAILING_ACTIVATED' : 'STOP_MOVED';
+    timeline.push({
+      id: `stop:${index}:${update.at}`, type, at: iso(update.at), reason: update.reason || 'STOP_MOVED',
+      data: { previousStop, newStop: Number(update.price), triggerR: update.reason === 'BREAK_EVEN' ? positive(rules.breakEvenAtR) : trailing ? positive(rules.trailingAtR) : null },
+    });
+    previousStop = Number(update.price);
+    trailingActivated ||= trailing;
+  }
+
+  for (const [index, fundingEvent] of (p.fundingState?.events || []).entries()) {
+    timeline.push({
+      id: `funding:${fundingEvent.id || index}`, type: 'FUNDING_APPLIED', at: iso(fundingEvent.at || fundingEvent.time), reason: fundingEvent.source || 'FUNDING',
+      data: { amount: finite(fundingEvent.amount), rate: finite(fundingEvent.rate), quantity: finite(fundingEvent.quantity), price: finite(fundingEvent.price), asset: fundingEvent.asset || p.settlementAsset },
+    });
+  }
+
+  for (const event of operationalEvents) {
+    if (!/(RECOVER|RECONCIL)/.test(String(event.type || ''))) continue;
+    timeline.push({ id: `event:${event.id}`, type: 'RECOVERY_RECONCILIATION', at: iso(event.createdAt), reason: event.type, data: { message: event.message || null } });
+  }
+  if (closed) timeline.push({
+    id: `closed:${p.id}`, type: 'POSITION_CLOSED', at: iso(p.closedAt) || iso(p.updatedAt), reason: p.closeReason || p.exitState?.lastExitReason || null,
+    data: { exitPrice: positive(p.exitPrice) ?? historical.averageExitPrice, remainingQuantity: remainingQuantity ?? 0, grossPnl: gross, commissions: fees, funding, netPnl: realizedResult.netPnl },
+  });
+  const unique = new Map();
+  for (const event of timeline.filter(event => event.at)) unique.set(`${event.type}:${event.at}:${event.orderId || ''}:${event.data?.newStop || ''}`, event);
+  const eventPriority = event => event.type === 'POSITION_CLOSED' ? 100 : ['TAKE_PROFIT','STOP_LOSS','TRAILING_STOP','BREAK_EVEN_CLOSE','MANUAL_CLOSE','TIME_STOP_TRIGGERED'].includes(event.type) ? 90 : 0;
+  const managementTimeline = [...unique.values()].sort((a, b) => new Date(a.at) - new Date(b.at) || eventPriority(a) - eventPriority(b) || String(a.id).localeCompare(String(b.id)));
+  const lastStopUpdate = stopUpdates.at(-1) || null;
+  const stopEvolution = {
+    initialStop, breakEvenStop: breakEvenUpdate ? Number(breakEvenUpdate.price) : null, currentStop,
+    improvement: initialStop != null && currentStop != null ? (currentStop - initialStop) * (p.side === 'LONG' ? 1 : -1) : null,
+    lastReason: lastStopUpdate?.reason || (initialStop === currentStop ? 'INITIAL_STOP' : null),
+    updates: stopUpdates.map(update => ({ at: iso(update.at), price: Number(update.price), reason: update.reason || null })),
+  };
+  return { initialExposure, currentExposure, realizedResult, unrealizedResult, riskEvolution, stopEvolution, managementState, managementTimeline };
+}
+
+module.exports = { historicalSize, projectPositionHistory };

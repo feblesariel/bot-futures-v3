@@ -31,3 +31,11 @@ Si V3 rechaza una operación demasiado reducida, consulte INSUFFICIENT_MEANINGFU
 ## Funcionamiento degradado
 
 Centro de mando muestra motivo humano, progreso y acción requerida. Ver detalles técnicos incluye componente, hora, lease, mercado y DB. Si requiresManualStart=false, PAPER intenta recuperar entradas después de validar. Si aparece RECOVERED_WAITING_FOR_MANUAL_START, revise el motivo e inicie el motor. Posiciones PAPER existentes siguen gestionándose con datos frescos y DB; DEGRADED bloquea entradas. Tras restart/reboot, el proceso arranca STOPPED y exige START. Campos de /health y diagnóstico: AUTONOMOUS_ENGINE.md y TROUBLESHOOTING.md.
+
+## Trazabilidad de una posición
+
+Detalle separa Estado actual, Exposición, Resultado hasta ahora, Gestión automática, timeline, Por qué abrió y detalle avanzado. Si hubo un parcial muestra cantidad/nocional/margen iniciales y actuales, cantidad cerrada, reducción y margen liberado. Margen liberado vuelve a Disponible V3; no es PnL.
+
+Resultado realizado neto = PnL bruto realizado − comisiones + funding. Resultado neto acumulado abierto = realizado neto + no realizado de la cantidad restante. Riesgo al stop se muestra separado y no incluye slippage, gaps, fees ni funding futuros.
+
+La timeline usa sólo snapshots, Orders, Fills, stop updates y eventos de funding/reconciliación persistidos. Registros sin evidencia muestran **No disponible**. **PnL realizado hoy V3 → Ver movimientos** desglosa fills y comisiones del día UTC; la suma coincide con la tarjeta y excluye funding.

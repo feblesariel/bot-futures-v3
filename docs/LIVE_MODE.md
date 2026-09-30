@@ -37,3 +37,7 @@ La nueva suite permanente usa dobles unitarios y no envía órdenes: [mantenimie
 ## Recuperación LIVE
 
 LIVE nunca auto-reanuda nuevas entradas desde DEGRADED. Ownership perdido, reconciliación pendiente, órdenes inciertas y protección incompleta exigen revisión y START con preflight/reconciliación. Protecciones ya colocadas en Binance son independientes del proceso; la gestión local requiere conectividad y ownership. /health distingue infraestructura recuperada de autorización para entradas. La política PAPER no autoriza LIVE.
+
+## Trazabilidad LIVE
+
+La auditoría usa sólo órdenes propias `BOTV3_`, trades reconciliados, income de funding y snapshots confirmados. La reconciliación persiste fills idempotentes y eventos de funding identificados; no atribuye trades externos. Posiciones antiguas cuyo tamaño/leverage inicial fue sobrescrito y carecen de entry fills o snapshot confirmado muestran **No disponible**.

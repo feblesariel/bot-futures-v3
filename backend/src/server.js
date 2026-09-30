@@ -5,6 +5,7 @@ const path = require("node:path"),
   bcrypt = require("bcryptjs"),
   jwt = require("jsonwebtoken"),
   pino = require("pino");
+const { Op } = require('sequelize');
 const db = require("./models"),
   cfg = require("./config"),
   Secrets = require("./services/secrets"),
@@ -576,7 +577,14 @@ async function main() {
     // stays mode-scoped, including external positions in the other stablecoin.
     const position = await db.Position.findOne({ where: { id: req.params.id, mode: bot.mode, ...(bot.mode === 'PAPER' ? { settlementAsset: bot.settlementAsset } : {}) } });
     if (!position) throw fault('Posición no encontrada.', 'NOT_FOUND', 404);
-    const [orders, fills] = await Promise.all([db.Order.findAll({ where: { positionId: position.id, mode: bot.mode } }), db.Fill.findAll({ where: { positionId: position.id, mode: bot.mode } })]);
+    const [orders, fills, operationalEvents] = await Promise.all([
+      db.Order.findAll({ where: { positionId: position.id, mode: bot.mode }, order: [['createdAt', 'ASC'], ['id', 'ASC']] }),
+      db.Fill.findAll({ where: { positionId: position.id, mode: bot.mode }, order: [['executedAt', 'ASC'], ['id', 'ASC']] }),
+      db.Event.findAll({
+        where: { mode: position.mode, [Op.and]: db.sequelize.where(db.sequelize.json('metadata.positionId'), Number(position.id)) },
+        order: [['createdAt', 'ASC'], ['id', 'ASC']],
+      }),
+    ]);
     let entryContext = null;
     if (position.managedByBot !== false && position.strategy !== 'IMPORTED') {
       const saved = position.thesis || {};
@@ -588,7 +596,11 @@ async function main() {
         if (decision) entryContext = { opportunity: decision.proposal, allocation: decision.portfolio?.plan || decision.portfolio?.allocation || null };
       }
     }
-    res.json({ ...engine.positionView(position), historicalSize: require('./services/position-history').historicalSize(position, orders, fills), entryContext: entryContext ? { ...entryContext, postFillRisk: position.thesis?.postFillRisk || null, initialExecution: position.thesis?.initialExecution || null } : null, recordedCloseReason: position.closeReason, closeReason: position.closeReason === 'STOP_LOSS' ? require('./services/exit').stopCloseReason(position) : position.closeReason, Orders: orders, Fills: fills });
+    const normalizedCloseReason = position.closeReason === 'STOP_LOSS' ? require('./services/exit').stopCloseReason(position) : position.closeReason;
+    const view = { ...engine.positionView(position), recordedCloseReason: position.closeReason, closeReason: normalizedCloseReason };
+    const history = require('./services/position-history');
+    const audit = history.projectPositionHistory(view, orders, fills, operationalEvents);
+    res.json({ ...view, ...audit, historicalSize: history.historicalSize(position, orders, fills), entryContext: entryContext ? { ...entryContext, postFillRisk: position.thesis?.postFillRisk || null, initialExecution: position.thesis?.initialExecution || null } : null, Orders: orders, Fills: fills });
   }));
   app.get(
     "/api/portfolio",

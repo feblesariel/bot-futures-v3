@@ -21,3 +21,7 @@ PAPER resuelve además el límite de cantidad que admite el fill adverso/comisi�
 Los tres controles de correlación son intencionales: score prioriza alternativas; multiplier0,65 modula riesgo solicitado; correlated cap limita concentración agregada. La penalización de ranking conserva umbral fijo0,7; multiplier/cap usan correlationThreshold configurable. Unknown del mismo lado conserva supuesto1 sólo para controles, con coeficiente null, status, sample, timestamps, positionId e inclusión en presupuesto persistidos. No son tres estimaciones independientes de riesgo ni un modelo VaR.
 
 `maxOpenPositions` es entero y cuenta PENDING/OPEN/CLOSING/RECONCILING propios. `decide` adquiere guard antes de await; ExecutionService comprueba cupos persistidos dentro de su exclusión. El lease MySQL existente impide múltiples procesos propietarios de la misma DB. Su funcionamiento real y la suite están **NOT_TESTED_IN_THIS_ENVIRONMENT**: [validación posterior](REPOSITORY_MAINTENANCE.md#validación-en-la-pc-operativa).
+
+## Riesgo observable por posición
+
+`initialRiskUsd` conserva el riesgo confirmado al abrir. `plannedRiskUsd` representa riesgo abierto al stop vigente y cantidad restante; no se sobrescribe la base inicial. La proyección informa reducción por parcial, mejora de stop o ambos. Margen liberado, PnL realizado, flotante y riesgo reducido son magnitudes separadas. Riesgo cero al stop no elimina slippage, gaps, comisiones o funding futuros.

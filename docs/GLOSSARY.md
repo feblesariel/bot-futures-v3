@@ -30,3 +30,11 @@ La interfaz incluye este glosario desde **Ayuda**. Estas definiciones describen 
 - **Backtest**: simulación histórica. **Walk-forward** de V3: evalúa una configuración fija en train y períodos posteriores OOS; no calibra ni promueve parámetros automáticamente.
 - **Decay / half-life**: ponderación gradual que da más relevancia a evidencia reciente.
 - **ESS**: tamaño efectivo por pesos (Kish); describe concentración de pesos, no independencia temporal. Contextos Learning superpuestos no crean trades nuevos.
+- **Cantidad inicial / restante**: unidades confirmadas al abrir / unidades todavía expuestas. Al cerrar, restante es cero y la inicial se conserva.
+- **Margen inicial / actual / liberado**: garantía confirmada al abrir / todavía reservada / diferencia liberada por reducción. Margen liberado no es PnL.
+- **PnL realizado / no realizado**: resultado ya contabilizado por fills, fees y funding / valoración flotante de la cantidad restante.
+- **Riesgo inicial / abierto**: pérdida planificada original al SL / distancia al stop vigente por cantidad restante. No incluye gaps ni costos futuros.
+- **Parcial**: cierre de una fracción de la posición; libera margen, realiza PnL y reduce exposición.
+- **Break-even (BE)**: mejora del stop hacia la entrada según el snapshot guardado; no garantiza resultado neto cero por costos o gaps.
+- **Trailing**: actualización favorable del stop según la regla guardada; nunca debe ensancharlo.
+- **Timeline de gestión**: secuencia de apertura, parciales, cambios de stop, funding, cierre y reconciliación basada sólo en evidencia persistida.

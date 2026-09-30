@@ -13,10 +13,9 @@ import {
   quantity,
   formatR,
   formatDuration,
-  formatEntryReason,
-  sizingExplanation,
 } from "./format";
 import { Card, MetricCard as Metric, EmptyState as Empty, Badge, DataTable as Table, LoadingState as SectionLoading, ErrorState as SectionError, Pagination as Pager, Button, Modal, Alert, FormField, AppShell, Sidebar, PageContainer, BadgeGroup, ButtonGroup } from './components/ui';
+import PositionDetail, { ManagementBadges } from './components/position-detail';
 
 const pages = [
   ["center", "Centro de mando"],
@@ -928,6 +927,7 @@ function CommandCenter({
       <div className="metrics command-metrics">
         {primaryMetrics.map(metric => <Metric key={metric.label} {...metric} />)}
       </div>
+      <RealizedMovements movements={account.realizedMovementsToday} total={account.realizedPnlToday} asset={d.settlementAsset} />
       <div className="metrics command-metrics">
         <Metric
           label="Mercados"
@@ -1210,6 +1210,7 @@ function Portfolio({ data, close, busy }) {
         tone={summary.realizedPnlToday > 0 ? 'positive' : summary.realizedPnlToday < 0 ? 'negative' : ''}
         help="Ejecuciones propias de hoy UTC, menos comisiones del día. Incluye parciales, excluye funding y posiciones externas. En LIVE suma USDT/USDC a 1:1." />
     </div>
+    <RealizedMovements movements={summary.realizedMovementsToday} total={summary.realizedPnlToday} asset={data.mode === 'PAPER' ? data.settlementAsset : 'USD'} />
     <Card title="Activos">
       <div className="wallet-assets">{assets.map(a => <section className="asset-balance" key={a.asset}>
         <h3>{a.asset}</h3>
@@ -1235,55 +1236,22 @@ function Portfolio({ data, close, busy }) {
   </div>;
 }
 
-function EntryExplanation({ position }) {
-  if (position.external || position.managedByBot === false || position.strategy === 'IMPORTED') return null;
-  const context = position.entryContext || position.thesis || {};
-  const entry = context.opportunity;
-  const plan = context.allocation || {};
-  const raw = Array.isArray(entry?.reasons) ? entry.reasons : entry?.reasons?.items || [];
-  const reasons = raw.map(formatEntryReason).filter(Boolean);
-  const sizing = plan.sizing;
-  const detailMoney = v => v == null ? 'No disponible' : money(v, position.settlementAsset);
-  return <section className="entry-explanation">
-    <h3>Por qué abrió esta operación</h3>
-    {!entry || !Object.keys(entry).length ? <p className="hint">Contexto de entrada no disponible en este registro.</p> : <>
-      <div className="entry-context"><Badge size="sm">{status(entry.regime)}</Badge><span>Score al entrar <b>{entry.score != null ? num(entry.score)+' / 100' : '—'}</b></span></div>
-      {reasons.length > 0 && <div className="entry-signal"><h4>Señal detectada</h4><p>{reasons[0]}</p></div>}
-      {reasons.length > 1 && <><h4>Factores principales</h4><ul className="entry-reasons">{reasons.slice(1).map((reason,i) => <li key={i}><span aria-hidden="true">✓</span> {reason}</li>)}</ul></>}
-      <div className="entry-plan">{[
-        ['Riesgo inicial', detailMoney(position.initialRiskUsd ?? plan.riskUsd)],
-        ['Stop inicial', price(position.stopPrice ?? entry.stopPrice ?? entry.invalidationPrice,position.tickSize)],
-        ['Objetivo inicial', price(position.targetPrice ?? entry.targetCandidates?.[0] ?? entry.targetPrice,position.tickSize)]
-      ].map(([label,value]) => <div key={label}><span>{label}</span><b>{value}</b></div>)}</div>
-      <p className="hint">{sizingExplanation(sizing, entry.direction)}</p>
-    </>}
-  </section>;
-}
-
-function PositionDetail({ position: p, close }) {
-  const closed = p.status === 'CLOSED', external = p.external || p.managedByBot === false || p.strategy === 'IMPORTED';
-  const duration = p.openedAt && (closed ? p.closedAt : true) ? (new Date(closed ? p.closedAt : Date.now()) - new Date(p.openedAt)) / 1000 : null;
-  const pnl = closed ? p.netPnl : p.unrealizedPnl;
-  const historical = p.historicalSize || {};
-  const historicalMoney = value => value == null ? 'No disponible' : money(value,p.settlementAsset);
-  const initialLeverage = historical.leverage == null ? 'No disponible' : historical.leverage+'x';
-  const groups = [
-    [closed ? 'Tamaño histórico de entrada' : 'Tamaño y margen', [[closed ? 'Nocional inicial' : 'Tamaño',closed ? historicalMoney(historical.notional) : money(p.notional,p.settlementAsset)], [closed ? 'Margen inicial' : 'Margen',closed ? historicalMoney(historical.margin) : money(p.margin,p.settlementAsset)], [closed ? 'Cantidad inicial' : 'Cantidad restante',closed && historical.quantity == null ? 'No disponible' : quantity(closed ? historical.quantity : p.remainingQuantity ?? p.quantity,p.stepSize)], [closed ? 'Leverage inicial' : 'Apalancamiento',closed ? initialLeverage : p.leverage ? p.leverage+'x' : '—'], ['Tipo de margen',status(p.marginMode)]]],
-    ['Mercado', [[closed ? 'Entrada media confirmada' : 'Entrada',closed && historical.entryPrice == null ? 'No disponible' : price(closed ? historical.entryPrice : p.entryPrice,p.tickSize)], [closed ? 'Salida media confirmada' : p.mode === 'LIVE' ? 'Precio de marca' : 'Precio actual',closed && historical.averageExitPrice == null ? 'No disponible' : price(closed ? historical.averageExitPrice : p.markPrice ?? p.currentPrice,p.tickSize)], ['Liquidación',p.mode === 'PAPER' ? '—' : price(p.liquidationPrice,p.tickSize)]]],
-    ['Protección', [['SL',price(p.currentStop ?? p.stopPrice,p.tickSize)], ['TP',price(p.targetPrice,p.tickSize)], ...(closed ? [['Motivo de cierre',status(p.closeReason)]] : [])]],
-    ...(!external ? [['Costos', [['Comisiones',money(p.fees,p.settlementAsset)], ['Funding',signedMoney(p.funding,p.settlementAsset)]]]] : []),
-    ['Tiempo', [['Apertura',date(p.openedAt)], ['Duración',formatDuration(duration)], ...(closed ? [['Cierre',date(p.closedAt)]] : [])]],
-  ];
-  return <Modal title={p.symbol+' · '+(external ? 'Externa / sólo lectura' : closed ? 'Operación cerrada' : 'Posición V3')} close={close}>
-    <div className="position-identity"><BadgeGroup><Badge size="sm" tone={p.side === 'LONG' ? 'good' : 'danger'}>{p.side}</Badge><Badge size="sm">{external ? 'EXTERNA · READ ONLY' : 'V3'}</Badge><Badge size="sm">{status(p.status)}</Badge><Badge size="sm">{p.mode} · {p.settlementAsset}</Badge></BadgeGroup>{!external && <p>{status(p.strategy)}</p>}</div>
-    <div className="position-headline metrics">
-      <Metric label={closed ? 'Resultado neto' : 'PnL no realizado'} value={signedMoney(pnl,p.settlementAsset)} tone={pnl>0?'positive':pnl<0?'negative':''}/>
-      {!closed && <Metric label="ROI sobre margen" value={percent(p.pnlPct)}/>}
-      {!external && <Metric label={closed ? 'Resultado R' : 'R actual'} value={formatR(closed ? p.realizedR : p.currentR)}/>}
+function RealizedMovements({ movements = [], total, asset }) {
+  return <details className="realized-breakdown">
+    <summary>Ver movimientos del PnL realizado de hoy</summary>
+    <div className="realized-movements">
+      {movements.length ? movements.map(movement => <div className="realized-movement" key={movement.id}>
+        <div><b>{movement.symbol}</b><small>{status(movement.type)} · {date(movement.at)}</small></div>
+        <div className="realized-components">
+          {Number(movement.grossPnl) !== 0 && <span>PnL bruto <b className={Number(movement.grossPnl) > 0 ? 'positive' : 'negative'}>{signedMoney(movement.grossPnl,movement.asset)}</b></span>}
+          {Number(movement.commissions) !== 0 && <span>Comisión <b className="negative">-{money(movement.commissions,movement.asset)}</b></span>}
+          <span>Aporte neto <b className={Number(movement.netPnl) > 0 ? 'positive' : Number(movement.netPnl) < 0 ? 'negative' : ''}>{signedMoney(movement.netPnl,movement.asset)}</b></span>
+        </div>
+      </div>) : <p className="hint">No hay fills propios registrados hoy.</p>}
+      <div className="realized-total"><span>Total realizado hoy</span><b className={Number(total) > 0 ? 'positive' : Number(total) < 0 ? 'negative' : ''}>{signedMoney(total,asset)}</b></div>
+      <p className="hint">Suma exacta de PnL bruto de fills menos sus comisiones, en UTC. Funding no forma parte de esta tarjeta.</p>
     </div>
-    <div className="position-groups">{groups.map(([title,fields]) => <section key={title}><h3>{title}</h3><dl>{fields.map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>)}</div>
-    {external ? <p className="hint">Posición externa a V3. No se administra ni se incluye en sus resultados.</p> : <EntryExplanation position={p} />}
-  </Modal>;
+  </details>;
 }
 
 function PositionTable({ positions, close, busy }) {
@@ -1306,7 +1274,7 @@ function PositionTable({ positions, close, busy }) {
   }
   return <><Table headers={['Contrato / lado','Tamaño / margen','Entrada / actual','PnL / ROI','SL / TP','Apalancamiento','Acciones']}
     rows={positions.map(p => <tr key={p.id}>
-      <td><b>{p.symbol}</b><BadgeGroup><Badge size="sm" tone={p.side === 'LONG' ? 'good' : 'danger'}>{p.side}</Badge><Badge size="sm">{p.external ? 'EXTERNA' : 'V3'}</Badge></BadgeGroup><small>{p.settlementAsset} · {p.external ? 'Sólo lectura' : status(p.strategy)}</small><small>{status(p.status)}</small></td>
+      <td><b>{p.symbol}</b><BadgeGroup><Badge size="sm" tone={p.side === 'LONG' ? 'good' : 'danger'}>{p.side}</Badge><Badge size="sm">{p.external ? 'EXTERNA' : 'V3'}</Badge></BadgeGroup><small>{p.settlementAsset} · {p.external ? 'Sólo lectura' : status(p.strategy)}</small><small>{status(p.status)}</small>{!p.external&&<ManagementBadges management={p.managementState}/>}</td>
       <td>{money(p.notional,p.settlementAsset)}<small>Margen: {money(p.margin,p.settlementAsset)}</small></td>
       <td>{price(p.entryPrice,p.tickSize)}<small title={p.mode === 'PAPER' ? 'Último precio del stream de velas 5m; proxy de valoración PAPER, no mark oficial Binance.' : 'Precio de marca confirmado en Binance.'}>{p.mode === 'LIVE' ? 'Marca' : 'Actual'}: {price(p.currentPrice,p.tickSize)}{!p.marketFresh && ' · último dato'}</small></td>
       <td className={Number(p.unrealizedPnl)>0?'positive':Number(p.unrealizedPnl)<0?'negative':''}>{signedMoney(p.unrealizedPnl,p.settlementAsset)}<small>ROI {percent(p.pnlPct)}</small></td>

@@ -24,3 +24,9 @@ Configuración → Reiniciar PAPER elimina definitivamente toda la simulación: 
 ## Posiciones abiertas durante DEGRADED
 
 DEGRADED bloquea nuevas entradas. Con lease y precio fresco, onTick sigue llamando ExitManager para hard SL, TP, partial, break-even, trailing, time stop, MFE/MAE, PnL y checkpoints. Funding y revaluación continúan por mantenimiento. No se simulan fills sin datos/DB. START y restart preservan posiciones y cooldowns: initialize recupera OPEN_PROTECTED y suscribe sus símbolos. Política: AUTONOMOUS_ENGINE.md.
+
+## Auditoría de gestión PAPER
+
+Entrada, parcial y cierre quedan en Orders/Fills. `thesis.initialExecution` conserva cantidad, precio, nocional, margen, leverage y riesgo iniciales. `remainingQuantity/notional/margin/plannedRiskUsd/currentStop` describen lo que queda. Stop updates sólo se guardan cuando mejoran y se deduplican al presentarlos. Cada funding PAPER futuro guarda hora programada, importe, tasa, cantidad y precio observado; no se inventan pagos antiguos.
+
+Tras restart, el detalle reconstruye apertura, parciales, BE, trailing, funding y cierre desde MySQL. No depende de memoria runtime ni escribe por tick para formar la timeline.

@@ -20,3 +20,7 @@ La suite backend/test usa Node test runner con modelos/config reemplazados antes
 ## Incidentes DEGRADED
 
 Configuration.state gobierna entradas; /health describe causa y recuperación. Mercado, DB transitoria y REST público pueden auto-recuperarse en PAPER tras las validaciones de AUTONOMOUS_ENGINE.md. Lease perdido, incertidumbre financiera o fallo desconocido exigen START. Exits PAPER continúan con DB y precios frescos. Event registra ENGINE_STATE_CHANGED sin repetir la misma transición. Un crash/reboot necesita arranque externo y después START manual.
+
+## Proyección de auditoría de posiciones
+
+`position-history.js` es el presenter financiero de detalle. Une Position, policy/thesis snapshots, Orders, Fills y eventos relacionados; React no reconstruye fórmulas financieras. La lista recibe un resumen liviano desde `positionView`; `/api/positions/:id` agrega toda la timeline. Se reutilizan JSON y tablas existentes, sin migración. Los nuevos pagos de funding se guardan como eventos discretos en `fundingState.events`.

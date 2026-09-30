@@ -85,3 +85,11 @@ FinancialAccounts, paperInitialEquity, paperAccountStartedAt y paperGeneration s
 Detalles: [auditoría del motor](DECISION_ENGINE_AUDIT.md) y [consolidación de producto](PRODUCT_CONSOLIDATION.md).
 
 La lectura del balance para ENTRY/CLOSE/FUNDING PAPER se realiza bajo lock de Configuration dentro de la cola transaccional; CLOSE/FUNDING recargan también Position bajo lock para conservar funding/PnL/cantidad actual ante un cierre manual concurrente. No se crean cash movements por flotante ni por una autorización administrativa. Sizing y UI comparten los resultados de AccountingService. Las validaciones de contabilidad real, transacciones MySQL y reconciliación están **NOT_TESTED_IN_THIS_ENVIRONMENT**; la suite unitaria aislada y el plan operativo se documentan en [mantenimiento](REPOSITORY_MAINTENANCE.md).
+
+## Exposición original y remanente
+
+La exposición inicial confirmada se toma de `thesis.initialExecution`; si falta, sólo se aceptan entry Fills propios o evidencia post-fill confirmada. PAPER antiguo puede usar sus campos iniciales porque nunca se mutaron durante parciales. LIVE antiguo sin evidencia suficiente queda **No disponible**.
+
+La exposición actual usa `remainingQuantity`, `notional` y `margin`. Margen liberado = margen inicial confirmado − margen actual; describe capital ya no reservado, no ganancia. Riesgo inicial permanece inmutable. Riesgo abierto usa stop vigente y cantidad restante; puede reducirse por cantidad, stop o ambos.
+
+`realizedResult.netPnl` reconcilia `grossPnl - fees + funding`. El flotante usa sólo `remainingQuantity`. La tarjeta diaria aplica otra ventana: fills ejecutados hoy UTC menos sus comisiones, incluso para posiciones abiertas.

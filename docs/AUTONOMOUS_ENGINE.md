@@ -28,3 +28,7 @@ Cada cambio emite Event ENGINE_STATE_CHANGED con from, to, reason, component, er
 El endpoint /health agrega engineState, degradedReason, degradedSince, degradedComponent, infrastructureRecovered, recoveryState, requiresManualStart, manualStartReason, recoveryPending, retryAfterMs, leaseStatus, ownershipStatus, lease (conexión propietaria y heartbeat), marketState, marketFresh, databaseState, lastHealthyAt, lastRunningAt, lastRecoveryAt y lastError sanitizado. engine puede reflejar una degradación de mercado antes de persistirla; engineState es el valor persistido. marketFresh requiere WS y HTF frescos. Los últimos tiempos son de la vida del proceso actual y pueden ser null. Un DEGRADED heredado sin evento conocido se etiqueta UNKNOWN_PREVIOUS_INCIDENT y exige START manual.
 
 Crash de Node, restart manual o reboot requieren arranque externo. initialize registra PROCESS_RESTART, restaura posiciones PAPER y cooldowns, deja entradas STOPPED y exige START. Esta tarea no instala supervisor.
+
+## Persistencia de la gestión
+
+Orders/Fills auditan apertura, parciales y cierres; `exitState.stopUpdates` audita BE/trailing; `fundingState.events` guarda pagos nuevos; Event con `positionId` aporta recovery/reconciliación relevante. MFE/MAE usa checkpoints y no se convierte en log de ticks. La API proyecta `initialExposure`, `currentExposure`, `realizedResult`, `unrealizedResult`, `riskEvolution`, `managementState` y `managementTimeline` con el `policySnapshot` de cada posición.

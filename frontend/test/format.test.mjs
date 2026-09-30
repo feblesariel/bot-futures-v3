@@ -1,0 +1,13 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+const source = await readFile(new URL('../src/format.js', import.meta.url), 'utf8');
+const format = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+
+test('mobile formatters preserve money and quantity units at exchange precision', () => {
+  assert.match(format.money(603.539, 'USDT'), /603,54 USDT$/);
+  assert.equal(format.quantity(39.27, '0.01'), '39,27');
+  assert.equal(format.price(5.071757, '0.001'), '5,072');
+  assert.equal(format.percent(32.8), '32,8%');
+});
