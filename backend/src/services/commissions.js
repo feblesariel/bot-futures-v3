@@ -1,6 +1,6 @@
 // Native fees remain immutable evidence. No current-price or stablecoin-parity
 // fallback is allowed. A resolver must supply a timestamped, auditable quote.
-const pendingMessage = 'Se recibió una comisión en un activo distinto de la moneda de liquidación y V3 no pudo valorarla automáticamente. Nuevas entradas bloqueadas hasta confirmar la valuación; la exposición se reconcilia por separado.';
+const pendingMessage = 'La comisión nativa Binance está confirmada; su valoración histórica sigue pendiente. Los resultados netos exactos están pendientes y el riesgo utiliza una reserva estimada, sin alterar las protecciones.';
 const pendingError = positionIds => Object.assign(Error(pendingMessage), { code: 'COMMISSION_VALUATION_PENDING', positionIds });
 const key = fill => String(fill.exchangeTradeId ?? fill.id);
 const timestamp = fill => Number(fill.time ?? new Date(fill.executedAt).getTime());
@@ -8,33 +8,53 @@ const canonical = value => String(value).replace(/(\.\d*?)0+$/,'$1').replace(/\.
 function validQuote(quote, fill, settlementAsset) {
   return quote?.asset === fill.commissionAsset && quote.settlementAsset === settlementAsset &&
     Number(quote.asOf) === timestamp(fill) && Number.isFinite(Number(quote.price)) && Number(quote.price) > 0 &&
-    typeof quote.source === 'string' && quote.source.length > 0 && typeof quote.reference === 'string' && quote.reference.length > 0;
+    typeof quote.source === 'string' && quote.source.length > 0 && typeof quote.reference === 'string' && quote.reference.length > 0 &&
+    (quote.priceTimestamp == null || Math.abs(Number(quote.priceTimestamp)-timestamp(fill)) < 60000);
 }
-async function valueCommissions(fills, settlementAsset, previous = {}, resolver) {
+function nativeTotals(commissions) {
+  const groups=new Map();
+  for(const item of commissions){const amount=String(item.amount), decimals=(amount.split('.')[1]||'').length,group=groups.get(item.asset)||[];group.push({amount,decimals});groups.set(item.asset,group);}
+  return [...groups].map(([asset,rows])=>{const scale=Math.max(...rows.map(r=>r.decimals));const units=rows.reduce((sum,r)=>sum+BigInt(r.amount.replace('.',''))*10n**BigInt(scale-r.decimals),0n);const text=units.toString().padStart(scale+1,'0');return {asset,amount:scale?canonical(`${text.slice(0,-scale)}.${text.slice(-scale)}`):text};});
+}
+async function valueCommissions(fills, settlementAsset, previous = {}, resolver, {now=Date.now(),estimateRatePct=0.06} = {}) {
+  previous ||= {};
   const commissions = [];
+  const seen=new Map();
   for (const fill of fills) {
     const amount = String(fill.commission ?? '0'), asset = fill.commissionAsset;
-    if (!Number.isFinite(Number(amount)) || Number(amount) < 0 || !asset)
+    if (!/^\d+(\.\d+)?$/.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) < 0 || !/^[A-Z0-9]{2,20}$/.test(asset||'') || !Number.isSafeInteger(timestamp(fill)) || timestamp(fill)<=0)
       throw Object.assign(Error('La evidencia de comisión LIVE es inválida.'), {code:'LIVE_ACCOUNTING_INVALID'});
-    const base = {tradeId:key(fill), orderId:String(fill.orderId ?? ''), amount, asset, settlementAsset, executedAt:timestamp(fill)};
+    const base = {tradeId:key(fill), orderId:String(fill.orderId ?? ''), amount, asset, nativeAmount:amount,nativeAsset:asset,sourceAsset:asset,targetAsset:settlementAsset,settlementAsset,executedAt:timestamp(fill),fillTimestamp:timestamp(fill),assetVerified:['USDT','USDC','BNB',settlementAsset].includes(asset)};
+    const identity=JSON.stringify(base),existing=seen.get(base.tradeId);
+    if(existing){if(existing!==identity)throw Object.assign(Error('Comisión duplicada con evidencia contradictoria.'),{code:'LIVE_ACCOUNTING_INVALID'});continue;}seen.set(base.tradeId,identity);
+    const prior=previous.commissions?.find(item=>item.tradeId === base.tradeId);
+    if(prior && (canonical(prior.amount)!==canonical(amount)||prior.asset!==asset||prior.executedAt!==base.executedAt))throw Object.assign(Error('Cambió la evidencia nativa de una comisión ya registrada.'),{code:'LIVE_ACCOUNTING_INVALID'});
     if (Number(amount) === 0 || asset === settlementAsset) {
-      commissions.push({...base,status:'VALUED',conversionPrice:1,convertedAmount:Number(amount),source:'BINANCE_USER_TRADES',reference:key(fill)});
+      commissions.push({...base,status:'VALUED',valuationStatus:'VALUED',conversionPrice:asset===settlementAsset?1:null,conversionRate:asset===settlementAsset?1:null,priceTimestamp:base.executedAt,convertedAmount:Number(amount),source:'BINANCE_USER_TRADES',sourceType:asset===settlementAsset?'NATIVE_SETTLEMENT':'ZERO_COMMISSION',reference:key(fill),conversionPath:[],provisionalAmount:null});
       continue;
     }
-    const saved = previous.commissions?.find(item=>item.tradeId === base.tradeId && canonical(item.amount) === canonical(amount) && item.asset === asset && item.executedAt === base.executedAt && item.status === 'VALUED');
-    let quote = saved && {asset,settlementAsset:saved.settlementAsset,asOf:saved.executedAt,price:saved.conversionPrice,source:saved.source,reference:saved.reference};
-    if (!validQuote(quote,fill,settlementAsset) && resolver) {
+    const saved = prior?.status==='VALUED'?prior:null;
+    let quote = saved && {...saved,asset,settlementAsset:saved.settlementAsset,asOf:saved.executedAt,price:saved.conversionPrice};
+    let failureCode=prior?.lastErrorCode||null,attempts=prior?.attempts||0,lastAttemptAt=prior?.lastAttemptAt||null,nextRetryAt=prior?.nextRetryAt||null;
+    if (!validQuote(quote,fill,settlementAsset) && resolver && (!nextRetryAt || now >= Number(nextRetryAt))) {
+      attempts++;lastAttemptAt=now;
       try { quote = await resolver({asset,settlementAsset,at:base.executedAt,tradeId:base.tradeId,amount}); }
-      catch { quote = null; } // The native evidence survives provider failure.
+      catch(error) {if(['LIVE_ACCOUNTING_INVALID','COMMISSION_ASSET_UNKNOWN'].includes(error.code))throw error;quote = null;base.assetVerified ||= error.assetVerified===true;failureCode=String(error.code||'COMMISSION_PRICE_UNAVAILABLE');}
+      nextRetryAt=now+Math.min(900000,30000*2**Math.min(attempts-1,5));
     }
-    commissions.push(validQuote(quote,fill,settlementAsset)
-      ? {...base,status:'VALUED',conversionPrice:Number(quote.price),convertedAmount:Number(amount)*Number(quote.price),source:quote.source,reference:quote.reference}
-      : {...base,status:'PENDING',conversionPrice:null,convertedAmount:null,source:null,reference:null});
+    if(validQuote(quote,fill,settlementAsset))commissions.push({...base,assetVerified:true,status:'VALUED',valuationStatus:'VALUED',conversionPrice:Number(quote.price),conversionRate:Number(quote.price),convertedAmount:Number(amount)*Number(quote.price),source:quote.source,reference:quote.reference,priceTimestamp:quote.priceTimestamp??base.executedAt,sourceType:quote.sourceType||'VERIFIED_TIMESTAMP_QUOTE',interval:quote.interval||null,symbol:quote.symbol||null,conversionPath:quote.conversionPath||[],evidence:quote.evidence||null,provisionalAmount:null});
+    else {
+      const notional=Number(fill.quoteQty ?? Number(fill.price)*Number(fill.qty??fill.quantity)),rate=Number(estimateRatePct);
+      const provisionalAmount=notional>0&&Number.isFinite(notional)&&rate>0&&Number.isFinite(rate)?notional*rate/100:null;
+      commissions.push({...base,assetVerified:base.assetVerified||prior?.assetVerified===true,status:'PENDING',valuationStatus:'PENDING',conversionPrice:null,conversionRate:null,convertedAmount:null,priceTimestamp:null,source:null,reference:null,provisionalAmount,estimateRatePct:rate,estimateSource:'LIVE_SAFETY_FEE_RESERVE',attempts,lastAttemptAt,nextRetryAt,lastErrorCode:failureCode});
+    }
   }
   const pending = commissions.filter(item=>item.status === 'PENDING');
+  const knownConvertedTotal=commissions.reduce((sum,item)=>sum+(item.convertedAmount??0),0);
+  const provisionalReserve=pending.every(item=>item.provisionalAmount!==null)?pending.reduce((sum,item)=>sum+item.provisionalAmount,0):null;
   return {status:pending.length?'PENDING':'VALUED',settlementAsset,commissions,pendingCount:pending.length,
-    convertedTotal:pending.length?null:commissions.reduce((sum,item)=>sum+item.convertedAmount,0),
-    knownConvertedTotal:commissions.reduce((sum,item)=>sum+(item.convertedAmount??0),0)};
+    feesNative:nativeTotals(commissions),convertedTotal:pending.length?null:knownConvertedTotal,
+    knownConvertedTotal,provisionalReserve,riskConvertedTotal:provisionalReserve===null?null:knownConvertedTotal+provisionalReserve};
 }
 function valuedFillCommission(fill, position) {
   if (Number(fill.commission || 0) === 0) return 0;
@@ -42,4 +62,4 @@ function valuedFillCommission(fill, position) {
   const saved = position.thesis?.commissionAccounting?.commissions?.find(item=>item.tradeId === key(fill) && item.status === 'VALUED' && canonical(item.amount) === canonical(fill.commission) && validQuote({asset:item.asset,settlementAsset:item.settlementAsset,asOf:item.executedAt,price:item.conversionPrice,source:item.source,reference:item.reference},fill,position.settlementAsset));
   return saved ? Number(fill.commission)*saved.conversionPrice : null;
 }
-module.exports = {valueCommissions,valuedFillCommission,pendingError,pendingMessage};
+module.exports = {valueCommissions,valuedFillCommission,pendingError,pendingMessage,nativeTotals};

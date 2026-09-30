@@ -1,0 +1,104 @@
+# Manual de uso
+
+Guía del panel y sus estados. Para preparar la aplicación, consulte [Instalación](installation.md). PAPER simula operaciones; LIVE utiliza la cuenta real y exige habilitación y preflight separados.
+
+## Primer uso
+
+1. En una instalación nueva, ejecute setup y arranque el servidor. Ingrese con el usuario creado por el asistente.
+2. Seleccione PAPER, USDC o USDT, capital y perfil de riesgo. La moneda define universo y unidades. Los perfiles rellenan límites, no predicen rentabilidad.
+3. Revise capital, riesgo por operación, riesgo total, leverage y posiciones máximas.
+4. Inicie el motor sólo en el entorno previsto. STARTING carga datos; RUNNING requiere mercado fresco y estado seguro.
+
+En una instalación con historia, revise su contexto antes de cualquier actualización. No use reset para resolver incidentes.
+
+## Navegación
+
+| Vista | Función |
+| --- | --- |
+| Centro de mando | Estado, capital, PnL, riesgo, posiciones, mercados y aprendizaje |
+| Mercados | Universo, prioridad del scanner y Active Watch |
+| Cartera | Balances, posiciones e historial propio |
+| Configuración | Políticas, credenciales y preparación LIVE |
+| Ayuda | Glosario y significado de métricas |
+
+Learning aparece como indicador; Research, Shadow y los datos detallados de decisiones se conservan internamente. El dashboard no inicia experimentos por visitarlo.
+
+## Capital y límites
+
+En PAPER, Capital PAPER define saldo ficticio inicial y presupuesto. En LIVE, Capital a operar autoriza una parte de la cuenta Binance. Cambiar esa asignación no reinicia balances ni performance.
+
+Reinvertir ganancias ON autoriza beneficio neto realizado propio; OFF mantiene presupuesto base. El flotante y los resultados externos no se reinvierten. Ambos modos respetan patrimonio, disponible y caps. Leverage es un techo, no amplía el riesgo autorizado.
+
+Los cambios de política requieren motor detenido. Una posición conserva su snapshot de entrada. Cambiar PAPER/LIVE o moneda exige las condiciones de contexto; no mezcla datos de los dos modos. [Configuración](../operations/configuration.md).
+
+## Lectura del dashboard
+
+| Cifra | Interpretación |
+| --- | --- |
+| Balance de margen | Saldo más flotante; LIVE procede de Binance |
+| Disponible V3 | Cash realizado autorizado, libre después de reserva propia |
+| Utilizable | Capacidad adicionalmente limitada por seguridad y disponible de cuenta |
+| PnL no realizado V3 | Flotante sobre cantidad restante propia |
+| PnL realizado hoy V3 | Fills propios de hoy UTC menos fees valoradas; funding aparte |
+| Resultados 7/30 días | Neto completo de operaciones cerradas en la ventana |
+| Riesgo abierto | Distancia al stop por cantidad restante; distinto del margen |
+
+Una externa puede mover el balance Binance sin generar performance V3. Cartera aproxima el total USDT/USDC a USD y no incluye otros activos en ese total. [Fórmulas y fuentes](../reference/capital-management.md).
+
+Si falta valoración de una comisión, los balances Binance y el riesgo estructural siguen visibles. El neto exacto permanece pendiente; disponible V3 utiliza reserva identificada como estimación.
+
+## Posiciones y detalle
+
+La tabla prioriza contrato/dirección, tamaño, margen, entrada/mark, PnL/ROI, stop, objetivo y leverage. Detalle separa exposición inicial y actual, resultado, gestión y contexto de entrada.
+
+Por qué abrió esta operación muestra estrategia, régimen, score, razones, niveles y sizing persistidos. No utiliza mercado actual para explicar el pasado. Score y confidence no son probabilidades.
+
+Después de un parcial, la cantidad inicial se conserva y el remanente disminuye. Margen liberado vuelve a disponibilidad y no es ganancia. Una posición CLOSED conserva tamaño y precios iniciales confirmados, aunque restante sea cero.
+
+La timeline utiliza snapshots, Orders, Fills, stopUpdates y eventos. Datos antiguos sin evidencia muestran No disponible; el desglose técnico permanece en API/journal. Una externa no recibe señales atribuidas a V3 y es sólo lectura.
+
+## Estados y recuperación
+
+| Estado o mensaje | Significado |
+| --- | --- |
+| STARTING | Cargando y validando datos |
+| RUNNING | Motor habilitado para evaluar entradas |
+| PAUSED / STOPPED | Entradas deshabilitadas; no elimina protecciones |
+| DEGRADED | Incidente bloquea entradas; revisar causa humana y detalles |
+| OPEN_PROTECTED | Posición propia con SL/TP simulados o confirmados según modo |
+| RECONCILING / ORDER_UNCERTAIN | Resultado de ejecución pendiente; START debe bloquearse |
+| Comisión pendiente de valoración | Importe nativo conocido; neto exacto pendiente |
+
+PAPER puede recuperar fallos transitorios después de validar infraestructura. LIVE no auto-reanuda entradas. RECOVERED_WAITING_FOR_MANUAL_START requiere revisar el incidente antes de iniciar. Restart deja entradas STOPPED.
+
+Las protecciones duras LIVE permanecen en Binance durante una interrupción de Node; la gestión dinámica necesita proceso, datos y ownership. [Motor autónomo](../architecture/autonomous-engine.md) y [Diagnóstico](../operations/troubleshooting.md).
+
+## Mercados
+
+Watch Score ordena de mayor a menor, con empate por símbolo y sin score al final. Score, spread y funding muestran dos decimales; los dos últimos son porcentajes. Ausencias se muestran como —.
+
+Actualizar vuelve a consultar la vista, no fuerza un nuevo escaneo. Reconectar Market Data utiliza el resync del watchdog y se ofrece ante fallos; no reinicia streams saludables.
+
+## Preparación LIVE
+
+Guarde API Key/Secret cifrados y pruebe conexión. El preflight muestra ✓ correcto, ! pendiente y × bloqueado. Comprueba credenciales, cuenta, modo, capital, exposición y restricciones; no autoriza una orden por mostrar requisitos correctos.
+
+Una externa en el mismo contrato bloquea ENTRY; otras se evalúan con límites de cuenta. No se cierran, cancelan ni modifican desde esta preparación. Seleccionar LIVE para lectura no habilita ejecución autónoma. [Condiciones LIVE](../operations/live-mode.md).
+
+Comisiones Binance en Detalle muestra nativos por activo y equivalente histórico, o Valoración pendiente. Una comisión conocida sin convertir no equivale a un fill incierto; fills incompletos sí bloquean entradas. Learning espera el neto completo. [Comisiones LIVE](../reference/live-commissions.md).
+
+## Reset PAPER
+
+Reiniciar PAPER elimina toda la simulación. Exige motor detenido, escribir RESET PAPER y aceptar el descarte de posiciones simuladas si las hubiera. El nuevo capital define saldo y presupuesto; LIVE, usuario y credenciales permanecen intactos.
+
+No es un procedimiento de diagnóstico ni de mantenimiento. [PAPER](../operations/paper-mode.md).
+
+## Conexión y notificaciones
+
+Telegram requiere Bot Token y Chat ID guardados desde Configuración. Binance y Telegram almacenan secretos cifrados. No publique .env ni regenere APP_MASTER_KEY después de guardar credenciales.
+
+Si falla la carga inicial, use Reintentar y consulte detalles técnicos. Una base nueva válida abre onboarding. Un 500/503 o fallo de red no elimina la sesión; logout del navegador no detiene el backend.
+
+---
+
+[Volver al índice](../README.md)

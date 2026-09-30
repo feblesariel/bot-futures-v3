@@ -110,7 +110,7 @@ function reconciliationFixture({trades=[trade(),{...trade(),id:413590692,orderId
   return{engine,p,intents,persisted,records,transitions,bot};
 }
 test('incident replay: balanced native BNB fills finalize flat position before accounting warning',async()=>{
-  const f=reconciliationFixture();await f.engine.reconcileLive();assert.equal(f.p.status,'CLOSED');assert.equal(f.p.quantity,0.37);assert.equal(f.p.remainingQuantity,0);assert.equal(f.p.margin,0);assert.equal(f.p.notional,0);assert.equal(f.p.plannedRiskUsd,0);assert.equal(f.p.grossPnl,-0.0037);assert.equal(f.p.netPnl,null);assert.equal(f.persisted.length,2);assert.equal(f.engine.accountingWarnings[0].exposure,'NONE');assert.equal(f.transitions[0][0],'COMMISSION_VALUATION_PENDING');
+  const f=reconciliationFixture();await f.engine.reconcileLive();assert.equal(f.p.status,'CLOSED');assert.equal(f.p.quantity,0.37);assert.equal(f.p.remainingQuantity,0);assert.equal(f.p.margin,0);assert.equal(f.p.notional,0);assert.equal(f.p.plannedRiskUsd,0);assert.equal(f.p.grossPnl,-0.0037);assert.equal(f.p.netPnl,null);assert.equal(f.persisted.length,2);assert.equal(f.engine.accountingWarnings[0].exposure,'NONE');assert.equal(f.transitions.length,0);
   await f.engine.reconcileLive();assert.equal(f.records.filter(e=>e[0]==='CLOSED').length,1);assert.equal(f.persisted.length,2);
 });
 test('order absent from point lookup but present in allOrders links earlier entry and reconstructs balanced fills',async()=>{
@@ -123,8 +123,22 @@ test('order absent from point lookup but present in allOrders links earlier entr
 test('userTrades foreign commission persists native data, and verified conversion restores net',async()=>{
   const f=reconciliationFixture({resolver:quote});await f.engine.reconcileLive();assert.equal(f.p.status,'CLOSED');assert.equal(f.p.fees,2*0.00002087*900);assert.equal(f.persisted[0].commissionAsset,'BNB');assert.equal(f.engine.accountingWarnings.length,0);assert.equal(f.p.netPnl,-0.0037-2*0.00002087*900);
 });
-test('protected live position plus unvalued fee remains managed while entries degrade for accounting',async()=>{
-  const f=reconciliationFixture({remoteOpen:true,trades:[trade()]});await f.engine.reconcileLive();assert.equal(f.p.status,'OPEN_PROTECTED');assert.equal(f.p.remainingQuantity,0.37);assert.equal(f.engine.accountingWarnings[0].exposure,'PROTECTED');assert.equal(f.transitions[0][1],'ACCOUNTING');
+test('protected live position plus unvalued native fee remains RUNNING with an accounting warning',async()=>{
+  const f=reconciliationFixture({remoteOpen:true,trades:[trade()]});await f.engine.reconcileLive();assert.equal(f.p.status,'OPEN_PROTECTED');assert.equal(f.p.remainingQuantity,0.37);assert.equal(f.engine.accountingWarnings[0].exposure,'PROTECTED');assert.equal(f.transitions.length,0);assert.equal(f.bot.state,'RUNNING');assert.ok(f.p.thesis.commissionAccounting.provisionalReserve>0);
+});
+test('later historical valuation invalidates Learning cache and keeps fills idempotent',async()=>{
+  const f=reconciliationFixture({remoteOpen:true,trades:[trade()]});await f.engine.reconcileLive();
+  f.engine.cachedLearning={at:Date.now(),stats:['old']};f.engine.execution.commissionResolver=quote;
+  await f.engine.reconcileLive();assert.equal(f.p.thesis.commissionAccounting.status,'VALUED');assert.equal(f.engine.cachedLearning,null);assert.equal(f.persisted.length,1);assert.equal(f.engine.accountingWarnings.length,0);assert.equal(f.records.filter(e=>e[0]==='COMMISSION_VALUED').length,1);
+  await f.engine.reconcileLive();assert.equal(f.persisted.length,1);assert.equal(f.records.filter(e=>e[0]==='COMMISSION_VALUED').length,1);
+});
+test('missing previously observed userTrades preserves native commission evidence and blocks as FILL_UNKNOWN',async()=>{
+  const f=reconciliationFixture({remoteOpen:true,trades:[trade()]});await f.engine.reconcileLive();const native=JSON.parse(JSON.stringify(f.p.thesis.commissionAccounting.commissions));
+  f.engine.binance.trades=async()=>[];await f.engine.reconcileLive();assert.equal(f.p.status,'OPEN_PROTECTED');assert.equal(f.p.thesis.commissionAccounting.status,'FILL_UNKNOWN');assert.deepEqual(f.p.thesis.commissionAccounting.commissions,native);assert.equal(f.transitions.at(-1)[0],'BINANCE_FILL_UNKNOWN');
+});
+test('persisted native fee conflicting with Binance blocks accounting and leaves confirmed protection intact',async()=>{
+  const f=reconciliationFixture({remoteOpen:true,trades:[trade()]});await f.engine.reconcileLive();f.persisted[0].commissionAsset='USDC';
+  await assert.rejects(f.engine.reconcileLive(),{code:'LIVE_ACCOUNTING_INVALID'});assert.equal(f.p.status,'OPEN_PROTECTED');
 });
 test('confirmed entry quantity exceeding userTrades stays protected with FILL_UNKNOWN, never zero-valued',async()=>{
   const f=reconciliationFixture({remoteOpen:true,trades:[{...trade('USDC','0.01'),qty:'0.1'}]});
@@ -152,9 +166,9 @@ test('incident replay: persisted -1111 audit plus two flat Binance history reads
   assert.equal(f.intents[0].status,'REJECTED');assert.equal(f.records.filter(e=>e[0]==='LIVE_ENTRY_FINALIZED_NO_FILL').length,1);
   await f.engine.reconcileLive();assert.equal(f.records.filter(e=>e[0]==='LIVE_ENTRY_FINALIZED_NO_FILL').length,1);
 });
-test('pending accounting blocks risk/account capital instead of treating unknown net as zero',async()=>{
+test('pending accounting without a documented reserve still blocks financial risk',async()=>{
   resetModels({Position:{findAll:async()=>[{id:5,thesis:{commissionAccounting:{status:'PENDING'}}}]}});
-  await assert.rejects(new AccountingService().snapshot({mode:'LIVE',settlementAsset:'USDC'}, {}, []),{code:'COMMISSION_VALUATION_PENDING'});
+  await assert.rejects(new AccountingService().snapshot({mode:'LIVE',settlementAsset:'USDC'}, {}, []),{code:'ACCOUNTING_RESERVE_UNAVAILABLE'});
 });
 test('daily reporting and position history never display BNB as USDC fees or net',async()=>{
   const position={id:5,mode:'LIVE',symbol:'SOLUSDC',settlementAsset:'USDC',side:'SHORT',managedByBot:true,quantity:0.37,entryPrice:121.62,remainingQuantity:0,thesis:{}};
@@ -164,11 +178,11 @@ test('daily reporting and position history never display BNB as USDC fees or net
   assert.equal(presentation.selected.feesToday,null);assert.equal(presentation.selected.realizedMovementsToday[0].commissions,null);assert.equal(presentation.selected.realizedMovementsToday[0].nativeCommissions[0].asset,'BNB');
   const history=projectPositionHistory(position,[{id:15,kind:'ENTRY'}],[fill]);assert.equal(history.realizedResult.commissions,null);assert.equal(history.realizedResult.netPnl,null);
 });
-test('health exposes human cause, ACCOUNTING component, and confirmed exposure separately',async()=>{
+test('health separates partial valuation from execution degradation and manual START',async()=>{
   const engine=Object.create(Engine.prototype),bot=row({mode:'LIVE',state:'RUNNING',settlementAsset:'USDC'});
   Object.assign(engine,{config:async()=>bot,stateEpoch:0,events:{add:async()=>{}},market:{snapshot:()=>({state:'CONNECTED',watched:['SOLUSDC']}),fresh:()=>true,features:()=>({})},accountingWarnings:[{positionId:5,exposure:'NONE'}]});
   await engine.fail(pendingError([5]),'EXECUTION');
-  const health=engine.recoveryStatus(bot);assert.equal(health.degradedReason,'COMMISSION_VALUATION_PENDING');assert.equal(health.degradedComponent,'ACCOUNTING');assert.equal(health.lastError.message,pendingMessage);assert.equal(health.executionIncidents[0].exposure,'NONE');assert.equal(health.requiresManualStart,true);assert.equal(health.accountingState,'COMMISSION_VALUATION_PENDING');
+  const health=engine.recoveryStatus(bot);assert.equal(health.degradedReason,null);assert.equal(health.degradedComponent,null);assert.equal(health.lastError,null);assert.equal(health.requiresManualStart,false);assert.equal(health.accountingState,'PARTIALLY_VALUED');assert.equal(health.accountingWarnings[0].exposure,'NONE');assert.equal(bot.state,'RUNNING');
 });
 test('restart initializes reconciliation without entering or duplicating MARKET',async()=>{
   const f=reconciliationFixture(),engine=f.engine;
@@ -178,11 +192,11 @@ test('restart initializes reconciliation without entering or duplicating MARKET'
   await engine.initialize();clearInterval(engine.reconcileTimer);
   assert.equal(f.p.status,'CLOSED');assert.equal(f.p.remainingQuantity,0);assert.equal(f.bot.state,'STOPPED');assert.equal(engine.accountingWarnings[0].exposure,'NONE');
 });
-test('START after valuation failure blocks before timers or a new MARKET',async()=>{
+test('START after missing fill evidence blocks before timers or a new MARKET',async()=>{
   const f=reconciliationFixture(),engine=f.engine;
   f.bot.state='DEGRADED';f.bot.onboardingCompleted=true;f.bot.policy=mergePolicy({allocatedCapital:100});
-  Object.assign(engine,{validatePolicy:()=>{},livePreflight:async()=>{await engine.reconcileLive();throw pendingError([5]);},market:{stop:()=>{}},shadow:{open:new Map()}});
+  Object.assign(engine,{validatePolicy:()=>{},livePreflight:async()=>{await engine.reconcileLive();throw Object.assign(Error('missing fills'),{code:'BINANCE_FILL_UNKNOWN'});},market:{stop:()=>{}},shadow:{open:new Map()}});
   resetModels({Position:{findAll:async()=>[f.p],count:async()=>0},Order:{findAll:async()=>f.intents},Fill:{findOrCreate:async({defaults})=>[row(defaults),true]}});
-  await assert.rejects(engine.start(true),{code:'COMMISSION_VALUATION_PENDING'});
+  await assert.rejects(engine.start(true),{code:'BINANCE_FILL_UNKNOWN'});
   assert.equal(engine.scanTimer,undefined);assert.equal(f.p.status,'CLOSED');assert.equal(engine.starting,false);assert.equal(f.bot.state,'DEGRADED');
 });

@@ -29,7 +29,7 @@ El selector PAPER/LIVE cambia todo el contexto; exige STOPPED y ninguna posició
   el notional aprobado; leverage no aumenta el presupuesto de riesgo.
 - **Posiciones máximas**: límite concurrente. También se aplican límites por
   símbolo, dirección, estrategia y grupo correlacionado.
-- **Fracción mínima de riesgo concedido** (avanzado): minimumEffectiveRiskFraction, default0,50 en `(0,1]`. Compara riesgo autorizado contra solicitado después de multiplicadores, incluyendo reducción por capital/step/costos PAPER. Rechaza remanentes con INSUFFICIENT_MEANINGFUL_RISK. No es mínimo fijo en dólares ni umbral optimizado. [Fundamento](PORTFOLIO_RISK.md#riesgo-significativo-y-trazabilidad).
+- **Fracción mínima de riesgo concedido** (avanzado): minimumEffectiveRiskFraction, default 0,50 en `(0,1]`. Compara riesgo autorizado contra solicitado después de multiplicadores, incluyendo reducción por capital/step/costos PAPER. Rechaza remanentes con INSUFFICIENT_MEANINGFUL_RISK. No es mínimo fijo en dólares ni umbral optimizado. [Fundamento](../reference/portfolio-risk.md#riesgo-significativo-y-trazabilidad).
 - **Reinvertir ganancias ON/OFF**: ON incorpora todo el beneficio neto realizado propio al presupuesto base; OFF no lo incorpora. Ambos respetan patrimonio, margen disponible y límites duros. El flotante y resultados externos no se reinvierten. MANUAL se migra a OFF conservando historia.
 
 ## Scanner y selección
@@ -56,9 +56,7 @@ ya abierta.
 - **Sobrecompra / sobreventa**: cruce que arma un candidato SHORT/LONG sólo en
   un régimen compatible.
 - **Dynamic RSI**: usa trails normal, medio y extremo, con thresholds
-  configurables. Desactivado, usa únicamente Fixed Trail. El check ocupa una
-  fila independiente encima de los inputs, de modo que Sobrecompra/Sobreventa
-  conservan su alineación en la grilla.
+  configurables. Desactivado, usa únicamente Fixed Trail.
 - **Validez del extremo**: tiempo desde la entrada a la zona. Al vencer exige
   salir y volver a entrar; no rearma dentro de la misma zona.
 - **Cooldown**: espera posterior al cierre antes de permitir otro candidato del
@@ -102,15 +100,37 @@ con buffer ATR.
   es `false`; LIVE exige además pre-flight y confirmación explícita.
 
 Los tokens/API keys se guardan cifrados desde la interfaz, no como texto visible
-en `.env`. Consulte [PAPER](PAPER_MODE.md), [LIVE](LIVE_MODE.md) y
-[riesgo de cartera](PORTFOLIO_RISK.md).
+en `.env`. Consulte [PAPER](paper-mode.md), [LIVE](live-mode.md) y
+[riesgo de cartera](../reference/portfolio-risk.md).
 
-Leverage, posiciones, topN/watchN y conteos Learning deben ser enteros; no se admite maxPositions2,5 que pudiera permitir3. La policy publicada incluye estos bounds; defaults complementan JSON antiguos sin migración ni cambio de balances. Al actualizar se aplica la nueva regla de admisión a futuras entradas; posiciones existentes conservan policySnapshot. No cambió ningún default de estrategia/minScore ni habilitación LIVE. Suite/build/DB/UI operativa: **NOT_TESTED_IN_THIS_ENVIRONMENT**.
-# Capital y preparación LIVE
+Leverage, posiciones, topN/watchN y conteos Learning deben ser enteros. La policy publicada incluye sus bounds; defaults complementan JSON antiguos sin modificar balances. Las posiciones existentes conservan policySnapshot.
 
-En LIVE, Allocated Capital limita gasto; no cambia Account/Bot Equity, high-water mark ni PnL. PAPER utiliza un solo capital inicial para cuenta y presupuesto: se modifica mediante reset total confirmado, no mediante un campo Allocation independiente. First run inicializa la cuenta desde Capital inicial PAPER. Reiniciar PAPER es una acción aparte, confirmada, que elimina toda la simulación y fija saldo/asignación al nuevo capital. No toca LIVE. [Fórmulas](CAPITAL_MANAGEMENT.md).
+## Estimaciones y preparación LIVE
 
-LIVE continúa deshabilitado por defecto. Configuración → Preparación LIVE consulta credenciales/saldos/mode/filters/brackets y muestra cada bloqueo. Mantener allocation dentro del saldo realmente disponible, no del balance total. Para ejecución actual se requiere ONE-WAY, SINGLE-ASSET e ISOLATED. [Alcance LIVE](LIVE_MODE.md).
-# Clasificación PAPER/LIVE auditada (30/09/2026)
+`paperFeePct` sigue siendo PAPER_ONLY. `liveFeeEstimatePct` es un piso de seguridad para costos futuros y reservas de fees conocidas pendientes; no es la comisión que Binance cobra. No existe un “BNB fee %” configurable. Fuente Spot, vela UTC 1m y backoff son defaults internos; importe real, evidencia y conversiones son readonly. [Convención y fuentes](../reference/live-commissions.md).
 
-La tabla de campo, entorno, fuente y editabilidad está en [la auditoría LIVE](LIVE_AUDIT_2026-09-30.md#configuración-por-contexto). `paperFeePct` y slippage PAPER no son tarifas de Binance ni parámetros LIVE. En LIVE, `liveFeeEstimatePct` es un piso conservador para costos futuros; la tasa taker se consulta por contrato cuando Binance responde y las comisiones cobradas vienen exclusivamente de `userTrades`. Los balances, filtros, tasas reales y funding realizado son datos de Binance de sólo lectura. El backend rechaza cambios a campos inaplicables o derivados, además de ocultarlos en la UI.
+En LIVE, Allocated Capital limita gasto; no cambia Account/Bot Equity, high-water mark ni PnL. PAPER utiliza un solo capital inicial para cuenta y presupuesto: se modifica mediante reset total confirmado, no mediante un campo Allocation independiente. First run inicializa la cuenta desde Capital inicial PAPER. Reiniciar PAPER es una acción aparte, confirmada, que elimina toda la simulación y fija saldo/asignación al nuevo capital. No toca LIVE. [Fórmulas](../reference/capital-management.md).
+
+LIVE continúa deshabilitado por defecto. Configuración → Preparación LIVE consulta credenciales/saldos/mode/filters/brackets y muestra cada bloqueo. Mantener allocation dentro del saldo realmente disponible, no del balance total. Para ejecución actual se requiere ONE-WAY, SINGLE-ASSET e ISOLATED. [Alcance LIVE](live-mode.md).
+
+## Clasificación por modo y fuente
+
+GET /api/config publica policyFields con categoría, fuente y editabilidad. PUT /api/config rechaza campos desconocidos, derivados e inaplicables al modo activo. El frontend refleja la misma clasificación.
+
+| Campo o grupo | PAPER | LIVE | Fuente | Editable | Uso |
+| --- | --- | --- | --- | --- | --- |
+| paperFeePct, paperSlippagePct, paperAdaptiveSlippageMaxPct | PAPER_ONLY | Inaplicable | Policy PAPER | Sólo PAPER | Costos simulados |
+| Capital inicial y reset PAPER | Simulación | Inaplicable | Ledger PAPER | Onboarding/reset confirmado | Cuenta ficticia |
+| liveFeeEstimatePct | Inaplicable | LIVE_ONLY | Policy LIVE y commissionRate | Sólo LIVE | Estimación de seguridad, no fee cobrada |
+| Capital asignado LIVE | Presupuesto PAPER separado | LIVE_ONLY | Autorización V3 | Con motor detenido | Techo operativo |
+| Risk/trade, total, dirección, estrategia, símbolo, correlación | SHARED | SHARED | Policy V3 | Con motor detenido | Límites de cartera |
+| Max positions/leverage, scanner, score, cooldown, estrategias, salidas | SHARED | SHARED | Policy V3 | Con motor detenido | Políticas; Binance puede restringir más |
+| Balances, exposición, fees y funding realizados | Simulados | LIVE_API_DERIVED | Binance | No | Evidencia y safety |
+| Tick/step/minQty/notional y brackets | Datos de mercado | LIVE_API_DERIVED | Binance | No | Validación de órdenes |
+| Estado engine, health, Orders/Fills/Events | READ_ONLY_RUNTIME | READ_ONLY_RUNTIME | V3 | No por configuración | Observabilidad |
+
+Las policies guardadas son independientes por modo. Cambiar contexto restaura la del destino sin trasladar controles de simulación. Fuente, importe real y evidencia no son parámetros editables. [Endpoints](../reference/binance-api.md) y [Comisiones](../reference/live-commissions.md).
+
+---
+
+[Volver al índice](../README.md)

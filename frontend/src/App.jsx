@@ -3,6 +3,8 @@ import { api, isSessionFailure } from "./api";
 import { scannerRows } from "./scanner-view";
 import {
   money,
+  nativeFeesText,
+  commissionValue,
   signedMoney,
   price,
   percent,
@@ -205,7 +207,7 @@ const degradedMessages = {
   LEASE_LOST: 'Se perdió temporalmente el control exclusivo de la base de datos.',
   START_FAILED: 'El último inicio no pudo completarse.',
   ENGINE_FAILURE: 'Un componente del motor informó un error.',
-  COMMISSION_VALUATION_PENDING: 'Se recibió una comisión en un activo distinto de la moneda de liquidación y V3 no pudo valorarla automáticamente. Nuevas entradas bloqueadas hasta completar la valuación.',
+  COMMISSION_VALUATION_PENDING: 'La comisión nativa Binance está confirmada y su valoración histórica está pendiente. El riesgo usa una reserva estimada; el resultado neto exacto sigue pendiente.',
   BINANCE_FILL_UNKNOWN: 'Binance confirmó una orden, pero V3 todavía no pudo verificar todos sus fills en userTrades. Nuevas entradas bloqueadas.',
   EXECUTION_STATE_UNKNOWN: 'No se pudo confirmar el estado de la orden en Binance. Se requiere reconciliación antes de volver a operar.',
   BINANCE_ORDER_REJECTED: 'Binance rechazó una orden por precisión de cantidad o precio. V3 verifica que no haya fills antes de liberar el intento.',
@@ -215,7 +217,7 @@ const degradedMessages = {
 };
 
 function DegradedNotice({ dashboard: d }) {
-  if (!['DEGRADED', 'RECONCILING'].includes(d.engineState) && d.state !== 'DEGRADED') return null;
+  if (!['DEGRADED', 'RECONCILING'].includes(d.engineState) && d.state !== 'DEGRADED') return d.accountingWarnings?.length ? <div className="engine-risk-notice"><b>Valoración contable pendiente.</b> Las comisiones nativas están confirmadas. Los balances Binance siguen disponibles; el riesgo utiliza una reserva estimada y los resultados netos exactos esperan valoración.{d.accountingWarnings.map(item=><div key={item.positionId}>{item.symbol}: {nativeFeesText(item.commissions)}</div>)}</div> : null;
   const reason = d.degradedReason || 'UNKNOWN_PREVIOUS_INCIDENT';
   return <div className="engine-risk-notice">
     <div><b>Funcionamiento degradado.</b> {['COMMISSION_CONVERSION_REQUIRED','COMMISSION_VALUATION_PENDING'].includes(d.lastError?.code) ? degradedMessages.COMMISSION_VALUATION_PENDING : degradedMessages[d.lastError?.code] || degradedMessages[reason] || 'El motor detectó una condición que bloquea nuevas entradas.'}</div>
@@ -924,8 +926,8 @@ function CommandCenter({
   const primaryMetrics = [
     { label: 'Balance de margen', value: money(account.marginBalance), help: 'Saldo de cartera más PnL no realizado de la cuenta, incluidas posiciones externas en LIVE. Moneda seleccionada.' },
     { label: 'PnL no realizado V3', value: signedMoney(risk.unrealizedPnl), tone: pnlTone(risk.unrealizedPnl), help: 'Valoración actual de posiciones propias abiertas; no descuenta costos futuros ni incluye externas.' },
-    { label: 'PnL realizado hoy V3', value: signedMoney(account.realizedPnlToday), tone: pnlTone(account.realizedPnlToday), help: 'Ejecuciones propias de hoy UTC, incluidas parciales, menos comisiones registradas hoy. Funding separado.' },
-    { label: 'Disponible V3', value: money(risk.cashFreeCapital), sub: risk.freeCapital != null && risk.cashFreeCapital != null && Number(risk.freeCapital) + .005 < Number(risk.cashFreeCapital) ? `Utilizable: ${money(risk.freeCapital)}` : undefined, help: 'Capital realizado y autorizado, menos margen propio reservado a precio de entrada. El flotante no genera cash; pérdidas flotantes y disponibilidad Binance pueden limitar cuánto es utilizable.' },
+    { label: 'PnL realizado hoy V3', value: account.valuationPending ? 'Pendiente de valoración' : signedMoney(account.realizedPnlToday), tone: pnlTone(account.realizedPnlToday), help: 'Ejecuciones propias de hoy UTC, incluidas parciales, menos comisiones registradas hoy. Funding separado.' },
+    { label: 'Disponible V3', value: money(risk.cashFreeCapital), sub: risk.botEquityEstimated ? 'Con reserva estimada por comisiones' : risk.freeCapital != null && risk.cashFreeCapital != null && Number(risk.freeCapital) + .005 < Number(risk.cashFreeCapital) ? `Utilizable: ${money(risk.freeCapital)}` : undefined, help: 'Capital realizado y autorizado, menos margen propio reservado a precio de entrada. El flotante no genera cash; pérdidas flotantes y disponibilidad Binance pueden limitar cuánto es utilizable.' },
     { label: 'Riesgo abierto', value: money(risk.openRisk), sub: `Límite ${money(((risk.riskBasis || 0) * (p.maxTotalOpenRiskPct || 0)) / 100)}`, help: `Riesgo propio V3. LONG: ${money(portfolio.longRisk)} · SHORT: ${money(portfolio.shortRisk)}. Las externas se evalúan por separado.` },
     { label: d.mode === 'LIVE' ? 'Posiciones V3' : 'Posiciones', value: `${risk.ownPositionCount ?? positions.filter(p => !p.external).length} / ${p.maxOpenPositions || '—'}`, help: 'Posiciones propias abiertas y máximo permitido.' },
   ];
@@ -1025,7 +1027,7 @@ function CommandCenter({
             <Metric label="Últimos 7 días" value={signedMoney(performance.days7?.netPnl)} tone={pnlTone(performance.days7?.netPnl)} help="Neto completo de operaciones cerradas en los últimos 7 días; incluye sus comisiones y funding." />
             <Metric label="Últimos 30 días" value={signedMoney(performance.days30?.netPnl)} tone={pnlTone(performance.days30?.netPnl)} help="Neto completo de operaciones cerradas en los últimos 30 días; incluye sus comisiones y funding." />
             <Metric label="Drawdown" value={percent(performance.botDrawdownPct ?? risk.drawdownPct)} help="Caída desde el máximo patrimonial propio de V3. Incluye flotante; no compara saldo Binance con asignación." />
-            <Metric label="Comisiones hoy" value={money(account.feesToday)} help="Comisiones de ejecuciones propias registradas hoy UTC, incluidas entradas y cierres parciales." />
+            <Metric label={d.mode==='LIVE'?'Comisiones Binance hoy':'Comisiones hoy'} value={d.mode==='LIVE'?account.valuationPending ? nativeFeesText(account.feesNativeToday) : commissionValue(account.feesToday):money(account.feesToday)} sub={d.mode==='LIVE'?account.valuationPending ? 'Equivalente pendiente de valoración' : nativeFeesText(account.feesNativeToday):undefined} help={d.mode==='LIVE'?'Importes nativos cobrados por Binance. El equivalente usa evidencia histórica; una reserva de riesgo no es una comisión contabilizada.':'Comisiones simuladas de ejecuciones propias registradas hoy UTC.'} />
           </div>
           <details className="performance-detail"><summary>Detalle del rendimiento</summary>
             <div className="inline-stats">

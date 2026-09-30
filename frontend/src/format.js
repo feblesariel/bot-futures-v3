@@ -35,6 +35,8 @@ export const price = (value, tickSize) =>
     : "—";
 export const quantity = (value, stepSize) => !missing(value) && Number.isFinite(Number(value)) ? num(value, precision(stepSize, 6)) : '—';
 export const formatMoney = money;
+export const nativeFeesText = items => (items || []).map(item => `${String(item.nativeAmount ?? item.amount).replace('.', ',')} ${item.nativeAsset ?? item.asset}`).join(' + ');
+export const commissionValue = (value, asset=settlementAsset) => missing(value) ? 'Valoración pendiente' : `≈ ${num(value,8,4)} ${asset}`;
 export const formatPrice = price;
 export const formatQuantity = quantity;
 export const formatPercent = value => percent(value);

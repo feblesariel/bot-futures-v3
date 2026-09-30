@@ -22,7 +22,9 @@ class LearningEngine {
     const where = { mode, status: 'CLOSED', netPnl:{[Op.ne]:null}, managedByBot: true, strategy: { [Op.in]: Object.keys(require('./policy').strategyDefaults) } };
     if (mode === 'PAPER') { const bot = await db.Configuration.findOne({ where: { singletonKey: 1 } }); where.paperGeneration = n(bot.paperGeneration); }
     if (policy.settlementAsset) where.settlementAsset = policy.settlementAsset;
-    return db.Position.findAll({ where, attributes, order: [['closedAt', 'DESC']], limit: n(policy.learningWindowTrades || 500) });
+    const requested=mode==='LIVE'&&attributes?[...new Set([...attributes,'thesis'])]:attributes;
+    const rows=await db.Position.findAll({ where, attributes:requested, order: [['closedAt', 'DESC']], limit: n(policy.learningWindowTrades || 500) });
+    return mode==='LIVE'?rows.filter(p=>!['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status)):rows;
   }
   async status(policy = {}, statistics = null, analyzedAt = null) {
     if (statistics) {
@@ -61,8 +63,9 @@ class LearningEngine {
   async range(mode, since, financialWhere = {}) {
     const rows = await db.Position.findAll({ where: { mode, managedByBot: true, status: 'CLOSED', closedAt: { [Op.gte]: since }, ...financialWhere } }), net = rows.reduce((s, x) => s + n(x.netPnl), 0), wins = rows.filter(x => n(x.netPnl) > 0), losses = rows.filter(x => n(x.netPnl) < 0), grossWin = wins.reduce((s, x) => s + n(x.netPnl), 0), grossLoss = Math.abs(losses.reduce((s, x) => s + n(x.netPnl), 0));
     const pending = rows.filter(x=>['PENDING','FILL_UNKNOWN'].includes(x.thesis?.commissionAccounting?.status));
-    if (pending.length) return {trades:rows.length,valuationPending:pending.length,wins:null,losses:null,netPnl:null,fees:null,r:null,profitFactor:null,funding:rows.reduce((sum,x)=>sum+n(x.funding),0)};
-    return { trades: rows.length, wins: wins.length, losses: losses.length, netPnl: net, fees: rows.reduce((s, x) => s + n(x.fees), 0), funding: rows.reduce((s, x) => s + n(x.funding), 0), slippage: rows.reduce((s, x) => s + n(x.actualSlippagePct), 0), r: rows.reduce((s, x) => s + n(x.realizedR), 0), profitFactor: grossLoss ? grossWin / grossLoss : null };
+    const liveBreakdown=mode==='LIVE'?{grossPnl:rows.reduce((sum,x)=>sum+n(x.grossPnl),0),nativeFees:require('./commissions').nativeTotals(rows.flatMap(x=>x.thesis?.commissionAccounting?.commissions||[])),settlementValuedFees:rows.reduce((sum,x)=>sum+(x.fees==null?n(x.thesis?.commissionAccounting?.knownConvertedTotal):n(x.fees)),0),pendingFees:pending.flatMap(x=>x.thesis?.commissionAccounting?.commissions?.filter(c=>c.status==='PENDING')||[])}:{};
+    if (pending.length) return {...liveBreakdown,trades:rows.length,valuationPending:pending.length,wins:null,losses:null,netPnl:null,fees:null,r:null,profitFactor:null,funding:rows.reduce((sum,x)=>sum+n(x.funding),0)};
+    return { ...liveBreakdown,trades: rows.length, wins: wins.length, losses: losses.length, netPnl: net, fees: rows.reduce((s, x) => s + n(x.fees), 0), funding: rows.reduce((s, x) => s + n(x.funding), 0), slippage: rows.reduce((s, x) => s + n(x.actualSlippagePct), 0), r: rows.reduce((s, x) => s + n(x.realizedR), 0), profitFactor: grossLoss ? grossWin / grossLoss : null };
   }
   async report(mode, currentEquity = null) {
     const financial = currentEquity && typeof currentEquity === 'object' ? currentEquity : null;
@@ -82,7 +85,7 @@ class LearningEngine {
     const byStrategy = new Map();
     for (const trade of trades) { curve += n(trade.netPnl); peak = Math.max(peak, curve); maxDrawdown = Math.max(maxDrawdown, peak - curve); const key = trade.strategy || 'UNKNOWN', item = byStrategy.get(key) || { strategy: key, trades: 0, netPnl: 0, r: 0 }; item.trades++; item.netPnl += n(trade.netPnl); item.r += n(trade.realizedR); byStrategy.set(key, item); }
     const ranked = [...byStrategy.values()].sort((a, b) => b.netPnl - a.netPnl), decisions = Object.fromEntries(groups.map(row => [row.status, n(row.count)]));
-    return { ...day, today: day, days7: week, days30: month, startingEquity, endingEquity, financialDailyPnl: financial ? n(financial.dailyPnl) : null, financialWeeklyPnl: financial ? n(financial.weeklyPnl) : null, botDrawdownPct: financial ? n(financial.drawdownPct) : null, maxDrawdown:day.valuationPending?null:maxDrawdown, maxDrawdownPct: day.valuationPending?null:peak ? maxDrawdown / peak * 100 : 0, opportunities, executed: n(decisions.EXECUTED), rejected: Object.entries(decisions).filter(([status]) => status.startsWith('REJECTED')).reduce((sum, [, count]) => sum + n(count), 0), topStrategy: day.valuationPending?null:ranked[0] || null, worstStrategy: day.valuationPending?null:ranked.at(-1) || null, currentPositions: open };
+    return { ...day, today: day, days7: week, days30: month, startingEquity, endingEquity, equityEstimated:Boolean(financial?.botEquityEstimated), financialDailyPnl: financial && !financial.botEquityEstimated ? n(financial.dailyPnl) : null, financialWeeklyPnl: financial && !financial.botEquityEstimated ? n(financial.weeklyPnl) : null, botDrawdownPct: financial ? n(financial.drawdownPct) : null, maxDrawdown:day.valuationPending?null:maxDrawdown, maxDrawdownPct: day.valuationPending?null:peak ? maxDrawdown / peak * 100 : 0, opportunities, executed: n(decisions.EXECUTED), rejected: Object.entries(decisions).filter(([status]) => status.startsWith('REJECTED')).reduce((sum, [, count]) => sum + n(count), 0), topStrategy: day.valuationPending?null:ranked[0] || null, worstStrategy: day.valuationPending?null:ranked.at(-1) || null, currentPositions: open };
   }
 }
 module.exports = LearningEngine;

@@ -13,3 +13,9 @@ test('mobile formatters preserve money and quantity units at exchange precision'
   assert.equal(format.compactNumber(50300000), '50.30M');
   assert.equal(format.compactNumber(1250000000), '1.25B');
 });
+
+test('native multi-asset commissions retain tiny amounts and label historical equivalents explicitly',()=>{
+  assert.equal(format.nativeFeesText([{asset:'BNB',amount:'0.00000342'},{asset:'USDT',amount:'0.004'}]),'0,00000342 BNB + 0,004 USDT');
+  assert.match(format.commissionValue(0.002628099,'USDT'),/^≈ 0,0026281 USDT$/);
+  assert.equal(format.commissionValue(null,'USDT'),'Valoración pendiente');
+});

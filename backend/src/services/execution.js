@@ -17,6 +17,8 @@ class ExecutionService {
     this.lock = false;
     this.closing = new Set();
     this.paperAccountingQueue = Promise.resolve();
+    this.commissionPrices = new (require('./commission-prices'))();
+    this.commissionResolver = request => this.commissionPrices.resolve(request);
   }
   paperTransaction(work) {
     const assertLease = () => {
@@ -437,10 +439,13 @@ class ExecutionService {
     catch(error){await position.update({thesis:{...position.thesis,commissionAccounting:{status:'FILL_UNKNOWN',settlementAsset:position.settlementAsset,commissions:[],pendingReason:'USER_TRADES_READ_FAILED',entryOrderId:String(entry.orderId),readErrorCode:error.code||'BINANCE_REQUEST_FAILED'}}});return;}
     if (Math.abs(fills.reduce((sum, fill) => sum + n(fill.qty), 0) - qty) > 1e-8) {await position.update({thesis:{...position.thesis,commissionAccounting:{status:'FILL_UNKNOWN',settlementAsset:position.settlementAsset,commissions:[],pendingReason:'ENTRY_TRADES_INCOMPLETE',entryOrderId:String(entry.orderId)}}});return;}
     for (const fill of fills) await db.Fill.findOrCreate({where:{mode:'LIVE',symbol:position.symbol,positionId:position.id,exchangeTradeId:String(fill.id)},defaults:{positionId:position.id,orderId:entryResult.local.id,mode:'LIVE',symbol:position.symbol,exchangeTradeId:String(fill.id),side:fill.side,quantity:fill.qty,price:fill.price,commission:fill.commission,commissionAsset:fill.commissionAsset,realizedPnl:fill.realizedPnl,expectedPrice:position.expectedEntryPrice,slippagePct:position.actualSlippagePct,executedAt:new Date(n(fill.time))}});
-    const commissionAccounting = await valueCommissions(fills,position.settlementAsset,position.thesis?.commissionAccounting,this.commissionResolver);
+    const commissionAccounting = await valueCommissions(fills,position.settlementAsset,position.thesis?.commissionAccounting,this.commissionResolver,{estimateRatePct:position.thesis?.liveFeeEstimate?.ratePct??position.policySnapshot.liveFeeEstimatePct});
     await position.update({thesis:{...position.thesis,commissionAccounting,initialExecution:{entryPrice:actual,quantity:qty,notional:actual*qty,margin:actual*qty/n(plan.leverage),leverage:plan.leverage,riskUsd:risk,source:'CONFIRMED_BINANCE_FILL'}}});
     if (commissionAccounting.status === 'PENDING') {
-      await position.update({entryFee:null,fees:null,netPnl:null,realizedR:null});
+      const estimate=commissionAccounting.riskConvertedTotal;
+      if(estimate===null)throw Object.assign(Error('No existe reserva verificable para la comisión pendiente.'),{code:'ACCOUNTING_RESERVE_UNAVAILABLE'});
+      const estimatedRisk=this.portfolio.validatePostFill({ ...riskContext, op:{...op,stopPrice:stop,targetCandidates:[target],entryReference:n(stopRow.markPrice)||op.entryReference},fillPrice:actual,quantity:qty,leverage:plan.leverage,policy:position.policySnapshot,exchange,entryCommission:estimate,plan });
+      await position.update({entryFee:null,fees:null,netPnl:null,realizedR:null,thesis:{...position.thesis,postFillRisk:{...estimatedRisk,commissionEstimated:true,commissionReserve:estimate},accountingRiskUnsafe:!estimatedRisk.accepted}});
       await this.events.add('COMMISSION_VALUATION_PENDING',pendingMessage,'WARN',{positionId:position.id,executionState:position.thesis.executionState,commissions:commissionAccounting.commissions});
       return;
     }

@@ -1,4 +1,4 @@
-# Glosario de V3
+# Glosario
 
 La interfaz incluye este glosario desde **Ayuda**. Estas definiciones describen el uso de V3; ninguna métrica aislada garantiza rentabilidad.
 
@@ -7,7 +7,7 @@ La interfaz incluye este glosario desde **Ayuda**. Estas definiciones describen 
 - **Margen**: garantía usada para sostener una posición. **Nocional**: exposición total.
 - **Leverage**: relación entre exposición y margen; no reemplaza el Stop Loss ni aumenta el riesgo permitido.
 - **R:R**: beneficio esperado relativo al riesgo inicial. **R**: resultado neto dividido por ese riesgo.
-- **Capital asignado**: presupuesto inicial administrable. **Capital autorizado**: asignado más beneficio neto realizado reinvertible cuando ON. **Bot Equity**: patrimonio inicial más neto realizado y flotante propio. **Reserva V3**: margen comprometido; **Disponible V3**: cash realizado V3 menos reserva; **Utilizable**: capacidad limitada además por pérdidas flotantes y disponible de cuenta. Fórmulas completas en [Capital](CAPITAL_MANAGEMENT.md).
+- **Capital asignado**: presupuesto inicial administrable. **Capital autorizado**: asignado más beneficio neto realizado reinvertible cuando ON. **Bot Equity**: patrimonio inicial más neto realizado y flotante propio. **Reserva V3**: margen comprometido; **Disponible V3**: cash realizado V3 menos reserva; **Utilizable**: capacidad limitada además por pérdidas flotantes y disponible de cuenta. Fórmulas completas en [Capital](capital-management.md).
 - **Riesgo solicitado/autorizado**: presupuesto que la señal pide tras multiplicadores y riesgo concedido tras caps/capital/quantization/costos PAPER. **Fracción efectiva**: autorizado/solicitado; evita consumir un slot con riesgo residual, sin mínimo nocional absoluto.
 - **Riesgo abierto total**: suma de pérdidas planificadas hasta Stop de todas las posiciones.
 - **Drawdown**: caída desde el máximo de equity previo.
@@ -38,6 +38,24 @@ La interfaz incluye este glosario desde **Ayuda**. Estas definiciones describen 
 - **Break-even (BE)**: mejora del stop hacia la entrada según el snapshot guardado; no garantiza resultado neto cero por costos o gaps.
 - **Trailing**: actualización favorable del stop según la regla guardada; nunca debe ensancharlo.
 - **Timeline de gestión**: secuencia de apertura, parciales, cambios de stop, funding, cierre y reconciliación basada sólo en evidencia persistida.
-# Términos LIVE incorporados (30/09/2026)
 
-**Comisión nativa:** importe y `commissionAsset` exactos de `userTrades`. **Comisión valuada:** importe convertido a la moneda de liquidación con precio, fuente, referencia y timestamp del fill conservados. **COMMISSION_VALUATION_PENDING:** comisión nativa probada pero valor neto desconocido; bloquea nuevas entradas. **BINANCE_FILL_UNKNOWN:** orden ejecutada con trades aún incompletos; el valor contable y la ejecución requieren reconciliación. **Intent:** `Order` local persistida antes de POST y ligada a un clientOrderId único. **OPEN_PROTECTED:** exposición propia con STOP y TAKE PROFIT confirmados en Binance. Detalles: [auditoría LIVE](LIVE_AUDIT_2026-09-30.md).
+## Ejecución y contabilidad LIVE
+
+- **Comisión nativa**: importe y commissionAsset exactos de userTrades.
+- **Comisión valorada**: equivalente histórico con precio, fuente, referencia y timestamps conservados.
+- **COMMISSION_VALUATION_PENDING**: fee nativa confirmada sin equivalente; warning con reserva válida y ejecución protegida.
+- **BINANCE_FILL_UNKNOWN**: trades incompletos; exige reconciliación y bloquea entradas.
+- **Intent**: Order persistida antes del POST con clientOrderId estable.
+- **OPEN_PROTECTED**: exposición propia con STOP y TAKE PROFIT confirmados.
+- **ENTRY_FAILED**: intento definitivamente sin fill, distinto de una operación cerrada.
+- **MANUAL_REVIEW_REQUIRED**: evidencia insuficiente tras deadline; mantiene bloqueo y reserva.
+- **Reserva provisional**: estimación de seguridad, distinta de fee cobrada y neto exacto.
+- **PARTIALLY_VALUED**: comisiones conocidas con equivalentes pendientes.
+- **CLOSED_UTC_MINUTE_CLOSE**: cierre histórico Spot 1m del minuto del fill; no cotización exacta al milisegundo.
+- **Conversion path**: mercados directos/inversos que justifican la tasa.
+
+[Integración Binance](binance-api.md), [comisiones](live-commissions.md) y [reconciliación](order-reconciliation.md).
+
+---
+
+[Volver al índice](../README.md)

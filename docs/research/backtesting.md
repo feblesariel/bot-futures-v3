@@ -1,4 +1,4 @@
-# Research: cartera histórica compartida
+# Backtesting y walk-forward
 
 `ResearchService.run` utiliza `simulatePortfolio` en `research-portfolio.js`. Todos los símbolos comparten un timeline cronológico, saldo, posiciones concurrentes, riesgo y límites. El cálculo pesado se ejecuta en un worker thread: no bloquea API ni callbacks de gestión. Al apagar servidor se cancela/espera Research antes de cerrar Sequelize; una ejecución interrumpida queda ERROR recuperable al reiniciar. Primero se administran posiciones existentes, luego se rankean candidatos de ese timestamp y se valida el presupuesto actualizado después de cada fill. NO se dimensionan operaciones aisladas para filtrarlas al final. `portfolioize` queda sólo como compatibilidad de pruebas antiguas, fuera del flujo productivo.
 
@@ -22,9 +22,7 @@ La opción de Trend Pullback ejecuta once variantes de un solo factor: baseline,
 - Research usa scoring base y no reentrena Learning contextual en cada evento. Batch temporal por minuto no es idéntico a los tres segundos del WS productivo.
 - Leverage/liquidación es el modelo conservador del sizing, no una emulación exacta del liquidation engine de Binance.
 
-Las pruebas sintéticas están diseñadas para comprobar mecánica y ausencia de lookahead; todavía no se ejecutaron en esta auditoría. No prueban rentabilidad ni autorizan LIVE. Consulte [consolidación de producto](PRODUCT_CONSOLIDATION.md) y [pruebas reproducibles](REPOSITORY_MAINTENANCE.md).
-
-## Auditoría 30/09/2026: reproducibilidad y nuevas comparaciones
+## Reproducibilidad y comparaciones
 
 El timeline tiene fases explícitas: observar cierres1m/gestionar todas las posiciones → actualizar features de todos los símbolos → detectar → score/ranking → sizing/costos/post-fill con cartera actualizada. `observedAt=openTime1m+60000`; una vela HTF se incorpora sólo si su cierre<=observedAt. El orden de datasets no cambia la correlación del mismo timestamp. Se omite 1m abierta al descargar. Cooldown RSI usa reloj del evento, no Date.now del host. Los trades completos se usan en métricas/OOS: no se corta silenciosamente la muestra a2.000 antes de agregar.
 
@@ -69,4 +67,6 @@ Scanner `scannerPanel` acepta observaciones contemporáneas `{timestamp,complete
 
 Promoción requiere el mismo hash completo del Challenger, versión, modo/asset, >=3 ventanas no superpuestas, minimumSampleSize cierres OOS y sin advertencias. Es un gate documental mínimo, no test estadístico de rentabilidad: sigue requiriendo revisión humana. Shadow hard SL/TP no sustituye evidencia de salidas avanzadas.
 
-Las comparaciones, descarga pública, worker, persistencia y suite están **NOT_TESTED_IN_THIS_ENVIRONMENT**. Las pruebas permanentes se prepararon, no ejecutaron: [pasos operativos](REPOSITORY_MAINTENANCE.md#validación-en-la-pc-operativa).
+---
+
+[Volver al índice](../README.md)

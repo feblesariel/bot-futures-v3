@@ -2,7 +2,24 @@ const db = require('../models');
 const { Op } = require('sequelize');
 const n = value => Number(value || 0);
 const fault = (message, code) => Object.assign(Error(message), { code, status: 409 });
-const {valuedFillCommission,pendingError} = require('./commissions');
+const {valuedFillCommission,nativeTotals} = require('./commissions');
+
+function riskNet(position) {
+  const accounting=position.thesis?.commissionAccounting;
+  if(accounting?.status==='FILL_UNKNOWN')throw fault('Fills LIVE incompletos; no se confirma riesgo financiero.','BINANCE_FILL_UNKNOWN');
+  if(accounting?.status!=='PENDING')return n(position.netPnl);
+  if(position.thesis?.accountingRiskUnsafe)throw fault('Reserva de comisión post-fill fuera de límites.','ACCOUNTING_RISK_UNSAFE');
+  if(accounting.commissions?.some(item=>item.status==='PENDING'&&item.assetVerified!==true))throw fault('Activo de comisión aún no validado.','COMMISSION_ASSET_UNKNOWN');
+  const reserve=accounting.riskConvertedTotal;
+  if(reserve==null||!Number.isFinite(Number(reserve))||Number(reserve)<0)throw fault('Comisión pendiente sin reserva financiera verificable.','ACCOUNTING_RESERVE_UNAVAILABLE');
+  const fees=accounting.commissions||[],pending=fees.filter(item=>item.status==='PENDING');
+  if(!pending.length || new Set(fees.map(item=>item.tradeId)).size!==fees.length || fees.some(item=>!/^[A-Z0-9]{2,20}$/.test(item.asset||'')||!Number.isFinite(Number(item.amount))||Number(item.amount)<0||!['PENDING','VALUED'].includes(item.status)||(item.status==='PENDING'&&(item.provisionalAmount==null||!(Number(item.provisionalAmount)>0)))))throw fault('Evidencia de comisiones inconsistente.','LIVE_ACCOUNTING_INVALID');
+  const reconstructed=fees.reduce((sum,item)=>sum+Number(item.status==='PENDING'?item.provisionalAmount:item.convertedAmount),0);
+  if(!Number.isFinite(reconstructed)||Math.abs(reconstructed-Number(reserve))>1e-10)throw fault('La reserva duplica o no coincide con las comisiones.','LIVE_ACCOUNTING_INVALID');
+  // Pending profit cannot authorize reinvestment. This is a risk reserve,
+  // never a booked fee, exact net result or a Binance balance adjustment.
+  return Math.min(0,n(position.grossPnl)+n(position.funding)-Number(reserve));
+}
 
 function periodKeys(now = new Date()) {
   const day = new Date(`${now.toISOString().slice(0, 10)}T00:00:00Z`);
@@ -60,7 +77,7 @@ class AccountingService {
     const own = { mode: bot.mode, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } };
     if (bot.mode === 'PAPER') own.paperGeneration = n(bot.paperGeneration);
     const fills = await db.Fill.findAll({
-      attributes: ['id', 'positionId', 'orderId', 'symbol', 'commissionAsset', 'realizedPnl', 'commission', 'executedAt'],
+      attributes: ['id', 'positionId', 'orderId', 'symbol', 'exchangeTradeId', 'commissionAsset', 'realizedPnl', 'commission', 'executedAt'],
       where: { mode: bot.mode, executedAt: { [Op.gte]: day, [Op.lte]: now } },
       include: [{ model: db.Position, attributes: ['id', 'symbol', 'settlementAsset', 'closeReason','thesis'], required: true, where: own }],
       order: [['executedAt', 'ASC'], ['id', 'ASC']],
@@ -108,14 +125,15 @@ class AccountingService {
         orderMargin: n(a.orderMargin),
         realizedTradingPnlToday: realized.grossPnl, feesToday: realized.valid ? realized.fees : null,
         realizedPnlToday: realized.valid ? realized.grossPnl - realized.fees : null,
-        realizedMovementsToday: realized.movements };
+        feesNativeToday:nativeTotals(realized.movements.flatMap(m=>m.nativeCommissions||[])),
+        valuationPending:!realized.valid,realizedMovementsToday: realized.movements };
     });
     const selected = balances.find(a => a.asset === bot.settlementAsset) || null;
     return { assets: balances, selected, timezone: 'UTC',
       fundingAccumulated: financial?.fundingAccumulated ?? null,
       summary: { unit: 'USD', estimated: bot.mode === 'LIVE',
         // Supported stablecoins only; this is a stated 1:1 approximation, not FX.
-        totalMarginBalance: financial && balances.length ? balances.reduce((sum, a) => sum + n(a.marginBalance), 0) : null,
+        totalMarginBalance: balances.length ? balances.reduce((sum, a) => sum + n(a.marginBalance), 0) : null,
         realizedPnlToday: financial && balances.length && balances.every(a => a.realizedPnlToday !== null)
           ? balances.reduce((sum, a) => sum + a.realizedPnlToday, 0) : null,
         realizedMovementsToday: balances.flatMap(a => a.realizedMovementsToday || []).sort((a, b) => new Date(a.at) - new Date(b.at)) },
@@ -135,10 +153,12 @@ class AccountingService {
     }, 0);
     const where = { mode: bot.mode, settlementAsset: asset, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } };
     if (bot.mode === 'PAPER') where.paperGeneration = n(bot.paperGeneration);
-    const history = await db.Position.findAll({ where, attributes: ['id', 'netPnl', 'funding', 'closedAt', 'openedAt','thesis'] });
+    const history = await db.Position.findAll({ where, attributes: ['id', 'netPnl', 'grossPnl', 'funding', 'closedAt', 'openedAt','thesis'] });
     const pending = history.filter(p=>['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status));
-    if (bot.mode === 'LIVE' && pending.length) throw pending.some(p=>p.thesis.commissionAccounting.status==='FILL_UNKNOWN') ? Object.assign(Error('Fills LIVE incompletos en userTrades; cifras financieras bloqueadas.'),{code:'BINANCE_FILL_UNKNOWN',positionIds:pending.map(p=>p.id)}) : pendingError(pending.map(p=>p.id));
-    const netPnl = history.reduce((sum, p) => sum + n(p.netPnl), 0);
+    const valuationPending=bot.mode==='LIVE'&&pending.length>0;
+    const netPnl = history.reduce((sum, p) => sum + (bot.mode==='LIVE'?riskNet(p):n(p.netPnl)), 0);
+    const confirmedNetPnl=history.filter(p=>p.thesis?.commissionAccounting?.status!=='PENDING').reduce((sum,p)=>sum+n(p.netPnl),0);
+    const feeReserve=pending.reduce((sum,p)=>sum+n(p.thesis?.commissionAccounting?.provisionalReserve),0);
     // Account starting balance and the bot's authorized starting budget can
     // differ (for example, explicit reset of a larger PAPER wallet).
     const initialRecord = [...history].sort((a, b) => new Date(a.openedAt) - new Date(b.openedAt))[0];
@@ -161,12 +181,12 @@ class AccountingService {
       // Subsequent rollovers use the last observed bot equity (UTC boundaries).
       if (ledger.dailyKey !== keys.dailyKey) Object.assign(changes, { dailyKey: keys.dailyKey, dailyLocked: false, dailyStartEquity: ledger.dailyKey ? n(ledger.lastEquity) : botEquity - history.filter(p => p.closedAt && new Date(p.closedAt) >= keys.day).reduce((sum, p) => sum + n(p.netPnl), 0) });
       if (ledger.weeklyKey !== keys.weeklyKey) Object.assign(changes, { weeklyKey: keys.weeklyKey, weeklyLocked: false, weeklyStartEquity: ledger.weeklyKey ? n(ledger.lastEquity) : botEquity - history.filter(p => p.closedAt && new Date(p.closedAt) >= keys.week).reduce((sum, p) => sum + n(p.netPnl), 0) });
-      const reinvestment = require('./reinvestment').reinvestmentMetrics(bot.policy, netPnl, ledger.manualReinvestedProfit);
+      const reinvestment = require('./reinvestment').reinvestmentMetrics(bot.policy, Math.min(netPnl,confirmedNetPnl), ledger.manualReinvestedProfit);
       const metrics = financialMetrics({ ...account, authorizedCapital: reinvestment.authorizedCapital, allocatedCapital: bot.policy.allocatedCapital, initialEquity: initial, netPnl, unrealizedPnl: unrealized, usedMargin, reservedMargin, peakEquity: changes.peakEquity, dailyStartEquity: changes.dailyStartEquity ?? ledger.dailyStartEquity, weeklyStartEquity: changes.weeklyStartEquity ?? ledger.weeklyStartEquity });
       changes.dailyLocked = Boolean(changes.dailyLocked ?? ledger.dailyLocked) || metrics.dailyLossPct >= n(bot.policy.maxDailyLossPct);
       changes.weeklyLocked = Boolean(changes.weeklyLocked ?? ledger.weeklyLocked) || metrics.weeklyLossPct >= n(bot.policy.maxWeeklyLossPct);
       await ledger.update(changes, { transaction });
-      return { ...metrics, ...reinvestment, fundingAccumulated: history.reduce((sum, p) => sum + n(p.funding), 0), operatingCapital: metrics.capital, realizedPnl: netPnl, accumulatedPnl: netPnl + unrealized, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
+      return { ...metrics, ...reinvestment,accountingStatus:valuationPending?'PARTIALLY_VALUED':'VALUED',botEquityEstimated:valuationPending,exactBotEquity:valuationPending?null:metrics.botEquity,estimatedNetPnl:valuationPending?netPnl:null,commissionReserve:feeReserve,pendingCommissionPositions:pending.map(p=>p.id),netPnl:valuationPending?null:netPnl,fundingAccumulated: history.reduce((sum, p) => sum + n(p.funding), 0), operatingCapital: metrics.capital, realizedPnl: valuationPending?null:netPnl, accumulatedPnl: valuationPending?null:netPnl + unrealized, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
     });
   }
 }
@@ -198,4 +218,4 @@ function positionMetrics(position, marketPrice = null, fresh = false) {
   return { ...p, currentPrice: valid ? mark : null, markPrice: valid ? mark : null, unrealizedPnl, pnlPct: unrealizedPnl !== null && n(p.margin) > 0 ? unrealizedPnl / n(p.margin) * 100 : null, currentR: p.managedByBot !== false && unrealizedPnl !== null && n(p.initialRiskUsd) > 0 ? (unrealizedPnl + n(p.netPnl)) / n(p.initialRiskUsd) : null, marketFresh: live ? Date.now() - n(p.exchangeSnapshot?.lastSync) < 60000 : fresh, tickSize: p.exchangeSnapshot?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: p.exchangeSnapshot?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE')?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize, external: p.managedByBot === false, liquidationPrice: p.exchangeSnapshot?.liquidationPrice, marginMode: p.exchangeSnapshot?.marginType || p.policySnapshot?.marginMode };
 }
 
-module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement };
+module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement,riskNet };

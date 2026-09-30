@@ -96,6 +96,7 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
   const calculatedNet = gross != null && fees != null && commissionAssetsValid ? gross - fees + funding : null;
   const realizedResult = {
     grossPnl: gross, commissions: fees, funding,
+    nativeFees:p.thesis?.commissionAccounting?.feesNative||[],valuationStatus:p.thesis?.commissionAccounting?.status||'VALUED',pendingFees:p.thesis?.commissionAccounting?.commissions?.filter(item=>item.status==='PENDING')||[],
     netPnl: finite(p.netPnl) ?? calculatedNet,
     formula: 'grossRealizedPnl - commissions + funding',
     source: finite(p.netPnl) != null ? 'POSITION_ACCOUNTING' : calculatedNet != null ? 'PERSISTED_FILLS' : 'UNAVAILABLE',

@@ -4,7 +4,7 @@ Política hard: capital asignado, riesgo máximo/trade, riesgo total, riesgo LON
 
 Calidad, volatilidad, correlación, liquidez y drawdown reducen el riesgo solicitado. Learning suficiente puede modular sizing0,8–1,05, pero los caps per-trade/símbolo y demás hard limits siguen limitando el autorizado. La correlación Pearson usa hasta60 retornos rolling1h alineados por timestamps compartidos y mínimo20. Sample insuficiente devuelve null/INSUFFICIENT_DATA; se asume alta únicamente para riesgo de la misma dirección, sin mostrar0 ficticio. El fill se revalida contra todos los hard limits. Límites diarios/semanales y drawdown bloquean **nuevas entradas**, no el manejo de posiciones. Estados operativos actuales: NORMAL, REDUCED_RISK y RISK_LOCKED; el motivo se devuelve explícitamente.
 
-Una posición LIVE externa se muestra sólo en LIVE y en lectura. No forma parte de `openRisk`, LONG/SHORT, notional, concentración por estrategia ni número de posiciones **propios V3**. Se devuelve separadamente en `externalExposure`. Una externa en el contrato propuesto bloquea esa entrada (`EXTERNAL_POSITION_CONFLICT`); las demás se evalúan sobre límites de cuenta basados en patrimonio Binance, dirección/correlación y availableBalance. Protección incompleta/estado sin reconciliar **de posiciones propias** bloquea preflight. Las externas sin protección se estiman conservadoramente, no se bloquean sólo por existir. No se inventa 1R para una posición externa. Fórmulas, fuentes y motivos: [LIVE](LIVE_MODE.md#patrimonio-disponible-y-riesgo-externo). PAPER permanece independiente y utilizable. Nunca se usa martingale, averaging down ni aumento de leverage para recuperar pérdidas.
+Una posición LIVE externa se muestra sólo en LIVE y en lectura. No forma parte de `openRisk`, LONG/SHORT, notional, concentración por estrategia ni número de posiciones **propios V3**. Se devuelve separadamente en `externalExposure`. Una externa en el contrato propuesto bloquea esa entrada (`EXTERNAL_POSITION_CONFLICT`); las demás se evalúan sobre límites de cuenta basados en patrimonio Binance, dirección/correlación y availableBalance. Protección incompleta/estado sin reconciliar **de posiciones propias** bloquea preflight. Las externas sin protección se estiman conservadoramente, no se bloquean sólo por existir. No se inventa 1R para una posición externa. Fórmulas, fuentes y motivos: [LIVE](../operations/live-mode.md#patrimonio-disponible-y-riesgo-externo). PAPER permanece independiente y utilizable. Nunca se usa martingale, averaging down ni aumento de leverage para recuperar pérdidas.
 
 ## Riesgo significativo y trazabilidad
 
@@ -20,8 +20,12 @@ PAPER resuelve además el límite de cantidad que admite el fill adverso/comisi�
 
 Los tres controles de correlación son intencionales: score prioriza alternativas; multiplier0,65 modula riesgo solicitado; correlated cap limita concentración agregada. La penalización de ranking conserva umbral fijo0,7; multiplier/cap usan correlationThreshold configurable. Unknown del mismo lado conserva supuesto1 sólo para controles, con coeficiente null, status, sample, timestamps, positionId e inclusión en presupuesto persistidos. No son tres estimaciones independientes de riesgo ni un modelo VaR.
 
-`maxOpenPositions` es entero y cuenta PENDING/OPEN/CLOSING/RECONCILING propios. `decide` adquiere guard antes de await; ExecutionService comprueba cupos persistidos dentro de su exclusión. El lease MySQL existente impide múltiples procesos propietarios de la misma DB. Su funcionamiento real y la suite están **NOT_TESTED_IN_THIS_ENVIRONMENT**: [validación posterior](REPOSITORY_MAINTENANCE.md#validación-en-la-pc-operativa).
+`maxOpenPositions` es entero y cuenta PENDING/OPEN/CLOSING/RECONCILING propios. `decide` adquiere guard antes de await; ExecutionService comprueba cupos persistidos dentro de su exclusión. El lease MySQL existente impide múltiples procesos propietarios de la misma DB. Las comprobaciones aisladas y operativas tienen distinto alcance: [Mantenimiento](../operations/repository-maintenance.md).
 
 ## Riesgo observable por posición
 
 `initialRiskUsd` conserva el riesgo confirmado al abrir. `plannedRiskUsd` representa riesgo abierto al stop vigente y cantidad restante; no se sobrescribe la base inicial. La proyección informa reducción por parcial, mejora de stop o ambos. Margen liberado, PnL realizado, flotante y riesgo reducido son magnitudes separadas. Riesgo cero al stop no elimina slippage, gaps, comisiones o funding futuros.
+
+---
+
+[Volver al índice](../README.md)

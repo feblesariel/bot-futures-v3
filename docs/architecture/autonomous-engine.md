@@ -1,5 +1,7 @@
 # Motor autónomo
 
+## Ciclo de decisión
+
 Cada ciclo descubre el universo, escanea `topN`, actualiza régimen y espera setups. Las actualizaciones WS actualizan el cierre abierto 5m y generan oportunidades. El motor agrupa candidatos durante tres segundos, vuelve a validar frescura/régimen/estructura/spread/funding y ordena por score, R:R, liquidez, spread y funding. Así no ejecuta el primer tick recibido si existe una alternativa mejor dentro del batch.
 
 Orden de decisión: mercado elegible → régimen compatible → setup → score → cooldown por contrato → riesgo/correlación/capital → ejecución. `NO TRADE` es correcto cuando ninguna oportunidad cumple. Cada entrada o descarte relevante queda en `Decision` con razones, score, features y propuesta. Las oportunidades vencen a los cinco minutos.
@@ -14,7 +16,6 @@ decisionBusy se adquiere antes del primer await. Updates intrabar de la misma te
 
 Cada plan guarda sizing completo y constraint; remanente positivo demasiado pequeño es REJECTED_INSUFFICIENT_MEANINGFUL_RISK. PAPER reserva el costo de entrada estimado antes de abrir y vuelve a validar después. ExecutionService comprueba cupos persistidos dentro de su exclusión y contabiliza RECONCILING; clearContext/shutdown esperan decisiones explícitas en vuelo. Rechazos de ejecución conservan plan/portfolio y códigos precisos.
 
-No hay ejecución validada en esta PC: **NOT_TESTED_IN_THIS_ENVIRONMENT**. [Suite y recuperación](REPOSITORY_MAINTENANCE.md#validación-en-la-pc-operativa).
 ## Estados degradados y recuperación
 
 DEGRADED bloquea nuevas entradas. El gestor de exits PAPER se ejecuta antes del guard de entradas y continúa con DB y precios frescos. No se inventan fills durante interrupciones.
@@ -27,11 +28,20 @@ Cada cambio emite Event ENGINE_STATE_CHANGED con from, to, reason, component, er
 
 El endpoint /health agrega engineState, degradedReason, degradedSince, degradedComponent, infrastructureRecovered, recoveryState, requiresManualStart, manualStartReason, recoveryPending, retryAfterMs, leaseStatus, ownershipStatus, lease (conexión propietaria y heartbeat), marketState, marketFresh, databaseState, lastHealthyAt, lastRunningAt, lastRecoveryAt y lastError sanitizado. engine puede reflejar una degradación de mercado antes de persistirla; engineState es el valor persistido. marketFresh requiere WS y HTF frescos. Los últimos tiempos son de la vida del proceso actual y pueden ser null. Un DEGRADED heredado sin evento conocido se etiqueta UNKNOWN_PREVIOUS_INCIDENT y exige START manual.
 
-Crash de Node, restart manual o reboot requieren arranque externo. initialize registra PROCESS_RESTART, restaura posiciones PAPER y cooldowns, deja entradas STOPPED y exige START. Esta tarea no instala supervisor.
+Crash de Node, restart manual o reboot requieren arranque externo. initialize registra PROCESS_RESTART, restaura posiciones PAPER y cooldowns, deja entradas STOPPED y exige START. El arranque externo requiere un supervisor o procedimiento operativo separado.
 
 ## Persistencia de la gestión
 
 Orders/Fills auditan apertura, parciales y cierres; `exitState.stopUpdates` audita BE/trailing; `fundingState.events` guarda pagos nuevos; Event con `positionId` aporta recovery/reconciliación relevante. MFE/MAE usa checkpoints y no se convierte en log de ticks. La API proyecta `initialExposure`, `currentExposure`, `realizedResult`, `unrealizedResult`, `riskEvolution`, `managementState` y `managementTimeline` con el `policySnapshot` de cada posición.
-# Recuperación LIVE auditada
 
-El intent y clientOrderId se persisten antes del POST. Ante timeout o respuesta desconocida, el motor consulta order history/userTrades/positionRisk; no reenvía MARKET desde el recovery. Una comisión pendiente de valuación o fills incompletos se distingue de exposición sin protección y bloquea nuevas entradas sin fingir PnL. El proceso operativo anterior al restart conserva su código previo; [la auditoría del 30/09/2026](LIVE_AUDIT_2026-09-30.md) separa lo probado con mocks de lo pendiente en Binance real.
+## Recuperación LIVE
+
+El intent y clientOrderId se persisten antes del POST. Ante timeout o respuesta desconocida, el motor consulta order history/userTrades/positionRisk; no reenvía MARKET desde el recovery. Fills incompletos o exposición sin protección bloquean entradas. Una comisión nativa conocida pendiente de valoración es warning contable con reserva LIVE si ejecución y protecciones están confirmadas. [Fuentes de ejecución](../reference/binance-api.md).
+
+## Reintentos contables
+
+La reconciliación reintenta valoración con backoff persistido de 30 s hasta 15 min. RUNNING puede coexistir con `accountingState=PARTIALLY_VALUED`; START exige fills, ownership, SL/TP y capital válidos. Una advertencia no autoriza reanudar automáticamente un estado detenido o degradado. [Política y persistencia](../reference/live-commissions.md).
+
+---
+
+[Volver al índice](../README.md)

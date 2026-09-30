@@ -1,4 +1,4 @@
-# Universo y scanner
+# Scanner de mercado
 
 `UniverseService` consulta exchange info, tickers 24 h, bid/ask y premium/funding públicos USD-M. Selecciona exclusivamente perpetuos TRADING cuyo `quoteAsset` y `marginAsset` coinciden con la stablecoin global elegida (USDC o USDT), además de volumen mínimo y spread máximo configurables. Nunca mezcla ambos portfolios y no usa el sufijo como fuente de verdad. Blacklist/whitelist opcionales viven en la política avanzada.
 
@@ -14,7 +14,7 @@ Watch Score en tabla y chips Active Watch, spread y funding se presentan con dos
 
 Watch Score conserva escalas fijas spread0,12% y abs funding0,002. Los filtros configurables gobiernan elegibilidad; cambiar esos filtros no redefine la escala histórica del ranking. `referenceScales` en /api/scanner publica esa distinción. Se eligió conservar comparabilidad y documentar la separación, sin alterar ranking a partir de pérdidas recientes. Active Watch sigue con residencia/histéresis actuales.
 
-Recall Top20/30/50 requiere observación ampliada contemporánea Top50 con detector independiente/lifecycle completo y tiempos medidos. [scannerRecall en Research](BACKTESTING.md) devuelve INSUFFICIENT_DATA si el panel falta/incompleto; previews aislados no prueban oportunidades perdidas. El costo informado suma tiempos de análisis, no latencia concurrente del scanner. No cambia automáticamente topN20, watchN5 ni añade streams. Adquisición del panel y performance real: **NOT_TESTED_IN_THIS_ENVIRONMENT**.
+Recall Top20/30/50 requiere observación ampliada contemporánea Top50 con detector independiente, lifecycle completo y tiempos medidos. [scannerRecall en Research](../research/backtesting.md) devuelve INSUFFICIENT_DATA si falta el panel o está incompleto; previews aislados no prueban oportunidades perdidas. El costo informado suma tiempos de análisis, no latencia concurrente. No cambia automáticamente topN ni watchN, ni añade streams. La adquisición del panel y la performance requieren medición operativa separada.
 
 `GET /api/scanner` expone `analyzed` con los scores y desgloses que el motor ya
 guardó en `MarketSnapshot`, filtrados por modo, stablecoin y `cycleId` vigente.
@@ -29,7 +29,9 @@ por Watch Score sólo ordena la presentación y deja valores sin score al final;
 no altera residencia, histéresis, ranking ni operaciones. No se muestra un rank
 numérico: los snapshots no guardan el orden canónico de desempate del scanner.
 
-Esta ampliación requiere un reinicio **manual** del backend para activar la nueva
-respuesta; no reiniciar una validación PAPER en ejecución para aplicar la UI.
-Hasta entonces, la UI es compatible con la respuesta anterior (scores sólo de
-Active Watch).
+Un cambio de API requiere cargar el backend actualizado en una ventana operativa
+preparada. Compilar el frontend no reemplaza el proceso Node en ejecución.
+
+---
+
+[Volver al índice](../README.md)

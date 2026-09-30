@@ -1,14 +1,39 @@
-# Cuenta, presupuesto y rendimiento del bot
+# Capital y contabilidad
 
-Account Equity es el valor de toda la cuenta: PAPER balance más PnL flotante; LIVE marginBalance Binance de la stablecoin seleccionada.
+Referencia de fuentes, unidades y cálculos financieros V3. Account Equity incluye la cuenta completa; la curva del bot sólo incluye su actividad propia.
 
-Allocated Capital es un techo autorizado de gasto, no depósito, retiro, ganancia ni pérdida. La parte de Binance no asignada nunca entra en drawdown del bot.
+## Definiciones
 
-Bot Equity = initialBotEquity + sum(netPnl propio V3) + sum(unrealizedPnl propio V3). Net PnL incluye comisiones, funding, parciales y fees de posiciones abiertas. Externas quedan fuera de esta curva.
+| Concepto | Fuente / alcance |
+| --- | --- |
+| Account Equity | PAPER: balance más flotante; LIVE: margin balance Binance de la moneda seleccionada |
+| Allocated Capital | Techo autorizado de gasto; no es depósito, retiro ni resultado |
+| Bot Equity | Patrimonio inicial más neto y flotante propios |
+| Realized Bot Equity | Patrimonio inicial más neto realizado propio |
+| Reserva V3 | Margen de exposición remanente a precio de entrada |
+| Disponible V3 | Cash autorizado libre después de reserva |
+| Utilizable | Capacidad restringida además por margen nativo, patrimonio y disponible de cuenta |
+| Risk Basis | Base operativa para límites; no balance externo ni flotante reinvertible |
 
-realizedBotEquity = initialBotEquity + sum(netPnl propio realizado). authorizedCapital = allocation + max(0,beneficio neto realizado) si reinversión ON; OFF mantiene allocation. realizedCapital = max(0,min(authorizedCapital,realizedBotEquity,walletBalance)). Reserva V3 = sum(entryPrice × remainingQuantity / leverage): cambia con fills, parciales/cierres o cambios reales de leverage, no con mark. Disponible V3 (cash) = max(0,realizedCapital − reserva V3): no incluye flotante. Capital efectivo = max(0,min(realizedCapital,botEquity,accountEquity)); margen utilizable = max(0,min(cash,capital efectivo − usedMarginV3,accountAvailable)). usedMarginV3 conserva el margen nativo/reconciliado, que puede revaluarse con mark en LIVE. Las pérdidas flotantes y Binance disponible restringen seguridad sin convertirse en eventos de cash. Si cash=1.000 y Binance disponible=800, se limita a 800, no se bloquea todo el bot por la mera diferencia. Riesgo disponible = maxTotalOpenRiskPct*riskBasis/100 − openRisk; es otro presupuesto. Externas consumen available Binance y exposición, sin restar dos veces su margen al presupuesto V3.
+## Fórmulas de capital
 
-## First run y cambios administrativos
+~~~text
+botEquity = initialBotEquity + netPnlPropio + unrealizedPnlPropio
+realizedBotEquity = initialBotEquity + netPnlPropioRealizado
+authorizedCapital = allocation + beneficioReinvertible
+realizedCapital = max(0, min(authorizedCapital, realizedBotEquity, walletBalance))
+reservaV3 = sum(entryPrice × remainingQuantity / leverage)
+disponibleV3 = max(0, realizedCapital - reservaV3)
+capitalEfectivo = max(0, min(realizedCapital, botEquity, accountEquity))
+utilizable = max(0, min(disponibleV3, capitalEfectivo - usedMarginV3, accountAvailable))
+riesgoDisponible = maxTotalOpenRiskPct × riskBasis / 100 - openRisk
+~~~
+
+La reserva cambia con fills, parciales, cierres o leverage real, no con mark. El margen nativo puede revaluarse en LIVE. Pérdidas flotantes y disponible Binance restringen seguridad sin generar cash events. Las externas afectan cuenta y available Binance; no se descuenta su margen dos veces ni se atribuye su PnL a V3.
+
+Estas fórmulas usan netos completos. Durante PENDING, riesgo y capital internos utilizan la reserva documentada; exactBotEquity y netos exactos permanecen pendientes. [Comisiones LIVE](live-commissions.md).
+
+## Primera ejecución y cambios administrativos
 
 Capital inicial PAPER 1.500 USDC inicializa balance, initial equity, allocation y high-water mark en 1.500, PnL/DD/pérdidas cero. No existe saldo financiero 5000 antes del onboarding; 5000 del formulario es sólo una propuesta editable.
 
@@ -31,7 +56,7 @@ weeklyPnl = botEquity-weeklyStartBotEquity
 weeklyLossPct = weeklyStart>0 ? max(0,-weeklyPnl)/weeklyStart*100 : 0
 ```
 
-FinancialAccounts persiste bases por mode:asset. Día UTC, semana lunes UTC. Allocation no cambia bases. Límites incluyen flotante propio/fees, no solamente cierres. Locks diarios/semanales se mantienen hasta rollover; DD puede desbloquear al recuperar. Backend indica DAILY_LOSS/WEEKLY_LOSS/MAX_DRAWDOWN/MAX_V3_OPEN_RISK/INSUFFICIENT_CAPITAL y valores exactos. En LIVE también distingue INSUFFICIENT_BINANCE_AVAILABLE y EXTERNAL_EXPOSURE: la exposición externa no se suma al riesgo abierto propio V3. [Definiciones y límites de cuenta](LIVE_MODE.md#patrimonio-disponible-y-riesgo-externo).
+FinancialAccounts persiste bases por mode:asset. Día UTC, semana lunes UTC. Allocation no cambia bases. Límites incluyen flotante propio/fees, no solamente cierres. Locks diarios/semanales se mantienen hasta rollover; DD puede desbloquear al recuperar. Backend indica DAILY_LOSS/WEEKLY_LOSS/MAX_DRAWDOWN/MAX_V3_OPEN_RISK/INSUFFICIENT_CAPITAL y valores exactos. En LIVE también distingue INSUFFICIENT_BINANCE_AVAILABLE y EXTERNAL_EXPOSURE: la exposición externa no se suma al riesgo abierto propio V3. [Definiciones y límites de cuenta](../operations/live-mode.md#patrimonio-disponible-y-riesgo-externo).
 
 Rollover usa último equity observado. Downtime que cruza medianoche no permite recuperar exactamente el mark de esa medianoche; migración reconstruye parte de cierres guardados. No se inventa precisión histórica.
 
@@ -50,8 +75,8 @@ La proyección `AccountingService.presentation` es de lectura: no cambia ledger,
 | PnL no realizado V3 | (precio actual − entrada) × cantidad restante × signo | exchangeSnapshot.unrealizedPnl reconciliado | Sólo posiciones propias; sin fees/funding futuros. PAPER utiliza el último precio del stream 5m, no un mark oficial ni una liquidación ficticia. | PAPER con precios; LIVE con reconciliación |
 | Saldo disponible | max(0, balance de margen − margen reservado de posiciones) | assets[].availableBalance, sin recalcularlo | PAPER puede variar con flotante. LIVE ya refleja obligaciones de la cuenta: no restar de nuevo margen externo. | Igual que el balance de margen |
 | Disponible V3 (cash) | max(0,min(autorizado,initialBotEquity + netPnl realizado,paperBalance) − reserva V3) | Misma fórmula utilizando walletBalance del asset y reserva a precio de entrada | No incluye flotante propio ni externo ni revaloriza la reserva con mark. Beneficio ON sólo realizado; pérdidas, fees y funding realizados sí cambian cash. Margen utilizable sigue restringido por margen nativo, patrimonio real y accountAvailable. | Aperturas/parciales/cierres/costos realizados/configuración |
-| PnL realizado hoy V3 | sum(Fills.realizedPnl) − sum(Fills.commission) | Misma fórmula sobre fills Binance reconciliados y con ownership V3 | Ventana 00:00 UTC–ahora por executedAt; incluye parciales y comisiones de entrada. Excluye flotante, externas y funding, mostrado aparte. Comisión en otra moneda sin conversión: no disponible, nunca suma monedas diferentes. | Al registrar fills/reconciliar |
-| Comisiones hoy | sum(Fills.commission) de hoy UTC | Comisiones reconciliadas de hoy UTC | Incluye entradas, parciales y cierres propios, no todas las fees históricas de trades cerrados hoy. | Al registrar fills/reconciliar |
+| PnL realizado hoy V3 | sum(Fills.realizedPnl) − sum(Fills.commission) | Gross realizado menos equivalentes de fees valoradas sobre fills Binance reconciliados y con ownership V3 | Ventana 00:00 UTC–ahora por executedAt; incluye parciales y comisiones de entrada. Excluye flotante, externas y funding, mostrado aparte. Comisión en otra moneda sin conversión: no disponible, nunca suma monedas diferentes. | Al registrar fills/reconciliar |
+| Comisiones hoy | sum(Fills.commission) de hoy UTC | Nativos por activo y equivalentes valorados de hoy UTC; total exacto pendiente si falta conversión | Incluye entradas, parciales y cierres propios, no todas las fees históricas de trades cerrados hoy. | Al registrar fills/reconciliar |
 | Funding acumulado | sum(Position.funding) propio de la generación vigente | sum(Position.funding) propio reconciliado | Entorno y moneda actuales. Los registros PAPER antiguos no permiten reconstruir importes diarios exactos; no se los atribuye artificialmente a hoy. | Al registrar/reconciliar funding |
 | Últimos 7/30 días | sum(Position.netPnl) de cierres en ventana móvil | Misma fórmula, posiciones propias | Neto completo del trade cerrado: incluye parciales, comisiones y funding, aunque se registraron en fechas anteriores. No equivale a cash flow diario. | Cuando cierra/reconcilia una operación |
 | Riesgo abierto V3 | sum(plannedRiskUsd) de posiciones propias | Misma política vigente | Distancia al stop vigente × cantidad restante según el plan guardado; externas evaluadas por separado. No equivale al margen. | Stops/parciales/reconciliación |
@@ -72,7 +97,7 @@ Ejemplo: base 1.200 y beneficio neto realizado 100: ON autoriza 1.300; OFF autor
 
 El booleano histórico autoCompound se interpreta como AUTOMATIC/OFF mientras no exista reinvestmentMode explícito; no se reescriben configuraciones existentes al arrancar. Una edición desde la nueva UI guarda la modalidad y el booleano compatible.
 
-La validación post-fill también reserva comisión de entrada PAPER y deterioro inmediato de equity por fill adverso contra la referencia. Recalcula capital/base y rechaza si margen o riesgo superarían los mismos límites después de esos costos. Research utiliza esta misma validación. LIVE confirma primero SL/TP, después consulta los fills de la entry propia y su comisión real en userTrades; valida nuevamente el presupuesto neto antes de OPEN_PROTECTED. Si no puede confirmar fills/comisión o el neto viola límites, el flujo de error cierra exclusivamente la exposición propia comprobada. Una comisión en otro asset exige conversión confirmada; no se inventa una tarifa real usando la comisión PAPER.
+La validación post-fill PAPER reserva comisión de entrada y deterioro inmediato por precio adverso contra la referencia. Research reutiliza esa validación. LIVE confirma protecciones y trades, conserva la comisión real y vuelve a comprobar presupuesto. Si sólo falta valoración histórica, utiliza reserva LIVE explícita y mantiene exposición protegida; fills incompletos, protección fallida o hard limits violados conservan tratamiento de seguridad. [Política de comisiones](live-commissions.md).
 
 ## Migraciones financieras y de contexto
 
@@ -80,11 +105,11 @@ FinancialAccounts, paperInitialEquity, paperAccountStartedAt y paperGeneration s
 
 011-v3-paper-default-zero quita el DEFAULT 5000 que conservaban columnas MySQL de instalaciones anteriores. Cambia sólo metadata (`ALTER COLUMN ... SET DEFAULT 0`), no valores existentes, history ni configuración de capital. Doctor verifica el default SQL además del modelo y la migración.
 
-012 agrega modo explícito a snapshots, oportunidades, decisiones y eventos, y políticas/moneda/versiones por entorno. 013 alinea únicamente el presupuesto PAPER heredado al capital inicial simulado: no modifica balance, ledger, PnL, drawdown, history ni capital LIVE. Si PAPER está activo exige detenerlo antes de migrar. Se registra un evento administrativo cuando cambia ese presupuesto. La documentación anterior describía un ejemplo de otra instalación (saldo/initial/pico1.000 USDC, techo antiguo5→1.000): no se verificó en esta PC ni se utiliza como evidencia de esta auditoría. La API rechaza cambiar capital PAPER guardando configuración y dirige al reset explícito.
+012 agrega modo explícito a snapshots, oportunidades, decisiones y eventos, y políticas/moneda/versiones por entorno. 013 alinea únicamente el presupuesto PAPER heredado al capital inicial simulado: no modifica balance, ledger, PnL, drawdown, history ni capital LIVE. Si PAPER está activo exige detenerlo antes de migrar. Se registra un evento administrativo cuando cambia ese presupuesto. La API rechaza cambiar capital PAPER guardando configuración y dirige al reset explícito.
 
-Detalles: [auditoría del motor](DECISION_ENGINE_AUDIT.md) y [consolidación de producto](PRODUCT_CONSOLIDATION.md).
+Detalles: [Motor de decisiones](decision-engine.md).
 
-La lectura del balance para ENTRY/CLOSE/FUNDING PAPER se realiza bajo lock de Configuration dentro de la cola transaccional; CLOSE/FUNDING recargan también Position bajo lock para conservar funding/PnL/cantidad actual ante un cierre manual concurrente. No se crean cash movements por flotante ni por una autorización administrativa. Sizing y UI comparten los resultados de AccountingService. Las validaciones de contabilidad real, transacciones MySQL y reconciliación están **NOT_TESTED_IN_THIS_ENVIRONMENT**; la suite unitaria aislada y el plan operativo se documentan en [mantenimiento](REPOSITORY_MAINTENANCE.md).
+La lectura del balance para ENTRY/CLOSE/FUNDING PAPER se realiza bajo lock de Configuration dentro de la cola transaccional; CLOSE/FUNDING recargan también Position bajo lock para conservar funding/PnL/cantidad actual ante un cierre manual concurrente. No se crean cash movements por flotante ni por una autorización administrativa. Sizing y UI comparten los resultados de AccountingService. La integración real requiere el procedimiento de [Mantenimiento](../operations/repository-maintenance.md).
 
 ## Exposición original y remanente
 
@@ -92,7 +117,16 @@ La exposición inicial confirmada se toma de `thesis.initialExecution`; si falta
 
 La exposición actual usa `remainingQuantity`, `notional` y `margin`. Margen liberado = margen inicial confirmado − margen actual; describe capital ya no reservado, no ganancia. Riesgo inicial permanece inmutable. Riesgo abierto usa stop vigente y cantidad restante; puede reducirse por cantidad, stop o ambos.
 
-`realizedResult.netPnl` reconcilia `grossPnl - fees + funding`. El flotante usa sólo `remainingQuantity`. La tarjeta diaria aplica otra ventana: fills ejecutados hoy UTC menos sus comisiones, incluso para posiciones abiertas.
-# Límite contable LIVE tras el incidente SOLUSDC
+`realizedResult.netPnl` reconcilia `grossPnl - fees + funding`. El flotante usa sólo `remainingQuantity`. La tarjeta diaria usa fills propios de hoy UTC menos sus comisiones valoradas, incluso en posiciones abiertas. Si falta conversión, el neto exacto queda pendiente; las comisiones nativas permanecen visibles.
 
-En LIVE una comisión con `commissionAsset` distinto del asset de liquidación se conserva nativa. Hasta recibir conversión histórica auditada, fees/net PnL en moneda de capital son desconocidos y V3 bloquea nuevas entradas; nunca contabiliza BNB como USDC. Una posición provisional sin fill sólo libera slot, margen y riesgo cuando Binance confirma orden terminal sin ejecución y exposición flat. Una entrada de respuesta incierta conserva la reserva y ownership hasta reconciliar. Véase [auditoría LIVE](LIVE_AUDIT_2026-09-30.md).
+## Comisiones y exposición provisional LIVE
+
+En LIVE una comisión con `commissionAsset` distinto del asset de liquidación se conserva nativa. Hasta recibir conversión histórica auditada, fees/net PnL exactos son desconocidos; V3 mantiene balances Binance y riesgo estructural, y utiliza una reserva LIVE explícita para capital. Nunca contabiliza BNB como USDC. Una posición provisional sin fill sólo libera slot, margen y riesgo con prueba suficiente de no ejecución y exposición flat. Una entrada incierta conserva reserva y ownership. Véase [Integración Binance](binance-api.md).
+
+## Reserva de comisiones pendientes
+
+La reserva por fill se sustituye por la valoración histórica, sin sumar ambos costos ni descontarla otra vez del balance Binance. Bot Equity interno se identifica como estimado; el exacto queda pendiente. Ganancias aún pendientes no autorizan reinversión. [Fórmulas y métricas](live-commissions.md).
+
+---
+
+[Volver al índice](../README.md)

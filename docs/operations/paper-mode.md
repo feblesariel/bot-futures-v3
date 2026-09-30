@@ -1,4 +1,4 @@
-# PAPER autónomo
+# Modo PAPER
 
 PAPER usa mercado Binance público real: universo, candles REST, WS 5m, RSI intravela, features, régimen, estrategias, score, cartera y límites. Sólo fills/órdenes/balance/TP/SL son simulados y persistidos en MySQL. Cada entrada descuenta comisión; cada salida agrega comisión y slippage adverso. Se crean ENTRY/SL/TP simulados y una posición `OPEN_PROTECTED` con cantidad, nocional, margen, Stop y Target.
 
@@ -14,19 +14,24 @@ Antes de ejecutar, preparePaperPlan reserva comisión de entrada y pérdida inme
 
 Funding HEAD ya usa intervalo de metadata (fallback8h), no8h fijo siempre. La tasa de entrada se mantiene para pagos posteriores y el precio utilizado es el observado al contabilizar; rateSource/estimated lo declaran. Cambios posteriores de tasa/intervalo y downtime siguen siendo limitaciones. No se fabrican ticks/fills ni funding exacto ausente. Research stress x1,5/x2 evalúa costos separadamente.
 
-Al cerrar, margin/notional/remainingQuantity actuales pueden ser cero; Detalle usa tamaño financiero inicial confirmado y muestra remanente por separado. El historial antiguo se reconstruye sólo desde datos persistidos fiables; margen/leverage ausentes muestran No disponible. Todo el circuito operativo está **NOT_TESTED_IN_THIS_ENVIRONMENT**.
+Al cerrar, margin/notional/remainingQuantity actuales pueden ser cero; Detalle usa tamaño financiero inicial confirmado y muestra remanente por separado. El historial antiguo se reconstruye sólo desde datos persistidos fiables; margen/leverage ausentes muestran No disponible.
 
-La herramienta **Prueba técnica PAPER** genera un LONG/SHORT con precio WS real y pasa por ranking, riesgo y ejecución PAPER. Omite el detector estratégico y el cooldown de reentrada de pruebas; respeta capital, exposición, lock y filtros. Es útil para verificar el circuito, no para evaluar rentabilidad. Los antiguos scripts aislados de auditoría fueron retirados; esta función de la aplicación permanece.
+La herramienta **Prueba técnica PAPER** genera un LONG/SHORT con precio WS real y pasa por ranking, riesgo y ejecución PAPER. Omite el detector estratégico y el cooldown de reentrada de pruebas; respeta capital, exposición, lock y filtros. Verifica el circuito, no la rentabilidad. Sus operaciones se excluyen de Learning.
 
 PAPER y LIVE son contextos independientes. En PAPER no se consulta ni se muestra la cuenta Binance privada, sus posiciones ni sus métricas financieras. Una posición LIVE externa no bloquea la simulación. Para consultar Binance se cambia explícitamente a LIVE con el motor detenido y sin posiciones propias abiertas.
 
 Configuración → Reiniciar PAPER elimina definitivamente toda la simulación: posiciones, órdenes, fills, history, decisiones, oportunidades, reportes Research PAPER, snapshots, balances, locks, cooldowns, estadísticas y shadow PAPER. Requiere escribir `RESET PAPER`; si hay posiciones simuladas abiertas exige además aceptar su descarte. El nuevo capital inicializa saldo y presupuesto con el mismo importe y PnL/DD/costos en cero. No cancela ni modifica nada en Binance y no borra LIVE, usuario ni secretos.
+
 ## Posiciones abiertas durante DEGRADED
 
-DEGRADED bloquea nuevas entradas. Con lease y precio fresco, onTick sigue llamando ExitManager para hard SL, TP, partial, break-even, trailing, time stop, MFE/MAE, PnL y checkpoints. Funding y revaluación continúan por mantenimiento. No se simulan fills sin datos/DB. START y restart preservan posiciones y cooldowns: initialize recupera OPEN_PROTECTED y suscribe sus símbolos. Política: AUTONOMOUS_ENGINE.md.
+DEGRADED bloquea nuevas entradas. Con lease y precio fresco, onTick sigue llamando ExitManager para hard SL, TP, partial, break-even, trailing, time stop, MFE/MAE, PnL y checkpoints. Funding y revaluación continúan por mantenimiento. No se simulan fills sin datos/DB. START y restart preservan posiciones y cooldowns: initialize recupera OPEN_PROTECTED y suscribe sus símbolos. [Estados y recuperación](../architecture/autonomous-engine.md).
 
-## Auditoría de gestión PAPER
+## Gestión PAPER
 
 Entrada, parcial y cierre quedan en Orders/Fills. `thesis.initialExecution` conserva cantidad, precio, nocional, margen, leverage y riesgo iniciales. `remainingQuantity/notional/margin/plannedRiskUsd/currentStop` describen lo que queda. Stop updates sólo se guardan cuando mejoran y se deduplican al presentarlos. Cada funding PAPER futuro guarda hora programada, importe, tasa, cantidad y precio observado; no se inventan pagos antiguos.
 
 Tras restart, el detalle reconstruye apertura, parciales, BE, trailing, funding y cierre desde MySQL. No depende de memoria runtime ni escribe por tick para formar la timeline.
+
+---
+
+[Volver al índice](../README.md)

@@ -341,7 +341,7 @@ class AutonomousEngine {
   }
   recoveryStatus(bot, market = this.market.snapshot()) {
     const warningCode=this.accountingWarnings?.some(item=>item.valuationStatus==='FILL_UNKNOWN')?'BINANCE_FILL_UNKNOWN':'COMMISSION_VALUATION_PENDING';
-    const d = this.degradation || (this.accountingWarnings?.length ? {reason:warningCode,component:'ACCOUNTING',errorCode:warningCode,requiresManualStart:true,since:this.lastReconciliation} : null);
+    const d = this.degradation || (warningCode==='BINANCE_FILL_UNKNOWN' ? {reason:warningCode,component:'ACCOUNTING',errorCode:warningCode,requiresManualStart:true,since:this.lastReconciliation} : null);
     const fresh = market.state === 'CONNECTED' && market.watched.length > 0 &&
       market.watched.every(symbol => this.market.fresh(symbol) && this.market.features(symbol));
     const effectiveReason = d?.reason || (bot.state === 'DEGRADED' ? 'UNKNOWN_PREVIOUS_INCIDENT' : bot.state === 'RUNNING' && !fresh ? 'MARKET_WS_STALE' : null);
@@ -360,7 +360,8 @@ class AutonomousEngine {
       ownershipStatus: cfg.databaseLeaseReady === true ? 'CONFIRMED' : 'UNCONFIRMED',
       marketState: market.state, marketFresh: fresh,
       databaseState: cfg.databaseLeaseReady === true ? 'CONNECTED' : 'DEGRADED',
-      accountingState: this.accountingWarnings?.length ? warningCode : 'CONFIRMED',
+      accountingState: this.accountingWarnings?.length ? warningCode==='BINANCE_FILL_UNKNOWN'?'FILL_UNKNOWN':'PARTIALLY_VALUED' : 'CONFIRMED',
+      accountingWarnings: this.accountingWarnings || [],
       executionIncidents: this.executionIncidents || this.accountingWarnings || [],
       lastHealthyAt: this.lastHealthyAt, lastRunningAt: this.lastRunningAt,
       lastRecoveryAt: this.lastRecoveryAt,
@@ -1263,9 +1264,10 @@ class AutonomousEngine {
           positions.push(position);
           if (position.thesis?.commissionAccounting?.status && position.thesis.commissionAccounting.status !== 'VALUED') {
             this.accountingWarnings = [{positionId:position.id,symbol:position.symbol,exposure:'PROTECTED',valuationStatus:position.thesis.commissionAccounting.status,commissions:position.thesis.commissionAccounting.commissions.filter(item=>item.status === 'PENDING')}];
-            const error=position.thesis.commissionAccounting.status === 'FILL_UNKNOWN' ? Object.assign(Error('Binance confirmó la orden y SL/TP, pero userTrades todavía no confirma todos los fills. Nuevas entradas bloqueadas.'),{code:'BINANCE_FILL_UNKNOWN',positionIds:[position.id]}) : require('./commissions').pendingError([position.id]);
-            await this.fail(error,'ACCOUNTING');
-            break;
+            if(position.thesis.commissionAccounting.status === 'FILL_UNKNOWN' || position.thesis.accountingRiskUnsafe){
+              const error=Object.assign(Error('Fills incompletos o reserva post-fill fuera de límites; nuevas entradas bloqueadas.'),{code:position.thesis.accountingRiskUnsafe?'ACCOUNTING_RISK_UNSAFE':'BINANCE_FILL_UNKNOWN',positionIds:[position.id]});
+              await this.fail(error,'ACCOUNTING');break;
+            }
           }
           equity = await this.financial(bot, positions);
           portfolio = await this.portfolio.state(
@@ -1472,12 +1474,17 @@ class AutonomousEngine {
           executedAt: new Date(n(trade.time)),
         },
       });
+      if(fill.commissionAsset!==trade.commissionAsset || !Number.isFinite(Number(fill.commission)) || Math.abs(n(fill.commission)-n(trade.commission))>1e-12 || Math.abs(n(fill.quantity)-n(trade.qty))>1e-8)
+        throw Object.assign(Error('Fill persistido no coincide con la comisión/cantidad confirmada por Binance.'),{code:'LIVE_ACCOUNTING_INVALID'});
       if (!fill.orderId && intent?.id) await fill.update({ orderId: intent.id });
     }
-    const commissionAccounting = await require('./commissions').valueCommissions(ownedTrades,position.settlementAsset,position.thesis?.commissionAccounting,this.execution?.commissionResolver);
+    const previousAccounting=position.thesis?.commissionAccounting;
+    const commissionAccounting = await require('./commissions').valueCommissions(ownedTrades,position.settlementAsset,previousAccounting,this.execution?.commissionResolver,{estimateRatePct:position.thesis?.liveFeeEstimate?.ratePct??position.policySnapshot?.liveFeeEstimatePct??0.06});
     const confirmedEntry=intents.filter(item=>item.kind==='ENTRY').reduce((total,item)=>total+n(item.filledQuantity),0);
     const observedEntry=ownedTrades.filter(item=>item.side===(position.side==='SHORT'?'SELL':'BUY')).reduce((total,item)=>total+n(item.qty),0);
-    if (confirmedEntry > observedEntry + 1e-8) Object.assign(commissionAccounting,{status:'FILL_UNKNOWN',convertedTotal:null,pendingReason:'ENTRY_TRADES_INCOMPLETE',confirmedEntryQuantity:confirmedEntry,observedEntryQuantity:observedEntry});
+    const missingNativeEvidence=previousAccounting?.commissions?.some(item=>!ownedTrades.some(trade=>String(trade.id)===item.tradeId));
+    if (confirmedEntry > observedEntry + 1e-8 || missingNativeEvidence) Object.assign(commissionAccounting,{status:'FILL_UNKNOWN',convertedTotal:null,pendingReason:missingNativeEvidence?'PREVIOUS_TRADES_MISSING':'ENTRY_TRADES_INCOMPLETE',confirmedEntryQuantity:confirmedEntry,observedEntryQuantity:observedEntry,...(missingNativeEvidence?{commissions:previousAccounting.commissions,feesNative:previousAccounting.feesNative}:{} )});
+    if(commissionAccounting.status==='PENDING' && commissionAccounting.riskConvertedTotal===null)throw Object.assign(Error('Comisión pendiente sin reserva de seguridad verificable.'),{code:'ACCOUNTING_RESERVE_UNAVAILABLE'});
     const commissions = commissionAccounting.convertedTotal;
     const gross = ownedTrades.reduce((sum, trade) => sum + n(trade.realizedPnl), 0);
     const funding = income
@@ -1516,6 +1523,13 @@ class AutonomousEngine {
         : null,
       exitPrice: exitPrice || position.exitPrice,
     });
+    if(previousAccounting?.status==='PENDING' && commissionAccounting.status==='VALUED'){
+      this.cachedLearning=null;
+      await this.events.add('COMMISSION_VALUED',`${position.symbol}: comisiones nativas valoradas con evidencia histórica Binance.`,'INFO',{positionId:position.id,settlementAsset:position.settlementAsset,feesNative:commissionAccounting.feesNative,convertedTotal:commissionAccounting.convertedTotal,references:commissionAccounting.commissions.map(item=>({tradeId:item.tradeId,source:item.source,reference:item.reference,priceTimestamp:item.priceTimestamp}))});
+    }
+    else if(commissionAccounting.status==='PENDING' && commissionAccounting.commissions.some(item=>item.attempts>(previousAccounting?.commissions?.find(saved=>saved.tradeId===item.tradeId)?.attempts||0))){
+      await this.events.add('COMMISSION_VALUATION_RETRY',`${position.symbol}: valoración histórica pendiente; reserva estimada conservada.`,'WARN',{positionId:position.id,settlementAsset:position.settlementAsset,provisionalReserve:commissionAccounting.provisionalReserve,pending:commissionAccounting.commissions.filter(item=>item.status==='PENDING').map(item=>({tradeId:item.tradeId,nativeAsset:item.nativeAsset,nativeAmount:item.nativeAmount,attempts:item.attempts,lastAttemptAt:item.lastAttemptAt,nextRetryAt:item.nextRetryAt,code:item.lastErrorCode}))});
+    }
     return {
       trades: ownedTrades,
       allTradesSinceOpen: trades.filter(trade=>n(trade.time)>=new Date(position.openedAt || position.createdAt).getTime()),
@@ -1747,9 +1761,8 @@ class AutonomousEngine {
       }
     }
     else this.lastMismatchEventAt=null;
-    if (!mismatch && accountingWarnings.length) {
-      const unknown=accountingWarnings.some(item=>item.valuationStatus==='FILL_UNKNOWN');
-      const error = unknown ? Object.assign(Error('Binance no devolvió todos los fills necesarios para confirmar contabilidad LIVE. Nuevas entradas bloqueadas.'),{code:'BINANCE_FILL_UNKNOWN',positionIds:accountingWarnings.map(item=>item.positionId)}) : require('./commissions').pendingError(accountingWarnings.map(item=>item.positionId));
+    if (!mismatch && accountingWarnings.some(item=>item.valuationStatus==='FILL_UNKNOWN')) {
+      const error = Object.assign(Error('Binance no devolvió todos los fills necesarios para confirmar contabilidad LIVE. Nuevas entradas bloqueadas.'),{code:'BINANCE_FILL_UNKNOWN',positionIds:accountingWarnings.map(item=>item.positionId)});
       this.lastError = error.message;
       await this.degrade(error.code,'ACCOUNTING',error.code,false,error.message);
     }
@@ -1896,6 +1909,9 @@ class AutonomousEngine {
     };
   }
   async fail(error, source = 'ENGINE') {
+    if(error.code==='COMMISSION_VALUATION_PENDING'){
+      await this.events.add('COMMISSION_VALUATION_PENDING',require('./commissions').pendingMessage,'WARN',{component:'ACCOUNTING',positionIds:error.positionIds||[]});return;
+    }
     this.lastError = error.message;
     await this.events.add("ENGINE_ERROR", error.message, "ERROR", {code:error.code || null,component:source,positionIds:error.positionIds || [],stackFrames:String(error.stack || '').split('\n').slice(1).filter(line=>/^\s*at /.test(line)).map(line=>line.replace(/(?:https?|wss?):\/\/[^\s)]+/gi,'[URL_REDACTED]'))});
     if (String(error.code || '').startsWith('REJECTED_')) return;
@@ -1903,8 +1919,9 @@ class AutonomousEngine {
     const databaseTransient = ['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT', '1213', '1205'].includes(code) || /Deadlock found when trying to get lock/i.test(error.message);
     const networkTransient = ['ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND'].includes(code);
     const valuationPending = code === 'COMMISSION_VALUATION_PENDING',fillUnknown=code==='BINANCE_FILL_UNKNOWN';
-    const reason = valuationPending || fillUnknown ? code : code==='BINANCE_ORDER_REJECTED'?'BINANCE_ORDER_REJECTED' : code === 'EXECUTION_STATE_UNKNOWN' || code === 'ORDER_UNCERTAIN' ? 'EXECUTION_STATE_UNKNOWN' : databaseTransient ? 'TRANSIENT_DATABASE_ERROR' : networkTransient && source === 'SCANNER' ? 'PUBLIC_REST_UNAVAILABLE' : networkTransient ? 'TRANSIENT_CONNECTIVITY_ERROR' : 'ENGINE_FAILURE';
-    await this.degrade(reason, valuationPending || fillUnknown ? 'ACCOUNTING' : databaseTransient ? 'DATABASE' : source, code,
+    const accountingUnsafe=['LIVE_ACCOUNTING_INVALID','COMMISSION_ASSET_UNKNOWN','ACCOUNTING_RESERVE_UNAVAILABLE','ACCOUNTING_RISK_UNSAFE'].includes(code);
+    const reason = valuationPending || fillUnknown || accountingUnsafe ? code : code==='BINANCE_ORDER_REJECTED'?'BINANCE_ORDER_REJECTED' : code === 'EXECUTION_STATE_UNKNOWN' || code === 'ORDER_UNCERTAIN' ? 'EXECUTION_STATE_UNKNOWN' : databaseTransient ? 'TRANSIENT_DATABASE_ERROR' : networkTransient && source === 'SCANNER' ? 'PUBLIC_REST_UNAVAILABLE' : networkTransient ? 'TRANSIENT_CONNECTIVITY_ERROR' : 'ENGINE_FAILURE';
+    await this.degrade(reason, valuationPending || fillUnknown || accountingUnsafe ? 'ACCOUNTING' : databaseTransient ? 'DATABASE' : source, code,
       databaseTransient || networkTransient, valuationPending ? error.message : reason).catch(() => {});
   }
   async snapshot() {
@@ -1925,7 +1942,7 @@ class AutonomousEngine {
             .state(bot.mode, policy, equity, open)
             .catch(() => null);
     const performance = await this.learning.report(bot.mode, equity);
-    const finances = await this.accounting.presentation(bot, equity, equity ? this.accountAssets || [] : []);
+    const finances = await this.accounting.presentation(bot, equity, this.accountAssets || []);
     const learning = await this.learningStatistics(bot, policy)
       .then(cached => this.learning.status({ ...policy, mode: bot.mode }, cached.stats, cached.at))
       .catch(() => ({ state: 'UNAVAILABLE' }));
