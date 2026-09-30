@@ -36,17 +36,18 @@ async function valueCommissions(fills, settlementAsset, previous = {}, resolver,
     const saved = prior?.status==='VALUED'?prior:null;
     let quote = saved && {...saved,asset,settlementAsset:saved.settlementAsset,asOf:saved.executedAt,price:saved.conversionPrice};
     let failureCode=prior?.lastErrorCode||null,attempts=prior?.attempts||0,lastAttemptAt=prior?.lastAttemptAt||null,nextRetryAt=prior?.nextRetryAt||null;
+    let lastPriceError=prior?.lastPriceError||null,providerRetryAt=null;
     if (!validQuote(quote,fill,settlementAsset) && resolver && (!nextRetryAt || now >= Number(nextRetryAt))) {
       attempts++;lastAttemptAt=now;
       try { quote = await resolver({asset,settlementAsset,at:base.executedAt,tradeId:base.tradeId,amount}); }
-      catch(error) {if(['LIVE_ACCOUNTING_INVALID','COMMISSION_ASSET_UNKNOWN'].includes(error.code))throw error;quote = null;base.assetVerified ||= error.assetVerified===true;failureCode=String(error.code||'COMMISSION_PRICE_UNAVAILABLE');}
-      nextRetryAt=now+Math.min(900000,30000*2**Math.min(attempts-1,5));
+      catch(error) {if(['LIVE_ACCOUNTING_INVALID','COMMISSION_ASSET_UNKNOWN'].includes(error.code))throw error;quote = null;base.assetVerified ||= error.assetVerified===true;failureCode=String(error.code||'COMMISSION_PRICE_UNAVAILABLE');lastPriceError=error.priceDiagnostic||null;providerRetryAt=error.nextRetryAt;}
+      nextRetryAt=Math.max(now+Math.min(900000,30000*2**Math.min(attempts-1,5)),Number(providerRetryAt)||0);
     }
-    if(validQuote(quote,fill,settlementAsset))commissions.push({...base,assetVerified:true,status:'VALUED',valuationStatus:'VALUED',conversionPrice:Number(quote.price),conversionRate:Number(quote.price),convertedAmount:Number(amount)*Number(quote.price),source:quote.source,reference:quote.reference,priceTimestamp:quote.priceTimestamp??base.executedAt,sourceType:quote.sourceType||'VERIFIED_TIMESTAMP_QUOTE',interval:quote.interval||null,symbol:quote.symbol||null,conversionPath:quote.conversionPath||[],evidence:quote.evidence||null,provisionalAmount:null});
+    if(validQuote(quote,fill,settlementAsset))commissions.push({...base,assetVerified:true,status:'VALUED',valuationStatus:'VALUED',priceStatus:'AVAILABLE',conversionPrice:Number(quote.price),conversionRate:Number(quote.price),convertedAmount:Number(amount)*Number(quote.price),source:quote.source,reference:quote.reference,priceTimestamp:quote.priceTimestamp??base.executedAt,sourceType:quote.sourceType||'VERIFIED_TIMESTAMP_QUOTE',interval:quote.interval||null,symbol:quote.symbol||null,conversionPath:quote.conversionPath||[],evidence:quote.evidence||null,provisionalAmount:null,attempts,lastAttemptAt,nextRetryAt:null,lastErrorCode:null,lastPriceError});
     else {
       const notional=Number(fill.quoteQty ?? Number(fill.price)*Number(fill.qty??fill.quantity)),rate=Number(estimateRatePct);
       const provisionalAmount=notional>0&&Number.isFinite(notional)&&rate>0&&Number.isFinite(rate)?notional*rate/100:null;
-      commissions.push({...base,assetVerified:base.assetVerified||prior?.assetVerified===true,status:'PENDING',valuationStatus:'PENDING',conversionPrice:null,conversionRate:null,convertedAmount:null,priceTimestamp:null,source:null,reference:null,provisionalAmount,estimateRatePct:rate,estimateSource:'LIVE_SAFETY_FEE_RESERVE',attempts,lastAttemptAt,nextRetryAt,lastErrorCode:failureCode});
+      commissions.push({...base,assetVerified:base.assetVerified||prior?.assetVerified===true,status:'PENDING',valuationStatus:'PENDING',priceStatus:'PENDING',conversionPrice:null,conversionRate:null,convertedAmount:null,priceTimestamp:null,source:null,reference:null,provisionalAmount,estimateRatePct:rate,estimateSource:'LIVE_SAFETY_FEE_RESERVE',attempts,lastAttemptAt,nextRetryAt,lastErrorCode:failureCode,lastPriceError});
     }
   }
   const pending = commissions.filter(item=>item.status === 'PENDING');

@@ -24,6 +24,37 @@ test('BNB to USDT direct uses a completed historical 1m close with full raw evid
  const p=provider(),v=await valueCommissions([fill()],'USDT',{},p.resolve);
  assert.equal(v.convertedTotal,0.00000297*768.45);assert.equal(v.commissions[0].conversionPath[0].symbol,'BNBUSDT');assert.equal(v.commissions[0].priceTimestamp,minute+59999);assert.equal(v.commissions[0].fillTimestamp,at);assert.equal(v.commissions[0].evidence.conversionPath[0].candle[4],'768.45');assert.equal(p.requests[1].args.startTime,minute);
 });
+test('BTW real fill timestamps wait for their UTC minute, then value the Binance candle once',async()=>{
+ const times=[1790804776513,1790804776513,1790804781395],fees=['0.00000235','0.00000156','0.00000391'];
+ const trades=times.map((time,i)=>({...fill(i+1,'BNB',fees[i],time),symbol:'BTWUSDT'}));
+ let now=1790804799569;
+ const requests=[],candle=[1790804760000,'767.62000000','767.62000000','767.61000000','767.62000000','6.37000000',1790804819999,'4889.73837000',35,'6.26700000','4810.67454000','0'];
+ const prices=new Prices({now:()=>now,request:async(endpoint,params)=>{requests.push({endpoint,params});return endpoint.includes('exchangeInfo')?{symbols:[market('BNB','USDT')]}:[candle];}});
+ const resolve=r=>prices.resolve(r);
+ const pending=await valueCommissions(trades,'USDT',{},resolve,{now});
+ assert.equal(requests.filter(r=>r.endpoint.includes('klines')).length,0);
+ for(const c of pending.commissions){assert.equal(c.lastErrorCode,'COMMISSION_CANDLE_NOT_CLOSED');assert.equal(c.lastPriceError.requestSent,false);assert.equal(c.lastPriceError.params.startTime,1790804760000);assert.equal(c.lastPriceError.params.endTime,1790804819999);assert.ok(c.nextRetryAt>1790804819999);}
+ now=pending.commissions[0].nextRetryAt;
+ const valued=await valueCommissions(trades,'USDT',pending,resolve,{now});
+ assert.equal(valued.status,'VALUED');assert.equal(valued.convertedTotal,0.0060027884);assert.equal(valued.provisionalReserve,0);
+ assert.equal(requests.filter(r=>r.endpoint.includes('klines')).length,1);
+ assert.deepEqual(valued.feesNative,[{asset:'BNB',amount:'0.00000782'}]);
+ for(const c of valued.commissions){assert.equal(c.attempts,2);assert.equal(c.priceStatus,'AVAILABLE');assert.equal(c.lastErrorCode,null);assert.equal(c.conversionRate,767.62);}
+ const replay=await valueCommissions(trades,'USDT',JSON.parse(JSON.stringify(valued)),()=>assert.fail('already valued'),{now:now+60000});
+ assert.deepEqual(replay,valued);
+});
+
+test('empty or malformed Spot response records range and retries without caching failure',async()=>{
+ for(const response of [[],{code:-1000},[null]]){
+  let good=false;
+  const prices=new Prices({now:()=>at+600000,request:async(endpoint,params)=>endpoint.includes('exchangeInfo')?{symbols:[market('BNB','USDT')]}:good?[[params.startTime,'768.45','768.45','768.45','768.45','10',params.endTime,'100',5]]:response});
+  const resolve=r=>prices.resolve(r),pending=await valueCommissions([fill()],'USDT',{},resolve,{now:at+600000});
+  assert.equal(pending.status,'PENDING');assert.equal(pending.commissions[0].lastErrorCode,'COMMISSION_PRICE_UNAVAILABLE');assert.equal(pending.commissions[0].lastPriceError.params.symbol,'BNBUSDT');
+  good=true;
+  const waiting=await valueCommissions([fill()],'USDT',pending,resolve,{now:at+600001});assert.equal(waiting.status,'PENDING');
+  const valued=await valueCommissions([fill()],'USDT',waiting,resolve,{now:pending.commissions[0].nextRetryAt});assert.equal(valued.status,'VALUED');assert.equal(valued.commissions[0].attempts,2);
+ }
+});
 test('BNB to USDC direct uses the actual USDC pair',async()=>{
  const p=provider([market('BNB','USDC')],{BNBUSDC:768.1});const v=await valueCommissions([fill()],'USDC',{},p.resolve);assert.equal(v.commissions[0].conversionRate,768.1);assert.equal(v.commissions[0].targetAsset,'USDC');
 });

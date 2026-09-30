@@ -1,5 +1,5 @@
 const { randomUUID } = require("node:crypto");
-const { Op } = require("sequelize");
+const { Op, where, json } = require("sequelize");
 const db = require("../models");
 const cfg = require("../config");
 const UniverseService = require("./universe");
@@ -306,6 +306,7 @@ class AutonomousEngine {
         requiresManualStart: metadata.autoRecoverable !== true,
         infrastructureRecovered: false,
         mode: bot.mode, settlementAsset: bot.settlementAsset,
+        positionIds: metadata.positionIds || [],
       };
     } else if (value === 'STOPPED' || value === 'PAUSED') this.degradation = null;
     await this.events.add('ENGINE_STATE_CHANGED', `${from} -> ${value}`, 'INFO', {
@@ -317,8 +318,8 @@ class AutonomousEngine {
     });
     await this.events.add(`ENGINE_${value}`, message, 'INFO', metadata);
   }
-  async degrade(reason, component, errorCode = null, autoRecoverable = false, message = reason) {
-    await this.setState('DEGRADED', message, { reason, component, code: errorCode, autoRecoverable, expectedFrom: 'RUNNING' });
+  async degrade(reason, component, errorCode = null, autoRecoverable = false, message = reason, positionIds = []) {
+    await this.setState('DEGRADED', message, { reason, component, code: errorCode, autoRecoverable, positionIds, expectedFrom: 'RUNNING' });
   }
   async onLeaseChange(ready, code) {
     this.databaseBlocked = !ready;
@@ -362,7 +363,8 @@ class AutonomousEngine {
       databaseState: cfg.databaseLeaseReady === true ? 'CONNECTED' : 'DEGRADED',
       accountingState: this.accountingWarnings?.length ? warningCode==='BINANCE_FILL_UNKNOWN'?'FILL_UNKNOWN':'PARTIALLY_VALUED' : 'CONFIRMED',
       accountingWarnings: this.accountingWarnings || [],
-      executionIncidents: this.executionIncidents || this.accountingWarnings || [],
+      executionState: d?.component==='EXECUTION' ? 'FAILED' : this.executionIncidents?.some(item=>item.reconciliationPending || ['UNKNOWN','UNPROTECTED'].includes(item.exposure)) ? 'RECONCILIATION_REQUIRED' : 'CONFIRMED',
+      executionIncidents: this.executionIncidents || [],
       lastHealthyAt: this.lastHealthyAt, lastRunningAt: this.lastRunningAt,
       lastRecoveryAt: this.lastRecoveryAt,
       lastError: this.lastError ? { code: /^[A-Z0-9_-]{1,64}$/.test(String(d?.errorCode || '')) ? d.errorCode : null,
@@ -1528,7 +1530,7 @@ class AutonomousEngine {
       await this.events.add('COMMISSION_VALUED',`${position.symbol}: comisiones nativas valoradas con evidencia histórica Binance.`,'INFO',{positionId:position.id,settlementAsset:position.settlementAsset,feesNative:commissionAccounting.feesNative,convertedTotal:commissionAccounting.convertedTotal,references:commissionAccounting.commissions.map(item=>({tradeId:item.tradeId,source:item.source,reference:item.reference,priceTimestamp:item.priceTimestamp}))});
     }
     else if(commissionAccounting.status==='PENDING' && commissionAccounting.commissions.some(item=>item.attempts>(previousAccounting?.commissions?.find(saved=>saved.tradeId===item.tradeId)?.attempts||0))){
-      await this.events.add('COMMISSION_VALUATION_RETRY',`${position.symbol}: valoración histórica pendiente; reserva estimada conservada.`,'WARN',{positionId:position.id,settlementAsset:position.settlementAsset,provisionalReserve:commissionAccounting.provisionalReserve,pending:commissionAccounting.commissions.filter(item=>item.status==='PENDING').map(item=>({tradeId:item.tradeId,nativeAsset:item.nativeAsset,nativeAmount:item.nativeAmount,attempts:item.attempts,lastAttemptAt:item.lastAttemptAt,nextRetryAt:item.nextRetryAt,code:item.lastErrorCode}))});
+      await this.events.add('COMMISSION_VALUATION_RETRY',`${position.symbol}: valoración histórica pendiente; reserva estimada conservada.`,'WARN',{positionId:position.id,settlementAsset:position.settlementAsset,provisionalReserve:commissionAccounting.provisionalReserve,pending:commissionAccounting.commissions.filter(item=>item.status==='PENDING').map(item=>({tradeId:item.tradeId,nativeAsset:item.nativeAsset,nativeAmount:item.nativeAmount,fillTimestamp:item.fillTimestamp,attempts:item.attempts,lastAttemptAt:item.lastAttemptAt,nextRetryAt:item.nextRetryAt,code:item.lastErrorCode,priceDiagnostic:item.lastPriceError}))});
     }
     return {
       trades: ownedTrades,
@@ -1557,7 +1559,10 @@ class AutonomousEngine {
     const [account, remote, local] = await Promise.all([
       this.binance.account(),
       this.binance.positions(),
-      db.Position.findAll({ where: { mode: "LIVE", [Op.or]: [{status:activeStatuses},{status:'CLOSED',netPnl:null}] } }),
+      db.Position.findAll({ where: { mode: "LIVE", [Op.or]: [{status:activeStatuses},{status:'CLOSED',netPnl:null},
+        {status:'CLOSED',[Op.and]:where(json('thesis.executionState.orderResolutionState'),'AWAITING_RECONCILIATION')},
+        ...(this.degradation?.component==='EXECUTION' && this.degradation.positionIds?.length ? [{id:this.degradation.positionIds}] : []),
+      ] } }),
     ]);
     const active = remote.filter((row) => Math.abs(n(row.positionAmt)) > 0);
     if (this.execution?.lock || this.execution?.closing?.size) return;
@@ -1708,6 +1713,7 @@ class AutonomousEngine {
       );
       if (
         accounting.trades.length &&
+        accounting.commissionAccounting.status !== 'FILL_UNKNOWN' &&
         Math.abs(signedQuantity) <= Math.max(1e-8, n(position.quantity) * 1e-6)
       ) {
         // A triggered stop or emergency flatten may leave another conditional
@@ -1737,7 +1743,7 @@ class AutonomousEngine {
           plannedRiskUsd: 0,
           closedAt: accounting.lastTradeAt || new Date(),
           closeReason: position.closeReason || accounting.exitReason || "BINANCE_CONFIRMED_CLOSE",
-          thesis:{...position.thesis,executionState:{...position.thesis?.executionState,fillConfirmed:true,exposure:'NONE',exchangeFlatConfirmed:true}},
+          thesis:{...position.thesis,executionState:{...position.thesis?.executionState,fillConfirmed:true,exposure:'NONE',exchangeCurrentlyFlat:true,exchangeFlatConfirmed:true,historicalFillState:'CONFIRMED',orderResolutionState:'CLOSE_CONFIRMED',orderStatus:'FILLED',reconciliationPending:false,nextRetryAt:null,resolvedAt:position.thesis?.executionState?.resolvedAt || new Date().toISOString()}},
         });
         if (!alreadyClosed) await this.positionClosed(position, position.closedAt);
         rememberAccounting(position);
@@ -1750,7 +1756,16 @@ class AutonomousEngine {
       }
     }
     this.accountingWarnings = accountingWarnings;
-    this.executionIncidents = local.filter(position=>position.managedByBot).map(position=>({positionId:position.id,symbol:position.symbol,status:position.status,...position.thesis?.executionState,reconciliationPending:['RECONCILING','MANUAL_REVIEW_REQUIRED'].includes(position.status),commissionValuationStatus:position.thesis?.commissionAccounting?.status || 'UNKNOWN'}));
+    this.executionIncidents = local.filter(position=>position.managedByBot && !['CLOSED','ENTRY_FAILED'].includes(position.status)).map(position=>({positionId:position.id,symbol:position.symbol,status:position.status,...position.thesis?.executionState,reconciliationPending:['RECONCILING','MANUAL_REVIEW_REQUIRED'].includes(position.status),commissionValuationStatus:position.thesis?.commissionAccounting?.status || 'UNKNOWN'}));
+    const incident = this.degradation;
+    const incidentPositions = incident?.positionIds?.length ? local.filter(p=>incident.positionIds.includes(p.id)) : local.filter(p=>p.thesis?.executionFailure && Math.abs(new Date(p.thesis.executionFailure.at)-new Date(incident?.since))<5000 && p.thesis.executionFailure.code===incident?.errorCode);
+    if (!mismatch && !orders.length && !active.length && incident?.component==='EXECUTION' &&
+        incidentPositions.length && (!incident.positionIds?.length || incidentPositions.length===incident.positionIds.length) &&
+        incidentPositions.every(p=>p.status==='CLOSED' && p.thesis?.executionState?.orderResolutionState==='CLOSE_CONFIRMED' && p.thesis.executionState.exchangeFlatConfirmed && p.thesis.commissionAccounting?.status!=='FILL_UNKNOWN')) {
+      // Resolve the incident without reauthorizing LIVE entries.
+      await this.setState('PAUSED','Ejecución reconciliada; motor pausado hasta START manual.',{reason:'EXECUTION_RECONCILED',component:'EXECUTION',expectedFrom:'DEGRADED',expectedIncident:incident});
+      if (!this.degradation) this.lastError = null;
+    }
     if (mismatch) {
       const bot = await this.config();
       if (bot.mode === "LIVE" && bot.state === "RUNNING")
@@ -1922,7 +1937,7 @@ class AutonomousEngine {
     const accountingUnsafe=['LIVE_ACCOUNTING_INVALID','COMMISSION_ASSET_UNKNOWN','ACCOUNTING_RESERVE_UNAVAILABLE','ACCOUNTING_RISK_UNSAFE'].includes(code);
     const reason = valuationPending || fillUnknown || accountingUnsafe ? code : code==='BINANCE_ORDER_REJECTED'?'BINANCE_ORDER_REJECTED' : code === 'EXECUTION_STATE_UNKNOWN' || code === 'ORDER_UNCERTAIN' ? 'EXECUTION_STATE_UNKNOWN' : databaseTransient ? 'TRANSIENT_DATABASE_ERROR' : networkTransient && source === 'SCANNER' ? 'PUBLIC_REST_UNAVAILABLE' : networkTransient ? 'TRANSIENT_CONNECTIVITY_ERROR' : 'ENGINE_FAILURE';
     await this.degrade(reason, valuationPending || fillUnknown || accountingUnsafe ? 'ACCOUNTING' : databaseTransient ? 'DATABASE' : source, code,
-      databaseTransient || networkTransient, valuationPending ? error.message : reason).catch(() => {});
+      databaseTransient || networkTransient, valuationPending ? error.message : reason, error.positionIds || []).catch(() => {});
   }
   async snapshot() {
     const bot = await this.config();

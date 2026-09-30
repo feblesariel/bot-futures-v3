@@ -213,6 +213,7 @@ class ExecutionService {
         return position;
       } catch (error) {
         if (mode === "LIVE") {
+          error.positionIds = [position.id];
           await position.update({thesis:{...position.thesis,executionFailure:{code:error.code || 'UNKNOWN',binanceCode:error.binanceCode||null,clientOrderId:error.clientOrderId||null,message:error.message,at:new Date().toISOString()},executionState:{...position.thesis?.executionState,orderStatus:error.code==='BINANCE_ORDER_REJECTED'?'REJECTED':position.thesis?.executionState?.orderStatus||'SUBMITTING',fillConfirmed:false,historicalFillState:'UNKNOWN',orderResolutionState:'AWAITING_RECONCILIATION'}}});
           const entry = await this.binance
             .orderByClientId(position.symbol, `BOTV3_${position.id}_ENTRY`)

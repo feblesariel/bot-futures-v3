@@ -217,7 +217,7 @@ const degradedMessages = {
 };
 
 function DegradedNotice({ dashboard: d }) {
-  if (!['DEGRADED', 'RECONCILING'].includes(d.engineState) && d.state !== 'DEGRADED') return d.accountingWarnings?.length ? <div className="engine-risk-notice"><b>Valoración contable pendiente.</b> Las comisiones nativas están confirmadas. Los balances Binance siguen disponibles; el riesgo utiliza una reserva estimada y los resultados netos exactos esperan valoración.{d.accountingWarnings.map(item=><div key={item.positionId}>{item.symbol}: {nativeFeesText(item.commissions)}</div>)}</div> : null;
+  if (!['DEGRADED', 'RECONCILING'].includes(d.engineState) && d.state !== 'DEGRADED') return d.accountingWarnings?.length ? <div className="engine-risk-notice"><b>Contabilidad pendiente de valuación.</b> Las comisiones nativas están confirmadas. Los balances Binance siguen disponibles; el riesgo utiliza una reserva estimada y los resultados netos exactos esperan valoración.{d.accountingWarnings.map(item=><div key={item.positionId}>{item.symbol}: comisión {nativeFeesText(item.commissions)}</div>)}</div> : null;
   const reason = d.degradedReason || 'UNKNOWN_PREVIOUS_INCIDENT';
   return <div className="engine-risk-notice">
     <div><b>Funcionamiento degradado.</b> {['COMMISSION_CONVERSION_REQUIRED','COMMISSION_VALUATION_PENDING'].includes(d.lastError?.code) ? degradedMessages.COMMISSION_VALUATION_PENDING : degradedMessages[d.lastError?.code] || degradedMessages[reason] || 'El motor detectó una condición que bloquea nuevas entradas.'}</div>

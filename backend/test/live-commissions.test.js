@@ -112,6 +112,27 @@ function reconciliationFixture({trades=[trade(),{...trade(),id:413590692,orderId
 test('incident replay: balanced native BNB fills finalize flat position before accounting warning',async()=>{
   const f=reconciliationFixture();await f.engine.reconcileLive();assert.equal(f.p.status,'CLOSED');assert.equal(f.p.quantity,0.37);assert.equal(f.p.remainingQuantity,0);assert.equal(f.p.margin,0);assert.equal(f.p.notional,0);assert.equal(f.p.plannedRiskUsd,0);assert.equal(f.p.grossPnl,-0.0037);assert.equal(f.p.netPnl,null);assert.equal(f.persisted.length,2);assert.equal(f.engine.accountingWarnings[0].exposure,'NONE');assert.equal(f.transitions.length,0);
   await f.engine.reconcileLive();assert.equal(f.records.filter(e=>e[0]==='CLOSED').length,1);assert.equal(f.persisted.length,2);
+  assert.equal(f.p.thesis.executionState.orderResolutionState,'CLOSE_CONFIRMED');assert.equal(f.p.thesis.executionState.historicalFillState,'CONFIRMED');assert.deepEqual(f.engine.executionIncidents,[]);
+});
+
+test('resolved execution failure pauses without START, even while BNB accounting remains pending',async()=>{
+ for(const legacy of [false,true]){
+ const f=reconciliationFixture();f.bot.state='DEGRADED';
+ const since=new Date();
+ Object.assign(f.engine,{stateEpoch:0,setState:Engine.prototype.setState,degradation:{reason:'ENGINE_FAILURE',component:'EXECUTION',errorCode:'UNKNOWN',positionIds:legacy?[]:[5],since},lastError:'Hard Stop no confirmado'});
+ f.p.status='CLOSED';f.p.thesis.executionFailure={code:'UNKNOWN',at:new Date(since.getTime()-42).toISOString()};
+ f.p.thesis.executionState={orderResolutionState:'AWAITING_RECONCILIATION',historicalFillState:'UNKNOWN'};
+ await f.engine.reconcileLive();
+ assert.equal(f.bot.state,'PAUSED');assert.equal(f.engine.degradation,null);assert.equal(f.engine.lastError,null);assert.equal(f.p.status,'CLOSED');assert.equal(f.p.netPnl,null);assert.deepEqual(f.engine.executionIncidents,[]);
+ f.engine.market={snapshot:()=>({state:'CONNECTED',watched:['SOLUSDC']}),fresh:()=>true,features:()=>({})};
+ const health=f.engine.recoveryStatus(f.bot);assert.equal(health.executionState,'CONFIRMED');assert.equal(health.accountingState,'PARTIALLY_VALUED');assert.equal(health.degradedReason,null);
+ }
+});
+
+test('reconciliation does not clear unrelated engine failures or resume LIVE trading',async()=>{
+ const f=reconciliationFixture();f.bot.state='DEGRADED';
+ Object.assign(f.engine,{stateEpoch:0,setState:Engine.prototype.setState,degradation:{reason:'ENGINE_FAILURE',component:'EXECUTION',errorCode:'UNKNOWN',positionIds:[99],since:new Date()}});
+ await f.engine.reconcileLive();assert.equal(f.bot.state,'DEGRADED');assert.ok(f.engine.degradation);
 });
 test('order absent from point lookup but present in allOrders links earlier entry and reconstructs balanced fills',async()=>{
   const f=reconciliationFixture({missingEntry:true});
