@@ -8,6 +8,7 @@ const active = [
   "OPEN_PROTECTED",
   "CLOSING",
   "RECONCILING",
+  "MANUAL_REVIEW_REQUIRED",
 ];
 const n = (value) => Number(value || 0);
 class ExecutionService {
@@ -79,17 +80,23 @@ class ExecutionService {
         { code: "ORDER_UNCERTAIN" },
       );
     if (!remote)
-      remote = await this.binance.submit(
-        { ...params, symbol: position.symbol, newClientOrderId: clientOrderId },
-        position,
-        kind.startsWith("SL")
-          ? "SL"
-          : kind.startsWith("TP")
-            ? "TP"
-            : kind.startsWith("CLOSE") || kind.startsWith("PARTIAL")
-              ? "CLOSE"
-              : "ENTRY",
-      );
+      try {
+        remote = await this.binance.submit(
+          { ...params, symbol: position.symbol, newClientOrderId: clientOrderId },
+          position,
+          kind.startsWith("SL")
+            ? "SL"
+            : kind.startsWith("TP")
+              ? "TP"
+              : kind.startsWith("CLOSE") || kind.startsWith("PARTIAL")
+                ? "CLOSE"
+                : "ENTRY",
+        );
+      } catch (error) {
+        if (error.code === 'BINANCE_ORDER_REJECTED') await local.update({status:'REJECTED',filledQuantity:0});
+        throw error;
+      }
+    if(remote?.orderId)await local.update({exchangeOrderId:String(remote.orderId),status:remote.status,filledQuantity:remote.executedQty,averagePrice:remote.avgPrice});
     remote = await this.binance.poll(
       position.symbol,
       remote.orderId,
@@ -204,7 +211,7 @@ class ExecutionService {
         return position;
       } catch (error) {
         if (mode === "LIVE") {
-          await position.update({thesis:{...position.thesis,executionFailure:{code:error.code || 'UNKNOWN',message:error.message,at:new Date().toISOString()}}});
+          await position.update({thesis:{...position.thesis,executionFailure:{code:error.code || 'UNKNOWN',binanceCode:error.binanceCode||null,clientOrderId:error.clientOrderId||null,message:error.message,at:new Date().toISOString()},executionState:{...position.thesis?.executionState,orderStatus:error.code==='BINANCE_ORDER_REJECTED'?'REJECTED':position.thesis?.executionState?.orderStatus||'SUBMITTING',fillConfirmed:false,historicalFillState:'UNKNOWN',orderResolutionState:'AWAITING_RECONCILIATION'}}});
           const entry = await this.binance
             .orderByClientId(position.symbol, `BOTV3_${position.id}_ENTRY`)
             .catch(() => null);
@@ -329,11 +336,10 @@ class ExecutionService {
       },
       position,
     );
-    await this.binance.validate(
-      position.symbol,
-      plan.quantity,
-      op.entryReference,
-    );
+    const entryQuantity=await this.binance.qQty(position.symbol,plan.quantity);
+    if (Math.abs(Number(entryQuantity)-Number(plan.quantity)) > 1e-9)
+      throw Object.assign(Error('La cantidad LIVE planeada no coincide con el escalón de Binance.'),{code:'EXCHANGE_FILTER'});
+    await this.binance.validate(position.symbol,entryQuantity,op.entryReference);
     let commissionRate=null;
     try {commissionRate=await this.binance.commissionRate(position.symbol);} catch(error) {
       await this.events.add('LIVE_FEE_ESTIMATE_FALLBACK',`${position.symbol}: no se pudo consultar la tasa de comisión futura; se usa el límite conservador V3.`, 'WARN',{positionId:position.id,code:error.code||'BINANCE_READ_ERROR'});
@@ -343,7 +349,7 @@ class ExecutionService {
       entryResult = await this.order(position, "ENTRY", {
           type: "MARKET",
           side: long ? "BUY" : "SELL",
-          quantity: String(plan.quantity),
+          quantity: entryQuantity,
         }),
       entry = entryResult.remote;
     if (

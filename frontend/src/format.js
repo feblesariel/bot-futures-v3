@@ -62,6 +62,7 @@ const labels = {
   DEGRADED: "Funcionamiento degradado",
   PAUSED: "Entradas pausadas",
   RECONCILING: "Sincronizando",
+  MANUAL_REVIEW_REQUIRED: "Revisión manual requerida",
   ENTRY_FAILED: "Entrada finalizada sin fill",
   COMMISSION_VALUATION_PENDING: "Comisión pendiente de valuación",
   CONNECTED: "Conectado",

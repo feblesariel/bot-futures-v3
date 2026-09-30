@@ -16,7 +16,7 @@ function normalizeOrder(order,algo=false){
 
 class BinanceService{
   constructor(secrets,events){this.secrets=secrets;this.events=events;this.client=null;this.publicClient=Binance({wsFuturesMarket:'wss://fstream.binance.com/market/ws'});this.timeOffset=0;this.timeSyncedAt=0;this.timeSyncPromise=null;this.filters=new Map();this.cooldownUntil=0;}
-  async auditWrite(operation,details){try{await this.events?.add('BINANCE_REQUEST_AUDIT',`${operation} ${details.symbol || ''} ${details.status}`,details.status==='ERROR'?'ERROR':'INFO',{operation,endpoint:details.endpoint,symbol:details.symbol,clientOrderId:details.clientOrderId,orderId:details.orderId||null,responseStatus:details.status,elapsedMs:details.elapsedMs||0,retryCount:details.retryCount||0,errorCode:details.errorCode||null});}catch{ /* Logging must never cause a second order or hide exchange evidence. */ }}
+  async auditWrite(operation,details){try{await this.events?.add('BINANCE_REQUEST_AUDIT',`${operation} ${details.symbol || ''} ${details.status}`,['ERROR','REJECTED'].includes(details.status)?'ERROR':'INFO',{operation,endpoint:details.endpoint,symbol:details.symbol,clientOrderId:details.clientOrderId,orderId:details.orderId||null,quantity:details.quantity||null,responseStatus:details.status,elapsedMs:details.elapsedMs||0,retryCount:details.retryCount||0,errorCode:details.errorCode||null});}catch{ /* Logging must never cause a second order or hide exchange evidence. */ }}
   async syncTime(){
     if(this.timeSyncPromise)return this.timeSyncPromise;
     this.timeSyncPromise=(async()=>{const start=Date.now();const server=Number(await observe('binance-rest','futuresTime','fapi.binance.com',()=>deadline(this.publicClient.futuresTime())));if(!Number.isFinite(server))throw fail('Hora Binance no disponible.','BINANCE_TIME',503);this.timeOffset=server-(start+Date.now())/2;this.timeSyncedAt=Date.now();})().finally(()=>{this.timeSyncPromise=null;});return this.timeSyncPromise;
@@ -103,14 +103,18 @@ class BinanceService{
     const algo=['STOP_MARKET','TAKE_PROFIT_MARKET'].includes(params.type),id=params.newClientOrderId;
     if(!id)throw fail('Falta identificador único de orden.','CLIENT_ID_REQUIRED');
     const existing=await this.orderByClientId(params.symbol,id,algo);if(existing)return existing;
+    let orderParams=params;
+    if(params.quantity!=null){const quantity=await this.qQty(params.symbol,params.quantity);if(Math.abs(Number(quantity)-Number(params.quantity))>1e-9)throw fail('Cantidad de orden distinta del escalón Binance.','EXCHANGE_FILTER',400);orderParams={...params,quantity};}
     await this.assertPositionExposure(context,purpose);
     const started=Date.now();
-    await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,status:'SUBMITTING'});
-    try{const response=normalizeOrder(await deadline((await this.get()).futuresOrder({...params,...(algo?{clientAlgoId:id}:{}),recvWindow:5000})),algo);await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,orderId:response.orderId,status:response.status,elapsedMs:Date.now()-started});return response;}
+    await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,status:'SUBMITTING'});
+    try{const response=normalizeOrder(await deadline((await this.get()).futuresOrder({...orderParams,...(algo?{clientAlgoId:id}:{}),recvWindow:5000})),algo);await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,orderId:response.orderId,status:response.status,elapsedMs:Date.now()-started});return response;}
     catch(error){
       // Never POST again after an ambiguous response; the persisted intent survives restart.
       for(let i=0;i<3;i++){await wait(500*(i+1));const found=await this.orderByClientId(params.symbol,id,algo);if(found){await this.auditWrite(purpose,{endpoint:algo?'GET /fapi/v1/algoOrder':'GET /fapi/v1/order',symbol:params.symbol,clientOrderId:id,orderId:found.orderId,status:found.status,elapsedMs:Date.now()-started,retryCount:i+1});return found;}}
-      await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,status:'ERROR',elapsedMs:Date.now()-started,retryCount:3,errorCode:String(error.code||'BINANCE_RESPONSE_UNKNOWN')});
+      const definitelyRejected=Number(error.code)===-1111;
+      await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,status:definitelyRejected?'REJECTED':'ERROR',elapsedMs:Date.now()-started,retryCount:3,errorCode:String(error.code||'BINANCE_RESPONSE_UNKNOWN')});
+      if(definitelyRejected)throw Object.assign(fail('Binance rechazó la orden por precisión de cantidad o precio; no hubo aceptación de este POST.','BINANCE_ORDER_REJECTED',409),{binanceCode:-1111,clientOrderId:id});
       throw fail('No se pudo confirmar la orden. Se bloquean nuevas entradas hasta reconciliar.','ORDER_UNCERTAIN',503);
     }
   }

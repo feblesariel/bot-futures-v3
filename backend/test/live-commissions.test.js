@@ -49,7 +49,7 @@ function executionFixture({asset='BNB',resolver,entryStatus='FILLED',qty='0.37',
   const protective=()=>[...remotes.values()].filter(o=>o.type==='STOP_MARKET'||o.type==='TAKE_PROFIT_MARKET');
   const binance={
     assertTrading:async()=>{},positions:async()=>exposure?[{symbol:'SOLUSDC',positionSide:'BOTH',positionAmt:String(exposure),markPrice:'121.62'}]:[],
-    account:async()=>({assets:[{asset:'USDC',availableBalance:'1000'}]}),positionMode:async()=>({dualSidePosition:false}),configure:async()=>{},validate:async()=>{},
+    account:async()=>({assets:[{asset:'USDC',availableBalance:'1000'}]}),positionMode:async()=>({dualSidePosition:false}),configure:async()=>{},validate:async()=>{},qQty:async(_symbol,value)=>String(value),
     orderByClientId:async(symbol,id)=>remotes.get(id)||null,
     submit:async(params,position,purpose)=>{
       sent.push(purpose);
@@ -97,21 +97,28 @@ test('fresh execution service after error recovers persisted entry with zero dup
   assert.equal(f.sent.filter(kind=>kind==='ENTRY').length,1);assert.equal(f.intents.filter(o=>o.kind==='ENTRY').length,1);
 });
 
-function reconciliationFixture({trades=[trade(),{...trade(),id:413590692,orderId:14264418977,side:'BUY',realizedPnl:'-0.0037',time:time+10110}],entryStatus='FILLED',missingEntry=false,noIntent=false,remoteOpen=false,resolver}={}) {
+function reconciliationFixture({trades=[trade(),{...trade(),id:413590692,orderId:14264418977,side:'BUY',realizedPnl:'-0.0037',time:time+10110}],entryStatus='FILLED',missingEntry=false,noIntent=false,remoteOpen=false,resolver,auditCode=null}={}) {
   const p=row({id:5,mode:'LIVE',symbol:'SOLUSDC',settlementAsset:'USDC',side:'SHORT',strategy:'MEAN_REVERSION',managedByBot:true,status:'RECONCILING',quantity:0.37,remainingQuantity:0.37,margin:44.9994,notional:44.9994,plannedRiskUsd:0.2368,initialRiskUsd:0.2368,entryPrice:121.62,openedAt:new Date(time-3000),thesis:{},exchangeSnapshot:{},policySnapshot:{}});
-  const intents=noIntent?[]:[row({id:15,kind:'ENTRY',mode:'LIVE',positionId:5,clientOrderId:'BOTV3_5_ENTRY',exchangeOrderId:'14264412616'})];
+  const intents=noIntent?[]:[row({id:15,kind:'ENTRY',mode:'LIVE',positionId:5,clientOrderId:'BOTV3_5_ENTRY',exchangeOrderId:missingEntry?null:'14264412616',status:missingEntry?'SUBMITTING':'FILLED'})];
   if(trades.some(t=>t.side==='BUY'))intents.push(row({id:18,kind:'CLOSE',positionId:5,clientOrderId:'BOTV3_5_CLOSE_1790773327488',exchangeOrderId:'14264418977'}));
   const persisted=[],records=[],transitions=[];
-  resetModels({Position:{findAll:async()=>[p]},Order:{findAll:async()=>intents},Fill:{findOrCreate:async({where,defaults})=>{const found=persisted.find(f=>f.exchangeTradeId===where.exchangeTradeId);if(found)return[found,false];const f=row({...defaults});persisted.push(f);return[f,true];}}});
+  resetModels({Position:{findAll:async()=>p.status==='ENTRY_FAILED'?[]:[p]},Order:{findAll:async()=>intents},Event:{findAll:async()=>auditCode?[{id:18,metadata:{clientOrderId:'BOTV3_5_ENTRY',errorCode:String(auditCode)}}]:[]},Fill:{findOrCreate:async({where,defaults})=>{const found=persisted.find(f=>f.exchangeTradeId===where.exchangeTradeId);if(found)return[found,false];const f=row({...defaults});persisted.push(f);return[f,true];}}});
   const remote={symbol:'SOLUSDC',positionSide:'BOTH',positionAmt:'-0.37',entryPrice:'121.62',markPrice:'121.62',leverage:1};
   const orders=['SL','TP'].map((kind,i)=>({symbol:'SOLUSDC',clientOrderId:`BOTV3_5_${kind}`,side:'BUY',positionSide:'BOTH',closePosition:true,type:i?'TAKE_PROFIT_MARKET':'STOP_MARKET',stopPrice:i?'120.23':'122.26'}));
   const bot=row({mode:'LIVE',state:'RUNNING'}),engine=Object.create(Engine.prototype);
-  Object.assign(engine,{binance:{account:async()=>({assets:[],positions:[]}),positions:async()=>remoteOpen?[remote]:[],openOrders:async()=>remoteOpen?orders:[],trades:async()=>trades,income:async()=>[],exchange:async()=>({marginAsset:'USDC',step:'0.01'}),orderByClientId:async()=>missingEntry?null:{status:entryStatus,orderId:'14264412616',executedQty:trades.length?'0.37':'0'}},events:{add:async(...args)=>records.push(args)},execution:{commissionResolver:resolver},config:async()=>bot,positionClosed:async()=>records.push(['CLOSED']),degrade:async(...args)=>{transitions.push(args);bot.state='DEGRADED';},setState:async state=>{bot.state=state;}});
+  Object.assign(engine,{binance:{account:async()=>({assets:[],positions:[]}),positions:async()=>remoteOpen?[remote]:[],openOrders:async()=>remoteOpen?orders:[],allOrders:async()=>[],trades:async()=>trades,income:async()=>[],exchange:async()=>({marginAsset:'USDC',step:'0.01'}),orderByClientId:async()=>missingEntry?null:{status:entryStatus,orderId:'14264412616',executedQty:trades.length?'0.37':'0'}},events:{add:async(...args)=>records.push(args)},execution:{commissionResolver:resolver},config:async()=>bot,positionClosed:async()=>records.push(['CLOSED']),degrade:async(...args)=>{transitions.push(args);bot.state='DEGRADED';},setState:async state=>{bot.state=state;}});
   return{engine,p,intents,persisted,records,transitions,bot};
 }
 test('incident replay: balanced native BNB fills finalize flat position before accounting warning',async()=>{
   const f=reconciliationFixture();await f.engine.reconcileLive();assert.equal(f.p.status,'CLOSED');assert.equal(f.p.quantity,0.37);assert.equal(f.p.remainingQuantity,0);assert.equal(f.p.margin,0);assert.equal(f.p.notional,0);assert.equal(f.p.plannedRiskUsd,0);assert.equal(f.p.grossPnl,-0.0037);assert.equal(f.p.netPnl,null);assert.equal(f.persisted.length,2);assert.equal(f.engine.accountingWarnings[0].exposure,'NONE');assert.equal(f.transitions[0][0],'COMMISSION_VALUATION_PENDING');
   await f.engine.reconcileLive();assert.equal(f.records.filter(e=>e[0]==='CLOSED').length,1);assert.equal(f.persisted.length,2);
+});
+test('order absent from point lookup but present in allOrders links earlier entry and reconstructs balanced fills',async()=>{
+  const f=reconciliationFixture({missingEntry:true});
+  f.engine.binance.allOrders=async()=>[{clientOrderId:'BOTV3_5_ENTRY',orderId:'14264412616',status:'FILLED',executedQty:'0.37',avgPrice:'121.62'}];
+  await f.engine.reconcileLive();
+  assert.equal(f.intents[0].exchangeOrderId,'14264412616');assert.equal(f.p.status,'CLOSED');assert.equal(f.persisted.length,2);
+  assert.equal(f.p.grossPnl,-0.0037);assert.equal(f.p.remainingQuantity,0);
 });
 test('userTrades foreign commission persists native data, and verified conversion restores net',async()=>{
   const f=reconciliationFixture({resolver:quote});await f.engine.reconcileLive();assert.equal(f.p.status,'CLOSED');assert.equal(f.p.fees,2*0.00002087*900);assert.equal(f.persisted[0].commissionAsset,'BNB');assert.equal(f.engine.accountingWarnings.length,0);assert.equal(f.p.netPnl,-0.0037-2*0.00002087*900);
@@ -132,10 +139,18 @@ test('terminal rejected intent without fills frees provisional slot, capital, ma
 test('provisional position created before any intent finalizes as not sent',async()=>{
   const f=reconciliationFixture({trades:[],noIntent:true});await f.engine.reconcileLive();assert.equal(f.p.status,'ENTRY_FAILED');assert.equal(f.p.thesis.executionState.orderStatus,'NOT_SENT');
 });
-test('accepted no-fill and missing ambiguous exchange order preserve ownership and slot',async()=>{
+test('accepted no-fill and missing ambiguous exchange order keep the slot under manual review',async()=>{
   for(const args of [{entryStatus:'NEW'},{missingEntry:true}]) {
-    const f=reconciliationFixture({trades:[],...args});await f.engine.reconcileLive();assert.equal(f.p.status,'RECONCILING');assert.equal(f.p.remainingQuantity,0.37);assert.equal(f.bot.state,'RECONCILING');
+    const f=reconciliationFixture({trades:[],...args});await f.engine.reconcileLive();assert.equal(f.p.status,'MANUAL_REVIEW_REQUIRED');assert.equal(f.p.remainingQuantity,0.37);assert.equal(f.bot.state,'RECONCILING');
   }
+});
+test('incident replay: persisted -1111 audit plus two flat Binance history reads finalizes no-fill once',async()=>{
+  const f=reconciliationFixture({trades:[],missingEntry:true,auditCode:-1111});
+  await f.engine.reconcileLive();assert.equal(f.p.status,'MANUAL_REVIEW_REQUIRED');assert.equal(f.p.remainingQuantity,0.37);
+  await f.engine.reconcileLive();assert.equal(f.p.status,'ENTRY_FAILED');assert.equal(f.p.remainingQuantity,0);assert.equal(f.p.margin,0);assert.equal(f.p.plannedRiskUsd,0);
+  assert.equal(f.p.thesis.executionState.orderResolutionState,'NO_FILL_CONFIRMED');assert.equal(f.p.thesis.executionState.rejectAuditEventId,18);
+  assert.equal(f.intents[0].status,'REJECTED');assert.equal(f.records.filter(e=>e[0]==='LIVE_ENTRY_FINALIZED_NO_FILL').length,1);
+  await f.engine.reconcileLive();assert.equal(f.records.filter(e=>e[0]==='LIVE_ENTRY_FINALIZED_NO_FILL').length,1);
 });
 test('pending accounting blocks risk/account capital instead of treating unknown net as zero',async()=>{
   resetModels({Position:{findAll:async()=>[{id:5,thesis:{commissionAccounting:{status:'PENDING'}}}]}});

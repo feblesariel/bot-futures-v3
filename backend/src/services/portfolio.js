@@ -39,6 +39,12 @@ function exchangeLimits(exchange, notional) {
   };
 }
 
+function exchangeQuantity(value, rawStep) {
+  const step = Number(rawStep);
+  const decimals = (String(rawStep).split('.')[1] || '').replace(/0+$/, '').length;
+  return Number((Math.floor(value / step + 1e-9) * step).toFixed(decimals));
+}
+
 class PortfolioRiskEngine {
   async state(mode, policy, equity, positions) {
     const financial = typeof equity === 'object' && equity !== null ? equity : null;
@@ -256,7 +262,7 @@ class PortfolioRiskEngine {
     const step = n(limits.lot?.stepSize || 0.001);
     const minQty = n(limits.lot?.minQty);
     const maxQty = n(limits.lot?.maxQty || Number.MAX_VALUE);
-    const quantity = Math.floor((notional / opportunity.entryReference) / step + 1e-9) * step;
+    const quantity = exchangeQuantity(notional / opportunity.entryReference, limits.lot?.stepSize || '0.001');
     const actualNotional = quantity * opportunity.entryReference;
     const actualRisk = actualNotional * stopPct;
     // Quantization can make a lower leverage sufficient. Never keep a larger
@@ -372,4 +378,4 @@ class PortfolioRiskEngine {
   }
 }
 
-module.exports = { PortfolioRiskEngine, correlation, correlationDetails, positionRisk };
+module.exports = { PortfolioRiskEngine, correlation, correlationDetails, positionRisk, exchangeQuantity };
