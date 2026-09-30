@@ -15,3 +15,16 @@ decisionBusy se adquiere antes del primer await. Updates intrabar de la misma te
 Cada plan guarda sizing completo y constraint; remanente positivo demasiado pequeño es REJECTED_INSUFFICIENT_MEANINGFUL_RISK. PAPER reserva el costo de entrada estimado antes de abrir y vuelve a validar después. ExecutionService comprueba cupos persistidos dentro de su exclusión y contabiliza RECONCILING; clearContext/shutdown esperan decisiones explícitas en vuelo. Rechazos de ejecución conservan plan/portfolio y códigos precisos.
 
 No hay ejecución validada en esta PC: **NOT_TESTED_IN_THIS_ENVIRONMENT**. [Suite y recuperación](REPOSITORY_MAINTENANCE.md#validación-en-la-pc-operativa).
+## Estados degradados y recuperación
+
+DEGRADED bloquea nuevas entradas. El gestor de exits PAPER se ejecuta antes del guard de entradas y continúa con DB y precios frescos. No se inventan fills durante interrupciones.
+
+MARKET_WS_STALE, TRANSIENT_DATABASE_ERROR (deadlock/timeout de lock), PUBLIC_REST_UNAVAILABLE (red del scanner) y TRANSIENT_CONNECTIVITY_ERROR son causas de recuperación automática en PAPER. Antes de volver a RUNNING se comprueban lease, DB, mercado y timeframes frescos, watchlist y scan reciente, posiciones protegidas y sus streams, contexto mode/stablecoin, política, riesgo financiero, timers únicos y ausencia de ejecución/decisión incierta. REST del scanner exige un scan nuevo. LIVE nunca auto-reanuda entradas.
+
+LEASE_LOST, START_FAILED, ENGINE_FAILURE desconocido, posiciones RECONCILING/OPEN_UNPROTECTED y riesgo bloqueado requieren revisión o START explícito. Tras recuperar el lease, recoveryState es RECOVERED_WAITING_FOR_MANUAL_START; el engine sigue DEGRADED. STOP/PAUSE expresos no se auto-reanudan. START reusa MarketService y reemplaza el único timer de scan.
+
+Cada cambio emite Event ENGINE_STATE_CHANGED con from, to, reason, component, errorCode, autoRecoverable y requiresManualStart; from=to se deduplica. LEASE_RECOVERED y ENGINE_RECOVERED_WAITING_FOR_MANUAL_START registran progreso. Los eventos operativos se retienen 180 días.
+
+El endpoint /health agrega engineState, degradedReason, degradedSince, degradedComponent, infrastructureRecovered, recoveryState, requiresManualStart, manualStartReason, recoveryPending, retryAfterMs, leaseStatus, ownershipStatus, lease (conexión propietaria y heartbeat), marketState, marketFresh, databaseState, lastHealthyAt, lastRunningAt, lastRecoveryAt y lastError sanitizado. engine puede reflejar una degradación de mercado antes de persistirla; engineState es el valor persistido. marketFresh requiere WS y HTF frescos. Los últimos tiempos son de la vida del proceso actual y pueden ser null. Un DEGRADED heredado sin evento conocido se etiqueta UNKNOWN_PREVIOUS_INCIDENT y exige START manual.
+
+Crash de Node, restart manual o reboot requieren arranque externo. initialize registra PROCESS_RESTART, restaura posiciones PAPER y cooldowns, deja entradas STOPPED y exige START. Esta tarea no instala supervisor.

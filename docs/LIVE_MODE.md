@@ -34,3 +34,6 @@ Al reiniciar en contexto LIVE con credenciales configuradas, la recuperación co
 Los antiguos runners de certificación y QA se retiraron del repositorio. `npm run doctor` es diagnóstico operativo, no certificación de ejecución LIVE.
 
 La nueva suite permanente usa dobles unitarios y no envía órdenes: [mantenimiento](REPOSITORY_MAINTENANCE.md). LIVE conserva validación separada **NOT_TESTED_IN_THIS_ENVIRONMENT**. Las entradas nuevas guardan snapshot financiero inicial en thesis.initialExecution; reconciliación sólo cambia remainingQuantity, nocional/margen actuales y stop vigente. Quantity propia permanece inicial; al cerrar exposición/riesgo remanentes son cero y el detalle histórico usa evidencia de entrada/fills. Registros antiguos sin leverage inicial verificable muestran No disponible.
+## Recuperación LIVE
+
+LIVE nunca auto-reanuda nuevas entradas desde DEGRADED. Ownership perdido, reconciliación pendiente, órdenes inciertas y protección incompleta exigen revisión y START con preflight/reconciliación. Protecciones ya colocadas en Binance son independientes del proceso; la gestión local requiere conectividad y ownership. /health distingue infraestructura recuperada de autorización para entradas. La política PAPER no autoriza LIVE.

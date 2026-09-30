@@ -198,6 +198,33 @@ function engineControls(d, busy) {
   };
 }
 
+const degradedMessages = {
+  MARKET_WS_STALE: 'Los datos de mercado quedaron temporalmente desactualizados.',
+  TRANSIENT_DATABASE_ERROR: 'Una operación temporal de base de datos falló.',
+  LEASE_LOST: 'Se perdió temporalmente el control exclusivo de la base de datos.',
+  START_FAILED: 'El último inicio no pudo completarse.',
+  ENGINE_FAILURE: 'Un componente del motor informó un error.',
+  RECONCILIATION_REQUIRED: 'Hay una reconciliación pendiente.',
+  RECONCILIATION_FAILED: 'No se pudo completar la reconciliación.',
+  UNKNOWN_PREVIOUS_INCIDENT: 'El incidente anterior no tiene un motivo registrado.',
+};
+
+function DegradedNotice({ dashboard: d }) {
+  if (!['DEGRADED', 'RECONCILING'].includes(d.engineState) && d.state !== 'DEGRADED') return null;
+  const reason = d.degradedReason || 'UNKNOWN_PREVIOUS_INCIDENT';
+  return <div className="engine-risk-notice">
+    <div><b>Funcionamiento degradado.</b> {degradedMessages[reason] || 'El motor detectó una condición que bloquea nuevas entradas.'}</div>
+    <div>Estado: {d.requiresManualStart ? d.infrastructureRecovered ? 'Conexión recuperada; esperando inicio manual.' : 'Esperando recuperación y revisión manual.' : d.infrastructureRecovered ? 'Validando recuperación automática.' : 'Recuperando automáticamente.'}</div>
+    {d.requiresManualStart && <div>Acción requerida: revise el motivo e inicie nuevamente el motor cuando la infraestructura esté sana.</div>}
+    <div>Las posiciones existentes continúan gestionándose mientras haya datos frescos y base disponible.</div>
+    <details><summary>Ver detalles técnicos</summary>
+      <div>Motivo: {reason} · Componente: {d.degradedComponent || 'DESCONOCIDO'} · Desde: {date(d.degradedSince)}</div>
+      <div>Lease: {d.leaseStatus || 'DESCONOCIDO'} · Mercado: {d.marketState || d.market?.state} · Base: {d.databaseState || 'DESCONOCIDO'}</div>
+      {d.lastError?.code && <div>Error: {d.lastError.code}</div>}
+    </details>
+  </div>;
+}
+
 function Login({ onLogin }) {
   const [username, setUser] = useState(""),
     [password, setPassword] = useState(""),
@@ -939,6 +966,7 @@ function CommandCenter({
             </span>
           </div>
           {risk.reason && <div className="engine-risk-notice"><span>{risk.reason}</span><details><summary>Ver límites</summary><RiskLockDetail risk={risk} policy={p} /></details></div>}
+          <DegradedNotice dashboard={d} />
           {controls.liveDisabled && <div className="engine-notice"><span>Inicio LIVE deshabilitado</span><Button variant="small ghost" onClick={() => setPage('settings')}>Ver preparación</Button></div>}
           <div className="button-row">
             <button

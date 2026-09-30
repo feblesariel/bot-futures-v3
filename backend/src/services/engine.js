@@ -56,7 +56,7 @@ class AutonomousEngine {
     this.market = new MarketService(
       binance,
       (symbol, candle) => this.onTick(symbol, candle),
-      (state, reason) => this.onMarketStatus(state, reason),
+      (state, reason, error) => this.onMarketStatus(state, reason, error),
     );
     this.features = new Map();
     this.regimes = new Map();
@@ -87,6 +87,13 @@ class AutonomousEngine {
     this.diagnosticSlots = new Map();
     this.journalSlots = new Map();
     this.lastRetentionAt = new Map();
+    this.degradation = null;
+    this.lastHealthyAt = null;
+    this.lastRunningAt = null;
+    this.lastRecoveryAt = null;
+    this.recoveryBusy = false;
+    this.stateEpoch = 0;
+    this.stateTransitionQueue = Promise.resolve();
   }
   async config() {
     const [bot] = await db.Configuration.findOrCreate({
@@ -163,7 +170,7 @@ class AutonomousEngine {
   }
   async initialize() {
     const bot = await this.config();
-    if (bot.state !== "STOPPED") await bot.update({ state: "STOPPED" });
+    if (bot.state !== "STOPPED") await this.setState('STOPPED', 'Proceso reiniciado; entradas requieren START.', { reason: 'PROCESS_RESTART', component: 'PROCESS' });
     await this.shadow.load();
     // Recover external exposure before publishing the first LIVE dashboard,
     // not only at the first periodic reconciliation. Binance calls are read-only.
@@ -198,8 +205,9 @@ class AutonomousEngine {
         await this.events.add("PAPER_RECOVERY_ERROR", error.message, "ERROR");
       }
     }
+    clearInterval(this.reconcileTimer);
     this.reconcileTimer = setInterval(
-      () => void this.maintenance().catch((error) => this.fail(error)),
+      () => void this.maintenance().catch((error) => this.fail(error, 'MAINTENANCE')),
       cfg.reconcileMs,
     );
   }
@@ -266,12 +274,140 @@ class AutonomousEngine {
     }
   }
   async setState(value, message, metadata = {}) {
+    const task = (this.stateTransitionQueue || Promise.resolve()).then(() => this.transitionState(value, message, metadata));
+    this.stateTransitionQueue = task.catch(() => {});
+    return task;
+  }
+  async transitionState(value, message, metadata = {}) {
     const bot = await this.config();
+    const from = bot.state;
+    if (from === value) return;
+    if (metadata.expectedFrom && from !== metadata.expectedFrom) return;
+    if (metadata.expectedIncident && this.degradation !== metadata.expectedIncident) return;
+    if (value === 'RUNNING' && cfg.databaseLeaseReady !== true)
+      throw Object.assign(Error('Ownership de DB perdido durante transición a RUNNING.'), { code: 'DATABASE_LEASE_LOST' });
     await bot.update({ state: value });
+    this.stateEpoch++;
+    const now = new Date();
+    if (value === 'RUNNING') {
+      this.lastRunningAt = now;
+      this.lastHealthyAt = now;
+      if (this.degradation) this.lastRecoveryAt = now;
+      this.degradation = null;
+    } else if (value === 'DEGRADED' || value === 'RECONCILING') {
+      this.degradation = {
+        reason: metadata.reason || metadata.code || (value === 'RECONCILING' ? 'RECONCILIATION_REQUIRED' : 'UNKNOWN_ENGINE_FAILURE'),
+        component: metadata.component || 'ENGINE', since: now,
+        errorCode: metadata.code || null,
+        autoRecoverable: metadata.autoRecoverable === true,
+        requiresManualStart: metadata.autoRecoverable !== true,
+        infrastructureRecovered: false,
+        mode: bot.mode, settlementAsset: bot.settlementAsset,
+      };
+    } else if (value === 'STOPPED' || value === 'PAUSED') this.degradation = null;
+    await this.events.add('ENGINE_STATE_CHANGED', `${from} -> ${value}`, 'INFO', {
+      from, to: value, reason: metadata.reason || this.degradation?.reason || value,
+      component: metadata.component || this.degradation?.component || 'ENGINE',
+      errorCode: metadata.code || null,
+      autoRecoverable: this.degradation?.autoRecoverable || false,
+      requiresManualStart: this.degradation?.requiresManualStart || false,
+    });
     await this.events.add(`ENGINE_${value}`, message, 'INFO', metadata);
   }
-  onMarketStatus(state, reason) {
+  async degrade(reason, component, errorCode = null, autoRecoverable = false, message = reason) {
+    await this.setState('DEGRADED', message, { reason, component, code: errorCode, autoRecoverable, expectedFrom: 'RUNNING' });
+  }
+  async onLeaseChange(ready, code) {
+    this.databaseBlocked = !ready;
+    if (!ready) {
+      this.leaseLossPending = true;
+      this.marketRecoveryPending = false;
+      if (this.degradation && this.degradation.reason !== 'LEASE_LOST') {
+        this.degradation = { ...this.degradation, reason: 'LEASE_LOST', component: 'DATABASE_LEASE', errorCode: code,
+          autoRecoverable: false, requiresManualStart: true, infrastructureRecovered: false };
+        await this.events.add('LEASE_LOST', 'Ownership perdido durante DEGRADED; entradas requieren START.', 'ERROR', { reason: 'LEASE_LOST', code });
+      } else await this.degrade('LEASE_LOST', 'DATABASE_LEASE', code, false);
+    } else if (this.leaseLossPending) {
+      this.leaseLossPending = false;
+      if (!this.degradation) await this.degrade('LEASE_LOST', 'DATABASE_LEASE', code, false);
+      if (this.degradation?.reason === 'LEASE_LOST') {
+        this.degradation.infrastructureRecovered = true;
+        await this.events.add('LEASE_RECOVERED', 'Lease recuperado; START manual requerido.', 'WARN', { reason: 'LEASE_LOST' });
+      }
+    }
+  }
+  recoveryStatus(bot, market = this.market.snapshot()) {
+    const d = this.degradation;
+    const fresh = market.state === 'CONNECTED' && market.watched.length > 0 &&
+      market.watched.every(symbol => this.market.fresh(symbol) && this.market.features(symbol));
+    const effectiveReason = d?.reason || (bot.state === 'DEGRADED' ? 'UNKNOWN_PREVIOUS_INCIDENT' : bot.state === 'RUNNING' && !fresh ? 'MARKET_WS_STALE' : null);
+    return {
+      degradedReason: effectiveReason,
+      degradedSince: d?.since || (bot.state === 'DEGRADED' ? bot.updatedAt : null),
+      degradedComponent: d?.component || null,
+      infrastructureRecovered: d?.infrastructureRecovered || false,
+      recoveryState: d?.requiresManualStart && d.infrastructureRecovered ? 'RECOVERED_WAITING_FOR_MANUAL_START' :
+        d?.autoRecoverable ? 'AUTO_RECOVERY_PENDING' : d ? 'WAITING_FOR_MANUAL_START' : null,
+      requiresManualStart: d ? d.requiresManualStart : bot.state === 'DEGRADED',
+      manualStartReason: d?.requiresManualStart ? d.reason : bot.state === 'DEGRADED' && !d ? 'UNKNOWN_PREVIOUS_INCIDENT' : null,
+      recoveryPending: Boolean(d?.autoRecoverable && !d.infrastructureRecovered),
+      retryAfterMs: market.retryAfterMs || 0,
+      leaseStatus: cfg.databaseLeaseReady === true ? 'HELD' : 'LOST',
+      ownershipStatus: cfg.databaseLeaseReady === true ? 'CONFIRMED' : 'UNCONFIRMED',
+      marketState: market.state, marketFresh: fresh,
+      databaseState: cfg.databaseLeaseReady === true ? 'CONNECTED' : 'DEGRADED',
+      lastHealthyAt: this.lastHealthyAt, lastRunningAt: this.lastRunningAt,
+      lastRecoveryAt: this.lastRecoveryAt,
+      lastError: this.lastError ? { code: /^[A-Z0-9_-]{1,64}$/.test(String(d?.errorCode || '')) ? d.errorCode : null,
+        message: d?.reason || 'ENGINE_ERROR' } : null,
+    };
+  }
+  async recoverDegraded() {
+    if (this.recoveryBusy || this.starting || this.stopping || this.contextBusy ||
+        this.databaseBlocked || cfg.databaseLeaseReady !== true) return;
+    const d = this.degradation;
+    if (!d) return;
+    this.recoveryBusy = true;
+    const epoch = this.stateEpoch;
+    try {
+      const bot = await this.config();
+      if (bot.state !== 'DEGRADED' || bot.mode !== d.mode || bot.settlementAsset !== d.settlementAsset) return;
+      const market = this.market.snapshot();
+      if (!this.recoveryStatus(bot, market).marketFresh || !this.scanTimer || !this.reconcileTimer ||
+          !this.lastScan || Date.now() - new Date(this.lastScan).getTime() > 2 * scanIntervalMs(this.policy(bot)) ||
+          !this.watchRows?.length || this.watchRows.some(row => !market.watched.includes(row.symbol)) ||
+          (d.reason === 'PUBLIC_REST_UNAVAILABLE' && new Date(this.lastScan) <= new Date(d.since))) return;
+      await db.sequelize.authenticate();
+      const open = await db.Position.findAll({ where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses } });
+      if (open.some(p => p.managedByBot && (p.status !== 'OPEN_PROTECTED' || !market.watched.includes(p.symbol))) ||
+          this.execution.lock || this.execution.closing.size || this.decisionBusy || this.scanPromise) return;
+      this.validatePolicy(this.policy(bot));
+      const equity = await this.financial(bot, open);
+      const risk = await this.portfolio.state(bot.mode, this.policy(bot), equity, open);
+      if (risk.state === 'RISK_LOCKED') return;
+      if (bot.mode === 'LIVE') return; // LIVE requires explicit reconciliation and START.
+      if (epoch !== this.stateEpoch || this.degradation !== d || this.databaseBlocked || cfg.databaseLeaseReady !== true ||
+          (await this.config()).state !== 'DEGRADED' || !this.recoveryStatus(bot).marketFresh) return;
+      d.infrastructureRecovered = true;
+      if (d.requiresManualStart) {
+        if (!d.recoveredEventSent) {
+          d.recoveredEventSent = true;
+          await this.events.add('ENGINE_RECOVERED_WAITING_FOR_MANUAL_START', 'Infraestructura validada; nuevas entradas requieren START explícito.', 'WARN', { reason: d.reason, component: d.component });
+        }
+        return;
+      }
+      await this.setState('RUNNING', 'Recuperación automática validada.', { reason: 'AUTO_RECOVERY', component: d.component,
+        expectedFrom: 'DEGRADED', expectedIncident: d });
+      this.marketRecoveryPending = false;
+    } catch (error) { this.lastError = error.message; }
+    finally { this.recoveryBusy = false; }
+  }
+  onMarketStatus(state, reason, error) {
     this.marketState = state;
+    if (state === 'TICK_ERROR') {
+      void this.fail(error || Error(reason)).catch(() => {});
+      return;
+    }
     if (["STALE", "ERROR", "RECONNECTING"].includes(state)) {
       this.strategies.invalidate();
       this.marketRecoveryPending = true;
@@ -282,10 +418,11 @@ class AutonomousEngine {
           "WARN",
         )
         .catch(() => {});
-      this.marketDegradePromise = this.config()
-        .then((bot) =>
-          bot.state === "RUNNING" ? bot.update({ state: "DEGRADED" }) : null,
-        )
+      this.marketDegradePromise = this.marketDegradePromise.then(async () => {
+          if (this.market.snapshot().state === 'CONNECTED') return;
+          await this.degrade('MARKET_WS_STALE', 'MARKET_WS', null, true,
+            `Datos de mercado ${state}: ${reason || ''}`);
+        })
         .catch((error) => {
           this.lastError = error.message;
         });
@@ -311,52 +448,8 @@ class AutonomousEngine {
     this.marketRecoveryBusy = true;
     try {
       await this.marketDegradePromise;
-      const bot = await this.config(),
-        snapshot = this.market.snapshot();
-      if (bot.state !== "DEGRADED") {
-        this.marketRecoveryPending = false;
-        return;
-      }
-      if (
-        snapshot.state !== "CONNECTED" ||
-        !snapshot.watched.every(
-          (symbol) => this.market.fresh(symbol) && this.market.features(symbol),
-        )
-      )
-        return;
-      await db.sequelize.authenticate();
-      if (!bot.onboardingCompleted) throw Object.assign(Error("Complete la configuración inicial antes de iniciar."), { code: "ONBOARDING_REQUIRED", status: 409 });
-      // Recovery may restore position prices, but must not bypass entry policy.
-      try {
-        this.validatePolicy(this.policy(bot));
-        this.lastPolicyError = null;
-      } catch (error) {
-        this.lastError = error.message;
-        if (this.lastPolicyError !== error.message) {
-          this.lastPolicyError = error.message;
-          await this.events.add('ENGINE_POLICY_BLOCKED', error.message, 'ERROR', {
-            code: error.code, validationErrors: error.validationErrors || [],
-          });
-        }
-        return; // Keep market subscriptions and position management running.
-      }
-      if (bot.mode === "LIVE") {
-        await this.reconcileLive();
-        if (
-          await db.Position.count({
-            where: {
-              mode: "LIVE",
-              status: ["RECONCILING", "OPEN_UNPROTECTED"],
-            },
-          })
-        )
-          return;
-      }
-      await this.setState(
-        "RUNNING",
-        "Market WebSocket recuperado; contextos RSI reiniciados.",
-      );
-      this.marketRecoveryPending = false;
+      if (this.market.snapshot().state === 'CONNECTED') this.marketRecoveryPending = false;
+      await this.recoverDegraded();
     } finally {
       this.marketRecoveryBusy = false;
     }
@@ -447,9 +540,11 @@ class AutonomousEngine {
         );
       clearInterval(this.scanTimer);
       this.scanTimer = setInterval(
-        () => void this.scan().catch((error) => this.fail(error)),
+        () => void this.scan().catch((error) => this.fail(error, 'SCANNER')),
         scanIntervalMs(policy),
       );
+      if (this.databaseBlocked || cfg.databaseLeaseReady !== true)
+        throw Object.assign(Error('El lease se perdió durante START.'), { code: 'DATABASE_LEASE_LOST' });
       await this.setState("RUNNING", "Autonomous Engine iniciado.");
       this.marketRecoveryPending = false;
       void this.telegram
@@ -465,7 +560,8 @@ class AutonomousEngine {
       // account DEGRADED just because LIVE is deliberately disabled.
       if (!expectedGuard) {
         await this.setState("DEGRADED", error.message, {
-          code: error.code, validationErrors: error.validationErrors || [],
+          reason: error.code === 'DATABASE_LEASE_LOST' ? 'LEASE_LOST' : 'START_FAILED', component: error.code === 'DATABASE_LEASE_LOST' ? 'DATABASE_LEASE' : 'START', code: error.code,
+          validationErrors: error.validationErrors || [],
         }).catch(() => {});
         this.lastError = error.message;
         const paper = await db.Position.count({
@@ -711,7 +807,7 @@ class AutonomousEngine {
     const open = await db.Position.findAll({
       where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: "OPEN_PROTECTED" },
     });
-    if (["RUNNING", "PAUSED"].includes(bot.state) && this.market.active)
+    if (["RUNNING", "PAUSED", "DEGRADED"].includes(bot.state) && this.market.active)
       await this.market.watch([
         ...new Set([
           ...chosen.map((x) => x.symbol),
@@ -830,7 +926,7 @@ class AutonomousEngine {
         if (result.opportunities.length && !this.decidePromise)
           this.decidePromise = wait(3000)
             .then(() => this.decide())
-            .catch((error) => this.fail(error))
+            .catch((error) => this.fail(error, 'DECISION'))
             .finally(() => {
               this.decidePromise = null;
             });
@@ -1167,7 +1263,7 @@ class AutonomousEngine {
           await this.rejectOpportunity(op, status, error.message, {
             portfolio, plan, risk: error.risk,
           });
-          await this.fail(error);
+          await this.fail(error, 'EXECUTION');
           if (status !== "REJECTED_POST_FILL_RISK") break;
         }
       }
@@ -1535,7 +1631,7 @@ class AutonomousEngine {
     if (mismatch) {
       const bot = await this.config();
       if (bot.mode === "LIVE" && bot.state === "RUNNING")
-        await bot.update({ state: "RECONCILING" });
+        await this.setState('RECONCILING', 'La cuenta LIVE requiere reconciliación.', { reason: 'RECONCILIATION_REQUIRED', component: 'LIVE_RECONCILIATION', expectedFrom: 'RUNNING' });
       await this.events.add(
         "LIVE_RECONCILIATION_MISMATCH",
         "La cuenta LIVE requiere revisión.",
@@ -1589,7 +1685,7 @@ class AutonomousEngine {
       } catch (error) {
         this.lastError = error.message;
         if (bot.mode === "LIVE" && bot.state === "RUNNING")
-          await bot.update({ state: "RECONCILING" });
+          await this.setState('RECONCILING', 'No se pudo reconciliar la cuenta LIVE.', { reason: 'RECONCILIATION_FAILED', component: 'LIVE_RECONCILIATION', code: error.code, expectedFrom: 'RUNNING' });
       }
     if (this.stopping || this.contextBusy) return;
     const open = await db.Position.findAll({
@@ -1617,6 +1713,7 @@ class AutonomousEngine {
       },
     );
     await this.pruneDiagnostics(bot.mode, now);
+    if (bot.state === "DEGRADED") await this.recoverDegraded();
   }
   async pruneDiagnostics(mode, now = Date.now()) {
     if (now - (this.lastRetentionAt.get(mode) || 0) < 3600000) return;
@@ -1683,10 +1780,16 @@ class AutonomousEngine {
       externalExposure: risk?.externalExposure,
     };
   }
-  async fail(error) {
+  async fail(error, source = 'ENGINE') {
     this.lastError = error.message;
     await this.events.add("ENGINE_ERROR", error.message, "ERROR");
-    if (!String(error.code || '').startsWith('REJECTED_')) await db.Configuration.update({ state: 'DEGRADED' }, { where: { singletonKey: 1, state: 'RUNNING' } }).catch(() => {});
+    if (String(error.code || '').startsWith('REJECTED_')) return;
+    const code = String(error.code || error.original?.code || error.parent?.code || 'UNKNOWN');
+    const databaseTransient = ['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT', '1213', '1205'].includes(code) || /Deadlock found when trying to get lock/i.test(error.message);
+    const networkTransient = ['ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND'].includes(code);
+    const reason = databaseTransient ? 'TRANSIENT_DATABASE_ERROR' : networkTransient && source === 'SCANNER' ? 'PUBLIC_REST_UNAVAILABLE' : networkTransient ? 'TRANSIENT_CONNECTIVITY_ERROR' : 'ENGINE_FAILURE';
+    await this.degrade(reason, databaseTransient ? 'DATABASE' : source, code,
+      databaseTransient || networkTransient, reason).catch(() => {});
   }
   async snapshot() {
     const bot = await this.config();
@@ -1738,6 +1841,7 @@ class AutonomousEngine {
           ? "DEGRADED"
           : bot.state,
       engineState: bot.state,
+      ...this.recoveryStatus(bot, market),
       engineTransition: this.starting ? 'STARTING' : this.stopping ? 'STOPPING' : this.contextBusy ? 'CONFIGURING' : null,
       liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER',
       systemHealth: health,
@@ -1781,7 +1885,7 @@ class AutonomousEngine {
       finances,
       learning,
       lastReconciliation: this.lastReconciliation,
-      lastError: this.lastError,
+      lastError: this.recoveryStatus(bot, market).lastError,
       liveAvailable: cfg.liveEnabled,
       privateValidationRequired: !cfg.liveEnabled,
       recentEvents: events,

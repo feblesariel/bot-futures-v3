@@ -53,19 +53,16 @@ async function main() {
   await db.sequelize.authenticate();
   if (!(await db.SchemaMigration.findByPk("015-v3-simple-reinvestment")))
     throw Error("Run npm run migrate before starting V3.");
-  let engine, leaseReady = false;
+  let engine, leaseReady = false, leaseChangePromise = Promise.resolve();
   cfg.databaseLeaseReady = false;
   const lock = new (require('./services/database-lease'))({ host: cfg.db.host, port: cfg.db.port, user: cfg.db.username, password: cfg.db.password, database: cfg.db.database }, `trading_v3_${cfg.db.database}`.slice(0, 64), (ready, code) => {
     leaseReady = ready; cfg.databaseLeaseReady = ready;
     if (!engine) return;
-    engine.databaseBlocked = true;
+    engine.databaseBlocked = !ready;
+    leaseChangePromise = leaseChangePromise.then(() => engine.onLeaseChange(ready, code))
+      .catch(error => logger.error({ code: error.code }, 'lease transition failed'));
     if (!ready) {
-      engine.marketRecoveryPending = false;
       logger.error({ code }, 'database lease lost; entries blocked');
-    } else {
-      // Fresh positions are reloaded by managers; require an explicit START
-      // after a DB incident, never silently resume entry from a WS callback.
-      void engine.config().then(bot => bot.update({ state: 'STOPPED' })).then(() => { if (leaseReady) engine.databaseBlocked = false; }).catch(() => {});
     }
   });
   await lock.start();
@@ -146,7 +143,7 @@ async function main() {
   app.get(
     "/health",
     wrap(async (req, res) => {
-      if (!leaseReady) return res.status(503).json({ api: 'OK', db: 'DEGRADED', engine: 'DEGRADED', systemHealth: 'UNSAFE', code: 'DATABASE_LEASE_LOST' });
+      if (!leaseReady) return res.status(503).json({ api: 'OK', db: 'DEGRADED', databaseState: 'DEGRADED', engine: 'DEGRADED', engineState: 'DEGRADED', systemHealth: 'UNSAFE', degradedReason: 'LEASE_LOST', degradedSince: engine.degradation?.since || lock.lastChangeAt || null, degradedComponent: 'DATABASE_LEASE', leaseStatus: 'LOST', ownershipStatus: 'UNCONFIRMED', lease: lock.snapshot(), marketState: engine.market.snapshot().state, marketFresh: false, requiresManualStart: true, manualStartReason: 'LEASE_LOST', infrastructureRecovered: false, recoveryState: 'WAITING_FOR_MANUAL_START', recoveryPending: true, retryAfterMs: engine.market.snapshot().retryAfterMs, lastHealthyAt: engine.lastHealthyAt, lastRunningAt: engine.lastRunningAt, lastRecoveryAt: engine.lastRecoveryAt, lastError: { code: lock.lastCode, message: 'LEASE_LOST' }, code: 'DATABASE_LEASE_LOST' });
       try {
         await db.sequelize.authenticate();
         const bot = await engine.config(),
@@ -157,19 +154,40 @@ async function main() {
           db: leaseReady ? "CONNECTED" : "DEGRADED",
           engine: snapshot.state,
           systemHealth: snapshot.systemHealth,
+          ...engine.recoveryStatus(bot, market),
+          engineState: snapshot.engineState,
+          lease: lock.snapshot(),
           market,
           lastScan: engine.lastScan,
           lastReconciliation: engine.lastReconciliation,
           uptimeSeconds: Math.round(process.uptime()),
         });
-      } catch {
+      } catch (error) {
         res
           .status(503)
           .json({
             api: "OK",
             db: "ERROR",
+            databaseState: "ERROR",
             engine: "DEGRADED",
+            engineState: "UNKNOWN",
             systemHealth: "UNSAFE",
+            degradedReason: "DATABASE_UNAVAILABLE",
+            degradedComponent: "DATABASE",
+            degradedSince: engine.degradation?.since || null,
+            infrastructureRecovered: false,
+            requiresManualStart: true,
+            manualStartReason: "DATABASE_UNAVAILABLE",
+            recoveryPending: true,
+            retryAfterMs: 0,
+            leaseStatus: lock.snapshot().status,
+            ownershipStatus: lock.snapshot().status === 'HELD' ? 'CONFIRMED' : 'UNCONFIRMED',
+            marketState: engine.market.snapshot().state,
+            marketFresh: false,
+            lastHealthyAt: engine.lastHealthyAt,
+            lastRunningAt: engine.lastRunningAt,
+            lastRecoveryAt: engine.lastRecoveryAt,
+            lastError: { code: safeException(error).code, message: 'DATABASE_UNAVAILABLE' },
           });
       }
     }),

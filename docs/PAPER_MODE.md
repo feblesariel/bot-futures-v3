@@ -21,3 +21,6 @@ La herramienta **Prueba técnica PAPER** genera un LONG/SHORT con precio WS real
 PAPER y LIVE son contextos independientes. En PAPER no se consulta ni se muestra la cuenta Binance privada, sus posiciones ni sus métricas financieras. Una posición LIVE externa no bloquea la simulación. Para consultar Binance se cambia explícitamente a LIVE con el motor detenido y sin posiciones propias abiertas.
 
 Configuración → Reiniciar PAPER elimina definitivamente toda la simulación: posiciones, órdenes, fills, history, decisiones, oportunidades, reportes Research PAPER, snapshots, balances, locks, cooldowns, estadísticas y shadow PAPER. Requiere escribir `RESET PAPER`; si hay posiciones simuladas abiertas exige además aceptar su descarte. El nuevo capital inicializa saldo y presupuesto con el mismo importe y PnL/DD/costos en cero. No cancela ni modifica nada en Binance y no borra LIVE, usuario ni secretos.
+## Posiciones abiertas durante DEGRADED
+
+DEGRADED bloquea nuevas entradas. Con lease y precio fresco, onTick sigue llamando ExitManager para hard SL, TP, partial, break-even, trailing, time stop, MFE/MAE, PnL y checkpoints. Funding y revaluación continúan por mantenimiento. No se simulan fills sin datos/DB. START y restart preservan posiciones y cooldowns: initialize recupera OPEN_PROTECTED y suscribe sus símbolos. Política: AUTONOMOUS_ENGINE.md.

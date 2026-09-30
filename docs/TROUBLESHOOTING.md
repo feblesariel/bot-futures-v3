@@ -1,4 +1,4 @@
-# Diagnóstico
+﻿# Diagnóstico
 
 ## Sesión, lease MySQL e historial
 
@@ -54,3 +54,12 @@ La actualización del dashboard comparte una única consulta por contexto entre 
 - Gate Challenger sin evidencia: un viejo run etiquetado con versión pero sin hash/policy efectivamente evaluada y OOS compartido ya no sirve. Repetir Research explícito con useChallenger en PC preparada; un conteo de Shadow SL/TP no valida trailing/parciales.
 
 Todos esos escenarios operativos están **NOT_TESTED_IN_THIS_ENVIRONMENT**. No se ejecutó doctor aquí porque requiere DB/dependencias. [Validación posterior](REPOSITORY_MAINTENANCE.md#validación-en-la-pc-operativa).
+## Diagnóstico de DEGRADED
+
+1. Sin reiniciar, guardar /health, hora local/UTC, PID/uptime, mercado, engineState, degradedReason, degradedSince, recoveryState y lease.
+2. Consultar solo lectura Configuration, Event (ENGINE_STATE_CHANGED, ENGINE_ERROR, MARKET_DEGRADED, LEASE_RECOVERED), Decision y posiciones. IS_USED_LOCK confirma conexión propietaria. No llamar GET_LOCK desde una sesión diagnóstica.
+3. Si requiresManualStart=false, comprobar marketFresh, lease, scan y posiciones; mantenimiento reintenta. Si recoveryState=RECOVERED_WAITING_FOR_MANUAL_START, revisar manualStartReason y luego usar START.
+4. Si faltan stack o SQL, no inferir tabla exacta. Conservar logs antes del restart.
+
+Incidente 2026-09-30 10:17:00 UTC: Event 47 ENGINE_ERROR registró deadlock MySQL; Configuration pasó a DEGRADED a las 10:17:01. Event 48 confirmó scan posterior; IS_USED_LOCK devolvió propietario 4243 y el código anterior no registraba eventos de lease; no hay prueba histórica de una pérdida de ownership. Tres posiciones OPEN_PROTECTED siguieron actualizando PnL/MFE/MAE. El código anterior degradaba en fail() y recuperaba solo si marketRecoveryPending=true, por eso quedó enganchado. El evento no guardó stack, errorCode ni SQL; la operación y tablas exactas no son reconstruibles. Crash/reboot se distinguen por PID/uptime y requieren arranque externo.
+Evolución observada sin intervención diagnóstica: Event 54 registró salida parcial de NEARUSDT a las 10:37:12 UTC mientras el motor seguía degradado; Event 55 movió su stop a break-even. Event 58 ENGINE_STARTING a las 10:42:29 y Event 61 ENGINE_RUNNING a las 10:42:50 muestran un START explícito recibido por el proceso existente (el historial no identifica quién lo solicitó). Event 68 cerró NEARUSDT por TAKE_PROFIT a las 10:52:21. A las 10:56 quedan dos posiciones OPEN_PROTECTED, PUMPUSDT y 0GUSDT, con el mismo PID Node 19444 y lease owner 4243. Ninguna de estas transiciones prueba que el código nuevo esté cargado.

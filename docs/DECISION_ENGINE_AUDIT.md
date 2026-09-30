@@ -1,4 +1,4 @@
-# Auditoría exacta del motor de decisiones V3
+﻿# Auditoría exacta del motor de decisiones V3
 
 ## Mapa de hallazgos previo a los cambios — 30/09/2026
 
@@ -454,3 +454,7 @@ Se retiraron de PositionDetail los desplegables «Detalle de señal, score y siz
 En Configuración → Estrategias → Reversión a la media, el check «Dynamic RSI» ocupa una fila independiente encima de la grilla de inputs. Sobrecompra/Sobreventa vuelven a iniciar la primera fila juntas; el valor dynamicEnabled y su guardado conservan el comportamiento anterior.
 
 Build JSX y revisión visual en navegador: **NOT_TESTED_IN_THIS_ENVIRONMENT**. En PC preparada, ejecutar `npm run build` y comprobar Mercados con scores enteros/fraccionarios y porcentajes cero/positivos/negativos, además de Detalle abierto/cerrado y registros antiguos sin datos; las dos secciones retiradas no deben aparecer. No requiere migraciones.
+## Auditoría de recuperación
+
+ENGINE_STATE_CHANGED registra transiciones deduplicadas con causa, componente, código y política. Event/Decision correlacionan el ciclo; un Event sin stack/SQL no identifica la sentencia del deadlock. En 2026-09-30 10:17 UTC hubo ENGINE_ERROR por deadlock MySQL y DEGRADED persistido, sin evidencia registrada de pérdida de lease. fail() era un latch sin retry; scan/exits continuaban. Mantenimiento nuevo valida infraestructura, scanner, posiciones, riesgo y contexto antes de recuperación PAPER conocida; causas desconocidas, lease perdido y LIVE requieren START/reconciliación.
+En el mismo proceso anterior, NEARUSDT ejecutó partial y break-even mientras DEGRADED (Events 54/55), hubo un START explícito recibido a las 10:42 UTC (Events 58/61), y NEARUSDT cerró por TAKE_PROFIT a las 10:52 UTC (Event 68). El código nuevo aún no estaba cargado. El historial no atribuye el actor del START.

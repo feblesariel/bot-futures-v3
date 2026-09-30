@@ -9,7 +9,8 @@ class DatabaseLease {
     this.ready = false; this.closed = false; this.connection = null; this.busy = false;
     this.interval = 30000;
   }
-  publish(ready, code) { this.ready = ready; this.onChange(ready, code); }
+  publish(ready, code) { this.ready = ready; this.lastChangeAt = new Date(); this.lastCode = code; this.onChange(ready, code); }
+  snapshot() { return { status: this.ready ? 'HELD' : 'LOST', ownerConnectionId: this.ready ? this.connectionId : null, lastHeartbeatAt: this.lastHeartbeatAt || null, lastChangeAt: this.lastChangeAt || null, lastCode: /^[A-Z0-9_-]{1,64}$/.test(String(this.lastCode || '')) ? this.lastCode : null }; }
   async acquire() {
     const connection = await observe('mysql-lease', 'connect', this.options.host,
       () => this.connect({ ...this.options, connectTimeout: 5000, enableKeepAlive: true, keepAliveInitialDelay: 1000 }));
@@ -18,6 +19,7 @@ class DatabaseLease {
       if (row.ok !== 1) throw Object.assign(Error('Another V3 process owns the database lease.'), { code: 'DATABASE_LEASE_CONFLICT' });
       if (this.closed) { await connection.end(); return; }
       this.connection = connection; this.connectionId = Number(row.id);
+      this.lastHeartbeatAt = new Date();
       this.interval = Math.max(100, Math.min(30000, Number(row.idleTimeout || 28800) * 300));
       connection.on('error', error => { if (this.connection === connection) this.lost(error.code || 'DATABASE_LEASE_LOST'); });
       this.publish(true, 'DATABASE_LEASE_ACQUIRED');
@@ -36,6 +38,7 @@ class DatabaseLease {
       else {
         const [[row]] = await this.connection.query({ sql: 'SELECT IS_USED_LOCK(?) AS owner', timeout: 5000 }, [this.name]);
         if (Number(row.owner) !== this.connectionId) this.lost('DATABASE_LEASE_LOST');
+        else this.lastHeartbeatAt = new Date();
       }
     } catch (error) { this.lost(error.code || 'DATABASE_UNAVAILABLE'); }
     finally { this.busy = false; if (!this.closed) this.timer = setTimeout(() => void this.tick(), this.interval); }
