@@ -85,8 +85,8 @@ class PortfolioRiskEngine {
     const usedMargin = own.reduce((sum, position) => sum + n(position.margin), 0);
     const external = externalExposure(mode === 'LIVE' ? positions : [], policy, accountEquity, openRisk);
     const externalMargin = external.margin;
-    if (!riskLockReason && mode === 'LIVE' && financial && Math.max(0, n(financial.authorizedCapital ?? policy.allocatedCapital) - usedMargin) > n(financial.accountAvailable) + 1e-8) {
-      status = 'RISK_LOCKED'; riskLockReason = 'INSUFFICIENT_BINANCE_AVAILABLE'; reason = 'Entradas bloqueadas: el capital V3 no comprometido supera el disponible que informa Binance.';
+    if (!riskLockReason && mode === 'LIVE' && financial && n(financial.cashFreeCapital ?? capital - usedMargin) > 0 && n(financial.accountAvailable) <= 0) {
+      status = 'RISK_LOCKED'; riskLockReason = 'INSUFFICIENT_BINANCE_AVAILABLE'; reason = 'Entradas bloqueadas: Binance no informa margen disponible para una nueva operación.';
     }
     if (!riskLockReason && external.count && !external.compatible) {
       status = 'RISK_LOCKED'; riskLockReason = 'EXTERNAL_EXPOSURE'; reason = 'Entradas bloqueadas por exposición externa. ' + external.reasons.join(' ');
@@ -117,7 +117,7 @@ class PortfolioRiskEngine {
       externalExposure: external,
       usedMargin,
       externalMargin,
-      freeCapital: financial ? Math.max(0, Math.min(n(financial.accountAvailable), capital - usedMargin)) : Math.max(0, capital - usedMargin),
+      freeCapital: financial ? Math.max(0, Math.min(n(financial.availableCapital ?? financial.freeCapital ?? capital - usedMargin), n(financial.accountAvailable), capital - usedMargin)) : Math.max(0, capital - usedMargin),
       availableRisk: Math.max(0, riskBasis * n(policy.maxTotalOpenRiskPct) / 100 - openRisk),
       longRisk,
       shortRisk,

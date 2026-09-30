@@ -891,7 +891,7 @@ function CommandCenter({
     { label: 'Balance de margen', value: money(account.marginBalance), help: 'Saldo de cartera más PnL no realizado de la cuenta, incluidas posiciones externas en LIVE. Moneda seleccionada.' },
     { label: 'PnL no realizado V3', value: signedMoney(risk.unrealizedPnl), tone: pnlTone(risk.unrealizedPnl), help: 'Valoración actual de posiciones propias abiertas; no descuenta costos futuros ni incluye externas.' },
     { label: 'PnL realizado hoy V3', value: signedMoney(account.realizedPnlToday), tone: pnlTone(account.realizedPnlToday), help: 'Ejecuciones propias de hoy UTC, incluidas parciales, menos comisiones registradas hoy. Funding separado.' },
-    { label: 'Saldo disponible', value: money(account.availableBalance), sub: risk.freeCapital != null ? `Para V3: ${money(risk.freeCapital)}` : undefined, help: 'Saldo de la cuenta utilizable para nuevo margen. Para V3 también limita el presupuesto autorizado; ambas cifras pueden variar con el flotante.' },
+    { label: 'Disponible V3', value: money(risk.cashFreeCapital), sub: risk.freeCapital != null && risk.cashFreeCapital != null && Number(risk.freeCapital) + .005 < Number(risk.cashFreeCapital) ? `Utilizable: ${money(risk.freeCapital)}` : undefined, help: 'Capital realizado y autorizado, menos margen propio reservado a precio de entrada. El flotante no genera cash; pérdidas flotantes y disponibilidad Binance pueden limitar cuánto es utilizable.' },
     { label: 'Riesgo abierto', value: money(risk.openRisk), sub: `Límite ${money(((risk.riskBasis || 0) * (p.maxTotalOpenRiskPct || 0)) / 100)}`, help: `Riesgo propio V3. LONG: ${money(portfolio.longRisk)} · SHORT: ${money(portfolio.shortRisk)}. Las externas se evalúan por separado.` },
     { label: d.mode === 'LIVE' ? 'Posiciones V3' : 'Posiciones', value: `${risk.ownPositionCount ?? positions.filter(p => !p.external).length} / ${p.maxOpenPositions || '—'}`, help: 'Posiciones propias abiertas y máximo permitido.' },
   ];
@@ -907,7 +907,7 @@ function CommandCenter({
           sub={`${d.scan?.total || 0} descubiertos`}
         />
         <Metric label="Active Watch" value={d.scan?.watchlist?.length || 0} />
-        <Metric label="Tesis activas" value={d.opportunityCounts?.activeTheses ?? '—'} help="Tesis persistidas de este entorno y moneda, aún vigentes. Los candidatos pendientes en memoria pueden ser varias actualizaciones de una misma tesis." />
+        <Metric label="Oportunidades en evaluación" value={d.opportunityCounts?.activeTheses ?? '—'} help="Setups detectados y persistidos, todavía vigentes y sin ejecución final. No son órdenes ni garantías de entrada; puede haber evaluaciones pendientes o recuperación tras un reinicio." />
         <Metric label="Aprendizaje"
           value={({ ACTIVE: 'Activo', COLLECTING: 'Recolectando', NO_DATA: 'Sin datos', UNAVAILABLE: 'No disponible' })[d.learning?.state] || 'Actualizando'}
           sub={d.learning?.sampleCount != null ? `${d.learning.sampleCount} operaciones${d.learning.state === 'COLLECTING' ? ` · ${d.learning.largestStrategySample} / ${d.learning.minimumSampleSize} por estrategia` : ''}` : undefined}
@@ -924,9 +924,6 @@ function CommandCenter({
           }
         >
           <div className="inline-stats">
-            <span title={`Capital configurado: ${money(p.allocatedCapital)}. Reinversión y patrimonio limitan el presupuesto efectivo.`}>
-              Presupuesto V3: <b>{money(risk.capital)}</b>
-            </span>
             <span>
               Salud del sistema: <b>{status(d.systemHealth)}</b>
             </span>
@@ -1195,7 +1192,7 @@ function Portfolio({ data, close, busy }) {
           <span>Saldo de cartera<b>{money(a.walletBalance,a.asset)}</b></span>
           <span>PnL no realizado<b className={a.unrealizedPnl > 0 ? 'positive' : a.unrealizedPnl < 0 ? 'negative' : ''}>{signedMoney(a.unrealizedPnl,a.asset)}</b></span>
           <span>Margen de posiciones<b>{money(a.positionMargin,a.asset)}</b></span>
-          <span>Margen de órdenes<b>{money(a.orderMargin,a.asset)}</b></span>
+          {a.asset === data.settlementAsset && data.capital?.cashFreeCapital != null && <span title="Cash realizado autorizado, independiente del flotante; sujeto a la capacidad de cuenta.">Disponible V3<b>{money(data.capital.cashFreeCapital,a.asset)}</b></span>}
         </div></details>
       </section>)}</div>
       {!assets.length && <Empty>Balances no disponibles.</Empty>}
@@ -1219,14 +1216,14 @@ function EntryExplanation({ position }) {
   return <section className="entry-explanation">
     <h3>Por qué abrió esta operación</h3>
     {!entry || !Object.keys(entry).length ? <p className="hint">Contexto de entrada no disponible en este registro.</p> : <>
-      <div className="summary-list">{[
-        ['Estrategia', status(entry.strategy || position.strategy)], ['Dirección', entry.direction || position.side || '—'],
-        ['Régimen al entrar', status(entry.regime)], ['Score de entrada', entry.score != null ? num(entry.score)+' / 100' : '—'],
+      <div className="entry-context"><Badge size="sm">{status(entry.regime)}</Badge><span>Score al entrar <b>{entry.score != null ? num(entry.score)+' / 100' : '—'}</b></span></div>
+      {reasons.length > 0 && <div className="entry-signal"><h4>Señal detectada</h4><p>{reasons[0]}</p></div>}
+      {reasons.length > 1 && <><h4>Factores principales</h4><ul className="entry-reasons">{reasons.slice(1).map((reason,i) => <li key={i}><span aria-hidden="true">✓</span> {reason}</li>)}</ul></>}
+      <div className="entry-plan">{[
         ['Riesgo inicial', money(position.initialRiskUsd ?? plan.riskUsd, position.settlementAsset)],
         ['Stop inicial', price(entry.stopPrice ?? entry.invalidationPrice,position.tickSize)],
         ['Objetivo inicial', price(entry.targetCandidates?.[0] ?? entry.targetPrice,position.tickSize)]
-      ].map(([label,value]) => <span key={label}>{label}<b>{value}</b></span>)}</div>
-      {reasons.length > 0 && <ul className="entry-reasons">{reasons.map((reason,i) => <li key={i}>{reason}</li>)}</ul>}
+      ].map(([label,value]) => <div key={label}><span>{label}</span><b>{value}</b></div>)}</div>
     </>}
   </section>;
 }
@@ -1234,27 +1231,22 @@ function EntryExplanation({ position }) {
 function PositionDetail({ position: p, close }) {
   const closed = p.status === 'CLOSED', external = p.external || p.managedByBot === false || p.strategy === 'IMPORTED';
   const duration = p.openedAt && (closed ? p.closedAt : true) ? (new Date(closed ? p.closedAt : Date.now()) - new Date(p.openedAt)) / 1000 : null;
-  const fields = [
-    ['Moneda / modo', (p.settlementAsset || '—')+' · '+p.mode],
-    ...(!external ? [['Estrategia',status(p.strategy)]] : []),
-    [closed ? 'Resultado neto' : 'PnL no realizado',signedMoney(closed ? p.netPnl : p.unrealizedPnl,p.settlementAsset)],
-    ...(!external ? [[closed ? 'Resultado R' : 'R actual',formatR(closed ? p.realizedR : p.currentR)]] : []),
-    ...(!closed ? [['ROI sobre margen',percent(p.pnlPct)]] : []),
-    ['Tamaño',money(p.notional,p.settlementAsset)], ['Margen',money(p.margin,p.settlementAsset)],
-    ['Cantidad',quantity(closed ? p.quantity : p.remainingQuantity ?? p.quantity,p.stepSize)],
-    ['Entrada',price(p.entryPrice,p.tickSize)],
-    [closed ? 'Precio de salida' : p.mode === 'LIVE' ? 'Precio de marca' : 'Precio actual',price(closed ? p.exitPrice : p.markPrice ?? p.currentPrice,p.tickSize)],
-    ['Stop Loss',price(p.currentStop ?? p.stopPrice,p.tickSize)], ['Take Profit',price(p.targetPrice,p.tickSize)],
-    ['Liquidación',p.mode === 'PAPER' ? '—' : price(p.liquidationPrice,p.tickSize)],
-    ['Apalancamiento',p.leverage ? p.leverage+'x' : '—'], ['Tipo de margen',status(p.marginMode)],
-    ['Duración',formatDuration(duration)],
-    ...(closed ? [['Motivo de cierre',status(p.closeReason)]] : []),
-    ...(!external ? [['Fees',money(p.fees,p.settlementAsset)],['Funding',money(p.funding,p.settlementAsset)]] : []),
-    ['Apertura',date(p.openedAt)], ...(closed ? [['Cierre',date(p.closedAt)]] : [])
+  const pnl = closed ? p.netPnl : p.unrealizedPnl;
+  const groups = [
+    ['Tamaño y margen', [['Tamaño',money(p.notional,p.settlementAsset)], ['Margen',money(p.margin,p.settlementAsset)], ['Cantidad',quantity(closed ? p.quantity : p.remainingQuantity ?? p.quantity,p.stepSize)], ['Apalancamiento',p.leverage ? p.leverage+'x' : '—'], ['Tipo de margen',status(p.marginMode)]]],
+    ['Mercado', [['Entrada',price(p.entryPrice,p.tickSize)], [closed ? 'Salida' : p.mode === 'LIVE' ? 'Precio de marca' : 'Precio actual',price(closed ? p.exitPrice : p.markPrice ?? p.currentPrice,p.tickSize)], ['Liquidación',p.mode === 'PAPER' ? '—' : price(p.liquidationPrice,p.tickSize)]]],
+    ['Protección', [['SL',price(p.currentStop ?? p.stopPrice,p.tickSize)], ['TP',price(p.targetPrice,p.tickSize)], ...(closed ? [['Motivo de cierre',status(p.closeReason)]] : [])]],
+    ...(!external ? [['Costos', [['Comisiones',money(p.fees,p.settlementAsset)], ['Funding',signedMoney(p.funding,p.settlementAsset)]]]] : []),
+    ['Tiempo', [['Apertura',date(p.openedAt)], ['Duración',formatDuration(duration)], ...(closed ? [['Cierre',date(p.closedAt)]] : [])]],
   ];
   return <Modal title={p.symbol+' · '+(external ? 'Externa / sólo lectura' : closed ? 'Operación cerrada' : 'Posición V3')} close={close}>
-    <BadgeGroup><Badge size="sm" tone={p.side === 'LONG' ? 'good' : 'danger'}>{p.side}</Badge><Badge size="sm">{external ? 'EXTERNA · READ ONLY' : 'V3'}</Badge><Badge size="sm">{status(p.status)}</Badge></BadgeGroup>
-    <div className="summary-list position-summary">{fields.map(([label,value],i) => <span key={label+i}>{label}<b>{value}</b></span>)}</div>
+    <div className="position-identity"><BadgeGroup><Badge size="sm" tone={p.side === 'LONG' ? 'good' : 'danger'}>{p.side}</Badge><Badge size="sm">{external ? 'EXTERNA · READ ONLY' : 'V3'}</Badge><Badge size="sm">{status(p.status)}</Badge><Badge size="sm">{p.mode} · {p.settlementAsset}</Badge></BadgeGroup>{!external && <p>{status(p.strategy)}</p>}</div>
+    <div className="position-headline metrics">
+      <Metric label={closed ? 'Resultado neto' : 'PnL no realizado'} value={signedMoney(pnl,p.settlementAsset)} tone={pnl>0?'positive':pnl<0?'negative':''}/>
+      {!closed && <Metric label="ROI sobre margen" value={percent(p.pnlPct)}/>}
+      {!external && <Metric label={closed ? 'Resultado R' : 'R actual'} value={formatR(closed ? p.realizedR : p.currentR)}/>}
+    </div>
+    <div className="position-groups">{groups.map(([title,fields]) => <section key={title}><h3>{title}</h3><dl>{fields.map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>)}</div>
     {external ? <p className="hint">Posición externa a V3. No se administra ni se incluye en sus resultados.</p> : <EntryExplanation position={p} />}
     {!external && <details><summary>Recorrido de la operación</summary><div className="summary-list">
       <span title="Máximo resultado favorable observado">MFE<b>{money(p.mfe,p.settlementAsset)}</b></span>
@@ -1892,10 +1884,9 @@ function ResetPaperModal({ config, action, busy, close }) {
   const [capital,setCapital]=useState(Number(config.paperInitialEquity)||1000), [asset,setAsset]=useState(config.settlementAsset), [confirmation,setConfirmation]=useState(''), [discard,setDiscard]=useState(false), [preview,setPreview]=useState(null), [error,setError]=useState('');
   useEffect(()=>{let current=true;api.get('/paper/reset-preview').then(x=>current&&setPreview(x)).catch(e=>current&&setError(e.message));return()=>{current=false;};},[]);
   return <Modal title="Reiniciar PAPER · eliminación definitiva" close={close}>
-    <Alert tone="danger">Esta acción eliminará definitivamente toda la simulación PAPER actual. No modifica LIVE, credenciales ni el usuario.</Alert>
-    <p>Se borran posiciones, operaciones, órdenes, fills, historial, decisiones, oportunidades, resultados de Research PAPER, Shadow y aprendizaje derivado. El motor debe estar detenido.</p>
+    <Alert tone="danger">Se eliminarán definitivamente todas las operaciones, posiciones, historial y aprendizaje de esta simulación. LIVE no será afectado.</Alert>
     {error&&<Alert tone="danger">{error}</Alert>}
-    {!preview?<SectionLoading text="Calculando datos que se eliminarán…"/>:<div className="summary-list">{Object.entries(preview.counts).map(([key,value])=><span key={key}>{({Position:'Posiciones',Order:'Órdenes',Fill:'Fills',Decision:'Decisiones',Opportunity:'Oportunidades',BacktestRun:'Research',MarketSnapshot:'Snapshots'})[key]||key}<b>{value}</b></span>)}</div>}
+    {!preview?<SectionLoading text="Preparando confirmación…"/>:<p className="hint">El motor debe estar detenido. El usuario y las conexiones se conservan.</p>}
     <div className="form-grid"><FormField label="Nuevo capital PAPER" help="Inicia saldo y presupuesto con este importe; PnL y drawdown vuelven a cero."><input type="number" min="1" value={capital} onChange={e=>setCapital(Number(e.target.value))}/></FormField><FormField label="Stablecoin"><select value={asset} onChange={e=>setAsset(e.target.value)}><option>USDC</option><option>USDT</option></select></FormField></div>
     {preview?.openPositions>0&&<label className="switch"><input type="checkbox" checked={discard} onChange={e=>setDiscard(e.target.checked)}/><span>Confirmo descartar {preview.openPositions} posiciones PAPER abiertas, sin simular una orden de cierre.</span></label>}
     <FormField label="Escriba RESET PAPER" help="La eliminación del historial no se puede deshacer desde la aplicación."><input value={confirmation} onChange={e=>setConfirmation(e.target.value)} autoComplete="off"/></FormField>

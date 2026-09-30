@@ -17,12 +17,23 @@ function summarize(key, items, minimumSampleSize, halfLifeDays) {
 class LearningEngine {
   async closedTrades(policy = {}, filters = {}, attributes) {
     const mode = policy.mode || filters.environment || 'PAPER';
-    const where = { mode, status: 'CLOSED', managedByBot: true };
+    // Technical PAPER_TEST/imported records may remain in financial history,
+    // but cannot displace production-strategy observations in the sample window.
+    const where = { mode, status: 'CLOSED', managedByBot: true, strategy: { [Op.in]: Object.keys(require('./policy').strategyDefaults) } };
     if (mode === 'PAPER') { const bot = await db.Configuration.findOne({ where: { singletonKey: 1 } }); where.paperGeneration = n(bot.paperGeneration); }
     if (policy.settlementAsset) where.settlementAsset = policy.settlementAsset;
     return db.Position.findAll({ where, attributes, order: [['closedAt', 'DESC']], limit: n(policy.learningWindowTrades || 500) });
   }
-  async status(policy = {}) {
+  async status(policy = {}, statistics = null, analyzedAt = null) {
+    if (statistics) {
+      // Strategy groups partition the actual cached dataset; context groups
+      // overlap, so adding their counts would inflate the learning sample.
+      const groups = statistics.filter(item => item.key.startsWith('strategy:'));
+      const sampleCount = groups.reduce((sum, item) => sum + item.count, 0);
+      const largestStrategySample = Math.max(0, ...groups.map(item => item.count));
+      const minimumSampleSize = Number(policy.minimumSampleSize ?? 50);
+      return { state: !sampleCount ? 'NO_DATA' : groups.some(item => item.eligibleForAdjustment) ? 'ACTIVE' : 'COLLECTING', sampleCount, largestStrategySample, minimumSampleSize, windowTrades: n(policy.learningWindowTrades || 500), analyzedAt };
+    }
     const rows = await this.closedTrades(policy, {}, ['strategy']);
     const counts = new Map();
     for (const row of rows) counts.set(row.strategy, (counts.get(row.strategy) || 0) + 1);
@@ -31,7 +42,7 @@ class LearningEngine {
     return { state: !rows.length ? 'NO_DATA' : largestStrategySample >= minimumSampleSize ? 'ACTIVE' : 'COLLECTING', sampleCount: rows.length, largestStrategySample, minimumSampleSize, windowTrades: n(policy.learningWindowTrades || 500) };
   }
   async stats(minimumSampleSize = 50, policy = {}, filters = {}) {
-    const rows = await this.closedTrades(policy, filters);
+    const rows = await this.closedTrades(policy, filters, ['strategy', 'side', 'symbol', 'settlementAsset', 'closedAt', 'netPnl', 'realizedR', 'thesis']);
     const groups = new Map();
     for (const p of rows) {
       const op = p.thesis?.opportunity || {}, regime = op.regime || 'UNKNOWN', volatility = volatilityBucket(op.volatility), score = bucket(op.score), settlement = p.settlementAsset || op.settlementAsset || 'USDT';

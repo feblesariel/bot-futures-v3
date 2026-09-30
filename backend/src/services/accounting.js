@@ -13,14 +13,22 @@ function periodKeys(now = new Date()) {
 // Allocation is a spending ceiling, not a cash flow. It never changes the
 // performance curve or its high-water mark. Only explicit PAPER reset starts
 // a new performance period. The explicit total-reset endpoint deletes PAPER data.
-function financialMetrics({ accountEquity, accountAvailable, allocatedCapital, authorizedCapital = allocatedCapital, initialEquity, netPnl = 0, unrealizedPnl = 0, usedMargin = 0, peakEquity, dailyStartEquity, weeklyStartEquity }) {
+function financialMetrics({ accountEquity, accountAvailable, walletBalance, allocatedCapital, authorizedCapital = allocatedCapital, initialEquity, netPnl = 0, unrealizedPnl = 0, usedMargin = 0, reservedMargin = usedMargin, peakEquity, dailyStartEquity, weeklyStartEquity }) {
   const botEquity = n(initialEquity) + n(netPnl) + n(unrealizedPnl);
   const peakBotEquity = Math.max(n(peakEquity), botEquity);
-  const capital = Math.max(0, Math.min(n(authorizedCapital), botEquity, n(accountEquity)));
-  const availableCapital = Math.max(0, Math.min(capital - n(usedMargin), n(accountAvailable)));
+  const realizedBotEquity = n(initialEquity) + n(netPnl);
+  // Realized cash is not mark-to-market. LIVE supplies the whole account wallet
+  // so external floating PnL can never grant additional V3 authorization.
+  const realizedAccountBalance = walletBalance == null ? n(accountEquity) - n(unrealizedPnl) : n(walletBalance);
+  const realizedCapital = Math.max(0, Math.min(n(authorizedCapital), realizedBotEquity, realizedAccountBalance));
+  const cashFreeCapital = Math.max(0, realizedCapital - n(reservedMargin));
+  // Floating losses and exchange availability remain safety constraints, not
+  // cash events. Profits that are still open cannot expand capital or margin.
+  const capital = Math.max(0, Math.min(realizedCapital, botEquity, n(accountEquity)));
+  const availableCapital = Math.max(0, Math.min(cashFreeCapital, capital - n(usedMargin), n(accountAvailable)));
   const dailyPnl = botEquity - n(dailyStartEquity);
   const weeklyPnl = botEquity - n(weeklyStartEquity);
-  return { accountEquity: n(accountEquity), accountAvailable: n(accountAvailable), allocatedCapital: n(allocatedCapital), botEquity, equity: n(accountEquity), initialEquity: n(initialEquity), peakBotEquity, capital, availableCapital, freeCapital: availableCapital, netPnl: n(netPnl), unrealizedPnl: n(unrealizedPnl), usedMargin: n(usedMargin), dailyStartBotEquity: n(dailyStartEquity), weeklyStartBotEquity: n(weeklyStartEquity), dailyPnl, weeklyPnl, dailyLossPct: n(dailyStartEquity) > 0 ? Math.max(0, -dailyPnl) / n(dailyStartEquity) * 100 : 0, weeklyLossPct: n(weeklyStartEquity) > 0 ? Math.max(0, -weeklyPnl) / n(weeklyStartEquity) * 100 : 0, drawdownPct: peakBotEquity > 0 ? Math.max(0, peakBotEquity - botEquity) / peakBotEquity * 100 : 0 };
+  return { accountEquity: n(accountEquity), accountAvailable: n(accountAvailable), walletBalance: realizedAccountBalance, allocatedCapital: n(allocatedCapital), realizedBotEquity, realizedCapital, cashFreeCapital, botEquity, equity: n(accountEquity), initialEquity: n(initialEquity), peakBotEquity, capital, availableCapital, freeCapital: availableCapital, netPnl: n(netPnl), unrealizedPnl: n(unrealizedPnl), usedMargin: n(usedMargin), reservedMargin: n(reservedMargin), dailyStartBotEquity: n(dailyStartEquity), weeklyStartBotEquity: n(weeklyStartEquity), dailyPnl, weeklyPnl, dailyLossPct: n(dailyStartEquity) > 0 ? Math.max(0, -dailyPnl) / n(dailyStartEquity) * 100 : 0, weeklyLossPct: n(weeklyStartEquity) > 0 ? Math.max(0, -weeklyPnl) / n(weeklyStartEquity) * 100 : 0, drawdownPct: peakBotEquity > 0 ? Math.max(0, peakBotEquity - botEquity) / peakBotEquity * 100 : 0 };
 }
 
 async function hasPaperActivity(transaction) {
@@ -69,7 +77,7 @@ class AccountingService {
     const balances = assets.filter(a => ['USDT', 'USDC'].includes(a.asset)).map(a => {
       const realized = daily.get(a.asset) || { grossPnl: 0, fees: 0, valid: true };
       return { ...a, marginBalance: a.accountEquity, positionMargin: a.usedMargin,
-        orderMargin: n(a.orderMargin), totalUsedMargin: n(a.usedMargin) + n(a.orderMargin),
+        orderMargin: n(a.orderMargin),
         realizedTradingPnlToday: realized.grossPnl, feesToday: realized.valid ? realized.fees : null,
         realizedPnlToday: realized.valid ? realized.grossPnl - realized.fees : null };
     });
@@ -88,6 +96,13 @@ class AccountingService {
     const managed = positions.filter(p => p.managedByBot !== false && p.strategy !== 'IMPORTED' && p.settlementAsset === asset);
     const unrealized = managed.reduce((sum, p) => sum + n(p.unrealizedPnl), 0);
     const usedMargin = managed.reduce((sum, p) => sum + n(p.margin), 0);
+    // Binance's positionInitialMargin can change with mark. Reserve V3 cash
+    // against confirmed entry notional instead; quantity/leverage changes are
+    // real commitment events. Keep native margin as an independent safety cap.
+    const reservedMargin = managed.reduce((sum, p) => {
+      const entry = n(p.entryPrice), quantity = n(p.remainingQuantity ?? p.quantity), leverage = n(p.leverage);
+      return sum + (entry > 0 && quantity >= 0 && leverage > 0 ? entry * quantity / leverage : n(p.margin));
+    }, 0);
     const where = { mode: bot.mode, settlementAsset: asset, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } };
     if (bot.mode === 'PAPER') where.paperGeneration = n(bot.paperGeneration);
     const history = await db.Position.findAll({ where, attributes: ['id', 'netPnl', 'funding', 'closedAt', 'openedAt'] });
@@ -115,7 +130,7 @@ class AccountingService {
       if (ledger.dailyKey !== keys.dailyKey) Object.assign(changes, { dailyKey: keys.dailyKey, dailyLocked: false, dailyStartEquity: ledger.dailyKey ? n(ledger.lastEquity) : botEquity - history.filter(p => p.closedAt && new Date(p.closedAt) >= keys.day).reduce((sum, p) => sum + n(p.netPnl), 0) });
       if (ledger.weeklyKey !== keys.weeklyKey) Object.assign(changes, { weeklyKey: keys.weeklyKey, weeklyLocked: false, weeklyStartEquity: ledger.weeklyKey ? n(ledger.lastEquity) : botEquity - history.filter(p => p.closedAt && new Date(p.closedAt) >= keys.week).reduce((sum, p) => sum + n(p.netPnl), 0) });
       const reinvestment = require('./reinvestment').reinvestmentMetrics(bot.policy, netPnl, ledger.manualReinvestedProfit);
-      const metrics = financialMetrics({ ...account, authorizedCapital: reinvestment.authorizedCapital, allocatedCapital: bot.policy.allocatedCapital, initialEquity: initial, netPnl, unrealizedPnl: unrealized, usedMargin, peakEquity: changes.peakEquity, dailyStartEquity: changes.dailyStartEquity ?? ledger.dailyStartEquity, weeklyStartEquity: changes.weeklyStartEquity ?? ledger.weeklyStartEquity });
+      const metrics = financialMetrics({ ...account, authorizedCapital: reinvestment.authorizedCapital, allocatedCapital: bot.policy.allocatedCapital, initialEquity: initial, netPnl, unrealizedPnl: unrealized, usedMargin, reservedMargin, peakEquity: changes.peakEquity, dailyStartEquity: changes.dailyStartEquity ?? ledger.dailyStartEquity, weeklyStartEquity: changes.weeklyStartEquity ?? ledger.weeklyStartEquity });
       changes.dailyLocked = Boolean(changes.dailyLocked ?? ledger.dailyLocked) || metrics.dailyLossPct >= n(bot.policy.maxDailyLossPct);
       changes.weeklyLocked = Boolean(changes.weeklyLocked ?? ledger.weeklyLocked) || metrics.weeklyLossPct >= n(bot.policy.maxWeeklyLossPct);
       await ledger.update(changes, { transaction });

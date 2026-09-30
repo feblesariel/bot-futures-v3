@@ -74,7 +74,7 @@ function simulatePortfolio(datasets, rawPolicy, selection, evaluationFrom, helpe
       const entry=ExecutionService.prototype.paperFill(op,policy).entry, entryFee=entry*plan.quantity*fee, post=risk.validatePostFill({op,fillPrice:entry,entryCommission:entryFee,quantity:plan.quantity,leverage:plan.leverage,policy,portfolio,positions,featureMap,exchange:market});
       if(!post.accepted){decisions.push({time,symbol:op.symbol,status:post.reason,violations:post.violations});continue;}
       balance-=entryFee;
-      open.push({symbol:op.symbol,side:op.direction,strategy:op.strategy,regime:op.regime,score:op.score,opportunity:op,openTime:time,entry,initialStop:op.stopPrice,currentStop:op.stopPrice,target:op.targetCandidates[0],quantity:plan.quantity,remaining:plan.quantity,riskUsd:post.actualRisk,entryFee,fees:entryFee,gross:0,net:-entryFee,funding:0,lastFunding:time,high:entry,low:entry,atr:op.features['15m'].atr,fee,slip,margin:post.margin,notional:post.actualNotional,leverage:plan.leverage});
+      open.push({symbol:op.symbol,side:op.direction,strategy:op.strategy,regime:op.regime,score:op.score,opportunity:op,openTime:time,entry,initialStop:op.stopPrice,currentStop:op.stopPrice,target:op.targetCandidates[0],quantity:plan.quantity,remaining:plan.quantity,riskUsd:post.actualRisk,entryFee,fees:entryFee,gross:0,net:-entryFee,funding:0,lastFunding:time,high:entry,low:entry,atr:(op.featuresSnapshot || op.features)['15m'].atr,fee,slip,margin:post.margin,notional:post.actualNotional,leverage:plan.leverage});
       decisions.push({time,symbol:op.symbol,status:'EXECUTED',score:op.score,portfolio:portfolioAt(time),plan});
     }
   }

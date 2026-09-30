@@ -175,6 +175,8 @@ class ExecutionService {
           lastAppliedTime: null,
           nextFundingTime: op.nextFundingTime,
           rate: op.funding,
+          intervalHours: op.fundingIntervalHours || 8,
+          intervalSource: op.fundingIntervalSource || 'ESTIMATED_8H',
         },
         exchangeSnapshot: mode === 'PAPER' ? { filters: exchange.filters || [], tick: exchange.tick, step: exchange.step } : {},
       });
@@ -608,6 +610,7 @@ class ExecutionService {
         await this.binance.cancel(old, current);
       await current.update({
         currentStop: newStop,
+        plannedRiskUsd: Math.max(0, (n(current.entryPrice) - newStop) * (long ? 1 : -1)) * n(current.remainingQuantity),
         exitState: {
           ...(current.exitState || {}),
           stopUpdates: [

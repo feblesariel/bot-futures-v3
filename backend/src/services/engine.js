@@ -13,7 +13,6 @@ const { validateRiskPolicy } = require('./policy-validation');
 const { AccountingService, positionMetrics } = require("./accounting");
 const {
   PortfolioRiskEngine,
-  correlation,
   correlationDetails,
   positionRisk,
 } = require("./portfolio");
@@ -30,6 +29,9 @@ const activeStatuses = [
   "CLOSING",
   "RECONCILING",
 ];
+// Routine diagnostics cover a full weekly cycle; terminal non-trade outcomes
+// cover the monthly review window. Trade/ownership/accounting are never purged.
+const retentionDays = { routineDecisions: 7, terminalOutcomes: 30, snapshots: 14, candleCache: 90, operationalEvents: 180 };
 const n = (value) => Number(value || 0),
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 class AutonomousEngine {
@@ -83,6 +85,8 @@ class AutonomousEngine {
     this.cycleId = null;
     this.cachedLearning = null;
     this.diagnosticSlots = new Map();
+    this.journalSlots = new Map();
+    this.lastRetentionAt = new Map();
   }
   async config() {
     const [bot] = await db.Configuration.findOrCreate({
@@ -104,6 +108,14 @@ class AutonomousEngine {
       settlementAsset: bot.settlementAsset || "USDT",
     };
   }
+  async learningStatistics(bot, policy) {
+    const key = JSON.stringify([bot.mode, bot.settlementAsset, bot.paperGeneration, bot.revision, policy.minimumSampleSize, policy.learningWindowTrades, policy.learningHalfLifeDays]);
+    if (!this.cachedLearning || this.cachedLearning.key !== key || Date.now() - this.cachedLearning.at > 300000) {
+      const stats = await this.learning.stats(policy.minimumSampleSize, { ...policy, mode: bot.mode });
+      this.cachedLearning = { key, at: Date.now(), stats };
+    }
+    return this.cachedLearning;
+  }
   async clearContext() {
     this.stopping = true;
     clearInterval(this.scanTimer); this.scanTimer = null;
@@ -117,7 +129,7 @@ class AutonomousEngine {
     this.features.clear(); this.regimes.clear(); this.opportunities.clear();
     this.strategies.reset(); this.shadow.open.clear(); this.shadow.strategies.reset();
     this.exits.checkpoints?.clear(); this.cachedLearning = null; this.lastScan = null;
-    this.diagnosticSlots.clear();
+    this.diagnosticSlots.clear(); this.journalSlots.clear();
     this.cycleId = null; this.lastError = null; this.marketRecoveryPending = false;
     this.lastReconciliation = null; this.liveAccount = null;
     this.stopping = false;
@@ -211,6 +223,8 @@ class AutonomousEngine {
   }
   async positionClosed(position, closedAt) {
     this.exits.checkpoints.delete(position.id);
+    this.cachedLearning = null;
+    this.strategies.context(position.symbol).releasePosition();
     const minutes = n(
       position.policySnapshot?.strategyPolicies?.MEAN_REVERSION
         ?.cooldownMinutes || position.policySnapshot?.symbolCooldownMinutes,
@@ -643,7 +657,8 @@ class AutonomousEngine {
                 status: "BROAD_SCAN",
                 setupProximity: preview.proximity,
               },
-              features,
+              // OHLC/MTF payload has no consumer here. Executed setups retain
+              // their full entry context in Opportunity, Decision and Position.
             });
             await this.journal(
               item.symbol,
@@ -784,14 +799,7 @@ class AutonomousEngine {
             featureMap: this.features,
           });
         }
-        if (
-          !this.cachedLearning ||
-          Date.now() - this.cachedLearning.at > 300000
-        )
-          this.cachedLearning = {
-            at: Date.now(),
-            stats: await this.learning.stats(policy.minimumSampleSize, { ...policy, mode: bot.mode }),
-          };
+        await this.learningStatistics(bot, policy);
         for (const raw of result.opportunities) {
           const historical = this.learning.adjustment(
               this.cachedLearning.stats,
@@ -882,35 +890,23 @@ class AutonomousEngine {
         reason:
           "El precio atravesó la invalidación estructural antes de ejecutar.",
       };
+    const target = n(op.targetCandidates?.[0]);
+    if (price && target && (op.direction === 'LONG' ? price >= target : price <= target))
+      return { valid: false, status: 'INVALIDATED', reason: 'El precio alcanzó el objetivo antes de la entrada.' };
+    if (price) {
+      // MARKET sizing/PAPER fills must use the fresh execution reference, not
+      // the detection price from before the batch delay. Keep the original
+      // signal reference for historical explanation; stops/targets stay fixed.
+      op.signalEntryReference ??= op.entryReference;
+      op.entryReference = price;
+      op.stopDistancePct = Math.abs(price - n(op.invalidationPrice)) / price * 100;
+      op.expectedRR = target ? Math.abs(target - price) / Math.abs(price - n(op.invalidationPrice)) : op.expectedRR;
+    }
     op.spreadPct = n(market.spreadPct);
     op.funding = n(market.funding);
     op.nextFundingTime = market.nextFundingTime;
     op.liquidity = n(market.liquidityProxy);
     return { valid: true };
-  }
-  async equity(bot, positions) {
-    if (bot.mode === "PAPER") {
-      const unrealized = positions
-        .filter((p) => p.mode === "PAPER")
-        .reduce((sum, p) => {
-          const price =
-            this.market.books.get(p.symbol)?.["5m"]?.at(-1)?.close ||
-            n(p.entryPrice);
-          return (
-            sum +
-            (price - n(p.entryPrice)) *
-              n(p.remainingQuantity) *
-              (p.side === "LONG" ? 1 : -1)
-          );
-        }, 0);
-      return n(bot.paperBalance) + unrealized;
-    }
-    const account = await this.binance.account(),
-      settlementAsset = bot.settlementAsset || "USDT",
-      asset = (account.assets || []).find(
-        (x) => String(x.asset).toUpperCase() === settlementAsset,
-      );
-    return n(asset?.marginBalance || asset?.walletBalance);
   }
   opportunityView(opportunity) {
     const view = opportunity.toJSON ? opportunity.toJSON() : opportunity;
@@ -930,14 +926,14 @@ class AutonomousEngine {
     let account;
     if (bot.mode === 'PAPER') {
       const unrealized = views.reduce((sum, p) => sum + n(p.unrealizedPnl), 0);
-      account = { accountEquity: n(bot.paperBalance) + unrealized, accountAvailable: n(bot.paperBalance) + unrealized - views.reduce((sum, p) => sum + n(p.margin), 0) };
+      account = { walletBalance: n(bot.paperBalance), accountEquity: n(bot.paperBalance) + unrealized, accountAvailable: n(bot.paperBalance) + unrealized - views.reduce((sum, p) => sum + n(p.margin), 0) };
       this.accountAssets = [{ asset: bot.settlementAsset, walletBalance: n(bot.paperBalance), accountEquity: account.accountEquity, availableBalance: Math.max(0, account.accountAvailable), usedMargin: views.reduce((sum, p) => sum + n(p.margin), 0), orderMargin: 0, unrealizedPnl: unrealized }];
     } else {
       const raw = await this.binance.account();
       this.accountAssets = (raw.assets || []).filter(a => ['USDT', 'USDC'].includes(a.asset)).map(a => ({ asset: a.asset, walletBalance: n(a.walletBalance), accountEquity: n(a.marginBalance ?? n(a.walletBalance) + n(a.unrealizedProfit)), availableBalance: n(a.availableBalance), usedMargin: n(a.positionInitialMargin), orderMargin: n(a.openOrderInitialMargin), unrealizedPnl: n(a.unrealizedProfit) }));
       const asset = raw.assets?.find(a => a.asset === bot.settlementAsset);
       if (!asset) throw Object.assign(Error(`Binance no devuelve saldo ${bot.settlementAsset}.`), { code: 'SETTLEMENT_BALANCE_UNAVAILABLE' });
-      account = { accountEquity: n(asset.marginBalance ?? n(asset.walletBalance) + n(asset.unrealizedProfit)), accountAvailable: n(asset.availableBalance) };
+      account = { walletBalance: n(asset.walletBalance), accountEquity: n(asset.marginBalance ?? n(asset.walletBalance) + n(asset.unrealizedProfit)), accountAvailable: n(asset.availableBalance) };
     }
     return this.accounting.snapshot(bot, account, views);
   }
@@ -963,6 +959,7 @@ class AutonomousEngine {
     try {
       const policy = this.policy(bot);
       this.validatePolicy(policy);
+      await this.learningStatistics(bot, policy);
       const candidates = explicit
         ? [explicit]
         : [...this.opportunities.values()];
@@ -1197,16 +1194,22 @@ class AutonomousEngine {
       scoreBreakdown: op.scoreBreakdown,
       decisionHistory: { items: [{ status, at: new Date().toISOString() }] },
     };
-    const [record, created] = await db.Opportunity.findOrCreate({
+    let [record, created] = await db.Opportunity.findOrCreate({
       where: { opportunityKey: thesisKey },
       defaults: values,
     });
+    // A repeated setup in the same scan must not overwrite the thesis that
+    // already belongs to a trade. Continue a new, deduplicated lifecycle.
+    while (record.positionId != null || record.status === 'EXECUTED') {
+      const nextKey = `${thesisKey}:after:${record.id}`;
+      [record, created] = await db.Opportunity.findOrCreate({ where: { opportunityKey: nextKey }, defaults: { ...values, opportunityKey: nextKey } });
+    }
     if (!created) {
       const history = [
-        ...(record.decisionHistory?.items || []),
+        ...(record.decisionHistory?.items || []).slice(-63),
         { status, at: new Date().toISOString() },
       ];
-      await record.update({ ...values, decisionHistory: { items: history } });
+      await record.update({ ...values, opportunityKey: record.opportunityKey, decisionHistory: { items: history } });
     }
     op.dbId = record.id;
     return record;
@@ -1216,9 +1219,12 @@ class AutonomousEngine {
         ? await db.Opportunity.findByPk(op.dbId)
         : await this.persistOpportunity(op, status),
       history = [
-        ...(record.decisionHistory?.items || []),
+        ...(record.decisionHistory?.items || []).slice(-63),
         { status, at: new Date().toISOString() },
       ];
+    // Several batch candidates may refer to one deduplicated thesis. A later
+    // rejection cannot erase the successful execution or its ownership link.
+    if (record.positionId != null || record.status === 'EXECUTED') return record;
     await record.update({
       status,
       portfolio,
@@ -1241,8 +1247,19 @@ class AutonomousEngine {
     portfolio = null,
     positionId = null,
   ) {
+    const routine = status === 'NO_SETUP' || status === 'WATCHING';
+    const bot = await this.config();
+    let routineKey = null, routineSlot = null;
+    if (routine) {
+      const slot = Math.floor(Date.now() / 300000);
+      const key = `${bot.mode}:${bot.settlementAsset}:${symbol}:${op?.strategy || 'SCAN'}:${status}`;
+      for (const [old, at] of this.journalSlots) if (at !== slot) this.journalSlots.delete(old);
+      if (this.journalSlots.get(key) === slot) return null;
+      this.journalSlots.set(key, slot);
+      routineKey = key; routineSlot = slot;
+    }
     return db.Decision.create({
-      mode: (await this.config()).mode,
+      mode: bot.mode,
       cycleId: this.cycleId,
       opportunityId: op?.dbId || null,
       symbol,
@@ -1254,12 +1271,17 @@ class AutonomousEngine {
       status,
       score: op?.score,
       reasons: { items: reasons },
-      features: features || op?.featuresSnapshot || {},
+      features: routine ? (features?.setupTrace ? { setupTrace: features.setupTrace } : {}) : features || op?.featuresSnapshot || {},
       scoreBreakdown: op?.scoreBreakdown || {},
-      proposal: op || {},
+      // WATCHING is routine; the full candidate already lives in Opportunity.
+      // EXECUTED/rejections keep their exact proposal for traceability.
+      proposal: routine ? {} : op || {},
       portfolio: portfolio || {},
       positionId,
       validUntil: op?.validUntil ? new Date(op.validUntil) : null,
+    }).catch(error => {
+      if (routineKey && this.journalSlots.get(routineKey) === routineSlot) this.journalSlots.delete(routineKey);
+      throw error;
     });
   }
   async syncLiveAccounting(position) {
@@ -1486,6 +1508,7 @@ class AutonomousEngine {
           closedAt: accounting.lastTradeAt || new Date(),
           closeReason: position.closeReason || accounting.exitReason || "BINANCE_CONFIRMED_CLOSE",
         });
+        await this.positionClosed(position, position.closedAt);
       } else {
         await position.update({ status: "RECONCILING" });
         mismatch = true;
@@ -1575,29 +1598,34 @@ class AutonomousEngine {
         },
       },
     );
-    await db.Decision.destroy({
-      where: {
-        mode: bot.mode,
-        status: ["NO_SETUP", "WATCHING"],
-        createdAt: { [Op.lt]: new Date(now - 90 * 86400000) },
-      },
+    await this.pruneDiagnostics(bot.mode, now);
+  }
+  async pruneDiagnostics(mode, now = Date.now()) {
+    if (now - (this.lastRetentionAt.get(mode) || 0) < 3600000) return;
+    const cutoff = days => ({ [Op.lt]: new Date(now - days * 86400000) });
+    // Fallback entry contexts and uncertain executions must survive as well as
+    // normal EXECUTED links. Never infer ownership from just symbol or status.
+    const unlinkedOpportunity = alias => `NOT EXISTS (SELECT 1 FROM Positions AS retainedPosition WHERE retainedPosition.id = ${alias}.positionId OR JSON_UNQUOTE(JSON_EXTRACT(retainedPosition.thesis, '$.opportunity.dbId')) = CAST(${alias}.id AS CHAR))`;
+    const unlinkedDecision = db.sequelize.literal(`NOT EXISTS (SELECT 1 FROM Opportunities AS retainedOpportunity WHERE retainedOpportunity.id = Decisions.opportunityId AND (retainedOpportunity.positionId IS NOT NULL OR retainedOpportunity.status = 'EXECUTED' OR NOT (${unlinkedOpportunity('retainedOpportunity')})))`);
+    const terminal = ['EXPIRED', 'INVALIDATED', 'COOLDOWN', 'REJECTED_LOW_SCORE', 'REJECTED_STALE', 'REJECTED_SPREAD', 'REJECTED_FUNDING', 'REJECTED_LOW_RR', 'REJECTED_RISK', 'REJECTED_EXPOSURE', 'REJECTED_CORRELATION', 'REJECTED_EXCHANGE_FILTER', 'RISK_LOCKED'];
+    await db.sequelize.transaction(async transaction => {
+      await db.Decision.destroy({ where: { mode, positionId: null, [Op.and]: unlinkedDecision, [Op.or]: [
+        { status: ['NO_SETUP', 'WATCHING'], createdAt: cutoff(retentionDays.routineDecisions) },
+        { status: terminal, createdAt: cutoff(retentionDays.terminalOutcomes) },
+      ] }, limit: 1000, transaction });
+      // FK-linked decisions are removed first. Any remaining audit/recovery
+      // reference protects the Opportunity rather than cascading deletes.
+      await db.Opportunity.destroy({ where: { mode, positionId: null, status: terminal, createdAt: cutoff(retentionDays.terminalOutcomes), [Op.and]: [
+        db.sequelize.literal(unlinkedOpportunity('Opportunities')),
+        db.sequelize.literal('NOT EXISTS (SELECT 1 FROM Decisions AS retainedDecision WHERE retainedDecision.opportunityId = Opportunities.id)'),
+      ] }, limit: 1000, transaction });
+      await db.MarketSnapshot.destroy({ where: { mode, createdAt: cutoff(retentionDays.snapshots), [Op.or]: [{ cycleId: null }, { cycleId: { [Op.ne]: this.cycleId || '' } }] }, limit: 1000, transaction });
+      // Public, reconstructible Research cache, not its reproducibility evidence
+      // (parameters/results/version) and never private fills or market books.
+      await db.CandleCache.destroy({ where: { updatedAt: cutoff(retentionDays.candleCache) }, limit: 1000, transaction });
+      await db.Event.destroy({ where: { mode, createdAt: cutoff(retentionDays.operationalEvents), type: { [Op.notIn]: ['CAPITAL_ALLOCATION_CHANGE', 'PAPER_SETTLEMENT_CHANGE', 'REINVESTMENT_SIMPLIFIED'] }, [Op.and]: db.sequelize.literal("JSON_EXTRACT(metadata, '$.positionId') IS NULL") }, limit: 1000, transaction });
     });
-    await db.MarketSnapshot.destroy({
-      where: { mode: bot.mode, createdAt: { [Op.lt]: new Date(now - 14 * 86400000) } },
-    });
-    // Los eventos son diagnósticos operativos, no el journal financiero. Se
-    // conservan seis meses para evitar que una instalación 24/7 crezca sin
-    // límite; posiciones, fills y decisiones ejecutadas no se eliminan aquí.
-    await db.Event.destroy({
-      where: { mode: bot.mode, createdAt: { [Op.lt]: new Date(now - 180 * 86400000) } },
-    });
-    await db.Opportunity.destroy({
-      where: {
-        mode: bot.mode,
-        status: ["EXPIRED", "INVALIDATED", "REJECTED_LOW_SCORE"],
-        createdAt: { [Op.lt]: new Date(now - 180 * 86400000) },
-      },
-    });
+    this.lastRetentionAt.set(mode, now);
   }
   portfolioDetails(positions, risk) {
     const pairs = [];
@@ -1661,7 +1689,9 @@ class AutonomousEngine {
             .catch(() => null);
     const performance = await this.learning.report(bot.mode, equity);
     const finances = await this.accounting.presentation(bot, equity, equity ? this.accountAssets || [] : []);
-    const learning = await this.learning.status({ ...policy, mode: bot.mode }).catch(() => ({ state: 'UNAVAILABLE' }));
+    const learning = await this.learningStatistics(bot, policy)
+      .then(cached => this.learning.status({ ...policy, mode: bot.mode }, cached.stats, cached.at))
+      .catch(() => ({ state: 'UNAVAILABLE' }));
     const market = this.market.snapshot();
     const requiresMarket =
       bot.state === "RUNNING" ||

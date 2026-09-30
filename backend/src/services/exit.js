@@ -16,7 +16,8 @@ class ExitManager {
   async applyFunding(position, price, now) {
     const state = position.fundingState || {},
       next = n(state.nextFundingTime),
-      rate = n(state.rate);
+      rate = n(state.rate),
+      intervalHours = Math.max(1, n(state.intervalHours || position.thesis?.opportunity?.fundingIntervalHours || 8));
     if (
       position.mode !== "PAPER" ||
       !next ||
@@ -38,7 +39,8 @@ class ExitManager {
           fundingState: {
             ...state,
             lastAppliedTime: next,
-            nextFundingTime: next + 8 * 3600000,
+            intervalHours,
+            nextFundingTime: next + intervalHours * 3600000,
           },
         },
         { transaction },
