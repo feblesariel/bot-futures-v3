@@ -560,23 +560,26 @@ class AutonomousEngine {
   async stop() {
     const bot = await this.config();
     this.stopping = true;
-    this.marketRecoveryPending = false;
-    clearInterval(this.scanTimer);
-    this.scanTimer = null;
-    this.opportunities.clear();
-    await this.setState(
-      "STOPPED",
-      "Entradas detenidas; posiciones siguen gestionadas.",
-    );
-    const paper = await db.Position.findAll({
+    try {
+      this.marketRecoveryPending = false;
+      clearInterval(this.scanTimer);
+      this.scanTimer = null;
+      this.opportunities.clear();
+      await this.setState(
+        "STOPPED",
+        "Entradas detenidas; posiciones siguen gestionadas.",
+      );
+      const paper = await db.Position.findAll({
         where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
       }),
       watched = [
         ...new Set([...paper.map((x) => x.symbol), ...this.shadow.open.keys()]),
       ];
-    if (watched.length) await this.market.watch(watched);
-    else this.market.stop();
-    this.stopping = false;
+      if (watched.length) await this.market.watch(watched);
+      else this.market.stop();
+    } finally {
+      this.stopping = false;
+    }
     return this.snapshot();
   }
   async scan(administrative = false) {
@@ -928,7 +931,7 @@ class AutonomousEngine {
     if (bot.mode === 'PAPER') {
       const unrealized = views.reduce((sum, p) => sum + n(p.unrealizedPnl), 0);
       account = { accountEquity: n(bot.paperBalance) + unrealized, accountAvailable: n(bot.paperBalance) + unrealized - views.reduce((sum, p) => sum + n(p.margin), 0) };
-      this.accountAssets = [{ asset: bot.settlementAsset, walletBalance: n(bot.paperBalance), accountEquity: account.accountEquity, availableBalance: Math.max(0, account.accountAvailable), usedMargin: views.reduce((sum, p) => sum + n(p.margin), 0), unrealizedPnl: unrealized }];
+      this.accountAssets = [{ asset: bot.settlementAsset, walletBalance: n(bot.paperBalance), accountEquity: account.accountEquity, availableBalance: Math.max(0, account.accountAvailable), usedMargin: views.reduce((sum, p) => sum + n(p.margin), 0), orderMargin: 0, unrealizedPnl: unrealized }];
     } else {
       const raw = await this.binance.account();
       this.accountAssets = (raw.assets || []).filter(a => ['USDT', 'USDC'].includes(a.asset)).map(a => ({ asset: a.asset, walletBalance: n(a.walletBalance), accountEquity: n(a.marginBalance ?? n(a.walletBalance) + n(a.unrealizedProfit)), availableBalance: n(a.availableBalance), usedMargin: n(a.positionInitialMargin), orderMargin: n(a.openOrderInitialMargin), unrealizedPnl: n(a.unrealizedProfit) }));
@@ -1657,6 +1660,7 @@ class AutonomousEngine {
             .state(bot.mode, policy, equity, open)
             .catch(() => null);
     const performance = await this.learning.report(bot.mode, equity);
+    const finances = await this.accounting.presentation(bot, equity, equity ? this.accountAssets || [] : []);
     const learning = await this.learning.status({ ...policy, mode: bot.mode }).catch(() => ({ state: 'UNAVAILABLE' }));
     const market = this.market.snapshot();
     const requiresMarket =
@@ -1726,6 +1730,7 @@ class AutonomousEngine {
       ),
       positions: open.map(p => this.positionView(p)),
       performance,
+      finances,
       learning,
       lastReconciliation: this.lastReconciliation,
       lastError: this.lastError,

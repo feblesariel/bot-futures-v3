@@ -20,6 +20,9 @@ const precision = (step, fallback) => {
   const [coefficient, exponent = '0'] = String(Number(step)).toLowerCase().split('e');
   return Math.min(12, Math.max(0, (coefficient.split('.')[1] || '').length - Number(exponent)));
 };
+export const signedMoney = (value, asset = settlementAsset) =>
+  !missing(value) && Number.isFinite(Number(value))
+    ? `${Number(value) > 0 ? '+' : ''}${money(value, asset)}` : '—';
 export const price = (value, tickSize) =>
   !missing(value) && Number(value) > 0
     ? num(value, precision(tickSize, Number(value) < 1 ? 6 : 4))
@@ -47,6 +50,9 @@ const labels = {
   RUNNING: "En marcha",
   STOPPED: "Detenido",
   STARTING: "Iniciando",
+  STOPPING: "Deteniendo",
+  PAUSING: "Pausando",
+  CONFIGURING: "Configurando",
   DEGRADED: "Funcionamiento degradado",
   PAUSED: "Entradas pausadas",
   RECONCILING: "Sincronizando",

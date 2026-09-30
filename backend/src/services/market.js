@@ -2,7 +2,7 @@ const {calculate,normalize}=require('./features');
 const cfg=require('../config');
 const intervals=['5m','15m','1h','4h'];
 class MarketService{
-  constructor(binance,onTick,onStatus){Object.assign(this,{binance,onTick,onStatus});this.books=new Map();this.frameUpdated=new Map();this.streams=new Map();this.last=new Map();this.started=new Map();this.reconnects=0;this.watchdog=null;this.recycle=null;this.generation=0;this.stopToken=0;this.active=false;this.initialized=false;this.lock=false;this.connected=false;this.nextRetryAt=0;this.failureCount=0;this.lastReconnectReason=null;}
+  constructor(binance,onTick,onStatus){Object.assign(this,{binance,onTick,onStatus});this.books=new Map();this.frameUpdated=new Map();this.streams=new Map();this.recoverySymbols=new Set();this.last=new Map();this.started=new Map();this.reconnects=0;this.watchdog=null;this.recycle=null;this.generation=0;this.stopToken=0;this.active=false;this.initialized=false;this.lock=false;this.connected=false;this.nextRetryAt=0;this.failureCount=0;this.lastReconnectReason=null;}
   async hydrate(symbol){const groups=await Promise.all(intervals.map(interval=>this.binance.candles({symbol,interval,limit:120}))),now=Date.now();const frames=Object.fromEntries(intervals.map((interval,index)=>[interval,closedContextCandles(normalize(groups[index]),interval,now)]));this.books.set(symbol,frames);this.frameUpdated.set(symbol,Object.fromEntries(intervals.map(interval=>[interval,now])));return frames;}
   timeframeFresh(symbol){const meta=this.frameUpdated.get(symbol);if(!meta)return false;const now=Date.now(),limits={'5m':cfg.staleMs,'15m':35*60000,'1h':130*60000,'4h':9*3600000};return intervals.every(interval=>now-Number(meta[interval]||0)<=limits[interval]);}
   features(symbol){const frames=this.books.get(symbol);if(!frames||!this.timeframeFresh(symbol))return null;try{const meta=this.frameUpdated.get(symbol)||{};return Object.fromEntries(intervals.map(interval=>[interval,{...calculate(closedContextCandles(frames[interval],interval,Date.now())),lastUpdated:meta[interval]}]));}catch{return null;}}
@@ -14,9 +14,14 @@ class MarketService{
     this.lock=true;
     try{
       const target=new Set(symbols);
+      this.recoverySymbols=new Set(target);
       if(target.size!==this.streams.size||[...target].some(symbol=>!this.streams.has(symbol)))this.connected=false;
       this.active=true;
       const generation=this.generation;
+      // Keep recovery active even when initial hydration fails. The lock keeps
+      // watchdog callbacks from racing subscription changes.
+      if(!this.watchdog)this.watchdog=setInterval(()=>{void this.check().catch(error=>this.onStatus?.('ERROR',error.message));},1000);
+      if(!this.recycle&&cfg.recycleMs>0)this.recycle=setInterval(()=>{void this.reconnect('SCHEDULED').catch(error=>this.onStatus?.('ERROR',error.message));},Math.max(60000,cfg.recycleMs));
       for(const [symbol,close] of this.streams)if(!target.has(symbol)){close();this.streams.delete(symbol);this.last.delete(symbol);this.started.delete(symbol);}
       for(const symbol of target)if(!this.streams.has(symbol)){
         if(!this.books.has(symbol))await this.hydrate(symbol);
@@ -24,16 +29,29 @@ class MarketService{
         const close=this.binance.candlesWs(symbol,'5m',candle=>{if(this.generation!==generation||!this.active)return;this.update(symbol,candle);});
         this.streams.set(symbol,close);this.started.set(symbol,Date.now());
       }
-      if(!this.watchdog)this.watchdog=setInterval(()=>{void this.check().catch(error=>this.onStatus?.('ERROR',error.message));},1000);
-      if(!this.recycle&&cfg.recycleMs>0)this.recycle=setInterval(()=>{void this.reconnect('SCHEDULED').catch(error=>this.onStatus?.('ERROR',error.message));},Math.max(60000,cfg.recycleMs));
+      this.recoverySymbols.clear();
     }finally{this.lock=false;}
   }
-  update(symbol,candle){const frames=this.books.get(symbol);if(!frames)return;const row={openTime:Number(candle.startTime??candle.openTime),open:Number(candle.open),high:Number(candle.high),low:Number(candle.low),close:Number(candle.close),volume:Number(candle.volume)};if(!row.openTime||row.close<=0)return;const rows=frames['5m'],last=rows.at(-1);if(last?.openTime===row.openTime)rows[rows.length-1]=row;else if(!last||row.openTime>last.openTime)rows.push(row);else return;if(rows.length>200)rows.shift();const now=Date.now();this.last.set(symbol,now);this.frameUpdated.set(symbol,{...(this.frameUpdated.get(symbol)||{}),'5m':now});if(!this.connected&&[...this.streams.keys()].every(s=>this.fresh(s))){this.connected=true;this.failureCount=0;this.nextRetryAt=0;this.onStatus?.('CONNECTED','Datos actuales recibidos por todos los streams.');}void Promise.resolve().then(()=>this.onTick?.(symbol,row)).catch(error=>this.onStatus?.('ERROR',error.message));}
+  update(symbol,candle){const frames=this.books.get(symbol);if(!frames)return;const row={openTime:Number(candle.startTime??candle.openTime),open:Number(candle.open),high:Number(candle.high),low:Number(candle.low),close:Number(candle.close),volume:Number(candle.volume)};if(!row.openTime||row.close<=0)return;const rows=frames['5m'],last=rows.at(-1);if(last?.openTime===row.openTime)rows[rows.length-1]=row;else if(!last||row.openTime>last.openTime)rows.push(row);else return;if(rows.length>200)rows.shift();const now=Date.now();this.last.set(symbol,now);this.frameUpdated.set(symbol,{...(this.frameUpdated.get(symbol)||{}),'5m':now});if(!this.connected&&!this.lock&&!this.recoverySymbols.size&&this.streams.size>0&&[...this.streams.keys()].every(s=>this.fresh(s))){this.connected=true;this.failureCount=0;this.nextRetryAt=0;this.onStatus?.('CONNECTED','Datos actuales recibidos por todos los streams.');}void Promise.resolve().then(()=>this.onTick?.(symbol,row)).catch(error=>this.onStatus?.('ERROR',error.message));}
   fresh(symbol){const last=this.last.get(symbol);return Boolean(last&&Date.now()-last<cfg.staleMs);}
-  async check(){if(!this.active||this.lock||Date.now()<this.nextRetryAt)return;for(const symbol of this.streams.keys()){const reference=this.last.get(symbol)||this.started.get(symbol)||Date.now();if(Date.now()-reference>cfg.staleMs){this.connected=false;this.onStatus?.('STALE',symbol);await this.reconnect('STALE');return;}}}
-  async reconnect(reason){if(this.lock||!this.active||Date.now()<this.nextRetryAt)return;this.lock=true;this.connected=false;this.lastReconnectReason=reason;this.onStatus?.('RECONNECTING',reason);try{const symbols=[...this.streams.keys()];this.generation++;for(const close of this.streams.values())close();this.streams.clear();this.last.clear();this.started.clear();for(const symbol of symbols){await this.hydrate(symbol);if(!this.active)return;const generation=this.generation;const close=this.binance.candlesWs(symbol,'5m',candle=>{if(this.active&&generation===this.generation)this.update(symbol,candle);});this.streams.set(symbol,close);this.started.set(symbol,Date.now());}this.reconnects++;this.failureCount++;this.nextRetryAt=Date.now()+Math.min(300000,15000*2**Math.min(this.failureCount-1,5));}finally{this.lock=false;}}
-  stop(){this.active=false;this.connected=false;this.generation++;this.stopToken++;for(const close of this.streams.values())close();this.streams.clear();clearInterval(this.watchdog);clearInterval(this.recycle);this.watchdog=null;this.recycle=null;this.last.clear();this.started.clear();this.nextRetryAt=0;this.failureCount=0;this.onStatus?.('DISCONNECTED');}
-  snapshot(){return {state:this.active?(this.lock?'RECONNECTING':[...this.streams.keys()].every(s=>this.fresh(s)&&this.timeframeFresh(s))?'CONNECTED':this.reconnects?'STALE':'CONNECTING'):this.initialized?'DISCONNECTED':'NOT_INITIALIZED',watched:[...this.streams.keys()],lastUpdates:Object.fromEntries(this.last),timeframes:Object.fromEntries([...this.frameUpdated].filter(([symbol])=>this.streams.has(symbol))),reconnects:this.reconnects,lastReconnectReason:this.lastReconnectReason};}
+  async check(){if(!this.active||this.lock||Date.now()<this.nextRetryAt)return;if(this.recoverySymbols.size){await this.reconnect('RECOVERY');return;}for(const symbol of this.streams.keys()){const reference=this.last.get(symbol)||this.started.get(symbol)||Date.now();if(Date.now()-reference>cfg.staleMs){this.connected=false;this.onStatus?.('STALE',symbol);await this.reconnect('STALE');return;}}}
+  async reconnect(reason){
+    if(this.lock||!this.active||Date.now()<this.nextRetryAt)return;
+    const symbols=this.recoverySymbols.size?[...this.recoverySymbols]:[...this.streams.keys()];
+    if(!symbols.length)return;
+    this.recoverySymbols=new Set(symbols);
+    this.lock=true;this.connected=false;this.lastReconnectReason=reason;this.onStatus?.('RECONNECTING',reason);
+    try{
+      this.generation++;for(const close of this.streams.values())close();this.streams.clear();this.last.clear();this.started.clear();
+      for(const symbol of symbols){await this.hydrate(symbol);if(!this.active)return;const generation=this.generation;const close=this.binance.candlesWs(symbol,'5m',candle=>{if(this.active&&generation===this.generation)this.update(symbol,candle);});this.streams.set(symbol,close);this.started.set(symbol,Date.now());}
+      this.recoverySymbols.clear();this.reconnects++;this.failureCount++;this.nextRetryAt=Date.now()+Math.min(300000,15000*2**Math.min(this.failureCount-1,5));
+    }catch(error){
+      if(this.active){this.failureCount++;this.nextRetryAt=Date.now()+Math.min(300000,15000*2**Math.min(this.failureCount-1,5));}
+      throw error;
+    }finally{this.lock=false;}
+  }
+  stop(){this.active=false;this.connected=false;this.generation++;this.stopToken++;for(const close of this.streams.values())close();this.streams.clear();this.recoverySymbols.clear();clearInterval(this.watchdog);clearInterval(this.recycle);this.watchdog=null;this.recycle=null;this.last.clear();this.started.clear();this.nextRetryAt=0;this.failureCount=0;this.onStatus?.('DISCONNECTED');}
+  snapshot(){return {state:this.active?(this.lock?'RECONNECTING':this.recoverySymbols.size?'STALE':this.streams.size>0&&[...this.streams.keys()].every(s=>this.fresh(s)&&this.timeframeFresh(s))?'CONNECTED':this.reconnects?'STALE':'CONNECTING'):this.initialized?'DISCONNECTED':'NOT_INITIALIZED',watched:[...this.streams.keys()],recoveryPending:this.recoverySymbols.size>0,retryAfterMs:Math.max(0,this.nextRetryAt-Date.now()),lastUpdates:Object.fromEntries(this.last),timeframes:Object.fromEntries([...this.frameUpdated].filter(([symbol])=>this.streams.has(symbol))),reconnects:this.reconnects,lastReconnectReason:this.lastReconnectReason};}
 }
 function closedContextCandles(rows, interval, now = Date.now()) {
   const duration = {'1h':3600000,'4h':14400000}[interval];

@@ -460,6 +460,11 @@ async function main() {
           "MARKET_NOT_ACTIVE",
           409,
         );
+      const state = engine.market.snapshot().state;
+      // Healthy or already recovering: a repeated manual request must not
+      // tear down subscriptions. The service also guards its lock/backoff.
+      if (!['DISCONNECTED', 'STALE', 'ERROR'].includes(state))
+        return res.json({ success: true, skipped: true, market: engine.market.snapshot() });
       await engine.market.reconnect("MANUAL");
       res.json({ success: true, market: engine.market.snapshot() });
     }),
@@ -579,6 +584,7 @@ async function main() {
         portfolio: snapshot.portfolio,
         positions,
         assets: snapshot.accountAssets,
+        finances: snapshot.finances,
         watchlist: snapshot.scan.watchlist,
         systemHealth: snapshot.systemHealth,
       });

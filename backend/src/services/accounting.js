@@ -42,6 +42,47 @@ async function initializePaper(bot, capital, transaction, reset = false) {
 }
 
 class AccountingService {
+  // Read-only UI semantics, independent of sizing, risk baselines and Learning.
+  // Realized today = execution PnL - commissions booked today, UTC; includes
+  // entry costs and partial exits. Funding is separate because historical PAPER
+  // funding has no durable, exact per-payment timestamp/amount ledger.
+  async presentation(bot, financial, assets, now = new Date()) {
+    const { day } = periodKeys(now);
+    const own = { mode: bot.mode, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } };
+    if (bot.mode === 'PAPER') own.paperGeneration = n(bot.paperGeneration);
+    const rows = await db.Fill.findAll({
+      attributes: [[db.sequelize.col('Position.settlementAsset'), 'asset'], 'commissionAsset',
+        [db.sequelize.fn('SUM', db.sequelize.col('Fill.realizedPnl')), 'grossPnl'],
+        [db.sequelize.fn('SUM', db.sequelize.col('Fill.commission')), 'fees']],
+      where: { mode: bot.mode, executedAt: { [Op.gte]: day, [Op.lte]: now } },
+      include: [{ model: db.Position, attributes: [], required: true, where: own }],
+      group: ['Position.settlementAsset', 'Fill.commissionAsset'], raw: true,
+    });
+    const daily = new Map();
+    for (const row of rows) {
+      const item = daily.get(row.asset) || { grossPnl: 0, fees: 0, valid: true };
+      item.grossPnl += n(row.grossPnl);
+      item.fees += n(row.fees);
+      if (n(row.fees) !== 0 && row.commissionAsset !== row.asset) item.valid = false;
+      daily.set(row.asset, item);
+    }
+    const balances = assets.filter(a => ['USDT', 'USDC'].includes(a.asset)).map(a => {
+      const realized = daily.get(a.asset) || { grossPnl: 0, fees: 0, valid: true };
+      return { ...a, marginBalance: a.accountEquity, positionMargin: a.usedMargin,
+        orderMargin: n(a.orderMargin), totalUsedMargin: n(a.usedMargin) + n(a.orderMargin),
+        realizedTradingPnlToday: realized.grossPnl, feesToday: realized.valid ? realized.fees : null,
+        realizedPnlToday: realized.valid ? realized.grossPnl - realized.fees : null };
+    });
+    const selected = balances.find(a => a.asset === bot.settlementAsset) || null;
+    return { assets: balances, selected, timezone: 'UTC',
+      fundingAccumulated: financial?.fundingAccumulated ?? null,
+      summary: { unit: 'USD', estimated: bot.mode === 'LIVE',
+        // Supported stablecoins only; this is a stated 1:1 approximation, not FX.
+        totalMarginBalance: financial && balances.length ? balances.reduce((sum, a) => sum + n(a.marginBalance), 0) : null,
+        realizedPnlToday: financial && balances.length && balances.every(a => a.realizedPnlToday !== null)
+          ? balances.reduce((sum, a) => sum + a.realizedPnlToday, 0) : null },
+    };
+  }
   async snapshot(bot, account, positions, now = new Date()) {
     const asset = bot.settlementAsset || 'USDT';
     const managed = positions.filter(p => p.managedByBot !== false && p.strategy !== 'IMPORTED' && p.settlementAsset === asset);
@@ -49,7 +90,7 @@ class AccountingService {
     const usedMargin = managed.reduce((sum, p) => sum + n(p.margin), 0);
     const where = { mode: bot.mode, settlementAsset: asset, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } };
     if (bot.mode === 'PAPER') where.paperGeneration = n(bot.paperGeneration);
-    const history = await db.Position.findAll({ where, attributes: ['id', 'netPnl', 'closedAt', 'openedAt'] });
+    const history = await db.Position.findAll({ where, attributes: ['id', 'netPnl', 'funding', 'closedAt', 'openedAt'] });
     const netPnl = history.reduce((sum, p) => sum + n(p.netPnl), 0);
     // Account starting balance and the bot's authorized starting budget can
     // differ (for example, explicit reset of a larger PAPER wallet).
@@ -78,7 +119,7 @@ class AccountingService {
       changes.dailyLocked = Boolean(changes.dailyLocked ?? ledger.dailyLocked) || metrics.dailyLossPct >= n(bot.policy.maxDailyLossPct);
       changes.weeklyLocked = Boolean(changes.weeklyLocked ?? ledger.weeklyLocked) || metrics.weeklyLossPct >= n(bot.policy.maxWeeklyLossPct);
       await ledger.update(changes, { transaction });
-      return { ...metrics, ...reinvestment, operatingCapital: metrics.capital, realizedPnl: netPnl, accumulatedPnl: netPnl + unrealized, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
+      return { ...metrics, ...reinvestment, fundingAccumulated: history.reduce((sum, p) => sum + n(p.funding), 0), operatingCapital: metrics.capital, realizedPnl: netPnl, accumulatedPnl: netPnl + unrealized, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
     });
   }
 }
