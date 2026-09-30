@@ -16,6 +16,7 @@ function normalizeOrder(order,algo=false){
 
 class BinanceService{
   constructor(secrets,events){this.secrets=secrets;this.events=events;this.client=null;this.publicClient=Binance({wsFuturesMarket:'wss://fstream.binance.com/market/ws'});this.timeOffset=0;this.timeSyncedAt=0;this.timeSyncPromise=null;this.filters=new Map();this.cooldownUntil=0;}
+  async auditWrite(operation,details){try{await this.events?.add('BINANCE_REQUEST_AUDIT',`${operation} ${details.symbol || ''} ${details.status}`,details.status==='ERROR'?'ERROR':'INFO',{operation,endpoint:details.endpoint,symbol:details.symbol,clientOrderId:details.clientOrderId,orderId:details.orderId||null,responseStatus:details.status,elapsedMs:details.elapsedMs||0,retryCount:details.retryCount||0,errorCode:details.errorCode||null});}catch{ /* Logging must never cause a second order or hide exchange evidence. */ }}
   async syncTime(){
     if(this.timeSyncPromise)return this.timeSyncPromise;
     this.timeSyncPromise=(async()=>{const start=Date.now();const server=Number(await observe('binance-rest','futuresTime','fapi.binance.com',()=>deadline(this.publicClient.futuresTime())));if(!Number.isFinite(server))throw fail('Hora Binance no disponible.','BINANCE_TIME',503);this.timeOffset=server-(start+Date.now())/2;this.timeSyncedAt=Date.now();})().finally(()=>{this.timeSyncPromise=null;});return this.timeSyncPromise;
@@ -23,7 +24,7 @@ class BinanceService{
   async signedTime(){if(Date.now()-this.timeSyncedAt>60000)await this.syncTime();return Math.floor(Date.now()+this.timeOffset-250);}
   async get(){if(!this.client){const keys=await this.secrets.binance();this.client=Binance({...keys,getTime:()=>this.signedTime(),httpBase:'https://api.binance.com',httpFutures:'https://fapi.binance.com'});}return this.client;}
   async read(method,args={},publicOnly=false){
-    if(!['futuresTime','futuresCandles','futuresMarkPrice','futuresAccountInfo','futuresPositionRisk','futuresPositionMode','futuresUserTrades','futuresIncome','futuresOpenOrders','futuresGetOpenAlgoOrders','futuresGetAlgoOrder','futuresGetOrder','futuresExchangeInfo','futuresLeverageBracket'].includes(method))throw fail('Este endpoint no está permitido como lectura.','READ_ONLY_GUARD');
+    if(!['futuresTime','futuresCandles','futuresMarkPrice','futuresAccountInfo','futuresPositionRisk','futuresPositionMode','futuresUserTrades','futuresIncome','futuresOpenOrders','futuresGetOpenAlgoOrders','futuresGetAlgoOrder','futuresGetOrder','futuresExchangeInfo','futuresLeverageBracket','futuresCommissionRate','futuresAllOrders'].includes(method))throw fail('Este endpoint no está permitido como lectura.','READ_ONLY_GUARD');
     for(let attempt=0;attempt<3;attempt++){
       if(this.cooldownUntil>Date.now())throw fail('Binance limitó las consultas. Se reintentará tras la pausa del servidor.','BINANCE_RATE_LIMIT',503);
       try{return await observe('binance-rest',method,'fapi.binance.com',async()=>deadline((publicOnly?this.publicClient:await this.get())[method](args)),attempt);}
@@ -51,8 +52,10 @@ class BinanceService{
   positions(){return this.read('futuresPositionRisk');}
   positionMode(){return this.read('futuresPositionMode');}
   leverageBrackets(symbol){return this.read('futuresLeverageBracket',symbol?{symbol}:{});}
+  commissionRate(symbol){return this.read('futuresCommissionRate',{symbol});}
+  allOrders(symbol,args={}){return this.read('futuresAllOrders',{symbol,...args});}
   trades(symbol,args={}){return this.read('futuresUserTrades',{symbol,...args});}
-  async income(args={}){let cursor=Number(args.startTime||0),rows=[];for(let page=0;page<100;page++){const batch=await this.read('futuresIncome',{...args,startTime:cursor||undefined,limit:1000});rows.push(...batch);if(batch.length<1000)return rows;const last=Math.max(...batch.map(item=>Number(item.time)||0));if(!last||last<cursor)break;cursor=last+1;}throw fail('Historial de ingresos demasiado extenso para confirmar riesgo.','INCOME_INCOMPLETE',503);}
+  async income(args={}){let cursor=Number(args.startTime||0);const rows=[],seen=new Set();for(let page=0;page<100;page++){const batch=await this.read('futuresIncome',{...args,startTime:cursor||undefined,limit:1000});let added=0;for(const item of batch){if(item.tranId==null)throw fail('Ingreso Binance sin identificador para deduplicar.','INCOME_INCOMPLETE',503);const id=String(item.tranId);if(!seen.has(id)){seen.add(id);rows.push(item);added++;}}if(batch.length<1000)return rows;const last=Math.max(...batch.map(item=>Number(item.time)||0));if(!last||last<cursor||!added)break;cursor=last;}throw fail('Historial de ingresos demasiado extenso o ambiguo para confirmar contabilidad.','INCOME_INCOMPLETE',503);}
 
   async privateDiagnostic(settlementAsset='USDT'){
     const [account,mode,positions] = await Promise.all([this.account(),this.positionMode(),this.positions()]);
@@ -101,10 +104,13 @@ class BinanceService{
     if(!id)throw fail('Falta identificador único de orden.','CLIENT_ID_REQUIRED');
     const existing=await this.orderByClientId(params.symbol,id,algo);if(existing)return existing;
     await this.assertPositionExposure(context,purpose);
-    try{return normalizeOrder(await deadline((await this.get()).futuresOrder({...params,...(algo?{clientAlgoId:id}:{}),recvWindow:5000})),algo);}
+    const started=Date.now();
+    await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,status:'SUBMITTING'});
+    try{const response=normalizeOrder(await deadline((await this.get()).futuresOrder({...params,...(algo?{clientAlgoId:id}:{}),recvWindow:5000})),algo);await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,orderId:response.orderId,status:response.status,elapsedMs:Date.now()-started});return response;}
     catch(error){
       // Never POST again after an ambiguous response; the persisted intent survives restart.
-      for(let i=0;i<3;i++){await wait(500*(i+1));const found=await this.orderByClientId(params.symbol,id,algo);if(found)return found;}
+      for(let i=0;i<3;i++){await wait(500*(i+1));const found=await this.orderByClientId(params.symbol,id,algo);if(found){await this.auditWrite(purpose,{endpoint:algo?'GET /fapi/v1/algoOrder':'GET /fapi/v1/order',symbol:params.symbol,clientOrderId:id,orderId:found.orderId,status:found.status,elapsedMs:Date.now()-started,retryCount:i+1});return found;}}
+      await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,status:'ERROR',elapsedMs:Date.now()-started,retryCount:3,errorCode:String(error.code||'BINANCE_RESPONSE_UNKNOWN')});
       throw fail('No se pudo confirmar la orden. Se bloquean nuevas entradas hasta reconciliar.','ORDER_UNCERTAIN',503);
     }
   }
@@ -116,19 +122,33 @@ class BinanceService{
     const owned=await db.Position.findByPk(context.id),row=rows[0],amount=Number(row.positionAmt),expected=Number(owned?.remainingQuantity??owned?.quantity);
     if(rows.length!==1||String(row.positionSide||'BOTH')!=='BOTH'||!Number.isFinite(amount)||!Number.isFinite(expected)||expected<=0||!owned||Math.abs(Math.abs(amount)-expected)>1e-8||(amount>0)!==(owned.side==='LONG'))throw fail('La exposición Binance no corresponde inequívocamente a la posición propia.','LIVE_OWNERSHIP_CONFLICT');
   }
-  async configure(symbol,risk,context){if(symbol!==context.symbol)throw fail('Contrato de configuración ajeno a esta posición.','LIVE_OWNERSHIP_CONFLICT');await this.assertTrading(context);if((await this.positions()).some(p=>p.symbol===symbol&&Math.abs(Number(p.positionAmt))>0))throw fail('Ya existe exposición Binance en este contrato; no se modifica margen ni leverage.','EXTERNAL_POSITION_CONFLICT');const c=await this.get();try{await c.futuresMarginType({symbol,marginType:risk.marginMode});}catch(e){if(Number(e.code)!==-4046)throw fail('No se pudo configurar el margen.','MARGIN_CONFIGURATION',409);}await c.futuresLeverage({symbol,leverage:Number(risk.leverage)});}
+  async configure(symbol,risk,context){
+    if(symbol!==context.symbol)throw fail('Contrato de configuración ajeno a esta posición.','LIVE_OWNERSHIP_CONFLICT');
+    await this.assertTrading(context);
+    const current=(await this.positions()).filter(p=>p.symbol===symbol);
+    if(current.some(p=>Math.abs(Number(p.positionAmt))>0))throw fail('Ya existe exposición Binance en este contrato; no se modifica margen ni leverage.','EXTERNAL_POSITION_CONFLICT');
+    const marginMode=String(risk.marginMode||'').toUpperCase(),leverage=Number(risk.leverage);
+    if(marginMode!=='ISOLATED'||!Number.isInteger(leverage)||leverage<1)throw fail('Modo de margen o leverage inválido.','MARGIN_CONFIGURATION',409);
+    const c=await this.get(),before=current.find(p=>String(p.positionSide||'BOTH')==='BOTH');
+    if(!before||String(before.marginType).toUpperCase()!==marginMode){try{await c.futuresMarginType({symbol,marginType:marginMode});}catch(e){if(Number(e.code)!==-4046)throw fail('No se pudo configurar el margen.','MARGIN_CONFIGURATION',409);}}
+    if(!before||Number(before.leverage)!==leverage)await c.futuresLeverage({symbol,leverage});
+    const after=(await this.positions()).find(p=>p.symbol===symbol&&String(p.positionSide||'BOTH')==='BOTH');
+    if(!after||Math.abs(Number(after.positionAmt))>0||String(after.marginType).toUpperCase()!==marginMode||Number(after.leverage)!==leverage)throw fail('Binance no confirmó margen y leverage solicitados.','MARGIN_CONFIGURATION_UNCONFIRMED',503);
+  }
   async cancel(order,context){await this.assertTrading(context,'CANCEL_PROTECTION');if(order.symbol!==context.symbol||!order.clientOrderId?.startsWith(`BOTV3_${context.id}_`)||!await db.Order.findOne({where:{positionId:context.id,mode:'LIVE',symbol:context.symbol,clientOrderId:order.clientOrderId}}))throw fail('Sólo se cancelan órdenes persistidas de esta posición del bot.','ORDER_OWNERSHIP');await this.assertPositionExposure(context,'CANCEL_PROTECTION');return (await this.get()).futuresCancelOrder(order.algo?{clientAlgoId:order.clientOrderId}:{symbol:order.symbol,origClientOrderId:order.clientOrderId});}
   async exchange(symbol){
-    if(this.filters.has(symbol))return this.filters.get(symbol);
+    if(this.filters.has(symbol)&&Date.now()-(this.filtersUpdatedAt||0)<300000)return this.filters.get(symbol);
     const info=await this.read('futuresExchangeInfo',{},true);
-    for(const s of info.symbols){const f=Object.fromEntries(s.filters.map(x=>[x.filterType,x]));const lot=Number(f.MARKET_LOT_SIZE?.stepSize)>0?f.MARKET_LOT_SIZE:f.LOT_SIZE;this.filters.set(s.symbol,{symbol:s.symbol,status:s.status,quoteAsset:s.quoteAsset,marginAsset:s.marginAsset,tick:f.PRICE_FILTER.tickSize,step:lot.stepSize,minQty:Number(lot.minQty),maxQty:Number(lot.maxQty),minNotional:Number(f.MIN_NOTIONAL?.notional||f.NOTIONAL?.minNotional||0)});}
-    const result=this.filters.get(symbol);if(!result||result.status!=='TRADING')throw fail('El símbolo no está disponible para trading USD-M.','INVALID_SYMBOL',400);return result;
+    this.filters.clear();
+    for(const s of info.symbols){const f=Object.fromEntries((s.filters||[]).map(x=>[x.filterType,x]));const lot=Number(f.MARKET_LOT_SIZE?.stepSize)>0?f.MARKET_LOT_SIZE:f.LOT_SIZE;if(!lot||!f.PRICE_FILTER)continue;this.filters.set(s.symbol,{symbol:s.symbol,status:s.status,contractType:s.contractType,quoteAsset:s.quoteAsset,marginAsset:s.marginAsset,pricePrecision:s.pricePrecision,quantityPrecision:s.quantityPrecision,filters:s.filters,tick:f.PRICE_FILTER.tickSize,step:lot.stepSize,minQty:Number(lot.minQty),maxQty:Number(lot.maxQty),minNotional:Number(f.MIN_NOTIONAL?.notional||f.NOTIONAL?.minNotional||0)});}
+    this.filtersUpdatedAt=Date.now();
+    const result=this.filters.get(symbol);if(!result||result.status!=='TRADING'||result.contractType!=='PERPETUAL'||result.quoteAsset!==result.marginAsset||!['USDC','USDT'].includes(result.marginAsset))throw fail('El símbolo no está disponible como contrato perpetuo USD-M de la stablecoin seleccionada.','INVALID_SYMBOL',400);return result;
   }
   async qPrice(symbol,value){return quantize(value,(await this.exchange(symbol)).tick,'round');}
   async exchangeWithBrackets(symbol){const base=await this.exchange(symbol),raw=await this.leverageBrackets(symbol),item=(Array.isArray(raw)?raw:[]).find(x=>x.symbol===symbol)||raw?.[0]||raw,brackets=(item?.brackets||[]).map(x=>({bracket:x.bracket,initialLeverage:Number(x.initialLeverage),notionalFloor:Number(x.notionalFloor),notionalCap:Number(x.notionalCap),maintMarginRatio:Number(x.maintMarginRatio),cum:Number(x.cum)}));return {...base,brackets};}
   async qQty(symbol,value){return quantize(value,(await this.exchange(symbol)).step,'floor');}
-  async validate(symbol,qty,price){const f=await this.exchange(symbol);if(Number(qty)<f.minQty||Number(qty)>f.maxQty||Number(qty)*price<f.minNotional)throw fail('Tamaño fuera de los filtros Binance de cantidad o nocional.','EXCHANGE_FILTER',400);}
+  async validate(symbol,qty,price){const f=await this.exchange(symbol),q=Number(qty),p=Number(price),step=Number(f.step);if(!Number.isFinite(q)||!Number.isFinite(p)||q<=0||p<=0||q<f.minQty||q>f.maxQty||q*p<f.minNotional||Math.abs(q/step-Math.round(q/step))>1e-7)throw fail('Tamaño fuera de los filtros Binance de cantidad o nocional.','EXCHANGE_FILTER',400);}
   async test(){const [account,mode]=await Promise.all([this.account(),this.positionMode()]);return {ok:true,positionMode:truth(mode.dualSidePosition)?'HEDGE':'ONE_WAY',assets:(account.assets||[]).filter(x=>Number(x.walletBalance)!==0)};}
 }
-function quantize(value,step,direction){const decimals=(String(step).split('.')[1]||'').replace(/0+$/,'').length;const units=Math[direction](Number(value)/Number(step)+(direction==='floor'?1e-9:0));return (units*Number(step)).toFixed(decimals);}
+function quantize(value,step,direction){if(!Number.isFinite(Number(value))||Number(value)<=0||!Number.isFinite(Number(step))||Number(step)<=0||!['floor','round'].includes(direction))throw fail('Precio o cantidad inválido para cuantización.','EXCHANGE_FILTER',400);const decimals=(String(step).split('.')[1]||'').replace(/0+$/,'').length;const units=Math[direction](Number(value)/Number(step)+(direction==='floor'?1e-9:0));return (units*Number(step)).toFixed(decimals);}
 module.exports=BinanceService;module.exports.normalizeOrder=normalizeOrder;module.exports.quantize=quantize;

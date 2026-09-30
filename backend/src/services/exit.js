@@ -260,7 +260,8 @@ class ExitManager {
             continue;
           }
           if (rules.breakEvenAtR && r >= n(rules.breakEvenAtR)) {
-            const buffer = entry * n(position.policySnapshot?.paperFeePct) / 100 * 2;
+            const buffer = require('./live-fees').breakEvenBuffer(position);
+            if (buffer === null) throw Object.assign(Error('No se puede estimar el buffer de comisiones LIVE.'),{code:'LIVE_FEE_ESTIMATE_INVALID'});
             const next = long ? entry + buffer : entry - buffer;
             if (long ? next > stop : next < stop)
               await this.execution.replaceLiveStop(position, next, 'BREAK_EVEN');

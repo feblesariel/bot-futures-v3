@@ -41,3 +41,6 @@ LIVE nunca auto-reanuda nuevas entradas desde DEGRADED. Ownership perdido, recon
 ## Trazabilidad LIVE
 
 La auditoría usa sólo órdenes propias `BOTV3_`, trades reconciliados, income de funding y snapshots confirmados. La reconciliación persiste fills idempotentes y eventos de funding identificados; no atribuye trades externos. Posiciones antiguas cuyo tamaño/leverage inicial fue sobrescrito y carecen de entry fills o snapshot confirmado muestran **No disponible**.
+# Auditoría LIVE del 30/09/2026
+
+Antes de cualquier START posterior al incidente `COMMISSION_CONVERSION_REQUIRED`, revisar [el informe de auditoría](LIVE_AUDIT_2026-09-30.md). El fill real puede cobrar comisión en BNB aun cuando SOLUSDC liquide en USDC. V3 conserva el importe/asset nativo, exige cotización histórica verificable para valorarlo y bloquea nuevas entradas si faltan fills o valuación. `OPEN_PROTECTED` requiere SL y TP confirmados en Binance. Un restart para cargar este cambio requiere autorización y reconciliación previa; ninguna prueba de esta auditoría envió órdenes LIVE.

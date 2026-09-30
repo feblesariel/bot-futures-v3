@@ -24,3 +24,6 @@ Configuration.state gobierna entradas; /health describe causa y recuperación. M
 ## Proyección de auditoría de posiciones
 
 `position-history.js` es el presenter financiero de detalle. Une Position, policy/thesis snapshots, Orders, Fills y eventos relacionados; React no reconstruye fórmulas financieras. La lista recibe un resumen liviano desde `positionView`; `/api/positions/:id` agrega toda la timeline. Se reutilizan JSON y tablas existentes, sin migración. Los nuevos pagos de funding se guardan como eventos discretos en `fundingState.events`.
+# Flujo LIVE y fuentes de verdad
+
+El mapa etapa por etapa, inventario de endpoints USD-M y límites de validación están en [LIVE_AUDIT_2026-09-30.md](LIVE_AUDIT_2026-09-30.md). `positionRisk`, órdenes, userTrades, income y account de Binance son autoridad para exposición, fills, funding realizado y balances; `Position`, `Order`, `Fill` y Events preservan intent, ownership e historia de V3. La valuación histórica de fees de otra moneda es un estado explícito, no una conversión implícita.

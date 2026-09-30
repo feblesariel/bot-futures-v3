@@ -21,6 +21,7 @@ const policyLimits = {
   paperFeePct: { min: 0 },
   paperSlippagePct: { min: 0 },
   paperAdaptiveSlippageMaxPct: { min: 0 },
+  liveFeeEstimatePct: {exclusiveMinimum:0,max:1},
   minimumEffectiveRiskFraction: { exclusiveMinimum: 0, max: 1 },
   correlationThreshold: { exclusiveMinimum: 0, max: 1 },
   minimumSampleSize: { exclusiveMinimum: 0, integer: true },

@@ -38,3 +38,6 @@ La interfaz incluye este glosario desde **Ayuda**. Estas definiciones describen 
 - **Break-even (BE)**: mejora del stop hacia la entrada según el snapshot guardado; no garantiza resultado neto cero por costos o gaps.
 - **Trailing**: actualización favorable del stop según la regla guardada; nunca debe ensancharlo.
 - **Timeline de gestión**: secuencia de apertura, parciales, cambios de stop, funding, cierre y reconciliación basada sólo en evidencia persistida.
+# Términos LIVE incorporados (30/09/2026)
+
+**Comisión nativa:** importe y `commissionAsset` exactos de `userTrades`. **Comisión valuada:** importe convertido a la moneda de liquidación con precio, fuente, referencia y timestamp del fill conservados. **COMMISSION_VALUATION_PENDING:** comisión nativa probada pero valor neto desconocido; bloquea nuevas entradas. **BINANCE_FILL_UNKNOWN:** orden ejecutada con trades aún incompletos; el valor contable y la ejecución requieren reconciliación. **Intent:** `Order` local persistida antes de POST y ligada a un clientOrderId único. **OPEN_PROTECTED:** exposición propia con STOP y TAKE PROFIT confirmados en Binance. Detalles: [auditoría LIVE](LIVE_AUDIT_2026-09-30.md).

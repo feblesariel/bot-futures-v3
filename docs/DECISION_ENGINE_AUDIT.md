@@ -464,3 +464,6 @@ En el mismo proceso anterior, NEARUSDT ejecutó partial y break-even mientras DE
 La inspección read-only de NEARUSDT confirmó evidencia suficiente para reconstruir: apertura 119 a 5,071757, margen 603,5391, SL inicial 4,962020, riesgo 13,0588; parcial 39,27 a 5,235213 con PnL bruto 6,4189, comisión 0,0925, margen liberado 199,1679 y remanente 79,73; BE a 5,076322 tres segundos después; cierre final por TAKE_PROFIT. No se modificó la operación para obtener esta evidencia.
 
 La API no fabrica pasos ausentes. Initial exposure usa fill/snapshot confirmado; current exposure usa remanente persistido; timeline agrupa fills por Order y ordena stop/funding/recovery. El neto de posición conserva la fuente de verdad `Position.netPnl` y se verifica contra bruto − fees + funding. El desglose diario se obtiene directamente de fills del día.
+# Límite entre decisión y ejecución LIVE (30/09/2026)
+
+La oportunidad SOLUSDC SHORT #12 pasó selección y plan, y Binance llenó la entrada aunque Decision/Opportunity quedaron `REJECTED_EXECUTION` tras una excepción contable. Por ello `REJECTED_EXECUTION` no demuestra ausencia de fill. La [auditoría LIVE](LIVE_AUDIT_2026-09-30.md) exige reconstruir intent, clientOrderId, órdenes y userTrades para clasificar un resultado de ejecución. No modifica la lógica de estrategia ni evalúa su rentabilidad.

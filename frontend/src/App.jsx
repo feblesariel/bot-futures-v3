@@ -130,6 +130,7 @@ const scannerFields = [
     "Comisión PAPER (%)",
     "Comisión simulada en cada fill. Ejemplo: 0,04.",
   ],
+  ["liveFeeEstimatePct", "Estimación de seguridad LIVE (%)", "Fuente: tasa taker de Binance por contrato cuando está disponible; este valor es un piso conservador para break-even. La comisión cobrada se obtiene exclusivamente de userTrades."],
   [
     "paperSlippagePct",
     "Slippage PAPER base (%)",
@@ -204,6 +205,9 @@ const degradedMessages = {
   LEASE_LOST: 'Se perdió temporalmente el control exclusivo de la base de datos.',
   START_FAILED: 'El último inicio no pudo completarse.',
   ENGINE_FAILURE: 'Un componente del motor informó un error.',
+  COMMISSION_VALUATION_PENDING: 'Se recibió una comisión en un activo distinto de la moneda de liquidación y V3 no pudo valorarla automáticamente. Nuevas entradas bloqueadas hasta completar la valuación.',
+  BINANCE_FILL_UNKNOWN: 'Binance confirmó una orden, pero V3 todavía no pudo verificar todos sus fills en userTrades. Nuevas entradas bloqueadas.',
+  EXECUTION_STATE_UNKNOWN: 'No se pudo confirmar el estado de la orden en Binance. Se requiere reconciliación antes de volver a operar.',
   RECONCILIATION_REQUIRED: 'Hay una reconciliación pendiente.',
   RECONCILIATION_FAILED: 'No se pudo completar la reconciliación.',
   UNKNOWN_PREVIOUS_INCIDENT: 'El incidente anterior no tiene un motivo registrado.',
@@ -213,7 +217,8 @@ function DegradedNotice({ dashboard: d }) {
   if (!['DEGRADED', 'RECONCILING'].includes(d.engineState) && d.state !== 'DEGRADED') return null;
   const reason = d.degradedReason || 'UNKNOWN_PREVIOUS_INCIDENT';
   return <div className="engine-risk-notice">
-    <div><b>Funcionamiento degradado.</b> {degradedMessages[reason] || 'El motor detectó una condición que bloquea nuevas entradas.'}</div>
+    <div><b>Funcionamiento degradado.</b> {['COMMISSION_CONVERSION_REQUIRED','COMMISSION_VALUATION_PENDING'].includes(d.lastError?.code) ? degradedMessages.COMMISSION_VALUATION_PENDING : degradedMessages[d.lastError?.code] || degradedMessages[reason] || 'El motor detectó una condición que bloquea nuevas entradas.'}</div>
+    {(d.executionIncidents || []).map(item=><div key={item.positionId}>{item.symbol}: {item.orderStatus === 'NOT_SENT' ? 'orden no enviada' : item.orderStatus === 'REJECTED' ? 'orden rechazada' : item.fillConfirmed ? 'fill confirmado' : 'fill pendiente de confirmar'} · {item.exposure === 'NONE' ? 'sin exposición actual en Binance' : item.exposure === 'PROTECTED' ? 'exposición con SL/TP confirmados' : 'reconciliación de exposición pendiente'}{item.commissionValuationStatus === 'PENDING' ? ' · comisión pendiente de valuación' : item.commissionValuationStatus === 'FILL_UNKNOWN' ? ' · fills pendientes de verificar' : ''}.</div>)}
     <div>Estado: {d.requiresManualStart ? d.infrastructureRecovered ? 'Conexión recuperada; esperando inicio manual.' : 'Esperando recuperación y revisión manual.' : d.infrastructureRecovered ? 'Validando recuperación automática.' : 'Recuperando automáticamente.'}</div>
     {d.requiresManualStart && <div>Acción requerida: revise el motivo e inicie nuevamente el motor cuando la infraestructura esté sana.</div>}
     <div>Las posiciones existentes continúan gestionándose mientras haya datos frescos y base disponible.</div>
@@ -1893,6 +1898,7 @@ function Settings({ config, action, busy }) {
     settlementAsset !== config.settlementAsset ||
     JSON.stringify(policy) !== JSON.stringify(config.policy || {});
   const update = (key, value) => setPolicy((old) => ({ ...old, [key]: value }));
+  const applicable = key => {const category=config.policyFields?.[key]?.category;return category === 'PAPER_ONLY' ? mode === 'PAPER' : category === 'LIVE_ONLY' ? mode === 'LIVE' : true;};
   const fieldBounds = (key) => {
     const limit = config.policyLimits?.[key];
     if (!limit) return undefined;
@@ -1985,7 +1991,7 @@ function Settings({ config, action, busy }) {
             <small>Rellena límites visibles; no promete rentabilidad.</small>
           </label>
           {limits
-            .filter(([key]) => basicLimitKeys.has(key))
+            .filter(([key]) => basicLimitKeys.has(key) && applicable(key))
             .map(([key, label, help]) => (
               <NumberField
                 key={key}
@@ -2033,7 +2039,7 @@ function Settings({ config, action, busy }) {
         </p>
         <div className="form-grid">
           {limits
-            .filter(([key]) => !basicLimitKeys.has(key))
+            .filter(([key]) => !basicLimitKeys.has(key) && applicable(key))
             .map(([key, label, help]) => (
               <NumberField
                 key={key}
@@ -2044,7 +2050,7 @@ function Settings({ config, action, busy }) {
                 set={(value) => update(key, value)}
               />
             ))}
-          {scannerFields.map(([key, label, help]) => (
+          {scannerFields.filter(([key])=>applicable(key)).map(([key, label, help]) => (
             <NumberField
               key={key}
               label={label.replace("USDT", settlementAsset)}
@@ -2086,7 +2092,7 @@ function Settings({ config, action, busy }) {
                 "config",
                 () =>
                   api.put("/config", {
-                    policy,
+                    policy: mode !== config.mode ? {} : Object.fromEntries(Object.entries(policy).filter(([key]) => { const kind=config.policyFields?.[key]?.category; return kind === 'SHARED' || kind === 'PAPER_ONLY' && mode === 'PAPER' || kind === 'LIVE_ONLY' && mode === 'LIVE'; })),
                     mode,
                     settlementAsset,
                     confirmLive:

@@ -2,6 +2,7 @@ const db = require('../models');
 const { Op } = require('sequelize');
 const n = value => Number(value || 0);
 const fault = (message, code) => Object.assign(Error(message), { code, status: 409 });
+const {valuedFillCommission,pendingError} = require('./commissions');
 
 function periodKeys(now = new Date()) {
   const day = new Date(`${now.toISOString().slice(0, 10)}T00:00:00Z`);
@@ -61,7 +62,7 @@ class AccountingService {
     const fills = await db.Fill.findAll({
       attributes: ['id', 'positionId', 'orderId', 'symbol', 'commissionAsset', 'realizedPnl', 'commission', 'executedAt'],
       where: { mode: bot.mode, executedAt: { [Op.gte]: day, [Op.lte]: now } },
-      include: [{ model: db.Position, attributes: ['id', 'symbol', 'settlementAsset', 'closeReason'], required: true, where: own }],
+      include: [{ model: db.Position, attributes: ['id', 'symbol', 'settlementAsset', 'closeReason','thesis'], required: true, where: own }],
       order: [['executedAt', 'ASC'], ['id', 'ASC']],
     });
     const orderIds = [...new Set(fills.map(fill => fill.orderId).filter(Boolean))];
@@ -81,8 +82,10 @@ class AccountingService {
         at: fill.executedAt, grossPnl: 0, commissions: 0, commissionAssetsValid: true,
       };
       movement.grossPnl += n(fill.realizedPnl);
-      movement.commissions += n(fill.commission);
-      if (n(fill.commission) !== 0 && fill.commissionAsset !== asset) movement.commissionAssetsValid = false;
+      const converted = valuedFillCommission(fill,position);
+      movement.commissions += converted ?? 0;
+      if (converted === null) movement.commissionAssetsValid = false;
+      (movement.nativeCommissions ||= []).push({amount:String(fill.commission),asset:fill.commissionAsset,convertedAmount:converted});
       if (new Date(fill.executedAt) > new Date(movement.at)) movement.at = fill.executedAt;
       grouped.set(key, movement);
     }
@@ -97,6 +100,7 @@ class AccountingService {
       item.valid &&= movement.commissionAssetsValid;
       item.movements.push(movement);
       daily.set(movement.asset, item);
+      if (!movement.commissionAssetsValid) movement.commissions = null;
     }
     const balances = assets.filter(a => ['USDT', 'USDC'].includes(a.asset)).map(a => {
       const realized = daily.get(a.asset) || { grossPnl: 0, fees: 0, valid: true, movements: [] };
@@ -131,7 +135,9 @@ class AccountingService {
     }, 0);
     const where = { mode: bot.mode, settlementAsset: asset, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } };
     if (bot.mode === 'PAPER') where.paperGeneration = n(bot.paperGeneration);
-    const history = await db.Position.findAll({ where, attributes: ['id', 'netPnl', 'funding', 'closedAt', 'openedAt'] });
+    const history = await db.Position.findAll({ where, attributes: ['id', 'netPnl', 'funding', 'closedAt', 'openedAt','thesis'] });
+    const pending = history.filter(p=>['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status));
+    if (bot.mode === 'LIVE' && pending.length) throw pending.some(p=>p.thesis.commissionAccounting.status==='FILL_UNKNOWN') ? Object.assign(Error('Fills LIVE incompletos en userTrades; cifras financieras bloqueadas.'),{code:'BINANCE_FILL_UNKNOWN',positionIds:pending.map(p=>p.id)}) : pendingError(pending.map(p=>p.id));
     const netPnl = history.reduce((sum, p) => sum + n(p.netPnl), 0);
     // Account starting balance and the bot's authorized starting budget can
     // differ (for example, explicit reset of a larger PAPER wallet).

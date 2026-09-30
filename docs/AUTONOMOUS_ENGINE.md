@@ -32,3 +32,6 @@ Crash de Node, restart manual o reboot requieren arranque externo. initialize re
 ## Persistencia de la gestión
 
 Orders/Fills auditan apertura, parciales y cierres; `exitState.stopUpdates` audita BE/trailing; `fundingState.events` guarda pagos nuevos; Event con `positionId` aporta recovery/reconciliación relevante. MFE/MAE usa checkpoints y no se convierte en log de ticks. La API proyecta `initialExposure`, `currentExposure`, `realizedResult`, `unrealizedResult`, `riskEvolution`, `managementState` y `managementTimeline` con el `policySnapshot` de cada posición.
+# Recuperación LIVE auditada
+
+El intent y clientOrderId se persisten antes del POST. Ante timeout o respuesta desconocida, el motor consulta order history/userTrades/positionRisk; no reenvía MARKET desde el recovery. Una comisión pendiente de valuación o fills incompletos se distingue de exposición sin protección y bloquea nuevas entradas sin fingir PnL. El proceso operativo anterior al restart conserva su código previo; [la auditoría del 30/09/2026](LIVE_AUDIT_2026-09-30.md) separa lo probado con mocks de lo pendiente en Binance real.

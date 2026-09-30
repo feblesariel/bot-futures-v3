@@ -1,6 +1,7 @@
 const db = require("../models");
 const { quantize } = require("./binance");
 const { paperExecutionPrice } = require('./paper-costs');
+const {valueCommissions,pendingMessage} = require('./commissions');
 const active = [
   "PENDING_ENTRY",
   "OPEN_UNPROTECTED",
@@ -203,15 +204,17 @@ class ExecutionService {
         return position;
       } catch (error) {
         if (mode === "LIVE") {
+          await position.update({thesis:{...position.thesis,executionFailure:{code:error.code || 'UNKNOWN',message:error.message,at:new Date().toISOString()}}});
           const entry = await this.binance
             .orderByClientId(position.symbol, `BOTV3_${position.id}_ENTRY`)
             .catch(() => null);
-          if (
-            position.status === "OPEN_UNPROTECTED" ||
-            entry?.status === "FILLED"
-          )
+          if (position.status === 'OPEN_UNPROTECTED' || n(entry?.executedQty) > 0)
             try {
-              await this.flattenUnprotected(position);
+              const remote=(await this.binance.positions()).find(row=>row.symbol===position.symbol&&Math.abs(n(row.positionAmt))>0);
+              if (remote) {
+                const protection=require('./live-orders').protectiveOrders(remote,await this.binance.openOrders(position.symbol),position);
+                if (error.code === 'REJECTED_POST_FILL_RISK' || !protection.stop || !protection.target) await this.flattenUnprotected(position);
+              }
             } catch (closeError) {
               await this.events
                 .add(
@@ -224,6 +227,7 @@ class ExecutionService {
         }
         await position.update({
           status: mode === "LIVE" ? "RECONCILING" : "ERROR",
+          thesis: { ...position.thesis, executionFailure: {code:error.code || 'UNKNOWN', message:error.message, at:new Date().toISOString()} },
         });
         throw error;
       }
@@ -330,20 +334,26 @@ class ExecutionService {
       plan.quantity,
       op.entryReference,
     );
+    let commissionRate=null;
+    try {commissionRate=await this.binance.commissionRate(position.symbol);} catch(error) {
+      await this.events.add('LIVE_FEE_ESTIMATE_FALLBACK',`${position.symbol}: no se pudo consultar la tasa de comisión futura; se usa el límite conservador V3.`, 'WARN',{positionId:position.id,code:error.code||'BINANCE_READ_ERROR'});
+    }
+    await position.update({thesis:{...position.thesis,liveFeeEstimate:require('./live-fees').liveFeeEstimate(commissionRate,position.policySnapshot.liveFeeEstimatePct)}});
     const long = op.direction === "LONG",
-      entry = (
-        await this.order(position, "ENTRY", {
+      entryResult = await this.order(position, "ENTRY", {
           type: "MARKET",
           side: long ? "BUY" : "SELL",
           quantity: String(plan.quantity),
-        })
-      ).remote;
+        }),
+      entry = entryResult.remote;
     if (
       entry.status !== "FILLED" ||
       n(entry.avgPrice) <= 0 ||
       n(entry.executedQty) <= 0
-    )
-      throw Error("Entrada LIVE no confirmada por REST.");
+    ) {
+      if (n(entry.executedQty) > 0 && n(entry.avgPrice) > 0) await position.update({entryPrice:n(entry.avgPrice),quantity:n(entry.executedQty),remainingQuantity:n(entry.executedQty),status:'OPEN_UNPROTECTED'});
+      throw Object.assign(Error('Entrada LIVE pendiente de reconciliar por REST.'), {code:['REJECTED','EXPIRED','CANCELED'].includes(entry.status) && n(entry.executedQty) === 0 ? 'REJECTED_ENTRY_NO_FILL' : 'EXECUTION_STATE_UNKNOWN'});
+    }
     const actual = n(entry.avgPrice),
       qty = n(entry.executedQty),
       tick =
@@ -413,12 +423,22 @@ class ExecutionService {
       protection.target?.clientOrderId !== `BOTV3_${position.id}_TP`
     )
       throw Error("Posición LIVE sin SL/TP confirmados en Binance.");
+    await position.update({status:'OPEN_PROTECTED',thesis:{...position.thesis,executionState:{orderStatus:'FILLED',fillConfirmed:true,exposure:'PROTECTED',protectionsConfirmed:true,entryOrderId:String(entry.orderId),clientOrderId:`BOTV3_${position.id}_ENTRY`}}});
     // Do not delay the hard stop for accounting. Once protected, confirm actual
-    // entry commissions and recheck the net budget before OPEN_PROTECTED.
-    const fills = (await this.binance.trades(position.symbol, {startTime:new Date(position.openedAt).getTime() - 60000,limit:1000})).filter(fill => String(fill.orderId) === String(entry.orderId));
-    if (Math.abs(fills.reduce((sum, fill) => sum + n(fill.qty), 0) - qty) > 1e-8) throw Object.assign(Error('Comisiones/fills de entrada pendientes de confirmar.'), { code: 'LIVE_ENTRY_ACCOUNTING_PENDING' });
-    if (fills.some(fill => n(fill.commission) !== 0 && fill.commissionAsset !== position.settlementAsset)) throw Object.assign(Error('Comisión en otra moneda: requiere conversión confirmada.'), { code: 'COMMISSION_CONVERSION_REQUIRED' });
-    const commission = fills.reduce((sum, fill) => sum + n(fill.commission), 0);
+    // entry commissions and recheck the net budget before authorizing entries.
+    let fills=[];
+    try {fills=(await this.binance.trades(position.symbol, {startTime:new Date(position.openedAt).getTime() - 60000,limit:1000})).filter(fill => String(fill.orderId) === String(entry.orderId));}
+    catch(error){await position.update({thesis:{...position.thesis,commissionAccounting:{status:'FILL_UNKNOWN',settlementAsset:position.settlementAsset,commissions:[],pendingReason:'USER_TRADES_READ_FAILED',entryOrderId:String(entry.orderId),readErrorCode:error.code||'BINANCE_REQUEST_FAILED'}}});return;}
+    if (Math.abs(fills.reduce((sum, fill) => sum + n(fill.qty), 0) - qty) > 1e-8) {await position.update({thesis:{...position.thesis,commissionAccounting:{status:'FILL_UNKNOWN',settlementAsset:position.settlementAsset,commissions:[],pendingReason:'ENTRY_TRADES_INCOMPLETE',entryOrderId:String(entry.orderId)}}});return;}
+    for (const fill of fills) await db.Fill.findOrCreate({where:{mode:'LIVE',symbol:position.symbol,positionId:position.id,exchangeTradeId:String(fill.id)},defaults:{positionId:position.id,orderId:entryResult.local.id,mode:'LIVE',symbol:position.symbol,exchangeTradeId:String(fill.id),side:fill.side,quantity:fill.qty,price:fill.price,commission:fill.commission,commissionAsset:fill.commissionAsset,realizedPnl:fill.realizedPnl,expectedPrice:position.expectedEntryPrice,slippagePct:position.actualSlippagePct,executedAt:new Date(n(fill.time))}});
+    const commissionAccounting = await valueCommissions(fills,position.settlementAsset,position.thesis?.commissionAccounting,this.commissionResolver);
+    await position.update({thesis:{...position.thesis,commissionAccounting,initialExecution:{entryPrice:actual,quantity:qty,notional:actual*qty,margin:actual*qty/n(plan.leverage),leverage:plan.leverage,riskUsd:risk,source:'CONFIRMED_BINANCE_FILL'}}});
+    if (commissionAccounting.status === 'PENDING') {
+      await position.update({entryFee:null,fees:null,netPnl:null,realizedR:null});
+      await this.events.add('COMMISSION_VALUATION_PENDING',pendingMessage,'WARN',{positionId:position.id,executionState:position.thesis.executionState,commissions:commissionAccounting.commissions});
+      return;
+    }
+    const commission = commissionAccounting.convertedTotal;
     const netChecked = this.portfolio.validatePostFill({ ...riskContext, op: { ...op, stopPrice: stop, targetCandidates: [target], entryReference: n(stopRow.markPrice) || op.entryReference }, fillPrice: actual, quantity: qty, leverage: plan.leverage, policy: position.policySnapshot, exchange, entryCommission: commission, plan });
     await position.update({ entryFee: commission, fees: commission, netPnl: -commission, thesis: { ...position.thesis, postFillRisk: netChecked, initialExecution: { entryPrice: actual, quantity: qty, notional: actual * qty, margin: actual * qty / n(plan.leverage), leverage: plan.leverage, riskUsd: risk, source: 'CONFIRMED_BINANCE_FILL' } } });
     if (!netChecked.accepted) throw Object.assign(Error('Riesgo neto LIVE post-comisión fuera de límites.'), { code: 'REJECTED_POST_FILL_RISK', risk: netChecked });
@@ -435,6 +455,7 @@ class ExecutionService {
       "UNPROTECTED_AUTO_CLOSE",
       `${position.symbol}: cierre reduce-only por riesgo post-fill o protección incompleta.`,
       "CRITICAL",
+      {positionId:position.id,cause:position.thesis?.executionFailure?.code || 'EXECUTION_OR_RISK_FAILURE'},
     );
     const close = (
       await this.order(

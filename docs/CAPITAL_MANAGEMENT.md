@@ -93,3 +93,6 @@ La exposición inicial confirmada se toma de `thesis.initialExecution`; si falta
 La exposición actual usa `remainingQuantity`, `notional` y `margin`. Margen liberado = margen inicial confirmado − margen actual; describe capital ya no reservado, no ganancia. Riesgo inicial permanece inmutable. Riesgo abierto usa stop vigente y cantidad restante; puede reducirse por cantidad, stop o ambos.
 
 `realizedResult.netPnl` reconcilia `grossPnl - fees + funding`. El flotante usa sólo `remainingQuantity`. La tarjeta diaria aplica otra ventana: fills ejecutados hoy UTC menos sus comisiones, incluso para posiciones abiertas.
+# Límite contable LIVE tras el incidente SOLUSDC
+
+En LIVE una comisión con `commissionAsset` distinto del asset de liquidación se conserva nativa. Hasta recibir conversión histórica auditada, fees/net PnL en moneda de capital son desconocidos y V3 bloquea nuevas entradas; nunca contabiliza BNB como USDC. Una posición provisional sin fill sólo libera slot, margen y riesgo cuando Binance confirma orden terminal sin ejecución y exposición flat. Una entrada de respuesta incierta conserva la reserva y ownership hasta reconciliar. Véase [auditoría LIVE](LIVE_AUDIT_2026-09-30.md).

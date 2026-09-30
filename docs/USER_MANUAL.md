@@ -39,3 +39,6 @@ Detalle separa Estado actual, Exposición, Resultado hasta ahora, Gestión autom
 Resultado realizado neto = PnL bruto realizado − comisiones + funding. Resultado neto acumulado abierto = realizado neto + no realizado de la cantidad restante. Riesgo al stop se muestra separado y no incluye slippage, gaps, fees ni funding futuros.
 
 La timeline usa sólo snapshots, Orders, Fills, stop updates y eventos de funding/reconciliación persistidos. Registros sin evidencia muestran **No disponible**. **PnL realizado hoy V3** conserva la suma de fills y comisiones del día UTC y excluye funding; Centro de mando y Cartera muestran sólo la cifra compacta.
+# Mensajes LIVE de comisiones y protecciones
+
+En LIVE la comisión cobrada y su moneda proceden de Binance, no de “Comisión PAPER”. Si aparece “comisión pendiente de valuación”, la cantidad nativa está guardada, pero el resultado neto en USDC/USDT permanece desconocido y las nuevas entradas se bloquean. “Fills pendientes de verificar” exige consultar userTrades antes de cualquier recuperación. El estado “protegida” sólo es válido cuando STOP y TAKE PROFIT se confirmaron en Binance. Consulte [la auditoría LIVE](LIVE_AUDIT_2026-09-30.md) antes de volver a operar con dinero real.

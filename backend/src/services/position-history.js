@@ -86,12 +86,13 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     reductionPct, marginReleased,
   };
 
-  const fillFees = fills.length ? sum(fills, 'commission') : null;
+  const convertedFees = fills.map(fill=>require('./commissions').valuedFillCommission(fill,p));
+  const fillFees = fills.length && convertedFees.every(value=>value !== null) ? convertedFees.reduce((total,value)=>total+value,0) : null;
   const fillGross = exitFills.length ? sum(exitFills, 'realizedPnl') : null;
   const fees = finite(p.fees) ?? fillFees;
   const gross = finite(p.grossPnl) ?? fillGross ?? (entryFills.length ? 0 : null);
   const funding = finite(p.funding) ?? 0;
-  const commissionAssetsValid = fills.every(fill => !Number(fill.commission || 0) || !fill.commissionAsset || fill.commissionAsset === p.settlementAsset);
+  const commissionAssetsValid = convertedFees.every(value=>value !== null);
   const calculatedNet = gross != null && fees != null && commissionAssetsValid ? gross - fees + funding : null;
   const realizedResult = {
     grossPnl: gross, commissions: fees, funding,
@@ -99,6 +100,8 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     formula: 'grossRealizedPnl - commissions + funding',
     source: finite(p.netPnl) != null ? 'POSITION_ACCOUNTING' : calculatedNet != null ? 'PERSISTED_FILLS' : 'UNAVAILABLE',
     commissionAssetsValid,
+    commissionValuationStatus:p.thesis?.commissionAccounting?.status || (commissionAssetsValid?'VALUED':'PENDING'),
+    nativeCommissions:fills.map(fill=>({amount:fill.commission,asset:fill.commissionAsset})),
     reconciles: calculatedNet == null || finite(p.netPnl) == null ? null : Math.abs(calculatedNet - finite(p.netPnl)) < 1e-8,
   };
   const unrealizedResult = {
@@ -176,7 +179,8 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     const quantity = related.length ? sum(related, 'quantity') : Number(order.filledQuantity);
     const price = related.length && quantity > 0 ? related.reduce((total, fill) => total + Number(fill.quantity || 0) * Number(fill.price || 0), 0) / quantity : finite(order.averagePrice);
     const grossPnl = related.length ? sum(related, 'realizedPnl') : null;
-    const commission = related.length ? sum(related, 'commission') : null;
+    const converted = related.map(fill=>require('./commissions').valuedFillCommission(fill,p));
+    const commission = related.length && converted.every(value=>value !== null) ? converted.reduce((sum,value)=>sum+value,0) : null;
     const netPnl = grossPnl != null && commission != null ? grossPnl - commission : null;
     const afterQuantity = beforeQuantity != null ? Math.max(0, beforeQuantity - quantity) : null;
     const marginBefore = historical.margin != null && historical.quantity > 0 && beforeQuantity != null ? historical.margin * beforeQuantity / historical.quantity : null;

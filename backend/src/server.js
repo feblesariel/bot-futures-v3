@@ -224,6 +224,7 @@ async function main() {
         onboardingCompleted: Boolean(bot.onboardingCompleted),
         ...(bot.mode === "PAPER" ? { paperBalance: bot.paperBalance, paperInitialEquity: bot.paperInitialEquity } : {}),
         policy: mergePolicy(bot.policy),
+        policyFields: require('./services/policy-context').fields,
         policyLimits: { ...require('./services/policy-validation').policyLimits, ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0 } } : {}) },
         champion: bot.champion,
         challenger: bot.challenger,
@@ -263,6 +264,7 @@ async function main() {
       if (research.running && (modeChanged || requestedSettlement !== bot.settlementAsset)) throw fault('Espere a que termine Research antes de cambiar el entorno.', 'RESEARCH_BUSY', 409);
       if (!["PAPER", "LIVE"].includes(nextMode)) throw fault("Modo inválido.");
       const saved = bot.environmentPolicies?.[nextMode];
+      require('./services/policy-context').validatePolicyPayload(req.body,modeChanged ? saved?.policy || mergePolicy({}) : mergePolicy(bot.policy),nextMode);
       const policy = mergePolicy({ ...(modeChanged ? saved?.policy || { allocatedCapital: nextMode === "PAPER" ? Number(bot.paperBalance) : 0 } : bot.policy), ...req.body.policy });
       if(nextMode==='PAPER' && bot.paperInitialEquity!=null && Number(bot.paperInitialEquity)>0) {
         if(req.body.policy?.allocatedCapital!=null && Number(req.body.policy.allocatedCapital)!==Number(bot.paperInitialEquity))throw fault('Para cambiar el capital PAPER utilice Reiniciar PAPER. Guardar límites no modifica el saldo ni el experimento actual.','PAPER_CAPITAL_REQUIRES_RESET',409);
