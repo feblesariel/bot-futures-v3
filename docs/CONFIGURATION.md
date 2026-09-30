@@ -56,7 +56,9 @@ ya abierta.
 - **Sobrecompra / sobreventa**: cruce que arma un candidato SHORT/LONG sólo en
   un régimen compatible.
 - **Dynamic RSI**: usa trails normal, medio y extremo, con thresholds
-  configurables. Desactivado, usa únicamente Fixed Trail.
+  configurables. Desactivado, usa únicamente Fixed Trail. El check ocupa una
+  fila independiente encima de los inputs, de modo que Sobrecompra/Sobreventa
+  conservan su alineación en la grilla.
 - **Validez del extremo**: tiempo desde la entrada a la zona. Al vencer exige
   salir y volver a entrar; no rearma dentro de la misma zona.
 - **Cooldown**: espera posterior al cierre antes de permitir otro candidato del

@@ -4,11 +4,11 @@ let settlementAsset = "USDT";
 export const setMoneyAsset = (asset) => {
   if (["USDT", "USDC"].includes(asset)) settlementAsset = asset;
 };
-export const num = (value, max = 2) =>
+export const num = (value, max = 2, min = 0) =>
   !missing(value) && Number.isFinite(Number(value))
     ? new Intl.NumberFormat("es-AR", {
         maximumFractionDigits: max,
-        minimumFractionDigits: 0,
+        minimumFractionDigits: min,
       }).format(Number(value))
     : "—";
 export const money = (value, asset = settlementAsset) =>
@@ -40,8 +40,8 @@ export const formatSpread = value => missing(value) ? '—' : `${num(value, 4)}%
 export const formatDuration = seconds => { if (missing(seconds) || !Number.isFinite(Number(seconds))) return '—'; const s = Math.max(0, Math.floor(Number(seconds))), m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? `${d} d ${h % 24} h` : h ? `${h} h ${m % 60} min` : m ? `${m} min ${s % 60} s` : `${s} s`; };
 export const formatDateTime = value => date(value);
 export const ratio = (value) => num(value, 2);
-export const percent = (value) =>
-  !missing(value) && Number.isFinite(Number(value)) ? `${num(value, 2)}%` : "—";
+export const percent = (value, max = 2, min = 0) =>
+  !missing(value) && Number.isFinite(Number(value)) ? `${num(value, max, min)}%` : "—";
 export const date = (value) =>
   value && Number.isFinite(new Date(value).getTime())
     ? new Date(value).toLocaleString("es-AR")

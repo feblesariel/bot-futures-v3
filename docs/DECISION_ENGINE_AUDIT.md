@@ -29,7 +29,7 @@ Revisión sobre `b34c59c`, exclusivamente fuentes y documentación. No hay DB, d
 
 A=bug demostrable; B=inconsistencia de diseño; C=mejora estructural; D=hipótesis que requiere evidencia; E=limitación. Ninguna clasificación implica rentabilidad ni ejecución validada. Estado inicial de pruebas operativas: **NOT_TESTED_IN_THIS_ENVIRONMENT**.
 
-Lectura y cambios al 30/09/2026: HEAD base `b34c59c` más el diff sin commit de esta auditoría. Describe las fuentes resultantes; Git HEAD no se modifica hasta que el usuario las integre. No es validación de rentabilidad. Los snapshots históricos prevalecen sobre defaults actuales. Consulte [consolidación](PRODUCT_CONSOLIDATION.md) y [suite/plan operativo](REPOSITORY_MAINTENANCE.md).
+La auditoría original del30/09/2026 partió de `b34c59c` y luego se integró en `bf6dd38`. Los apartados1–15 describen las fuentes resultantes con los ajustes UI del apartado17; el apartado16 conserva el informe y estado Git al cierre de la auditoría original. No es validación de rentabilidad. Los snapshots históricos prevalecen sobre defaults actuales. Consulte [consolidación](PRODUCT_CONSOLIDATION.md) y [suite/plan operativo](REPOSITORY_MAINTENANCE.md).
 
 ## 1. Universo y datos
 
@@ -251,7 +251,7 @@ Una penalización de correlación y un rechazo REJECTED_CORRELATION son resultad
 
 `PullbackTrace.observe` v2 registra trendDetectedAt, pullbackStartedAt, extremo previo, máxima profundidad adversa, distancia EMA20, EMA touch/cross, higherLow/lowerHigh, ROC5/RSI/volume ratio/volumen medio, recoveryEventAt y confirmationAt. Conserva hasta 48 slots de vela (actualizaciones de la misma vela reemplazan el slot), no un array infinito por tick. Reinicia ante gap>5min, pullback con edad>=48×5min, pérdida de elegibilidad, cierre o reset de contexto. Se persiste en features.setupTrace del candidato y en decisiones NO_SETUP deduplicadas por símbolo/vela 5m.
 
-TREND_OBSERVED, NEAR_EMA, REAL_PULLBACK_OCCURRED y RECOVERY_CONFIRMED son diagnóstico. La corrección observada es movimiento adverso de precio, no una certificación de swing estructural. El requisito de un pullback previo o higherLow estricto sólo se aplica a variantes Research solicitadas explícitamente; no modifica thresholds productivos (1,1 ATR, RSI48/52, volumen0,35, buffer0,45 ATR). El detalle muestra tiempos, profundidad, volumen candidato al primer acercamiento a EMA, volumen de recuperación y volumen trigger sólo cuando pasan todos los filtros del setup. Una recuperación inferida por trayectoria no prueba que el trade ganará.
+TREND_OBSERVED, NEAR_EMA, REAL_PULLBACK_OCCURRED y RECOVERY_CONFIRMED son diagnóstico. La corrección observada es movimiento adverso de precio, no una certificación de swing estructural. El requisito de un pullback previo o higherLow estricto sólo se aplica a variantes Research solicitadas explícitamente; no modifica thresholds productivos (1,1 ATR, RSI48/52, volumen0,35, buffer0,45 ATR). setupTrace conserva tiempos, profundidad, volumen candidato al primer acercamiento a EMA, volumen de recuperación y volumen trigger sólo cuando pasan todos los filtros del setup; se consulta mediante API/journal. Una recuperación inferida por trayectoria no prueba que el trade ganará.
 
 ## 15. Separación de entornos y reset
 
@@ -260,6 +260,8 @@ PAPER/LIVE poseen políticas, stablecoin, versiones Champion/Challenger y datase
 Reset total PAPER es transaccional, con confirmación RESET PAPER y aceptación adicional de posiciones simuladas abiertas. Borra Position/Order/Fill, Decision/Opportunity/Event/MarketSnapshot/BacktestRun/FinancialAccount/RiskState PAPER, reinicia capital y versiones PAPER, y vacía runtime/cooldowns/shadow. No toca filas LIVE ni secrets/login. Research en ejecución bloquea reset/cambio de entorno para evitar que un job repueble el dataset borrado.
 
 ## 16. Informe de cierre de auditoría — 30/09/2026
+
+Registro histórico de la auditoría original; el ajuste de presentación posterior se describe en el apartado17.
 
 ### 16.1 Resumen ejecutivo
 
@@ -312,7 +314,7 @@ plan.sizing y postFillRisk permiten reconstruir pedido, base, presupuestos antes
 | PAPER | ENTRY/EXIT usan costo adverso común, inputs por salida ligados a orderId y fees separadas. Spread del último scan no es book de cada tick. Funding interval metadata/fallback8h existe en HEAD; tasa inicial/precio observado/downtime siguen estimados. Cost stress×1,5/2 sólo Research |
 | Learning | Fórmula points±5/sizing0,8–1,05 y count gate conservados; count/weightSum/Kish ESS separados. Grupos anidados no se suman; ESS no crea independencia ni corrige autocorrelación. No ML/LLM ni modificación de hard limits |
 | Accounting / capital | Una fuente financiera: realizado/cash/reserva/utilizable separados. Ganancia flotante no reinvertida, pérdida flotante limita capacidad sin asiento ficticio. Locks de balance/posición evitan escrituras desde snapshot financiero viejo; semántica UI/API/docs alineada |
-| Decision Journal / UI | Guarda batch comparado, score, original signal reference, plan/multiplicadores/caps/constraints y cambio post-fill. Detalle progressive disclosure con explicación humana, score/Learning/correlación/trace, gestión/fills y tamaño histórico. Datos antiguos ausentes: No disponible |
+| Decision Journal / UI | Guarda batch comparado, score, original signal reference, plan/multiplicadores/caps/constraints y cambio post-fill. Detalle ofrece resumen, explicación humana de entrada/sizing y tamaño histórico; desgloses técnicos/gestión/fills se consultan en API/journal. Datos antiguos ausentes: No disponible |
 
 ### 16.5 Cambios no realizados y fundamento
 
@@ -413,7 +415,7 @@ Estos resultados autorizan únicamente la conclusión de coherencia/sintaxis est
 | Pendiente | Motivo / comprobación exacta |
 |---|---|
 | npm test | Dependencias ausentes aquí; ejecutar los43 casos y registrar resultado real, corrigiendo fallos antes de PAPER |
-| build/JSX/UI | Dependencias y navegador; compilar y revisar Detalle nuevo/antiguo, unidades y disclosure desktop/móvil |
+| build/JSX/UI | Dependencias y navegador; compilar y revisar Detalle nuevo/antiguo, unidades y resumen desktop/móvil |
 | migrate/doctor | DB/instalación ausentes; comprobar esquema existente, backups, migraciones y conservación del ledger |
 | MySQL/worker/API | Aislamiento/locks/cola/recovery reales no reproducidos aquí; validar transacciones y Research en instalación preparada |
 | Scanner/PAPER/exits | Requieren servicios/datos públicos; esperar triggers reales o dejar integración pendiente; tests técnicos no prueban oportunidad espontánea |
@@ -442,3 +444,13 @@ Hipótesis D prioritarias: pullback real vs proximidad EMA; HL-LH/fallback; MR c
 Se actualizaron los17 documentos obligatorios, además de README y GLOSSARY, manteniendo este documento como auditoría y REPOSITORY_MAINTENANCE como suite/procedimiento. Funding ya era metadata+fallback8h en HEAD base; la divergencia antigua era documental. Disponible/Utilizable/riskBasis se corrigieron según AccountingService, no se alteró su fórmula para fabricar capital. Versiones de ejecución/modelos se conservan por snapshot; no se reetiqueta historia.
 
 Estado final esperado/revisado:41 archivos tracked modificados +10 nuevos (51 paths). Git HEAD sigue en b34c59c; ningún archivo staged, ningún commit/push. git diff --stat describe sólo tracked; los10 nuevos se muestran con git status --short --untracked-files=all y no deben omitirse al revisar/integrar. git diff --check limpio. El worktree es deliberadamente no limpio porque contiene esta implementación pendiente de revisión y validación operativa.
+
+## 17. Ajuste de presentación tras revisión del frontend
+
+Sobre HEAD `bf6dd38`, a pedido del operador: Mercados muestra Watch Score con dos decimales fijos en tabla y chips Active Watch; spread/funding también con dos decimales fijos en porcentaje. Funding conserva conversión tasa×100 y ausencia de datos se presenta como —. El formato conserva el valor y ranking internos.
+
+Se retiraron de PositionDetail los desplegables «Detalle de señal, score y sizing» y «Recorrido de la operación». Se conserva el resumen financiero/histórico y «Por qué abrió esta operación» con explicación humana del sizing. Los desgloses de señal, presupuestos, score, Learning, correlación, trazas, fills y gestión siguen persistidos y disponibles en API/journal. El cambio es de presentación y no modifica backend, estrategias, riesgo ni contabilidad.
+
+En Configuración → Estrategias → Reversión a la media, el check «Dynamic RSI» ocupa una fila independiente encima de la grilla de inputs. Sobrecompra/Sobreventa vuelven a iniciar la primera fila juntas; el valor dynamicEnabled y su guardado conservan el comportamiento anterior.
+
+Build JSX y revisión visual en navegador: **NOT_TESTED_IN_THIS_ENVIRONMENT**. En PC preparada, ejecutar `npm run build` y comprobar Mercados con scores enteros/fraccionarios y porcentajes cero/positivos/negativos, además de Detalle abierto/cerrado y registros antiguos sin datos; las dos secciones retiradas no deben aparecer. No requiere migraciones.
