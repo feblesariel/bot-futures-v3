@@ -202,10 +202,10 @@ async function main() {
     wrap(async (req, res) => {
       const bot = await engine.config(),
         credential = await db.ExchangeCredential.findOne({
-          attributes: ["apiKeyMasked", "status"],
+          attributes: [...require('./services/credential-status').credentialFields('binance'), "status"],
         }),
         tg = await db.TelegramConfiguration.findOne({
-          attributes: ["enabled", "status"],
+          attributes: [...require('./services/credential-status').credentialFields('telegram'), "enabled", "status"],
         });
       const transitioning = Boolean(engine.contextBusy || engine.starting || engine.stopping);
       const managedOpenPositions = await db.Position.count({ where: { mode: bot.mode, managedByBot: true, status: active } });
@@ -228,8 +228,8 @@ async function main() {
         policyLimits: { ...require('./services/policy-validation').policyLimits, ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0 } } : {}) },
         champion: bot.champion,
         challenger: bot.challenger,
-        binance: credential,
-        telegram: tg,
+        binance: require('./services/credential-status').credentialView(credential,'binance'),
+        telegram: require('./services/credential-status').credentialView(tg,'telegram'),
         liveAvailable: cfg.liveEnabled,
         privateValidationRequired: !cfg.liveEnabled,
       });
@@ -400,7 +400,7 @@ async function main() {
           "ENGINE_MUST_STOP",
           409,
         );
-      if (!req.body.apiKey || !req.body.apiSecret)
+      if (typeof req.body.apiKey !== 'string' || !req.body.apiKey.trim() || typeof req.body.apiSecret !== 'string' || !req.body.apiSecret.trim())
         throw fault("Ingrese API Key y API Secret.");
       await secrets.saveBinance(req.body.apiKey, req.body.apiSecret);
       binance.client = null;
@@ -437,8 +437,6 @@ async function main() {
   app.post(
     "/api/telegram",
     wrap(async (req, res) => {
-      if (!req.body.token || !req.body.chatId)
-        throw fault("Ingrese Bot Token y Chat ID.");
       await secrets.saveTelegram(
         req.body.token,
         req.body.chatId,
@@ -451,7 +449,7 @@ async function main() {
     "/api/telegram/test",
     wrap(async (req, res) =>
       res.json(
-        await telegram.send("Trading Bot V3: conexión verificada.", {
+        await telegram.send(require('./services/notification-formatters').formatNotification('TEST'), {
           strict: true,
         }),
       ),

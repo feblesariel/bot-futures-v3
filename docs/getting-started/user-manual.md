@@ -21,7 +21,7 @@ En una instalación con historia, revise su contexto antes de cualquier actualiz
 | Configuración | Políticas, credenciales y preparación LIVE |
 | Ayuda | Glosario y significado de métricas |
 
-Learning aparece como indicador; Research tiene una vista de comparación, mientras Shadow y los datos detallados de decisiones siguen disponibles mediante API. El dashboard no inicia experimentos por visitarlo.
+Learning aparece como indicador. Research no está disponible como pantalla del producto por ahora; su infraestructura, Shadow y decisiones detalladas siguen disponibles mediante API autenticada. /research vuelve a Centro de mando. El dashboard no inicia experimentos por visitarlo.
 
 ## Capital y límites
 
@@ -89,6 +89,8 @@ Las protecciones duras LIVE permanecen en Binance durante una interrupción de N
 
 ## Mercados
 
+Confianza conserva la escala backend 0–100: muestra como máximo un decimal con coma y / 100 en una línea; ausencia = —. No se recorta ni reescala el dato.
+
 Watch Score ordena de mayor a menor, con empate por símbolo y sin score al final. Score, spread y funding muestran dos decimales; los dos últimos son porcentajes. Ausencias se muestran como —.
 
 Actualizar vuelve a consultar la vista, no fuerza un nuevo escaneo. Reconectar Market Data utiliza el resync del watchdog y se ofrece ante fallos; no reinicia streams saludables.
@@ -109,7 +111,9 @@ No es un procedimiento de diagnóstico ni de mantenimiento. [PAPER](../operation
 
 ## Conexión y notificaciones
 
-Telegram requiere Bot Token y Chat ID guardados desde Configuración. Binance y Telegram almacenan secretos cifrados. No publique .env ni regenere APP_MASTER_KEY después de guardar credenciales.
+Binance y Telegram muestran Configurado, Incompleto o Sin configurar según las credenciales cifradas almacenadas. Los inputs permanecen vacíos para protegerlas; no significan que falten. Telegram separa Configurado de Activado: puede conservar token/chat y estar desactivado. Con ambos campos vacíos puede cambiar Activado sin reemplazar secretos; para sustituirlos complete el par. Binance exige ambas claves nuevas y motor detenido para reemplazarlas. Configurado no certifica conexión ni permisos. No publique .env ni regenere APP_MASTER_KEY.
+
+Telegram usa mensajes compactos con estrategia/versión, moneda y cifras de fuente confirmada. El cierre muestra neto sólo cuando está disponible; si falta valuación lo indica. Los disparadores actuales se conservan: apertura, cierre PAPER, candidato RSI armado/vencido, inicio y prueba. Existen plantillas para parcial, stop, lock, degradación y crítico, sin añadir envíos nuevos ni avisos de cierre LIVE en esta pasada de UX. Una falla de Telegram no detiene el trading.
 
 Si falla la carga inicial, use Reintentar y consulte detalles técnicos. Una base nueva válida abre onboarding. Un 500/503 o fallo de red no elimina la sesión; logout del navegador no detiene el backend.
 
@@ -119,7 +123,7 @@ En Configuración, Motor estratégico permite V3 / V3.1. Cada entorno conserva s
 
 El detalle de posición muestra un badge V3/V3.1 y motivos reales: pullback confirmado, HL/LH o fallback autorizado, recovery y volumen. Sigue siendo simple, con resumen/gestión/timeline/motivos, sin paneles técnicos nuevos.
 
-Research permite comparar V3/V3.1 sobre mismos datos con costos ×1/1,5/2 y walk-forward OOS, mostrar buckets y confianza de Learning. Actualizar resultados no activa una versión. Capturar recall Top20/30/50 es una lectura pública explícita, sin modificar scanner ni enviar órdenes; repetir capturas permite observar el lifecycle y sus límites. No se ejecuta al visitar el Centro de mando.
+La infraestructura Research conserva comparación V3/V3.1 sobre mismos datos, costos ×1/1,5/2, walk-forward OOS, buckets y confianza de Learning. No está expuesta en la navegación normal. La API autenticada conserva capturas públicas Top20/30/50 sin modificar scanner ni enviar órdenes.
 
 ---
 

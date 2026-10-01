@@ -69,13 +69,17 @@ Promoción requiere el mismo hash completo del Challenger, versión, modo/asset,
 
 ## Comparación productiva V3 / V3.1
 
-POST /api/backtests acepta strategyEngineVersion=3/3.1 y compareVersions=true, independientemente de la versión operativa seleccionada. La pantalla Research permite comparar sin cambiar configuración/activar trading. Mismo dataset/hash, capital, restricciones, timeframe y costos por nivel: filas V3/V3.1 para ×1, ×1,5 y ×2. Stress escala fees y slippage adverso, preservando funding histórico. Cada fila guarda fingerprints, PnL cerrado, expectancyR, PF, win rate, ganador/perdedor medios, DD mark-to-market, MFE/MAE, fees, tiempo acumulado de posiciones y contribución de ganadores >=3R.
+POST /api/backtests acepta strategyEngineVersion=3/3.1 y compareVersions=true, independientemente de la versión operativa seleccionada. La infraestructura Research permite comparar mediante API autenticada sin cambiar configuración/activar trading; su pantalla no está expuesta actualmente. Mismo dataset/hash, capital, restricciones, timeframe y costos por nivel: filas V3/V3.1 para ×1, ×1,5 y ×2. Stress escala fees y slippage adverso, preservando funding histórico. Cada fila guarda fingerprints, PnL cerrado, expectancyR, PF, win rate, ganador/perdedor medios, DD mark-to-market, MFE/MAE, fees, tiempo acumulado de posiciones y contribución de ganadores >=3R.
 
 Walk-forward por cada versión/costo conserva warm-up y OOS no superpuestos. OpenAtEnd identifica censura. Las advertencias incluyen muestra insuficiente y falta de robustez bajo costos adversos; no hay ganador automático ni autoactivación LIVE. V3.1 usa confirmación/revalidación/snapshots y runner del core; el reloj de calculate es histórico, no Date.now del host. Learning V3.1 consume únicamente cierres anteriores de su simulación, con bootstrap determinista.
 
 Familias adicionales, sólo con V3.1: TP_REAL_PULLBACK, TP_STRUCTURE, TP_CONFIRMATION, TP_VOLUME; BREAKOUT_COMPRESSION, BREAKOUT_EXPANSION, BREAKOUT_VOLUME, BREAKOUT_CANDLE; REGIME_STRENGTH, RELATIVE_ATR, DYNAMIC_SCORE, RUNNER, TIME_STOP, LEARNING_CONFIDENCE. Cada variante cambia un factor conceptual, conserva caps/capital y usa holdout exploratorio. No modifica políticas operativas ni optimiza defaults por el mejor backtest. Las familias baseline siguen disponibles.
 
-El collector Top50 ahora permite adquisición pública explícita desde Research. Panel/lifecycle se mantienen separados de Active Watch y se persisten en BacktestRun, sin archivos de evidencia ni operaciones. Capturas muestreadas no demuestran recall intratick; conteos se interpretan con disponibilidad/duración/gaps y nunca se completan con ceros ficticios.
+El collector Top50 ahora permite adquisición pública explícita desde la API Research. Panel/lifecycle se mantienen separados de Active Watch y se persisten en BacktestRun, sin archivos de evidencia ni operaciones. Capturas muestreadas no demuestran recall intratick; conteos se interpretan con disponibilidad/duración/gaps y nunca se completan con ceros ficticios.
+
+## Disponibilidad de presentación
+
+Research no está expuesto actualmente en la navegación normal del frontend; /research vuelve a Centro de mando (o al acceso seguro si no hay sesión). El componente de presentación queda aislado. Backend, worker, endpoints autenticados, backtesting, comparación V3/V3.1, walk-forward/OOS, stress de costos, scanner recall y estadísticas Learning se conservan. No se inicia ningún experimento al navegar.
 
 ---
 

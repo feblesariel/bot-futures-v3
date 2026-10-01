@@ -66,6 +66,10 @@ StrategyEngine comparte detectores V3 baseline y V3.1 Alpha (alpha.js) con ambos
 
 FeatureEngine añade pace, ATR relativo por observación, separación EMA/ATR, eficiencia direccional y calidad de vela sin sustituir features V3. ExitManager utiliza exclusivamente snapshot de cada posición; PARTIAL_RUNNER conserva SL obligatorio y TP distante confirmado mediante las rutas LIVE existentes. trade-analytics.js proyecta hitos/extremos y beta/residuales descriptivos, sin modificar presupuestos de riesgo. Research usa el mismo core y mantiene ejecución histórica fuera del proceso operativo.
 
+## Presentación de notificaciones y credenciales
+
+notification-formatters.js centraliza idioma, números y plantillas Telegram a partir de datos confirmados; no calcula resultados financieros ni decide eventos. Los call sites existentes cambian sólo texto, manteniendo disparadores y envío no bloqueante. credential-status.js proyecta presencia de secretos sin descifrarlos ni serializarlos. Las conexiones distinguen configuración, activación y diagnóstico. Research permanece en backend y su presentación está fuera de navegación; la ruta anterior se normaliza a Centro de mando.
+
 ---
 
 [Volver al índice](../README.md)

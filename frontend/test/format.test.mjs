@@ -25,3 +25,10 @@ test('timeline hours use complete compact 24-hour time without meridiem fragment
  assert.match(format.timelineTime('2026-09-30T22:01:54Z'),/^\d{2}:\d{2}:\d{2}$/);
  assert.equal(format.timelineTime(null),'—');assert.equal(format.timelineTime('invalid'),'—');
 });
+
+test('regime confidence displays Spanish locale, at most one decimal, and never clamps backend values',()=>{
+ assert.equal(format.formatConfidence(9.391492797849),'9,4 / 100');
+ assert.equal(format.formatConfidence(21.312345),'21,3 / 100');assert.equal(format.formatConfidence(33.5),'33,5 / 100');
+ for(const value of [null,undefined,'',NaN])assert.equal(format.formatConfidence(value),'—');
+ assert.equal(format.formatConfidence(121.3),'121,3 / 100');assert.equal(format.formatConfidence(-2.34),'-2,3 / 100');
+});

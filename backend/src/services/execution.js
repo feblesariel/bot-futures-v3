@@ -1,4 +1,5 @@
 const db = require("../models");
+const {formatNotification}=require("./notification-formatters");
 const { quantize } = require("./binance");
 const { paperExecutionPrice } = require('./paper-costs');
 const {valueCommissions,pendingMessage} = require('./commissions');
@@ -208,7 +209,7 @@ class ExecutionService {
         );
         void this.telegram
           .send(
-            `${mode} ${op.symbol} ${op.direction} abierta. Riesgo ${n(position.plannedRiskUsd).toFixed(2)}; protección ${mode === "PAPER" ? "simulada" : "confirmada en Binance"}.`,
+            formatNotification('ENTRY',{position}),
           )
           .catch(() => {});
         return position;
@@ -625,7 +626,7 @@ class ExecutionService {
         );
         void this.telegram
           .send(
-            `PAPER ${current.symbol} ${current.side} cerrada por ${reason}.`,
+            formatNotification('CLOSE',{position:current}),
           )
           .catch(() => {});
       } else

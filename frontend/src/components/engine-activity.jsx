@@ -11,7 +11,10 @@ export default function EngineActivity({activity}) {
   const stale=Number.isFinite(deadline)&&(Date.now()>=deadline||expiredAt>=deadline);
   return <div className="engine-activity" data-activity={stale?'STALE':activity?.type||'UNAVAILABLE'}>
     <span className="engine-activity-label">Actividad actual</span>
-    <p><span className="activity-dot" aria-hidden="true">●</span><b>{stale?'Actividad sin actualizar':activity?.message||'Actividad no disponible'}</b></p>
-    {(stale||activity?.detail)&&<small>{stale?'Esperando información reciente del motor':activity.detail}</small>}
+    <div className="engine-activity-body">
+      <span className="activity-dot" aria-hidden="true">●</span>
+      <b>{stale?'Actividad sin actualizar':activity?.message||'Actividad no disponible'}</b>
+      {(stale||activity?.detail)&&<small>{stale?'Esperando información reciente del motor':activity.detail}</small>}
+    </div>
   </div>;
 }

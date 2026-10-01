@@ -50,6 +50,10 @@ export const formatQuantity = quantity;
 export const formatPercent = value => percent(value);
 export const formatR = value => missing(value) || !Number.isFinite(Number(value)) ? '—' : `${num(value, 2)} R`;
 export const formatScore = value => num(value, 2);
+export const formatConfidence = value => {
+  const text = num(value, 1);
+  return text === '—' ? text : `${text} / 100`;
+};
 export const formatRsi = value => num(value, 1);
 export const formatFunding = value => missing(value) ? '—' : `${num(Number(value) * 100, 4)}%`;
 export const formatSpread = value => missing(value) ? '—' : `${num(value, 4)}%`;

@@ -137,6 +137,14 @@ Motor estratégico muestra V3 baseline / V3.1 Alpha Engine. PAPER y LIVE conserv
 
 Los defaults estratégicos nuevos se completan al guardar V3.1. Los parámetros comunes explícitos se preservan: no se cambian caps, leverage, cupos ni Top N. En Parámetros avanzados aparecen confirmación/persistencia, mínimo de tiempo para pace, estructura/fallback TP y calidad BO. TP/BO permiten HARD_TARGET o PARTIAL_RUNNER con parcial/BE/trailing y TP de seguridad. MR conserva salida tradicional. Runner inválido, sin parcial/protección/trailing o target seguro, se rechaza.
 
+## Presentación de estrategias y conexiones
+
+La activación de cada estrategia permanece visible; los parámetros conservan sus valores bajo Parámetros avanzados. MR agrupa RSI/extremos, recovery/trail, validez/cooldown y salidas; TP agrupa pullback, estructura, recovery/confirmación, volumen y salidas; Breakout agrupa rango/expansión, vela, extensión/confirmación, volumen y salidas. La grilla usa dos columnas en desktop y una en tablet/móvil. Reorganizar campos no altera policy ni defaults.
+
+Binance y Telegram muestran Configurado cuando están almacenados ambos secretos con sus datos de cifrado, Incompleto si faltan partes y Sin configurar si no hay credenciales. Configurado no significa conexión validada ni permisos de trading; tampoco equivale a Telegram Activado. GET /api/config expone sólo credentialsConfigured, credentialsState, status y, para Telegram, enabled; nunca devuelve contenido cifrado ni secretos.
+
+Para reemplazar credenciales se completa el par entero. Binance rechaza campos vacíos; no borra las claves guardadas. Telegram permite guardar sólo Activado dejando ambos campos vacíos si el par ya está completo; conserva token/chat cifrados. Una sustitución parcial se rechaza. Cambiar claves Binance conserva la restricción de motor detenido.
+
 ---
 
 [Volver al índice](../README.md)

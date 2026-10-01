@@ -17,6 +17,7 @@ import {
   quantity,
   formatR,
   formatDuration,
+  formatConfidence,
 } from "./format";
 import { Card, MetricCard as Metric, EmptyState as Empty, Badge, DataTable as Table, LoadingState as SectionLoading, ErrorState as SectionError, Pagination as Pager, Button, Modal, Alert, FormField, AppShell, Sidebar, PageContainer, BadgeGroup, ButtonGroup } from './components/ui';
 import PositionDetail, { ManagementBadges } from './components/position-detail';
@@ -24,18 +25,12 @@ import PerformanceCards from './components/performance-cards';
 import EngineActivity from './components/engine-activity';
 import CloseAllButton from './components/close-all';
 import ContractLink from './components/contract-link';
-import Research from './components/research';
+import {pages,redirectResearch} from './navigation';
+import CredentialStatus from './components/credential-status';
+import StrategySettings from './components/strategy-settings';
 import {availableCapitalView,capacityHelp} from './operation-ux';
 import {CommissionDetail,commissionSummary} from './components/commissions';
 
-const pages = [
-  ["center", "Centro de mando"],
-  ["scanner", "Mercados"],
-  ["portfolio", "Cartera"],
-  ["research", "Research"],
-  ["settings", "Configuración"],
-  ["help", "Ayuda"],
-];
 const limits = [
   ['minimumEffectiveRiskFraction', 'Fracción mínima de riesgo concedido (0–1)', 'Después de los multiplicadores, el tamaño debe conservar esta fracción del riesgo solicitado. Default 0,50; rechaza remanentes pequeños, sin mínimo fijo de nocional.'],
   [
@@ -535,6 +530,7 @@ function FirstRunWizard({ config, complete, busy }) {
 }
 
 function App() {
+  useEffect(() => {redirectResearch(window.location,window.history);}, []);
   const [authed, setAuthed] = useState(
       Boolean(sessionStorage.getItem("v3_token")),
     ),
@@ -861,7 +857,6 @@ function App() {
             {page === "settings" && (
               <Settings key={c.mode} config={c} action={action} busy={busy} />
             )}
-            {page === "research" && <Research key={c.mode+':'+c.settlementAsset} config={c}/>}
             {page === "help" && <Glossary />}
           </>
         )}
@@ -1110,7 +1105,7 @@ function CommandCenter({
   );
 }
 
-function Scanner({ data = {}, market = {}, refresh, busy, action, settlementAsset = "USDT" }) {
+export function Scanner({ data = {}, market = {}, refresh, busy, action, settlementAsset = "USDT" }) {
   const [page, setPage] = useState(1),
     pageSize = 25,
     marketRows = scannerRows(data),
@@ -1191,7 +1186,7 @@ function Scanner({ data = {}, market = {}, refresh, busy, action, settlementAsse
               <td>{percent(row.spreadPct, 2, 2)}</td>
               <td>{percent(row.funding == null || row.funding === '' ? null : Number(row.funding) * 100, 2, 2)}</td>
               <td>{status(data.regimes?.[row.symbol]?.name)}</td>
-              <td>{data.regimes?.[row.symbol]?.confidence ?? "—"}/100</td>
+              <td className="confidence-cell"><span className="confidence-value">{formatConfidence(data.regimes?.[row.symbol]?.confidence)}</span></td>
               <td>{num(row.watchScore, 2, 2)}</td>
               <td>
                 <span>
@@ -1317,311 +1312,6 @@ export function StrategyVersionField({policy,setPolicy}) {
   </select><small>Selección independiente por entorno. Misma lógica estratégica en PAPER y LIVE; no inicia operaciones.</small></label>;
 }
 
-function StrategySettings({ policy, setPolicy }) {
-  const update = (name, key, value) =>
-    setPolicy((old) => ({
-      ...old,
-      strategyPolicies: {
-        ...old.strategyPolicies,
-        [name]: { ...old.strategyPolicies?.[name], [key]: value },
-      },
-    }));
-  const strategies = [
-    ["MEAN_REVERSION", "Reversión a la media"],
-    ["TREND_PULLBACK", "Retroceso en tendencia"],
-    ["BREAKOUT", "Ruptura / momentum"],
-  ];
-  const explanations = {
-    MEAN_REVERSION: [
-      "Mercados laterales clasificados como rango.",
-      "Un extremo RSI que empieza a revertir.",
-      "Estructura rota, candidato vencido o cambio de régimen.",
-      "Objetivo, parcial, break-even y trailing configurables.",
-    ],
-    TREND_PULLBACK: [
-      "Tendencia clara en 1h/4h.",
-      "V3: proximidad EMA20. V3.1: pullback real previo, estructura y recuperación confirmada antes de entrar.",
-      "Swing relevante más un buffer de volatilidad ATR.",
-      "Horizonte y trailing propios de una operación tendencial.",
-    ],
-    BREAKOUT: [
-      "Compresión seguida por una ruptura relevante.",
-      "Expansión, volumen y fuerza sin perseguir un movimiento tardío.",
-      "Regreso detrás del nivel roto.",
-      "Parcial, break-even, trailing y cierre por tiempo.",
-    ],
-  };
-  return (
-    <Card title="Estrategias">
-      {strategies.map(([name, label]) => {
-        const value = policy.strategyPolicies?.[name] || {};
-        return (
-          <section className="strategy-option" key={name}>
-            <label className="switch">
-              <input type="checkbox" checked={Boolean(value.enabled)} onChange={event => update(name, 'enabled', event.target.checked)} />
-              <span>{label}<small>{explanations[name][0]}</small></span>
-            </label>
-            <details><summary>Parámetros avanzados</summary>
-            <div className="strategy-explanation">
-              <p>
-                <b>Cuándo se usa:</b> {explanations[name][0]}
-              </p>
-              <p>
-                <b>Qué busca:</b> {explanations[name][1]}
-              </p>
-              <p>
-                <b>Qué la invalida:</b> {explanations[name][2]}
-              </p>
-              <p>
-                <b>Gestión de salida:</b> {explanations[name][3]}
-              </p>
-            </div>
-            {name === "MEAN_REVERSION" && (
-              <label className="switch">
-                <input
-                  type="checkbox"
-                  checked={Boolean(value.dynamicEnabled)}
-                  onChange={(event) =>
-                    update(name, "dynamicEnabled", event.target.checked)
-                  }
-                />
-                <span>
-                  Dynamic RSI
-                  <small>
-                    Usa trails distintos según la profundidad del extremo.
-                    Desactivado utiliza Fixed Trail.
-                  </small>
-                </span>
-              </label>
-            )}
-            {policy.strategyEngineVersion==='3.1'&&<div className="form-grid strategy-grid">
-              <label>Confirmación<select value={value.confirmationMode||'PERSISTENCE'} onChange={e=>update(name,'confirmationMode',e.target.value)}><option value="PERSISTENCE">Persistencia intrabar</option><option value="CANDLE_CLOSE">Cierre de vela 5m</option>{name==='TREND_PULLBACK'&&<option value="STRUCTURAL">Estructura y persistencia</option>}</select></label>
-              <NumberField label="Persistencia (segundos)" value={value.confirmationSeconds??15} set={v=>update(name,'confirmationSeconds',v)}/>
-              <NumberField label="Volumen fiable desde (segundos)" value={value.minVolumePaceElapsedSeconds??60} set={v=>update(name,'minVolumePaceElapsedSeconds',v)}/>
-              {name==='TREND_PULLBACK'&&<>
-                <label className="switch"><input type="checkbox" checked={value.requireStructuralSwing!==false} onChange={e=>update(name,'requireStructuralSwing',e.target.checked)}/><span>Exigir Higher Low / Lower High</span></label>
-                <label className="switch"><input type="checkbox" checked={value.allowEma50StructureFallback===true} onChange={e=>update(name,'allowEma50StructureFallback',e.target.checked)}/><span>Autorizar fallback EMA50 si no se exige swing</span></label>
-                <NumberField label="Profundidad mínima (ATR)" value={value.minPullbackDepthAtr??.35} set={v=>update(name,'minPullbackDepthAtr',v)}/>
-                <NumberField label="Duración mínima del pullback (s)" value={value.minPullbackDurationSeconds??30} set={v=>update(name,'minPullbackDurationSeconds',v)}/>
-              </>}
-              {name==='BREAKOUT'&&<>
-                <NumberField label="Expansi?n ATR temporal mínima" value={value.minAtrExpansionRatio??1.05} set={v=>update(name,'minAtrExpansionRatio',v)}/>
-                <NumberField label="Cuerpo / rango m?nimo" value={value.minBodyToRange??.5} set={v=>update(name,'minBodyToRange',v)}/>
-                <NumberField label="Cierre direccional m?nimo (0?1)" value={value.minCloseLocation??.7} set={v=>update(name,'minCloseLocation',v)}/>
-              </>}
-              {name!=='MEAN_REVERSION'&&<>
-                <label>Salida final<select value={value.exitMode||'HARD_TARGET'} onChange={e=>update(name,'exitMode',e.target.value)}><option value="HARD_TARGET">Target tradicional</option><option value="PARTIAL_RUNNER">Parcial + runner</option></select><small>Runner: Stop obligatorio, parcial y protecci?n antes de trailing. TP distante de seguridad.</small></label>
-                {value.exitMode==='PARTIAL_RUNNER'&&<NumberField label="Target de seguridad (R)" value={value.safetyTargetR??8} set={v=>update(name,'safetyTargetR',v)}/>}
-              </>}
-            </div>}
-            <div className="form-grid strategy-grid">
-              {name === "MEAN_REVERSION" && (
-                <>
-                  <NumberField
-                    label="Sobrecompra"
-                    value={value.overbought}
-                    help="Entrada a zona para candidato SHORT."
-                    set={(v) => update(name, "overbought", v)}
-                  />
-                  <NumberField
-                    label="Sobreventa"
-                    value={value.oversold}
-                    help="Entrada a zona para candidato LONG."
-                    set={(v) => update(name, "oversold", v)}
-                  />
-                  <NumberField
-                    label="Umbral SHORT medio"
-                    value={value.shortMediumThreshold}
-                    help="Desde este RSI se exige el trail medio."
-                    set={(v) => update(name, "shortMediumThreshold", v)}
-                  />
-                  <NumberField
-                    label="Umbral SHORT extremo"
-                    value={value.shortExtremeThreshold}
-                    help="Desde este RSI se exige el trail extremo."
-                    set={(v) => update(name, "shortExtremeThreshold", v)}
-                  />
-                  <NumberField
-                    label="Umbral LONG medio"
-                    value={value.longMediumThreshold}
-                    help="Debajo de este RSI se exige el trail medio."
-                    set={(v) => update(name, "longMediumThreshold", v)}
-                  />
-                  <NumberField
-                    label="Umbral LONG extremo"
-                    value={value.longExtremeThreshold}
-                    help="Debajo de este RSI se exige el trail extremo."
-                    set={(v) => update(name, "longExtremeThreshold", v)}
-                  />
-                  <NumberField
-                    label="Trail normal"
-                    value={value.trailMin}
-                    help="Retroceso requerido en un extremo normal."
-                    set={(v) => update(name, "trailMin", v)}
-                  />
-                  <NumberField
-                    label="Trail medio"
-                    value={value.trailMed}
-                    help="Retroceso requerido al superar el umbral medio."
-                    set={(v) => update(name, "trailMed", v)}
-                  />
-                  <NumberField
-                    label="Trail extremo"
-                    value={value.trailMax}
-                    help="Retroceso requerido al superar el umbral extremo."
-                    set={(v) => update(name, "trailMax", v)}
-                  />
-                  <NumberField
-                    label="Fixed Trail"
-                    value={value.fixedTrail}
-                    help="Único retroceso requerido cuando Dynamic RSI está desactivado."
-                    set={(v) => update(name, "fixedTrail", v)}
-                  />
-                  <NumberField
-                    label="Validez del extremo (min)"
-                    value={value.extremeValidityMinutes}
-                    help="Tiempo máximo del mismo candidateId antes de exigir salida y reentrada de zona."
-                    set={(v) => update(name, "extremeValidityMinutes", v)}
-                  />
-                  <NumberField
-                    label="Cooldown tras cierre (min)"
-                    value={value.cooldownMinutes}
-                    help="Espera después del cierre; market data continúa activo."
-                    set={(v) => update(name, "cooldownMinutes", v)}
-                  />
-                </>
-              )}
-              {name === "TREND_PULLBACK" && (
-                <>
-                  <NumberField
-                    label="Cercanía del pullback (ATR)"
-                    value={value.pullbackAtr}
-                    help="Distancia máxima a EMA20 15m para considerar una corrección real."
-                    set={(v) => update(name, "pullbackAtr", v)}
-                  />
-                  <NumberField
-                    label="RSI recovery LONG"
-                    value={value.recoveryRsiLong}
-                    help="Momentum mínimo 5m para confirmar recuperación alcista."
-                    set={(v) => update(name, "recoveryRsiLong", v)}
-                  />
-                  <NumberField
-                    label="RSI recovery SHORT"
-                    value={value.recoveryRsiShort}
-                    help="Momentum máximo 5m para confirmar recuperación bajista."
-                    set={(v) => update(name, "recoveryRsiShort", v)}
-                  />
-                  <NumberField
-                    label="Volumen mínimo (ratio)"
-                    value={value.minVolumeRatio}
-                    help="Actividad actual respecto del promedio reciente."
-                    set={(v) => update(name, "minVolumeRatio", v)}
-                  />
-                  <NumberField
-                    label="Buffer de stop (ATR)"
-                    value={value.stopAtrBuffer}
-                    help="Margen detrás del swing que invalida la tendencia."
-                    set={(v) => update(name, "stopAtrBuffer", v)}
-                  />
-                </>
-              )}
-              {name === "BREAKOUT" && (
-                <>
-                  <NumberField
-                    label="Compresión máxima"
-                    value={value.maxCompression}
-                    help="Relación máxima de rango reciente para exigir compresión previa."
-                    set={(v) => update(name, "maxCompression", v)}
-                  />
-                  <NumberField
-                    label="Volumen mínimo (ratio)"
-                    value={value.minVolumeRatio}
-                    help="Confirmación de actividad durante la ruptura."
-                    set={(v) => update(name, "minVolumeRatio", v)}
-                  />
-                  <NumberField
-                    label="Extensión máxima (ATR)"
-                    value={value.maxExtensionAtr}
-                    help="Evita perseguir una ruptura que ya se alejó demasiado."
-                    set={(v) => update(name, "maxExtensionAtr", v)}
-                  />
-                  <NumberField
-                    label="Buffer de stop (ATR)"
-                    value={value.stopAtrBuffer}
-                    help="Ubica la invalidación detrás del nivel roto."
-                    set={(v) => update(name, "stopAtrBuffer", v)}
-                  />
-                </>
-              )}
-              <NumberField
-                label="Objetivo (R)"
-                value={value.targetR}
-                help="Distancia del objetivo expresada en múltiplos del riesgo inicial."
-                set={(v) => update(name, "targetR", v)}
-              />
-              <NumberField
-                label="Salida parcial en R"
-                value={value.partialAtR}
-                help="Al alcanzar este R se cierra la fracción configurada."
-                set={(v) => update(name, "partialAtR", v)}
-              />
-              <NumberField
-                label="Fracción parcial"
-                value={value.partialFraction}
-                help="Parte de la cantidad cerrada en la salida parcial. Ejemplo: 0,5."
-                set={(v) => update(name, "partialFraction", v)}
-              />
-              <NumberField
-                label="Break-even en R"
-                value={value.breakEvenAtR}
-                help="Mueve el stop a entrada más costos cuando la tesis alcanza este R."
-                set={(v) => update(name, "breakEvenAtR", v)}
-              />
-              <NumberField
-                label="Trailing desde R"
-                value={value.trailingAtR}
-                help="Activa el seguimiento del stop cuando la operación alcanza este múltiplo del riesgo inicial."
-                set={(v) => update(name, "trailingAtR", v)}
-              />
-              <label>
-                Tipo de trailing
-                <select
-                  value={value.trailingMode || "ATR"}
-                  onChange={(event) =>
-                    update(name, "trailingMode", event.target.value)
-                  }
-                >
-                  <option value="ATR">ATR</option>
-                  <option value="SWING">Estructura / swing</option>
-                  <option value="R_BASED">Escalones por R</option>
-                </select>
-                <small>
-                  ATR sigue la volatilidad; swing protege detrás de la
-                  estructura; por R asegura un múltiplo progresivo del riesgo.
-                </small>
-              </label>
-              {value.trailingMode !== "R_BASED" && (
-                <NumberField
-                  label="Distancia trailing (ATR)"
-                  value={value.trailingAtr}
-                  help="Multiplicador de ATR utilizado como distancia del stop móvil. Ejemplo: 2."
-                  set={(v) => update(name, "trailingAtr", v)}
-                />
-              )}
-              <NumberField
-                label="Time stop (h)"
-                value={value.timeStopHours}
-                help="Cierra si la tesis no desarrolla al menos 0,25R dentro de este tiempo."
-                set={(v) => update(name, "timeStopHours", v)}
-              />
-            </div>
-            </details>
-          </section>
-        );
-      })}
-    </Card>
-  );
-}
 function NumberField({ label, value, help, set, disabled = false, bounds }) {
   return (
     <label>
@@ -1913,14 +1603,14 @@ function ResetPaperModal({ config, action, busy, close }) {
   </Modal>;
 }
 
-function Settings({ config, action, busy }) {
+export function Settings({ config, action, busy }) {
   const [policy, setPolicy] = useState(config.policy || {}),
     [mode, setMode] = useState(config.mode || "PAPER"),
     [settlementAsset, setSettlementAsset] = useState(
       config.settlementAsset || "USDT",
     ),
     [keys, setKeys] = useState({ apiKey: "", apiSecret: "" }),
-    [tg, setTg] = useState({ token: "", chatId: "", enabled: false }),
+    [tg, setTg] = useState({ token: "", chatId: "", enabled: config.telegram?.enabled === true }),
     [diagnostic, setDiagnostic] = useState(null),
     [preflight, setPreflight] = useState(null),
     [resetModal, setResetModal] = useState(false);
@@ -1930,6 +1620,7 @@ function Settings({ config, action, busy }) {
     setSettlementAsset(config.settlementAsset || "USDT");
     setPreflight(null);
   }, [config.revision]);
+  useEffect(() => {setTg(old => ({...old,enabled:config.telegram?.enabled === true}));}, [config.telegram?.enabled]);
   const dirty =
     mode !== config.mode ||
     settlementAsset !== config.settlementAsset ||
@@ -2150,10 +1841,9 @@ function Settings({ config, action, busy }) {
       </Card>
       </fieldset>
       <div className="grid two connection-cards">
-        <Card className="connection-card" title={config.mode === "LIVE" ? "Binance LIVE" : "Conexión Binance (común)"}>
+        <Card className="connection-card" title={config.mode === "LIVE" ? "Binance LIVE" : "Conexión Binance (común)"} extra={<CredentialStatus connection={config.binance}/>}>
           <p className="hint connection-description">
-            Las claves se cifran. El test consulta cuenta, modo, posiciones,
-            órdenes, filtros y brackets sin enviar órdenes.
+            Credenciales cifradas. El diagnóstico valida Binance sin enviar órdenes.
           </p>
           <div className="form-grid">
             <label>
@@ -2164,6 +1854,7 @@ function Settings({ config, action, busy }) {
                   setKeys({ ...keys, apiKey: event.target.value })
                 }
                 autoComplete="off"
+                placeholder={config.binance?.credentialsConfigured ? 'Guardada · completar sólo para reemplazar' : undefined}
               />
             </label>
             <label>
@@ -2175,6 +1866,7 @@ function Settings({ config, action, busy }) {
                   setKeys({ ...keys, apiSecret: event.target.value })
                 }
                 autoComplete="off"
+                placeholder={config.binance?.credentialsConfigured ? 'Guardado · completar sólo para reemplazar' : undefined}
               />
             </label>
           </div>
@@ -2182,7 +1874,7 @@ function Settings({ config, action, busy }) {
           <div className="button-row">
             <button
               className="button"
-              disabled={Boolean(busy) || !keys.apiKey || !keys.apiSecret}
+              disabled={Boolean(busy) || !keys.apiKey.trim() || !keys.apiSecret.trim() || config.state !== "STOPPED"}
               onClick={() =>
                 action(
                   "keys",
@@ -2210,10 +1902,9 @@ function Settings({ config, action, busy }) {
           {diagnostic && <details><summary>Resultado de conexión</summary><div className="summary-list">{(diagnostic.checks || []).map((check,i) => <span key={i}>{check.name}<b>{check.ok != null ? check.ok ? 'Correcto' : 'No disponible' : ({ ONE_WAY:'Una dirección', HEDGE:'Hedge', SINGLE_ASSET:'Margen por moneda', MULTI_ASSET:'Margen multiactivo' })[check.value] || 'Sin confirmar'}</b></span>)}</div></details>}
           </div>
         </Card>
-        <Card title="Telegram" className="connection-card">
+        <Card title="Telegram" className="connection-card" extra={<CredentialStatus connection={config.telegram}/>}>
           <p className="hint connection-description">
-            Recibe aperturas, parciales, actualizaciones de stop, cierres, locks
-            y errores críticos. Una falla no detiene el motor.
+            Envía aperturas, gestión, cierres y alertas del motor.
           </p>
           <div className="form-grid">
             <label>
@@ -2221,6 +1912,8 @@ function Settings({ config, action, busy }) {
               <input
                 type="password"
                 value={tg.token}
+                autoComplete="off"
+                placeholder={config.telegram?.credentialsConfigured ? 'Guardado · dejar vacío para conservar' : undefined}
                 onChange={(event) =>
                   setTg({ ...tg, token: event.target.value })
                 }
@@ -2230,6 +1923,8 @@ function Settings({ config, action, busy }) {
               Chat ID
               <input
                 value={tg.chatId}
+                autoComplete="off"
+                placeholder={config.telegram?.credentialsConfigured ? 'Guardado · dejar vacío para conservar' : undefined}
                 onChange={(event) =>
                   setTg({ ...tg, chatId: event.target.value })
                 }
@@ -2249,7 +1944,7 @@ function Settings({ config, action, busy }) {
           <div className="connection-actions"><div className="button-row">
             <button
               className="button"
-              disabled={Boolean(busy) || !tg.token || !tg.chatId}
+              disabled={Boolean(busy) || !((tg.token.trim() && tg.chatId.trim()) || (!tg.token.trim() && !tg.chatId.trim() && config.telegram?.credentialsConfigured))}
               onClick={() =>
                 action(
                   "tg",

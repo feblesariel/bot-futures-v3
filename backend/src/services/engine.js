@@ -1,4 +1,5 @@
 const { randomUUID } = require("node:crypto");
+const {formatNotification}=require("./notification-formatters");
 const { Op, where, json } = require("sequelize");
 const db = require("../models");
 const cfg = require("../config");
@@ -258,7 +259,7 @@ class AutonomousEngine {
       if (!transition || outcome.strategy !== "MEAN_REVERSION") continue;
       if (transition.reason === "ZONE_ENTRY" && outcome.armed) {
         const side = outcome.armed.direction,
-          text = `RSI en ${side === "SHORT" ? "sobrecompra" : "sobreventa"}\n${symbol}\nCandidato: ${side}\nRSI actual: ${n(outcome.armed.extremeValue).toFixed(1)}\nRetroceso requerido: ${n(outcome.armed.currentRequiredTrail)}\nValidez: ${n(policy.strategyPolicies.MEAN_REVERSION.extremeValidityMinutes)} min`;
+          text = formatNotification('RSI_ARMED',{symbol,direction:side,extremeValue:outcome.armed.extremeValue,currentRequiredTrail:outcome.armed.currentRequiredTrail,validityMinutes:policy.strategyPolicies.MEAN_REVERSION.extremeValidityMinutes});
         await this.events.add(
           "RSI_EXTREME_ARMED",
           `${symbol}: candidato ${side} por entrada a zona RSI.`,
@@ -268,7 +269,7 @@ class AutonomousEngine {
         void this.telegram.send(text).catch(() => {});
       }
       if (transition.reason === "EXTREME_EXPIRED" && outcome.expired) {
-        const text = `Candidato RSI vencido\n${symbol}\nNo se abrió posición. El RSI permaneció en zona extrema durante ${n(policy.strategyPolicies.MEAN_REVERSION.extremeValidityMinutes)} min.\nEsperando salida de zona antes de habilitar otra señal.`;
+        const text = formatNotification('RSI_EXPIRED',{symbol,validityMinutes:policy.strategyPolicies.MEAN_REVERSION.extremeValidityMinutes});
         await this.events.add(
           "RSI_EXTREME_EXPIRED",
           `${symbol}: candidato RSI vencido; esperando reset de zona.`,
@@ -563,7 +564,7 @@ class AutonomousEngine {
       this.marketRecoveryPending = false;
       void this.telegram
         .send(
-          `V3 Autonomous ${bot.mode} iniciado. ${this.universe.rows.filter((x) => x.eligible).length} contratos elegibles.`,
+          formatNotification('START',{mode:bot.mode,settlementAsset:bot.settlementAsset,strategyEngineVersion:policy.strategyEngineVersion,eligibleMarkets:this.universe.rows.filter(x=>x.eligible).length}),
         )
         .catch(() => {});
       return this.snapshot();

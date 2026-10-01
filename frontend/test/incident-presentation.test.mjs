@@ -32,6 +32,13 @@ test('responsive layout keeps uniform performance boxes, unbroken time and share
   assert.equal(styles(['.protection-pair > span'],width)['white-space'],'nowrap');
   const overview=styles(['.command-overview'],width);assert.equal(overview['align-items'],'stretch');
   const activity=styles(['.engine-activity'],width);assert.equal(activity['min-width'],'0');assert.match(activity['grid-template-columns'],/minmax\(0,1fr\)/);
+  const body=styles(['.engine-activity-body'],width);assert.equal(body.display,'grid');assert.equal(body['grid-template-columns'],'1em minmax(0,1fr)');
+  assert.equal(styles(['.engine-activity-body small'],width)['grid-column'],'2');assert.equal(styles(['.confidence-value'],width)['white-space'],'nowrap');
+ }
+ for(const width of [320,375,768,1366,1440,1920]){
+  const fields=styles(['.form-grid','.strategy-group .strategy-grid'],width);
+  assert.match(fields['grid-template-columns'],width<=850?/^minmax\(0,1fr\)$/:/^repeat\(2, minmax\(0, 1fr\)\)$/);
+  assert.equal(styles(['.strategy-field input','.strategy-field select'],width).height,'42px');assert.equal(styles(['.strategy-field'],width)['min-width'],'0');
  }
  // Every principal value inherits the same typography, including commissions.
  assert.equal(styles(['.command-performance .commission-metric strong'],1440)['font-size'],undefined);
@@ -111,6 +118,29 @@ test('performance renders four compact cards and consistent pending/valued resul
    const field=renderToStaticMarkup(React.createElement(StrategyVersionField,{policy:{strategyEngineVersion:version},setPolicy:()=>assert.fail('render cannot change configuration')}));
    assert.match(field,new RegExp(`value="${version.replace('.','\\.')}" selected=""`));assert.match(field,/no inicia operaciones/);
   }
+  const {pages,redirectResearch}=await server.ssrLoadModule('/src/navigation.js');
+  assert.ok(!pages.some(([key,label])=>/research/i.test(key+label)));assert.equal(pages[0][0],'center');
+  for(const location of [{pathname:'/research',hash:''},{pathname:'/research/old',hash:''},{pathname:'/',hash:'#/research'}]){
+   const redirects=[];assert.equal(redirectResearch(location,{replaceState:(...args)=>redirects.push(args)}),'center');assert.equal(redirects.length,1);assert.equal(redirects[0][2],'/');
+  }
+  assert.equal(redirectResearch({pathname:'/',hash:''},{replaceState:()=>assert.fail('unrelated route must remain unchanged')}),null);
+  const {Scanner,Settings}=await server.ssrLoadModule('/src/App.jsx');
+  const markets=renderToStaticMarkup(React.createElement(Scanner,{data:{rows:[{symbol:'BTCUSDT',eligible:true},{symbol:'ETHUSDT',eligible:true}],regimes:{BTCUSDT:{confidence:9.391492797849}}}}));
+  assert.match(markets,/class="confidence-value">9,4 \/ 100/);assert.match(markets,/class="confidence-value">—<\/span>/);assert.doesNotMatch(markets,/9\.391492797849|—\/100/);
+  const {default:Credentials}=await server.ssrLoadModule('/src/components/credential-status.jsx');
+  for(const [state,label] of [['CONFIGURED','✓ Configurado'],['INCOMPLETE','Incompleto'],['NOT_CONFIGURED','Sin configurar']])assert.match(renderToStaticMarkup(React.createElement(Credentials,{connection:{credentialsState:state}})),new RegExp(label));
+  const policy={strategyEngineVersion:'3.1',strategyPolicies:{MEAN_REVERSION:{enabled:true,dynamicEnabled:true},TREND_PULLBACK:{enabled:true},BREAKOUT:{enabled:true}}};
+  for(const enabled of [false,true]){
+   const html=renderToStaticMarkup(React.createElement(Settings,{config:{mode:'LIVE',state:'RUNNING',policy,settlementAsset:'USDT',binance:{credentialsConfigured:true,credentialsState:'CONFIGURED'},telegram:{credentialsConfigured:true,credentialsState:'CONFIGURED',enabled}},action:()=>assert.fail('render cannot mutate configuration')}));
+   assert.equal((html.match(/✓ Configurado/g)||[]).length,2);assert.match(html,/Credenciales cifradas\. El diagnóstico valida Binance sin enviar órdenes/);
+   assert.match(html,/Envía aperturas, gestión, cierres y alertas del motor/);assert.doesNotMatch(html,/Las claves se cifran|Recibe aperturas, parciales/);
+   const telegram=html.slice(html.indexOf('<h2>Telegram</h2>'));assert.equal(/type="checkbox" checked=""/.test(telegram),enabled);
+   assert.doesNotMatch(telegram,/value="[^\"]+"/);assert.match(telegram,/Guardar Telegram/);
+  }
+  const {default:Strategies}=await server.ssrLoadModule('/src/components/strategy-settings.jsx');
+  const strategyHtml=renderToStaticMarkup(React.createElement(Strategies,{policy,setPolicy:()=>assert.fail('render cannot change policy')}));
+  assert.equal((strategyHtml.match(/<details>/g)||[]).length,3);assert.doesNotMatch(strategyHtml,/<details open|style="width|Expansi\?n/);
+  for(const concept of ['RSI / extremos','Recovery / trail','Validez / cooldown','Pullback','Estructura','Recovery / confirmation','Volumen','Rango / compression','Calidad de vela','Extensión / confirmation','Salidas'])assert.ok(strategyHtml.includes(concept),concept);
   const {default:Research}=await server.ssrLoadModule('/src/components/research.jsx');
   const research=renderToStaticMarkup(React.createElement(Research,{config:{mode:'LIVE',settlementAsset:'USDC',policy:{strategyEngineVersion:'3.1'}}}));
   assert.match(research,/BTCUSDC/);assert.match(research,/Comparar V3 \/ V3\.1/);assert.match(research,/Capturar observación Top20 \/ 30 \/ 50/);assert.match(research,/no selecciona ni activa/);
