@@ -35,6 +35,8 @@ Las pruebas aisladas y el procedimiento operativo se describen en [Mantenimiento
 
 ## Recuperación LIVE
 
+Posiciones abiertas ofrece Cerrar todas con confirmación de símbolos y contexto. Pausa entradas antes del snapshot propio y reutiliza el cierre manual MARKET reduce-only. Excluye externas y otras monedas/modos. No reintenta una orden incierta ni reanuda entradas al terminar; informa resultados por símbolo. [Protocolo persistido](../reference/order-reconciliation.md#cierre-conjunto-manual).
+
 LIVE nunca auto-reanuda nuevas entradas desde DEGRADED. Ownership perdido, reconciliación pendiente, órdenes inciertas y protección incompleta exigen revisión y START con preflight/reconciliación. Protecciones ya colocadas en Binance son independientes del proceso; la gestión local requiere conectividad y ownership. /health distingue infraestructura recuperada de autorización para entradas. La política PAPER no autoriza LIVE.
 
 ## Trazabilidad LIVE

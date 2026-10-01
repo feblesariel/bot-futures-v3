@@ -32,6 +32,8 @@ Entrada, parcial y cierre quedan en Orders/Fills. `thesis.initialExecution` cons
 
 Tras restart, el detalle reconstruye apertura, parciales, BE, trailing, funding y cierre desde MySQL. No depende de memoria runtime ni escribe por tick para formar la timeline.
 
+Cerrar todas pausa nuevas entradas y procesa sólo posiciones PAPER propias de la stablecoin activa, mediante el cierre manual y precios frescos existentes. No envía órdenes Binance. Un símbolo sin precio reciente devuelve error individual; los demás se procesan. El motor queda PAUSED y no reanuda automáticamente. [Protocolo](../reference/order-reconciliation.md#cierre-conjunto-manual).
+
 Las comisiones PAPER ya están en la stablecoin simulada: Comisiones hoy muestra sólo su total, sin BNB ni equivalentes redundantes. Conserva tarifa y fills simulados existentes. [Lectura del detalle](../getting-started/user-manual.md#posiciones-y-detalle).
 
 ---

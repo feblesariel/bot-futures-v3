@@ -17,16 +17,18 @@ test('performance renders four compact cards and consistent pending/valued resul
   const {default:Detail}=await server.ssrLoadModule('/src/components/position-detail.jsx');
   const position={id:1,symbol:'PUMPUSDT',mode:'LIVE',status:'CLOSED',settlementAsset:'USDT',closeReason:'SAFETY_FLATTEN_PROTECTION_UNCONFIRMED',netPnl:-.07,realizedResult:{netPnl:-.07,grossPnl:-.03242,commissionValuationStatus:'PENDING'},thesis:{commissionAccounting:{status:'PENDING',feesNative:fees,commissions:[]}},managementState:{timeStop:{hours:36,state:'NOT_TRIGGERED'}},managementTimeline:[{id:'close:1:3',type:'POSITION_CLOSED',reason:'SAFETY_FLATTEN_PROTECTION_UNCONFIRMED',data:{netPnl:-.07,grossPnl:-.03242,exitPrice:.005905}}]};
   const modal=renderToStaticMarkup(React.createElement(Detail,{position,close:()=>{}}));
-  assert.match(modal,/PnL neto definitivo/);assert.match(modal,/Pendiente de valoración/);assert.match(modal,/No activado/);assert.match(modal,/Detalle técnico y financiero/);assert.match(modal,/Cierre de seguridad/);
-  assert.doesNotMatch(modal.split('class="advanced-position"')[0],/-0,07|Finalizado|binance confirmed close|SAFETY_FLATTEN_PROTECTION_UNCONFIRMED/);
-  const {commissionView,CommissionDetail}=await server.ssrLoadModule('/src/components/commissions.jsx');
+  assert.match(modal,/Resultado final/);assert.match(modal,/Pendiente/);assert.match(modal,/No activado/);assert.match(modal,/Cierre de seguridad/);
+  assert.doesNotMatch(modal,/-0,07|Finalizado|binance confirmed close|SAFETY_FLATTEN_PROTECTION_UNCONFIRMED|Ver análisis completo|Detalle técnico y financiero|<details/);
+  const {commissionView,CommissionDetail,feeCardAmount}=await server.ssrLoadModule('/src/components/commissions.jsx');
   for(const asset of ['USDT','USDC']){
    const only={settlementAsset:asset,valuationStatus:'VALUED',total:.0321,confirmedTotal:.0321,assets:[{asset,nativeAmount:'0.0321',settlementEquivalent:.0321,valuationStatus:'VALUED'}]};
    assert.deepEqual(commissionView(only),{value:`0,0321 ${asset}`,sub:undefined,pending:false});
    const bnb={asset:'BNB',nativeAmount:'0.00002941',settlementEquivalent:.0226,valuationStatus:'VALUED'};
    const mixed={...only,assets:[bnb,{...only.assets[0],nativeAmount:'0.0095',settlementEquivalent:.0095}]};
    const card=renderToStaticMarkup(React.createElement(Cards,{mode:'LIVE',settlementAsset:asset,account:{commissionSummary:mixed}}));
-   assert.match(card,new RegExp(`<strong[^>]*>0,0321 ${asset}</strong>`));assert.match(card,/0,00002941 BNB ≈ 0,0226/);
+   assert.match(card,new RegExp(`<strong[^>]*>0,03 ${asset}</strong>`));assert.match(card,/0,00002941 BNB ≈ 0,0226/);assert.doesNotMatch(card,/Comisiones Binance hoy|>0,0000 (USDT|USDC)</);
+   assert.equal(feeCardAmount(1.274,asset),`1,27 ${asset}`);assert.equal(feeCardAmount(.18,asset),`0,18 ${asset}`);assert.equal(feeCardAmount(0,asset),`0,00 ${asset}`);assert.equal(feeCardAmount(.000001,asset),`< 0,01 ${asset}`);
+   const tinyCard=renderToStaticMarkup(React.createElement(Cards,{settlementAsset:asset,account:{feesToday:.000001}}));assert.match(tinyCard,new RegExp(`&lt; 0,01 ${asset}`));
    assert.match(renderToStaticMarkup(React.createElement(CommissionDetail,{summary:mixed})),/Cobrado en BNB/);
    const bnbOnly={...mixed,total:.0226,assets:[bnb]};assert.doesNotMatch(commissionView(bnbOnly).sub,/cobrados en/);
    const pendingSummary={...mixed,total:null,confirmedTotal:.0095,valuationStatus:'PENDING',assets:[{...bnb,settlementEquivalent:null,valuationStatus:'PENDING',pendingNativeAmount:'0.00000291'},mixed.assets[1],{asset:'XYZ',nativeAmount:'0.002',settlementEquivalent:.01,valuationStatus:'VALUED'}]};
@@ -34,10 +36,31 @@ test('performance renders four compact cards and consistent pending/valued resul
   }
   const open={...position,status:'OPEN_PROTECTED',closeReason:null,openedAt:'2026-09-30T10:00:00Z',initialExposure:{quantity:100,margin:20,notional:20,entryPrice:.2},currentExposure:{quantity:100,margin:20,notional:20,stopPrice:.19,targetPrice:.22},riskEvolution:{initialRiskUsd:1,currentRiskUsd:1},unrealizedResult:{pnl:1.32},entryContext:{opportunity:{score:82,reasons:['Tendencia 1h/4h alineada.','Momentum 5m recuperó LONG.']},allocation:{sizing:{requestedRisk:1}}},Orders:[{exchangeOrderId:'audit-order-123'}],Fills:[{exchangeTradeId:'audit-trade-456'}]};
   const openHtml=renderToStaticMarkup(React.createElement(Detail,{position:open,close:()=>{}}));
-  assert.match(openHtml,/PnL no realizado.*\+1,32 USDT/);assert.doesNotMatch(openHtml,/Inicial → Actual/);assert.match(openHtml,/Ver análisis completo/);assert.match(openHtml,/audit-order-123/);assert.match(openHtml,/audit-trade-456/);assert.doesNotMatch(openHtml,/<details[^>]*\sopen/);
+  assert.match(openHtml,/PnL no realizado.*\+1,32 USDT/);assert.match(openHtml,/Por qué entró/);assert.match(openHtml,/82.*100/);assert.doesNotMatch(openHtml,/Inicial → Actual|Ver análisis completo|audit-order-123|audit-trade-456|<details/);
   const reduced={...open,currentExposure:{...open.currentExposure,quantity:67,margin:13.4,notional:13.4},managementState:{partial:{state:'COMPLETED',actualPct:33,triggerR:1.5}},riskEvolution:{initialRiskUsd:1,currentRiskUsd:.7}};
   const reducedHtml=renderToStaticMarkup(React.createElement(Detail,{position:reduced,close:()=>{}}));assert.match(reducedHtml,/Inicial → Actual/);assert.match(reducedHtml,/33%.*1,5 R/);
   const definitive={...position,thesis:{commissionAccounting:{status:'VALUED'}},realizedResult:{netPnl:2.47,commissions:.0062,funding:0,commissionValuationStatus:'VALUED'},realizedR:1.34};
   assert.match(renderToStaticMarkup(React.createElement(Detail,{position:definitive,close:()=>{}})),/Resultado final.*\+2,47 USDT/);
+  const {default:ContractLink}=await server.ssrLoadModule('/src/components/contract-link.jsx');
+  const {binanceFuturesUrl,availableCapitalView,ownOpenPositions}=await server.ssrLoadModule('/src/operation-ux.js');
+  for(const symbol of ['WLDUSDT','NEARUSDT','PUMPUSDT','BTCUSDC']){
+   assert.equal(binanceFuturesUrl(symbol),`https://www.binance.com/en/futures/${symbol}`);
+   const link=renderToStaticMarkup(React.createElement(ContractLink,{symbol,timeframe:'5m'}));assert.match(link,/target="_blank"/);assert.match(link,/rel="noopener noreferrer"/);assert.doesNotMatch(link,/interval=|timeframe=|\?/);
+  }
+  assert.equal(binanceFuturesUrl('../bad'),null);
+  assert.equal(availableCapitalView({cashFreeCapital:30.96,freeCapital:30.96},'USDT').sub,undefined);
+  assert.equal(availableCapitalView({cashFreeCapital:30.96,freeCapital:30.955},'USDT').sub,undefined);
+  assert.equal(availableCapitalView({cashFreeCapital:30.96,freeCapital:28.41},'USDT').sub,'Capacidad operativa actual: 28,41 USDT');
+  assert.equal(availableCapitalView({cashFreeCapital:30.96,freeCapital:28.41},'USDC').sub,'Capacidad operativa actual: 28,41 USDC');
+  const {default:CloseAllButton,CloseAllConfirmation,CloseAllResults}=await server.ssrLoadModule('/src/components/close-all.jsx');
+  const own={id:1,symbol:'WLDUSDT',mode:'LIVE',settlementAsset:'USDT',managedByBot:true,strategy:'TREND_PULLBACK',status:'OPEN_PROTECTED'};
+  const positions=[own,{...own,id:2,managedByBot:false},{...own,id:3,settlementAsset:'USDC'},{...own,id:4,mode:'PAPER'},{...own,id:5,managedByBot:null},{...own,id:6,strategy:'IMPORTED'}];
+  assert.deepEqual(ownOpenPositions(positions,'LIVE','USDT').map(p=>p.id),[1]);
+  assert.equal(renderToStaticMarkup(React.createElement(CloseAllButton,{positions:[],mode:'LIVE',asset:'USDT'})),'');
+  assert.match(renderToStaticMarkup(React.createElement(CloseAllButton,{positions,mode:'LIVE',asset:'USDT'})),/Cerrar todas/);
+  assert.match(renderToStaticMarkup(React.createElement(CloseAllButton,{positions,mode:'LIVE',asset:'USDT',busy:'closeAll'})),/disabled/);
+  const confirmation=renderToStaticMarkup(React.createElement(CloseAllConfirmation,{positions:[own],mode:'LIVE',asset:'USDT',confirm:()=>{},cancel:()=>{}}));assert.match(confirmation,/reduce-only/);assert.match(confirmation,/WLDUSDT/);assert.match(confirmation,/Cerrar 1 posición/);
+  assert.doesNotMatch(renderToStaticMarkup(React.createElement(CloseAllConfirmation,{positions:[own],mode:'PAPER',asset:'USDT',confirm:()=>{},cancel:()=>{}})),/reduce-only/);
+  const result=renderToStaticMarkup(React.createElement(CloseAllResults,{operation:{state:'PARTIAL',entriesPaused:true,results:[{positionId:1,symbol:'WLDUSDT',status:'CLOSED'},{positionId:2,symbol:'NEARUSDT',status:'RECONCILING',message:'Confirmación pendiente'}]}}));assert.match(result,/Cerrada ✓/);assert.match(result,/Confirmación pendiente/);assert.doesNotMatch(result,/Todo cerrado/);
  } finally {await server.close();}
 });

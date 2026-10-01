@@ -68,6 +68,7 @@ class AutonomousEngine {
     this.pendingTicks = new Map();
     this.tickBusy = new Set();
     this.manualPositionActions = 0;
+    this.closeAll = new (require('./close-all'))(this);
     this.scanPromise = null;
     this.maintenancePromise = null;
     this.decidePromise = null;
@@ -505,13 +506,14 @@ class AutonomousEngine {
   }
   async start(confirmLive = false) {
     if (this.databaseBlocked || cfg.databaseLeaseReady === false) throw Object.assign(Error('La conexión exclusiva con MySQL no está confirmada.'), { status: 503, code: 'DATABASE_LEASE_LOST' });
-    if (this.starting || this.stopping || this.contextBusy)
+    if (this.starting || this.stopping || this.contextBusy || this.closeAll?.busy)
       throw Object.assign(Error("El motor ya está iniciando o deteniéndose."), {
         status: 409,
         code: "ENGINE_BUSY",
       });
     const bot = await this.config();
     if (bot.state === "RUNNING") return this.snapshot();
+    if(this.closeAll?.busy)throw Object.assign(Error('Cierre conjunto en curso; entradas pausadas.'),{code:'CLOSE_ALL_BUSY',status:409});
     this.starting = true;
     try {
       const policy = this.policy(bot);
@@ -1069,7 +1071,7 @@ class AutonomousEngine {
     try {
       // Acquire synchronously, before the first await: all entry paths share it.
       const bot = await this.config();
-      if (this.databaseBlocked || cfg.databaseLeaseReady === false || this.stopping || this.contextBusy || bot.state !== 'RUNNING' || this.market.lock || (!explicit && !this.opportunities.size)) return;
+      if (this.databaseBlocked || cfg.databaseLeaseReady === false || this.stopping || this.contextBusy || this.closeAll?.busy || bot.state !== 'RUNNING' || this.market.lock || (!explicit && !this.opportunities.size)) return;
       const policy = this.policy(bot);
       this.validatePolicy(policy);
       await this.learningStatistics(bot, policy);

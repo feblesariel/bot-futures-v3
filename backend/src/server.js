@@ -238,7 +238,7 @@ async function main() {
   app.put(
     "/api/config",
     wrap(async (req, res) => {
-      if (engine.contextBusy || engine.starting || engine.stopping) throw fault('Espere a que termine la operación del motor.', 'CONTEXT_BUSY', 409);
+      if (engine.contextBusy || engine.starting || engine.stopping || engine.closeAll.busy) throw fault('Espere a que termine la operación del motor.', 'CONTEXT_BUSY', 409);
       engine.contextBusy = true;
       try {
       const bot = await engine.config();
@@ -573,6 +573,8 @@ async function main() {
       res.json(req.query.page ? result : result.rows);
     }),
   );
+  app.post('/api/positions/close-all',wrap(async(req,res)=>res.json(await engine.closeAll.run(req.body))));
+  app.get('/api/positions/close-all/:requestId',wrap(async(req,res)=>res.json(await engine.closeAll.get(req.params.requestId))));
   app.get('/api/positions/:id', wrap(async (req, res) => {
     const bot = await engine.config();
     // LIVE portfolio displays both account assets. Detail is read-only and
@@ -625,7 +627,7 @@ async function main() {
   app.post(
     "/api/positions/:id/close",
     wrap(async (req, res) => {
-      if(engine.contextBusy || engine.stopping)throw fault('Espere a que termine el cambio de entorno.','CONTEXT_BUSY',409);
+      if(engine.contextBusy || engine.stopping || engine.closeAll.busy)throw fault('Espere a que termine la operación del motor.','CONTEXT_BUSY',409);
       engine.manualPositionActions++;
       try {
       const bot = await engine.config(),

@@ -46,6 +46,14 @@ Health distingue exposición actual, fill histórico y resolución de orden. Las
 
 `live-order-resolution.test.js` cubre POST normal, timeout con orden posterior, terminales, aparición tardía, flat histórico, deadline, idempotencia y START. Usa dobles; fallos reales de red durante escrituras requieren validación LIVE autorizada.
 
+## Cierre conjunto manual
+
+`POST /api/positions/close-all` exige `requestId`, modo y settlement activos, y confirmación LIVE. El backend bloquea entradas sin esperar un ciclo de UI, deja PAUSED, espera ejecuciones previas y toma un snapshot exclusivamente propio. Usa `closeLive`/`closePaper` existentes; LIVE conserva cantidad propia, MARKET reduce-only, fill, ownership y limpieza de protecciones del cierre manual.
+
+El Event `POSITIONS_CLOSE_ALL` conserva contexto, snapshot y resultado individual. Antes de un cierre se persiste `thesis.closeAllAttempt`; el `requestId` produce el identificador CLOSE estable de cada posición. Repetir un request comparte o devuelve la operación guardada, sin reenviar MARKET. Un claim interrumpido, estado incierto o intent CLOSE previo requiere reconciliación. Nuevos requestId tampoco eluden esos controles. No se continúa automáticamente una operación interrumpida tras restart.
+
+`GET /api/positions/close-all/:requestId` consulta resultados en el contexto activo y refleja cierres reconciliados posteriormente. Un resultado parcial no afirma cierre total; mantiene entradas pausadas. START queda bloqueado durante la operación y luego requiere decisión explícita y los gates habituales.
+
 ---
 
 [Volver al índice](../README.md)

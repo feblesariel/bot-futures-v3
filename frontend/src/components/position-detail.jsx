@@ -1,7 +1,7 @@
 import React from 'react';
 import {money,signedMoney,price,percent,date,status,num,quantity,formatR,formatDuration,formatEntryReason} from '../format';
 import {Modal,MetricCard as Metric,Badge,BadgeGroup} from './ui';
-import {CommissionLine,CommissionDetail,commissionSummary} from './commissions';
+import {CommissionLine,commissionSummary} from './commissions';
 
 const available=(value,formatter)=>value==null||value===''?'No disponible':formatter(value);
 const tone=value=>value==null?'':Number(value)>0?'positive':Number(value)<0?'negative':'';
@@ -9,14 +9,6 @@ function DetailFields({fields}) {
   return <dl className="position-fields">{fields.map(([label,value,help])=><div key={label}><dt title={help}>{label}</dt><dd>{value}</dd></div>)}</dl>;
 }
 
-// Preserve every API field without putting serialized JSON in the reading flow.
-function Evidence({value}) {
-  if(value==null)return <span className="hint">No disponible</span>;
-  if(typeof value!=='object')return <span>{String(value)}</span>;
-  return <div className="position-evidence">{Object.entries(value).map(([key,item])=>item!=null&&typeof item==='object'
-    ? <details key={key}><summary>{key}</summary><Evidence value={item}/></details>
-    : <dl key={key}><dt>{key}</dt><dd>{item==null?'No disponible':String(item)}</dd></dl>)}</div>;
-}
 function EntryExplanation({position}) {
   const context=position.entryContext||position.thesis||{},entry=context.opportunity;
   const raw=Array.isArray(entry?.reasons)?entry.reasons:entry?.reasons?.items||[];
@@ -24,7 +16,6 @@ function EntryExplanation({position}) {
   return <section className="position-section entry-explanation"><h3>Por qué entró</h3>
     <p className="entry-context">{status(position.strategy)}{entry?.score!=null&&<span>Score <b>{num(entry.score)} / 100</b></span>}</p>
     {reasons.length?<ul className="entry-reasons">{reasons.slice(0,3).map((reason,index)=><li key={index}><span aria-hidden="true">✓</span> {reason}</li>)}</ul>:<p className="hint">Razones de entrada no disponibles en este registro.</p>}
-    <details><summary>Ver análisis completo</summary><Evidence value={context}/></details>
   </section>;
 }
 export function ManagementBadges({management}) {
@@ -115,17 +106,5 @@ export default function PositionDetail({position,close}) {
       {!closed&&<section className="position-section position-costs"><h3>Comisiones</h3><CommissionLine summary={summary}/></section>}
       <EntryExplanation position={position}/>
     </>}
-    <details className="advanced-position"><summary>Detalle técnico y financiero</summary>
-      {!external&&<><DetailFields fields={[
-        ['PnL realizado por precio',available(realized.grossPnl,v=>signedMoney(v,asset))],
-        ['PnL neto definitivo',pending?'Pendiente de valoración':available(realized.netPnl,v=>signedMoney(v,asset))],
-        ['PnL no realizado',available(unrealized,v=>signedMoney(v,asset))],
-        ['Funding',available(realized.funding,v=>signedMoney(v,asset))],
-        ['Código de cierre',position.closeReason||'No disponible'],
-        ['Apertura',date(position.openedAt)],...(closed?[['Cierre',date(position.closedAt)]]:[]),
-        ['MFE',cash(position.mfe)],['MAE',cash(position.mae)],
-      ]}/><CommissionDetail summary={summary} title="Comisiones de la operación"/></>}
-      <details><summary>Registro completo · exposiciones, gestión, órdenes y fills</summary><Evidence value={position}/></details>
-    </details>
   </Modal>;
 }

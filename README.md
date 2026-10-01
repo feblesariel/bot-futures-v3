@@ -19,7 +19,7 @@ Consulte [Instalación](docs/getting-started/installation.md) y [Mantenimiento](
 
 ## Lectura de resultados
 
-Comisiones hoy prioriza el total en USDT/USDC; el desglose nativo aparece sólo si aporta información. Una valoración incompleta muestra el subtotal confirmado y los pendientes. El detalle de posición presenta resultado, protección, gestión y timeline humana, con evidencia completa en disclosures. [Manual de uso](docs/getting-started/user-manual.md).
+Comisiones hoy muestra el total en USDT/USDC con dos decimales, o «< 0,01» si es positivo y menor a un centavo; el desglose conserva precisión. Una valoración incompleta separa subtotal confirmado y pendientes. El detalle de posición muestra resumen, gestión, timeline y motivos principales; la evidencia técnica permanece en API y persistencia. Cerrar todas pausa entradas y cierra sólo posiciones propias del contexto activo, sin reanudación automática. [Manual de uso](docs/getting-started/user-manual.md).
 
 ## Documentación
 

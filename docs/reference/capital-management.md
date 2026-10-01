@@ -64,6 +64,8 @@ System Health no pasa UNSAFE por pérdidas. STOPPED sin mercado requerido es REA
 
 La variación patrimonial diaria usa dailyStartBotEquity real del ledger, no una base inferida restando trades cerrados al equity actual. Se mantiene en Detalle del rendimiento y no se denomina PnL realizado. Las estadísticas de cierres, R y 7/30 días siguen siendo de operaciones cerradas.
 
+La card Disponible V3 conserva `cashFreeCapital` como cifra principal. Si `freeCapital` es menor por al menos 0,01 stablecoin y 0,5% del cash, aparece Capacidad operativa actual con explicación de restricciones patrimoniales y de seguridad. Si es redundante, se oculta. Es una decisión de presentación: no modifica cash, capacidad, sizing, márgenes ni presupuestos de riesgo.
+
 ## Cifras de cuenta y presentación
 
 La proyección `AccountingService.presentation` es de lectura: no cambia ledger, bases ni lógica de riesgo. Cada cifra tiene una fuente única para Centro de mando y Cartera:

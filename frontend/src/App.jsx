@@ -21,6 +21,9 @@ import {
 import { Card, MetricCard as Metric, EmptyState as Empty, Badge, DataTable as Table, LoadingState as SectionLoading, ErrorState as SectionError, Pagination as Pager, Button, Modal, Alert, FormField, AppShell, Sidebar, PageContainer, BadgeGroup, ButtonGroup } from './components/ui';
 import PositionDetail, { ManagementBadges } from './components/position-detail';
 import PerformanceCards from './components/performance-cards';
+import CloseAllButton from './components/close-all';
+import ContractLink from './components/contract-link';
+import {availableCapitalView,capacityHelp} from './operation-ux';
 import {CommissionDetail,commissionSummary} from './components/commissions';
 
 const pages = [
@@ -845,10 +848,11 @@ function App() {
                 <Portfolio
                   key={c.mode+':'+c.settlementAsset}
                   data={
-                    rows.portfolio || { mode: c.mode, capital: risk, portfolio, positions }
+                    rows.portfolio || { mode: c.mode, settlementAsset:c.settlementAsset, capital: risk, portfolio, positions }
                   }
                   close={close}
                   busy={busy}
+                  action={action}
                 />
               ))}
             {page === "settings" && (
@@ -930,7 +934,7 @@ function CommandCenter({
     { label: 'Balance de margen', value: money(account.marginBalance), help: 'Saldo de cartera más PnL no realizado de la cuenta, incluidas posiciones externas en LIVE. Moneda seleccionada.' },
     { label: 'PnL no realizado V3', value: signedMoney(risk.unrealizedPnl), tone: pnlTone(risk.unrealizedPnl), help: 'Valoración actual de posiciones propias abiertas; no descuenta costos futuros ni incluye externas.' },
     { label: 'PnL realizado hoy V3', ...pnlPresentation(account.realizedPnlToday,account.valuationPending,account.feesNativeToday), tone: account.valuationPending?'':pnlTone(account.realizedPnlToday), help: 'Ejecuciones propias de hoy UTC, incluidas parciales, menos comisiones registradas hoy. Funding separado.' },
-    { label: 'Disponible V3', value: money(risk.cashFreeCapital), sub: risk.botEquityEstimated ? 'Con reserva estimada por comisiones' : risk.freeCapital != null && risk.cashFreeCapital != null && Number(risk.freeCapital) + .005 < Number(risk.cashFreeCapital) ? `Utilizable: ${money(risk.freeCapital)}` : undefined, help: 'Capital realizado y autorizado, menos margen propio reservado a precio de entrada. El flotante no genera cash; pérdidas flotantes y disponibilidad Binance pueden limitar cuánto es utilizable.' },
+    { label: 'Disponible V3', value: money(risk.cashFreeCapital), sub: availableCapitalView(risk,d.settlementAsset).sub ? <span tabIndex="0" title={capacityHelp}>{availableCapitalView(risk,d.settlementAsset).sub}</span> : undefined, help: 'Capital realizado y autorizado, menos margen propio reservado a precio de entrada. El flotante no genera cash; pérdidas flotantes y disponibilidad Binance pueden limitar la capacidad operativa.' },
     { label: 'Riesgo abierto', value: money(risk.openRisk), sub: `Límite ${money(((risk.riskBasis || 0) * (p.maxTotalOpenRiskPct || 0)) / 100)}`, help: `Riesgo propio V3. LONG: ${money(portfolio.longRisk)} · SHORT: ${money(portfolio.shortRisk)}. Las externas se evalúan por separado.` },
     { label: d.mode === 'LIVE' ? 'Posiciones V3' : 'Posiciones', value: `${risk.ownPositionCount ?? positions.filter(p => !p.external).length} / ${p.maxOpenPositions || '—'}`, help: 'Posiciones propias abiertas y máximo permitido.' },
   ];
@@ -1089,7 +1093,7 @@ function CommandCenter({
           )}
         </div>
       </Card>
-      <Card title="Posiciones abiertas">
+      <Card title="Posiciones abiertas" extra={<CloseAllButton positions={positions} mode={d.mode} asset={d.settlementAsset} busy={busy} action={action}/> }>
         <PositionTable positions={positions.filter(p => !p.external)} close={close} busy={busy} />
       </Card>
       <footer className="hint">
@@ -1175,7 +1179,7 @@ function Scanner({ data = {}, market = {}, refresh, busy, action, settlementAsse
           rows={visibleRows.map((row) => (
             <tr key={row.symbol}>
               <td>
-                <div className="market-symbol"><b>{row.symbol}</b>
+                <div className="market-symbol"><ContractLink symbol={row.symbol}/>
                 </div>
               </td>
               <td>{compactNumber(row.quoteVolume)}</td>
@@ -1201,7 +1205,7 @@ function Scanner({ data = {}, market = {}, refresh, busy, action, settlementAsse
   );
 }
 
-function Portfolio({ data, close, busy }) {
+function Portfolio({ data, close, busy, action }) {
   const finances = data.finances || {}, positions = data.positions || [];
   const assets = finances.assets || [], summary = finances.summary || {};
   return <div className="portfolio-page">
@@ -1228,7 +1232,7 @@ function Portfolio({ data, close, busy }) {
       </section>)}</div>
       {!assets.length && <Empty>Balances no disponibles.</Empty>}
     </Card>
-    <Card title="Posiciones abiertas V3"><PositionTable positions={positions.filter(p => !p.external)} close={close} busy={busy} /></Card>
+    <Card title="Posiciones abiertas V3" extra={<CloseAllButton positions={positions} mode={data.mode} asset={data.settlementAsset} busy={busy} action={action}/> }><PositionTable positions={positions.filter(p => !p.external)} close={close} busy={busy} /></Card>
     {data.mode === 'LIVE' && positions.some(p => p.external) && <Card title="Posiciones externas · sólo lectura"
       extra={<span className="context-help" tabIndex="0" title="Afectan los balances y seguridad Binance, no el resultado propio V3." aria-label="Posiciones externas">ⓘ</span>}>
       <PositionTable positions={positions.filter(p => p.external)} close={() => {}} busy="readonly" />
@@ -1257,7 +1261,7 @@ function PositionTable({ positions, close, busy }) {
   }
   return <><Table headers={['Contrato / lado','Tamaño / margen','Entrada / actual','PnL / ROI','SL / TP','Apalancamiento','Acciones']}
     rows={positions.map(p => <tr key={p.id}>
-      <td><b>{p.symbol}</b><BadgeGroup><Badge size="sm" tone={p.side === 'LONG' ? 'good' : 'danger'}>{p.side}</Badge><Badge size="sm">{p.external ? 'EXTERNA' : 'V3'}</Badge></BadgeGroup><small>{p.settlementAsset} · {p.external ? 'Sólo lectura' : status(p.strategy)}</small><small>{status(p.status)}</small>{!p.external&&<ManagementBadges management={p.managementState}/>}</td>
+      <td><ContractLink symbol={p.symbol}/><BadgeGroup><Badge size="sm" tone={p.side === 'LONG' ? 'good' : 'danger'}>{p.side}</Badge><Badge size="sm">{p.external ? 'EXTERNA' : 'V3'}</Badge></BadgeGroup><small>{p.settlementAsset} · {p.external ? 'Sólo lectura' : status(p.strategy)}</small><small>{status(p.status)}</small>{!p.external&&<ManagementBadges management={p.managementState}/>}</td>
       <td>{money(p.notional,p.settlementAsset)}<small>Margen: {money(p.margin,p.settlementAsset)}</small></td>
       <td>{price(p.entryPrice,p.tickSize)}<small title={p.mode === 'PAPER' ? 'Último precio del stream de velas 5m; proxy de valoración PAPER, no mark oficial Binance.' : 'Precio de marca confirmado en Binance.'}>{p.mode === 'LIVE' ? 'Marca' : 'Actual'}: {price(p.currentPrice,p.tickSize)}{!p.marketFresh && ' · último dato'}</small></td>
       <td className={Number(p.unrealizedPnl)>0?'positive':Number(p.unrealizedPnl)<0?'negative':''}>{signedMoney(p.unrealizedPnl,p.settlementAsset)}<small>ROI {percent(p.pnlPct)}</small></td>

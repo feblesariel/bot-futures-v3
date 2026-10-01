@@ -46,7 +46,7 @@ PAPER y LIVE conservan políticas, monedas, datasets y versiones de aprendizaje 
 
 Position conserva policy, Opportunity y snapshots JSON. Orders/Fills preservan ejecución e IDs. `allocation.sizing` representa el plan; `thesis.initialExecution`, la exposición inicial confirmada. `remainingQuantity`, nocional y margen representan la exposición actual.
 
-`position-history.js` proyecta el detalle financiero, incluido `unrealizedResult.accumulatedNetPnl`; `commissionPresentation` comparte el desglose de fees entre Accounting y posiciones. React sólo formatea estas proyecciones. El modal separa resumen, gestión y timeline de los disclosures de análisis y evidencia completa. Funding y cambios de stop tienen eventos discretos; MFE/MAE utiliza checkpoints en lugar de logs por tick. [Presentación contable](../reference/live-commissions.md#presentación-en-la-stablecoin-activa).
+`position-history.js` proyecta el detalle financiero, incluido `unrealizedResult.accumulatedNetPnl`; `commissionPresentation` comparte el desglose de fees entre Accounting y posiciones. React sólo formatea estas proyecciones. El modal presenta resumen, gestión, timeline y motivos principales; la evidencia completa continúa en API y persistencia sin renderizar secciones avanzadas. Funding y cambios de stop tienen eventos discretos; MFE/MAE utiliza checkpoints en lugar de logs por tick. [Presentación contable](../reference/live-commissions.md#presentación-en-la-stablecoin-activa).
 
 ## Comisiones y seguridad
 

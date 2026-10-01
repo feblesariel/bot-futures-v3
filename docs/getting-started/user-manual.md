@@ -37,7 +37,7 @@ Los cambios de política requieren motor detenido. Una posición conserva su sna
 | --- | --- |
 | Balance de margen | Saldo más flotante; LIVE procede de Binance |
 | Disponible V3 | Cash realizado autorizado, libre después de reserva propia |
-| Utilizable | Capacidad adicionalmente limitada por seguridad y disponible de cuenta |
+| Capacidad operativa actual | Subtexto de Disponible V3 sólo cuando es materialmente menor; limitado por patrimonio, seguridad y capacidad de cuenta |
 | PnL no realizado V3 | Flotante sobre cantidad restante propia |
 | PnL realizado hoy V3 | Fills propios de hoy UTC menos fees valoradas; funding aparte |
 | Resultados 7/30 días | Neto completo de operaciones cerradas en la ventana |
@@ -49,13 +49,23 @@ Si falta valoración de una comisión, los balances Binance y el riesgo estructu
 
 ## Posiciones y detalle
 
-El detalle muestra símbolo, estrategia, entorno y stablecoin, seguido de PnL, R y duración. En abiertas se ven entrada, precio actual, tamaño/margen, SL, TP y riesgo; si tamaño y margen coinciden no se duplican. Inicial → Actual aparece sólo ante cambios confirmados. En cerradas se priorizan resultado final, motivo, entrada → salida, cantidad inicial, comisiones y funding; el remanente cero queda en detalle avanzado.
+El detalle muestra símbolo, estrategia, entorno y stablecoin, seguido de PnL, R y duración. En abiertas se ven entrada, precio actual, tamaño/margen, SL, TP y riesgo; si tamaño y margen coinciden no se duplican. Inicial → Actual aparece sólo ante cambios confirmados. En cerradas se priorizan resultado final, motivo, entrada → salida, cantidad inicial, comisiones y funding; el remanente cero se conserva en backend sin dominar la presentación.
 
-Por qué entró muestra estrategia, score y hasta tres razones legibles del contexto persistido. Ver análisis completo conserva razones, score breakdown, features, correlación, Learning y allocation/sizing históricos. No utiliza mercado actual para explicar el pasado. Score y confidence no son probabilidades.
+Por qué entró muestra estrategia, score y hasta tres razones legibles del contexto persistido. El modal termina después de estos motivos; no renderiza análisis completo ni detalle técnico y financiero. Las proyecciones, snapshots, IDs, órdenes, fills, conversiones y evidencia completa permanecen en backend/persistencia para auditoría. No utiliza mercado actual para explicar el pasado. Score y confidence no son probabilidades.
 
 Después de un parcial, la cantidad inicial se conserva y el remanente disminuye. Margen liberado vuelve a disponibilidad y no es ganancia. Una posición CLOSED conserva tamaño y precios iniciales confirmados, aunque restante sea cero.
 
-Qué fue haciendo muestra apertura, parcial, BE, trailing, cambios de stop, funding, cierre y recovery relevante. Se basa en snapshots, Orders, Fills, stopUpdates y eventos; no muestra polls, ticks ni retries. Cada cierre conserva su identificador y motivo, sin duplicar su resumen. El time stop sólo dice Ejecutado cuando fue la causa real; de otro modo queda No activado. Un cierre de seguridad explica su causa humana; el código permanece bajo Detalle técnico y financiero, cerrado por defecto, junto con todas las proyecciones, IDs, órdenes, fills, conversiones, stop history y MFE/MAE. Datos sin evidencia muestran No disponible. Una externa es sólo lectura y no recibe gestión atribuida a V3.
+Qué fue haciendo muestra apertura, parcial, BE, trailing, cambios de stop, funding, cierre y recovery relevante. Se basa en snapshots, Orders, Fills, stopUpdates y eventos; no muestra polls, ticks ni retries. Cada cierre conserva su identificador y motivo, sin duplicar su resumen. El time stop sólo dice Ejecutado cuando fue la causa real; de otro modo queda No activado. Un cierre de seguridad explica su causa humana; sus códigos y evidencia permanecen en backend. Datos sin evidencia muestran No disponible. Una externa es sólo lectura y no recibe gestión atribuida a V3.
+
+### Cerrar todas y enlaces al mercado
+
+Cerrar todas aparece en Posiciones abiertas sólo con posiciones propias del contexto activo. La confirmación lista símbolos, modo y stablecoin. Al confirmar, V3 pausa nuevas entradas, espera las ejecuciones ya iniciadas, toma un snapshot propio y procesa los cierres mediante el flujo manual existente. LIVE utiliza MARKET reduce-only; PAPER requiere precio fresco. Externas, otro modo y otra moneda quedan excluidos. El resultado es individual; fallos o incertidumbre no se presentan como «Todo cerrado». El motor termina PAUSED y no reanuda automáticamente. Una ejecución que ya estaba en vuelo puede completar antes del snapshot y quedar incluida.
+
+Recargar consulta el resultado persistido; no vuelve a enviar cierres. Una confirmación incierta mantiene reconciliación y nunca reintenta MARKET a ciegas. [Reconciliación e idempotencia](../reference/order-reconciliation.md).
+
+Los contratos de Posiciones abiertas y Mercados abren el [mercado oficial Binance Futures](https://www.binance.com/en/futures/BTCUSDT) del símbolo en otra pestaña. No se encontró una temporalidad por URL documentada y confiable: V3 no añade parámetros supuestos ni afirma haber seleccionado un intervalo. El gráfico conserva la selección que Binance aplique.
+
+Disponible V3 sigue mostrando cash libre realizado y autorizado. Capacidad operativa actual aparece sólo si es menor por al menos 0,01 stablecoin y 0,5% del cash; es una regla visual, no un cambio financiero. El tooltip explica restricciones de patrimonio y seguridad. Si coinciden o la diferencia es menor, no hay segundo importe.
 
 ## Estados y recuperación
 

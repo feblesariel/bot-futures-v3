@@ -118,6 +118,7 @@ class ExecutionService {
   }
   async open(op, plan, policy, mode, exchange, riskContext = {}) {
     return this.exclusive(async () => {
+      if(this.entriesPausedByCloseAll)throw Object.assign(Error('Entradas pausadas por cierre conjunto.'),{code:'REJECTED_ENTRY_GUARD'});
       // Serialized with all entry paths. The engine's portfolio may have been
       // read before another caller completed an opening; enforce persisted slots.
       if (await db.Position.count({ where: { mode, settlementAsset: op.settlementAsset || policy.settlementAsset || 'USDT', managedByBot: true, status: active } }) >= n(policy.maxOpenPositions))
@@ -727,7 +728,7 @@ class ExecutionService {
       return result;
     });
   }
-  async closeLive(position, reason = "MANUAL") {
+  async closeLive(position, reason = "MANUAL", unique = Date.now().toString(36)) {
     return this.exclusive(async () => {
       if (!position.managedByBot)
         throw Error("Posición importada: sólo lectura.");
@@ -750,7 +751,7 @@ class ExecutionService {
             quantity: String(Math.abs(n(remote.positionAmt))),
             reduceOnly: true,
           },
-          Date.now().toString(36),
+          unique,
         )
       ).remote;
       if (result.status !== "FILLED") throw Error("Cierre no confirmado.");

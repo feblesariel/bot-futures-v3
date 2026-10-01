@@ -1,7 +1,8 @@
 import React from 'react';
-import {num} from '../format';
+import {num,money} from '../format';
 
 export const feeAmount = (value,asset) => value==null ? 'Pendiente' : `${num(value,8,4)} ${asset}`;
+export const feeCardAmount = (value,asset) => value==null ? 'Pendiente' : Number(value)>0&&Number(value)<.01 ? `< 0,01 ${asset}` : money(value,asset);
 const nativeAmount = row => `${String(row.nativeAmount).replace('.',',')} ${row.asset}`;
 // Compatibility while the server awaits restart. No browser conversion/summation.
 export function commissionSummary(summary,total,native=[],pending=false,settlementAsset='USDT') {
