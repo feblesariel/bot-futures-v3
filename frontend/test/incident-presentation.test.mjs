@@ -39,6 +39,10 @@ test('responsive layout keeps uniform performance boxes, unbroken time and share
   const fields=styles(['.form-grid','.strategy-group .strategy-grid'],width);
   assert.match(fields['grid-template-columns'],width<=850?/^minmax\(0,1fr\)$/:/^repeat\(2, minmax\(0, 1fr\)\)$/);
   assert.equal(styles(['.strategy-field input','.strategy-field select'],width).height,'42px');assert.equal(styles(['.strategy-field'],width)['min-width'],'0');
+  assert.equal(styles(['.strategy-groups'],width).width,'100%');assert.equal(styles(['.strategy-groups'],width)['max-inline-size'],undefined);
+  assert.equal(styles(['.strategy-field'],width).width,'100%');
+  for(const selector of ['.strategy-field input','.strategy-field select']){assert.equal(styles([selector],width).width,'100%');assert.equal(styles([selector],width)['max-width'],'100%');}
+  assert.equal(styles(['.strategy-group .strategy-grid:not(:has(> .strategy-toggle)) > .strategy-field:last-child:nth-child(odd)'],width)['grid-column'],'1 / -1');
  }
  // Every principal value inherits the same typography, including commissions.
  assert.equal(styles(['.command-performance .commission-metric strong'],1440)['font-size'],undefined);

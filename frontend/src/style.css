@@ -1255,13 +1255,14 @@ th, td { padding: var(--space-3) var(--space-2); overflow-wrap: anywhere; white-
 .engine-activity-body .activity-dot { grid-column: 1; grid-row: 1; }
 .engine-activity-body b { grid-column: 2; min-width: 0; }
 .engine-activity-body small { grid-column: 2; }
-.strategy-groups { display: grid; gap: var(--space-4); max-inline-size: 60rem; margin-block: var(--space-3); min-width: 0; }
+.strategy-groups { display: grid; gap: var(--space-4); width: 100%; margin-block: var(--space-3); min-width: 0; }
 .strategy-group { padding: var(--space-3) 0 0; margin: 0; border: 0; border-top: 1px solid #293d51; min-inline-size: 0; }
 .strategy-group legend { color: #b7cedc; font-size: .85rem; padding-right: var(--space-2); }
-.strategy-group .strategy-grid { margin: 0; align-items: start; }
-.strategy-field { min-width: 0; display: grid; grid-template-rows: minmax(2.5em,auto) 42px auto; align-content: start; }
+.strategy-group .strategy-grid { width: 100%; margin: 0; align-items: start; }
+.strategy-field { width: 100%; min-width: 0; display: grid; grid-template-rows: minmax(2.5em,auto) 42px auto; align-content: start; }
+.strategy-group .strategy-grid:not(:has(> .strategy-toggle)) > .strategy-field:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .strategy-field-title { align-self: end; }
-.strategy-field input, .strategy-field select { min-width: 0; box-sizing: border-box; height: 42px; }
+.strategy-field input, .strategy-field select { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; height: 42px; }
 .strategy-field small, .strategy-toggle span { min-width: 0; overflow-wrap: anywhere; }
 .strategy-toggle { grid-column: 1 / -1; }
 .strategy-toggle input { flex: 0 0 18px; padding: 0; }
