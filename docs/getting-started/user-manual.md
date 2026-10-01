@@ -17,7 +17,7 @@ En una instalación con historia, revise su contexto antes de cualquier actualiz
 | --- | --- |
 | Centro de mando | Estado, capital, PnL, riesgo, posiciones, mercados y aprendizaje |
 | Mercados | Universo, prioridad del scanner y Active Watch |
-| Cartera | Balances, posiciones e historial propio |
+| Portafolio | Balances, posiciones e historial propio |
 | Configuración | Políticas, credenciales y preparación LIVE |
 | Ayuda | Glosario y significado de métricas |
 
@@ -43,7 +43,7 @@ Los cambios de política requieren motor detenido. Una posición conserva su sna
 | Resultados 7/30 días | Neto completo de operaciones cerradas en la ventana |
 | Riesgo abierto | Distancia al stop por cantidad restante; distinto del margen |
 
-Una externa puede mover el balance Binance sin generar performance V3. Cartera aproxima el total USDT/USDC a USD y no incluye otros activos en ese total. [Fórmulas y fuentes](../reference/capital-management.md).
+Una externa puede mover el balance Binance sin generar performance V3. Portafolio aproxima el total USDT/USDC a USD y no incluye otros activos en ese total. [Fórmulas y fuentes](../reference/capital-management.md).
 
 Si falta valoración de una comisión, los balances Binance y el riesgo estructural siguen visibles. El neto exacto permanece pendiente; disponible V3 utiliza reserva identificada como estimación.
 
@@ -93,7 +93,7 @@ Confianza conserva la escala backend 0–100: muestra como máximo un decimal co
 
 Watch Score ordena de mayor a menor, con empate por símbolo y sin score al final. Score, spread y funding muestran dos decimales; los dos últimos son porcentajes. Ausencias se muestran como —.
 
-Actualizar vuelve a consultar la vista, no fuerza un nuevo escaneo. Reconectar Market Data utiliza el resync del watchdog y se ofrece ante fallos; no reinicia streams saludables.
+Actualizar vuelve a consultar la vista, no fuerza un nuevo escaneo. Market Data se supervisa y recupera automáticamente mediante watchdog, backoff, hidratación REST y reconstrucción de sockets. Mercados no ofrece reconexión manual. Active Watch se muestra por Watch Score descendente en Centro de mando; la tabla de Mercados conserva score y pertenencia a Active Watch.
 
 ## Preparación LIVE
 
@@ -113,17 +113,27 @@ No es un procedimiento de diagnóstico ni de mantenimiento. [PAPER](../operation
 
 Binance y Telegram muestran Configurado, Incompleto o Sin configurar según las credenciales cifradas almacenadas. Los inputs permanecen vacíos para protegerlas; no significan que falten. Telegram separa Configurado de Activado: puede conservar token/chat y estar desactivado. Con ambos campos vacíos puede cambiar Activado sin reemplazar secretos; para sustituirlos complete el par. Binance exige ambas claves nuevas y motor detenido para reemplazarlas. Configurado no certifica conexión ni permisos. No publique .env ni regenere APP_MASTER_KEY.
 
-Telegram usa mensajes compactos con estrategia/versión, moneda y cifras de fuente confirmada. El cierre muestra neto sólo cuando está disponible; si falta valuación lo indica. Los disparadores actuales se conservan: apertura, cierre PAPER, candidato RSI armado/vencido, inicio y prueba. Existen plantillas para parcial, stop, lock, degradación y crítico, sin añadir envíos nuevos ni avisos de cierre LIVE en esta pasada de UX. Una falla de Telegram no detiene el trading.
+Telegram es un canal operativo: inicio, pausa/detención, degradación, recuperación automática confirmada, apertura protegida y con fills confirmados, parcial ejecutado, break-even, trailing confirmado, cierre, risk lock e incidentes críticos. Candidatos RSI, DETECTED/WATCHING, expiración, score insuficiente, confirmation reset y no trade pertenecen a Decisiones y nunca generan mensajes Telegram. La apertura explica evidencia real de cada estrategia y la gestión esperada del snapshot. Fees/neto pendientes se declaran; funding procede de accounting. Una falla Telegram no cambia riesgo, posiciones ni reconciliación.
 
 Si falla la carga inicial, use Reintentar y consulte detalles técnicos. Una base nueva válida abre onboarding. Un 500/503 o fallo de red no elimina la sesión; logout del navegador no detiene el backend.
 
-## Elegir motor y validar V3.1
+## Elegir motor y validar V3 Pro
 
-En Configuración, Motor estratégico permite V3 / V3.1. Cada entorno conserva su selección; seleccionar PAPER no modifica LIVE. Guarde con motor detenido y sin posiciones propias abiertas si cambia versión. Instalar una actualización no activa V3.1 ni START. Parámetros avanzados de estrategia incluyen confirmación, estructura y runner opcional; caps y parciales defaults se conservan.
+En Configuración, Motor estratégico permite V3 Base / V3 Pro. Cada entorno conserva su selección; seleccionar PAPER no modifica LIVE. Guarde con motor detenido y sin posiciones propias abiertas si cambia versión. Instalar una actualización no activa V3 Pro ni START. Parámetros avanzados de estrategia incluyen confirmación, estructura y runner opcional; caps y parciales defaults se conservan.
 
-El detalle de posición muestra un badge V3/V3.1 y motivos reales: pullback confirmado, HL/LH o fallback autorizado, recovery y volumen. Sigue siendo simple, con resumen/gestión/timeline/motivos, sin paneles técnicos nuevos.
+El detalle de posición muestra un badge V3 Base / V3 Pro y motivos reales: pullback confirmado, HL/LH o fallback autorizado, recovery y volumen. Sigue siendo simple, con resumen/gestión/timeline/motivos, sin paneles técnicos nuevos.
 
-La infraestructura Research conserva comparación V3/V3.1 sobre mismos datos, costos ×1/1,5/2, walk-forward OOS, buckets y confianza de Learning. No está expuesta en la navegación normal. La API autenticada conserva capturas públicas Top20/30/50 sin modificar scanner ni enviar órdenes.
+La infraestructura Research conserva comparación V3 Base / V3 Pro sobre mismos datos, costos ×1/1,5/2, walk-forward OOS, buckets y confianza de Learning. No está expuesta en la navegación normal. La API autenticada conserva capturas públicas Top20/30/50 sin modificar scanner ni enviar órdenes.
+
+## Decisiones
+
+Decisiones responde qué detectó el bot, hasta dónde llegó una oportunidad y por qué terminó. Al abrirse muestra En evaluación: las mismas Opportunities que cuenta Centro de mando. Si no hay ninguna, muestra «No hay oportunidades en evaluación». Ejecutadas, Descartadas, Expiradas y Todas consultan el histórico únicamente al seleccionar el tab, con páginas de resultados.
+
+Cada fila resume hora, contrato, estrategia, dirección, etapa, score y resultado. En móvil se adapta a una card. Al abrirla aparecen conclusión humana, condiciones cumplidas/no cumplidas/no evaluadas y timeline. El desglose de score, parámetros, riesgo, ayuda y código técnico se abren progresivamente. El icono de información explica cada concepto. Score y confidence no son probabilidades de ganar.
+
+Los parámetros provienen de la política guardada con la evaluación. Si un histórico no guardó un valor o motivo, se muestra No disponible. La pantalla no envía órdenes ni influye en las decisiones del motor. Una entrada ejecutada enlaza Ver posición; su gestión posterior pertenece a Portafolio e Historial.
+
+Active Watch comparte chips compactos en Mercados y Centro de mando, conserva orden/Watch Score y abrevia sólo visualmente el sufijo de la moneda. La tabla conserva el contrato completo. En pantallas estrechas, el desplazamiento horizontal mantiene chips legibles.
 
 ---
 

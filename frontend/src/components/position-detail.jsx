@@ -1,3 +1,4 @@
+import {engineDisplayName} from '../product';
 import React from 'react';
 import {money,signedMoney,price,percent,date,status,num,quantity,formatR,formatDuration,formatEntryReason,timelineTime} from '../format';
 import {Modal,MetricCard as Metric,Badge,BadgeGroup} from './ui';
@@ -85,7 +86,7 @@ export default function PositionDetail({position,close}) {
   ];
   return <Modal title={position.symbol} className="position-detail" close={close}>
     <header className="position-identity"><Badge size="sm" tone={position.side==='LONG'?'good':'danger'}>{position.side}</Badge>
-      <Badge size="sm">V{position.versionSnapshot?.strategyEngineVersion||position.policySnapshot?.strategyEngineVersion||'3'}</Badge>
+      <Badge size="sm">{engineDisplayName(position.versionSnapshot?.strategyEngineVersion||position.policySnapshot?.strategyEngineVersion||'3')}</Badge>
       <span>{external?'Externa · sólo lectura':status(position.strategy)}</span><span>{position.mode} · {asset}</span><span className="position-state" data-state={position.status}>{status(position.status)}</span>
     </header>
     <div className="position-headline metrics">

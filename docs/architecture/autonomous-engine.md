@@ -52,12 +52,30 @@ El intent y clientOrderId se persisten antes del POST. Ante timeout o respuesta 
 
 La reconciliación reintenta valoración con backoff persistido de 30 s hasta 15 min. RUNNING puede coexistir con `accountingState=PARTIALLY_VALUED`; START exige fills, ownership, SL/TP y capital válidos. Una advertencia no autoriza reanudar automáticamente un estado detenido o degradado. [Política y persistencia](../reference/live-commissions.md).
 
-## V3.1 compartido y recuperación
+## V3 Pro compartido y recuperación
 
 La versión seleccionada por contexto se lee al detectar y revalidar; PAPER y LIVE utilizan StrategyEngine/Regime/score/PortfolioRisk/ExitManager compartidos. La confirmación DETECTED/CONFIRMED utiliza timestamps de eventos, sin sleeps ni un motor paralelo. EXECUTABLE requiere revalidación completa justo antes de plan/ejecución, además de salud/frescura/caps existentes.
 
-Una posición conserva strategyEngineVersion en versionSnapshot, policySnapshot, targetPolicy, partialTaken, stopUpdates, stop vigente y excursion. Al recuperar no se convierte a la política global actual. Runner sólo permite trailing tras parcial y Stop al menos en BE, y continúa dependiendo de confirmación/reconciliación LIVE. Instalar esta versión requiere restart del backend; reiniciar no selecciona V3.1 ni inicia LIVE automáticamente.
+Una posición conserva strategyEngineVersion en versionSnapshot, policySnapshot, targetPolicy, partialTaken, stopUpdates, stop vigente y excursion. Al recuperar no se convierte a la política global actual. Runner sólo permite trailing tras parcial y Stop al menos en BE, y continúa dependiendo de confirmación/reconciliación LIVE. Instalar esta versión requiere restart del backend; reiniciar no selecciona V3 Pro ni inicia LIVE automáticamente.
+
+## Observabilidad de oportunidades
+
+La vista Decisiones sigue detección, setup, confirmación, score, riesgo, revalidación y resultado terminal. La única definición activa está en `opportunity-lifecycle.js`: `DETECTED`, `WATCHING`, `READY`. El dashboard devuelve tanto las filas activas como el total obtenido de esas mismas filas; Decisiones usa ese snapshot por defecto.
+
+Se persisten transiciones significativas en `decisionHistory.lifecycle`: creación, inicio/confirmación/reset de confirmación, primer cálculo de score, aprobación de score/riesgo/revalidación y resultado. Repeticiones idénticas no agregan eventos ni estados a la historia. La instrumentación observa el resultado real del detector; no modifica thresholds, elegibilidad, ranking, sizing ni ejecución.
+
+Maintenance conserva la semántica de vencimiento y agrega `OPPORTUNITY_EXPIRED`, con hora, estado anterior, última etapa conocida y TTL persistido cuando existe. Un reset conserva la condición perdida y su evidencia disponible. El checklist sólo marca pasos aprobados cuando hay evidencia de evaluación; un score calculado por debajo del mínimo no equivale a un filtro ejecutado. Los registros anteriores mantienen sus límites de evidencia.
 
 ---
+
+## Canal operativo Telegram
+
+OperationalNotifications observa eventos persistidos y proyecta Orders/Fills/Positions con position-history. No modifica el pipeline de ejecución ni sus gates. LIVE exige OPEN_PROTECTED, fillConfirmed, protectionsConfirmed y ausencia de incertidumbre de ejecución para avisar apertura. El aviso espera al cierre del lock de ejecución, exige un fill de ENTRY propio persistido y excluye post-fill rechazado o accountingRiskUnsafe. Parciales requieren fills propios; cierre LIVE requiere CLOSE_CONFIRMED y exchangeFlatConfirmed. Los avisos de stop consumen actualizaciones persistidas y protección vigente confirmada. Polling sólo lee datos persistidos; no consulta Binance ni recalcula accounting. Los bloqueos de riesgo se observan en el resultado del cálculo canónico, también en decisiones y verificaciones posteriores al fill sin dashboard abierto; el observador devuelve ese resultado intacto. Los errores de cierre de seguridad explican el intento no confirmado y la reconciliación pendiente.
+
+TELEGRAM_DELIVERY es un registro duradero en Events con clave por posición/evento; la reserva se serializa con el lock del singleton, fuera del POST HTTP. Se conserva frente a retención normal. Apertura/cierre, parcial por orderId y stop por actualización tienen identidades estables. Cada transición real de degradación/recuperación tiene un único eventId. Trailing se limita a una notificación por posición por minuto sin limitar la gestión financiera.
+
+Se realiza como máximo un POST por clave. Telegram no ofrece clave de idempotencia: si un timeout ocurre después de que el servidor aceptó el mensaje, se registra DELIVERY_UNCONFIRMED y no se reintenta automáticamente para evitar duplicados. Esto prioriza ausencia de duplicados y puede perder un aviso; no es garantía de entrega exactamente una vez. El inicio del observador no reenvía historia previa. Telegram desactivado y errores quedan registrados sin afectar motor, riesgo ni reconciliación. Los secretos, excepciones crudas y stack traces no forman parte de los formatters.
+
+Market WebSocket conserva watchdog, stale detection, backoff, hidratación REST, rebuild y recuperación segura. Se retiró únicamente el endpoint /api/market/reconnect y su consumidor UI exclusivo; reconectar automáticamente continúa dentro del servicio MarketService.
 
 [Volver al índice](../README.md)

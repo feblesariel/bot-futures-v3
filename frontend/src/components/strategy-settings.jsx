@@ -21,7 +21,7 @@ const fields = {
   fixedTrail: ['Fixed Trail', 'Retroceso requerido cuando Dynamic RSI está desactivado.'],
   extremeValidityMinutes: ['Validez del extremo (min)', 'Plazo del candidato antes de exigir salida y reentrada de zona.'],
   cooldownMinutes: ['Cooldown tras cierre (min)', 'Espera después del cierre; los datos de mercado continúan activos.'],
-  pullbackAtr: ['Cercanía del pullback (ATR)', 'Distancia máxima a EMA20 de 15m. V3.1 exige además corrección previa.'],
+  pullbackAtr: ['Cercanía del pullback (ATR)', 'Distancia máxima a EMA20 de 15m. V3 Pro exige además corrección previa.'],
   minPullbackDepthAtr: ['Profundidad mínima (ATR)', '', .35],
   minPullbackDurationSeconds: ['Duración mínima del pullback (s)', '', 30],
   recoveryRsiLong: ['RSI recovery LONG', 'Momentum mínimo de 5m para recuperar dirección alcista.'],

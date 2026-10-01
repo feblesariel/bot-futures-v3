@@ -101,7 +101,7 @@ con buffer ATR.
 
 Los tokens/API keys se guardan cifrados desde la interfaz, no como texto visible
 en `.env`. Consulte [PAPER](paper-mode.md), [LIVE](live-mode.md) y
-[riesgo de cartera](../reference/portfolio-risk.md).
+[riesgo de portafolio](../reference/portfolio-risk.md).
 
 Leverage, posiciones, topN/watchN y conteos Learning deben ser enteros. La policy publicada incluye sus bounds; defaults complementan JSON antiguos sin modificar balances. Las posiciones existentes conservan policySnapshot.
 
@@ -123,7 +123,7 @@ GET /api/config publica policyFields con categoría, fuente y editabilidad. PUT 
 | Capital inicial y reset PAPER | Simulación | Inaplicable | Ledger PAPER | Onboarding/reset confirmado | Cuenta ficticia |
 | liveFeeEstimatePct | Inaplicable | LIVE_ONLY | Policy LIVE y commissionRate | Sólo LIVE | Estimación de seguridad, no fee cobrada |
 | Capital asignado LIVE | Presupuesto PAPER separado | LIVE_ONLY | Autorización V3 | Con motor detenido | Techo operativo |
-| Risk/trade, total, dirección, estrategia, símbolo, correlación | SHARED | SHARED | Policy V3 | Con motor detenido | Límites de cartera |
+| Risk/trade, total, dirección, estrategia, símbolo, correlación | SHARED | SHARED | Policy V3 | Con motor detenido | Límites de portafolio |
 | Max positions/leverage, scanner, score, cooldown, estrategias, salidas | SHARED | SHARED | Policy V3 | Con motor detenido | Políticas; Binance puede restringir más |
 | Balances, exposición, fees y funding realizados | Simulados | LIVE_API_DERIVED | Binance | No | Evidencia y safety |
 | Tick/step/minQty/notional y brackets | Datos de mercado | LIVE_API_DERIVED | Binance | No | Validación de órdenes |
@@ -131,11 +131,11 @@ GET /api/config publica policyFields con categoría, fuente y editabilidad. PUT 
 
 Las policies guardadas son independientes por modo. Cambiar contexto restaura la del destino sin trasladar controles de simulación. Fuente, importe real y evidencia no son parámetros editables. [Endpoints](../reference/binance-api.md) y [Comisiones](../reference/live-commissions.md).
 
-## Selección V3 / V3.1
+## Selección V3 Base / V3 Pro
 
-Motor estratégico muestra V3 baseline / V3.1 Alpha Engine. PAPER y LIVE conservan selección independiente; PAPER→V3.1 no activa LIVE. Guardar requiere STOPPED; cambiar versión exige cero posiciones propias activas del entorno objetivo. Configuración no reinicia Node, inicia trading, resetea PAPER ni modifica posiciones históricas. Las posiciones abiertas gestionan su snapshot; oportunidades activas se invalidan al cambiar versión.
+Motor estratégico muestra V3 Base / V3 Pro. PAPER y LIVE conservan selección independiente; PAPER→V3 Pro no activa LIVE. Guardar requiere STOPPED; cambiar versión exige cero posiciones propias activas del entorno objetivo. Configuración no reinicia Node, inicia trading, resetea PAPER ni modifica posiciones históricas. Las posiciones abiertas gestionan su snapshot; oportunidades activas se invalidan al cambiar versión.
 
-Los defaults estratégicos nuevos se completan al guardar V3.1. Los parámetros comunes explícitos se preservan: no se cambian caps, leverage, cupos ni Top N. En Parámetros avanzados aparecen confirmación/persistencia, mínimo de tiempo para pace, estructura/fallback TP y calidad BO. TP/BO permiten HARD_TARGET o PARTIAL_RUNNER con parcial/BE/trailing y TP de seguridad. MR conserva salida tradicional. Runner inválido, sin parcial/protección/trailing o target seguro, se rechaza.
+Los defaults estratégicos nuevos se completan al guardar V3 Pro. Los parámetros comunes explícitos se preservan: no se cambian caps, leverage, cupos ni Top N. En Parámetros avanzados aparecen confirmación/persistencia, mínimo de tiempo para pace, estructura/fallback TP y calidad BO. TP/BO permiten HARD_TARGET o PARTIAL_RUNNER con parcial/BE/trailing y TP de seguridad. MR conserva salida tradicional. Runner inválido, sin parcial/protección/trailing o target seguro, se rechaza.
 
 ## Presentación de estrategias y conexiones
 
@@ -146,5 +146,19 @@ Binance y Telegram muestran Configurado cuando están almacenados ambos secretos
 Para reemplazar credenciales se completa el par entero. Binance rechaza campos vacíos; no borra las claves guardadas. Telegram permite guardar sólo Activado dejando ambos campos vacíos si el par ya está completo; conserva token/chat cifrados. Una sustitución parcial se rechaza. Cambiar claves Binance conserva la restricción de motor detenido.
 
 ---
+
+## Restaurar configuración predeterminada
+
+La acción administrativa POST /api/config/restore-defaults requiere confirmación RESTORE DEFAULTS, contexto y revisión vigentes, motor STOPPED, cero posiciones propias abiertas o en reconciliación, sin transición, ejecución ni Research incompatible. La UI presenta un modal explícito PAPER o LIVE.
+
+Restaura exclusivamente la policy activa: preset factory Moderado con sus 11 límites exactos, V3 Base (ID 3), reinversión AUTOMATIC, scanner y políticas de estrategias de la definición canónica factoryPolicy del backend. Primera ejecución y restauración usan esa misma definición. Top N = 30 y Active Watch = 8. No reemplaza políticas persistidas al arrancar: una configuración 50/10 conserva esos valores.
+
+Conserva allocatedCapital operativo, modo, stablecoin, saldos, Bot Equity, FinancialAccount, Positions, Orders, Fills, Decisions, Opportunities, historia, Learning, generación PAPER, Champion/Challenger, credenciales Binance y Telegram. No llama a resetPaper ni a reconciliación. Conserva los costos del otro modo embebidos en la policy y no modifica environmentPolicies. Sólo escribe policy, revision y un evento administrativo en una transacción.
+
+Reiniciar PAPER es otra acción: borra toda la simulación PAPER y comienza una nueva cuenta simulada. Se presenta con estilo de peligro y su propia confirmación. Restore Defaults no elimina datos financieros.
+
+## Presets de riesgo y Personalizado
+
+El backend publica los presets canónicos y sus etiquetas. Seleccionar Conservador, Moderado o Agresivo reaplica todos los campos que controla. Un override manual que deja de coincidir se muestra como Personalizado; el backend verifica esa coincidencia al guardar. Reelección del preset recupera todos sus límites. No modifica motor, estrategias, RSI/EMA, scanner, score, Top N, Watch N, capital, stablecoin, reinversión, Learning ni Telegram.
 
 [Volver al índice](../README.md)

@@ -36,7 +36,7 @@ Preview TP = `max(0,100-abs(close15m-EMA20_15m)/ATR15m*45)`.
 
 Preview Breakout = `max(0,100-abs(close5m-rangeHigh/Low15m)/ATR5m*35)` según dirección.
 
-Active Watch default 5, máximo 10. Orden: priority descendente, después volumen. El cutoff es el score del N.º contrato. Se conserva residente durante default 10 min si todavía >= cutoff-8. Después se rellenan plazas por ranking. No existe desempate alfabético explícito. El timer usa `max(60000,policy.scanMinutes*60000)` (default 5 minutos), con validación de 1 a 1.440 minutos. SCAN_INTERVAL_MS ya no gobierna el escaneo.
+Active Watch default 8, máximo 10. Orden: priority descendente, después volumen. El cutoff es el score del N.º contrato. Se conserva residente durante default 10 min si todavía >= cutoff-8. Después se rellenan plazas por ranking. No existe desempate alfabético explícito. El timer usa `max(60000,policy.scanMinutes*60000)` (default 5 minutos), con validación de 1 a 1.440 minutos. SCAN_INTERVAL_MS ya no gobierna el escaneo.
 
 ## 3. Features exactas
 
@@ -208,13 +208,13 @@ Champion/Challenger guarda weights/policies/minScore versionados. La API Researc
 
 Research `simulate` reutiliza StrategyEngine, score, PortfolioRiskEngine.plan/postFill y cálculo trailing. Histórico1m aproxima intravela5m; contextos mayores cerrados, sin velas futuras. Stop gana si stop/target coinciden en misma1m. Se corrigió expiración histórica comparada erróneamente con Date.now del host y saldo que omitía funding. Holdout local ejecuta simulaciones separadas sin posiciones heredadas desde in-sample.
 
-Research productivo ejecuta el cálculo en un worker thread y usa `simulatePortfolio`: un timeline común administra posiciones antes de comparar candidatos, comparte saldo/margen/riesgo, llama plan/postFill y mantiene locks diarios/semanales/DD, concentración y correlación por timestamps. Cierres alimentan cooldown de símbolo y RSI. `portfolioize` ya no participa del flujo productivo. Production y Research usan HTF cerradas. Límites restantes: proxies históricos de spread/profundidad, filtros actuales, scoring base V3 o Learning cronológico V3.1, batching por minuto y aproximación OHLC. No se anuncia validación suficiente para LIVE.
+Research productivo ejecuta el cálculo en un worker thread y usa `simulatePortfolio`: un timeline común administra posiciones antes de comparar candidatos, comparte saldo/margen/riesgo, llama plan/postFill y mantiene locks diarios/semanales/DD, concentración y correlación por timestamps. Cierres alimentan cooldown de símbolo y RSI. `portfolioize` ya no participa del flujo productivo. Production y Research usan HTF cerradas. Límites restantes: proxies históricos de spread/profundidad, filtros actuales, scoring base V3 o Learning cronológico V3 Pro, batching por minuto y aproximación OHLC. No se anuncia validación suficiente para LIVE.
 
-Walk-forward: train/test/step configurables; warm-up10d, IS y OOS separados. Config fija por ventanas, no entrenamiento ML ni optimización automática. Ahora se rechaza step<test para evitar OOS superpuestos. Cada ventana obtiene drawdown mark-to-market de la cartera compartida y conserva aparte DD de cierres; el agregado OOS sobre trades es de cierres y no representa una única trayectoria capitalizada entre ventanas. Se conserva la advertencia sobre longestDD si la recuperación no ocurre antes del final.
+Walk-forward: train/test/step configurables; warm-up10d, IS y OOS separados. Config fija por ventanas, no entrenamiento ML ni optimización automática. Ahora se rechaza step<test para evitar OOS superpuestos. Cada ventana obtiene drawdown mark-to-market de la portafolio compartida y conserva aparte DD de cierres; el agregado OOS sobre trades es de cierres y no representa una única trayectoria capitalizada entre ventanas. Se conserva la advertencia sobre longestDD si la recuperación no ocurre antes del final.
 
 ## 13. Trazabilidad y límites de la evidencia
 
-`engine.journal`, `persistOpportunity`, `finalizeOpportunity`: Decisions/Opportunities/MarketSnapshots/Positions/Orders/Fills permiten recuperar símbolo, régimen, features, desglose, cartera, sizing, motivos e IDs. La pantalla usa paginación real de todo el histórico en backend (20 por página, máximo 100) y filtros de UTC/date/symbol/strategy/outcome/regime/environment. Todas las lecturas de posiciones, oportunidades, decisiones, eventos, learning y research se restringen al contexto activo; links anidados también se validan. PnL y excursiones se mantienen en memoria; MFE/MAE se guarda al primer update, checkpoints cada 30s y flush al cierre/cambio de contexto/shutdown, no por tick.
+`engine.journal`, `persistOpportunity`, `finalizeOpportunity`: Decisions/Opportunities/MarketSnapshots/Positions/Orders/Fills permiten recuperar símbolo, régimen, features, desglose, portafolio, sizing, motivos e IDs. La pantalla usa paginación real de todo el histórico en backend (20 por página, máximo 100) y filtros de UTC/date/symbol/strategy/outcome/regime/environment. Todas las lecturas de posiciones, oportunidades, decisiones, eventos, learning y research se restringen al contexto activo; links anidados también se validan. PnL y excursiones se mantienen en memoria; MFE/MAE se guarda al primer update, checkpoints cada 30s y flush al cierre/cambio de contexto/shutdown, no por tick.
 
 Una penalización de correlación y un rechazo REJECTED_CORRELATION son resultados distintos. Reconstruya cada decisión desde sus snapshots e IDs; no infiera un rechazo que no fue registrado. Pruebas de fixtures no son selecciones espontáneas de mercado ni justifican tuning productivo.
 
@@ -222,7 +222,7 @@ Una penalización de correlación y un rechazo REJECTED_CORRELATION son resultad
 
 `PullbackTrace.observe` v2 registra trendDetectedAt, pullbackStartedAt, extremo previo, máxima profundidad adversa, distancia EMA20, EMA touch/cross, higherLow/lowerHigh, ROC5/RSI/volume ratio/volumen medio, recoveryEventAt y confirmationAt. Conserva hasta 48 slots de vela (actualizaciones de la misma vela reemplazan el slot), no un array infinito por tick. Reinicia ante gap>5min, pullback con edad>=48×5min, pérdida de elegibilidad, cierre o reset de contexto. Se persiste en features.setupTrace del candidato y en decisiones NO_SETUP deduplicadas por símbolo/vela 5m.
 
-En V3 baseline TREND_OBSERVED, NEAR_EMA, REAL_PULLBACK_OCCURRED y RECOVERY_CONFIRMED son diagnóstico. La corrección observada es movimiento adverso de precio, no una certificación de swing estructural. En V3 baseline el requisito de pullback previo o higherLow estricto se aplica a variantes Research; V3.1 productivo lo exige según policy. Esto conserva los thresholds del baseline V3 (1,1 ATR, RSI48/52, volumen0,35, buffer0,45 ATR). setupTrace conserva tiempos, profundidad, volumen candidato al primer acercamiento a EMA, volumen de recuperación y volumen trigger sólo cuando pasan todos los filtros del setup; se consulta mediante API/journal. Una recuperación inferida por trayectoria no prueba que el trade ganará.
+En V3 Base TREND_OBSERVED, NEAR_EMA, REAL_PULLBACK_OCCURRED y RECOVERY_CONFIRMED son diagnóstico. La corrección observada es movimiento adverso de precio, no una certificación de swing estructural. En V3 Base el requisito de pullback previo o higherLow estricto se aplica a variantes Research; V3 Pro productivo lo exige según policy. Esto conserva los thresholds del baseline V3 (1,1 ATR, RSI48/52, volumen0,35, buffer0,45 ATR). setupTrace conserva tiempos, profundidad, volumen candidato al primer acercamiento a EMA, volumen de recuperación y volumen trigger sólo cuando pasan todos los filtros del setup; se consulta mediante API/journal. Una recuperación inferida por trayectoria no prueba que el trade ganará.
 
 ## 15. Separación de entornos y reset
 
@@ -244,15 +244,25 @@ Learning excluye PENDING y FILL_UNKNOWN, incluso si un registro antiguo conserva
 
 Las reglas deterministas se verifican con la suite permanente. Transacciones, WebSocket, worker, interfaz y ejecución real requieren comprobaciones de integración separadas. [Procedimiento](../operations/repository-maintenance.md).
 
-## V3.1 Alpha Engine productivo
+## V3 Pro productivo
 
-Las ecuaciones baseline V3 anteriores permanecen disponibles. V3.1 no es un Challenger obligatorio: policy.strategyEngineVersion selecciona una implementación compartida por PAPER/LIVE. Véanse [estrategias](../trading/strategies.md) y [score](../trading/opportunity-scoring.md) para reglas nuevas. Las nuevas Opportunities/Decisions incluyen versión en JSON; claves de tesis incluyen versión para evitar sobrescribir historia de otro motor.
+Las ecuaciones baseline V3 anteriores permanecen disponibles. V3 Pro no es un Challenger obligatorio: policy.strategyEngineVersion selecciona una implementación compartida por PAPER/LIVE. Véanse [estrategias](../trading/strategies.md) y [score](../trading/opportunity-scoring.md) para reglas nuevas. Las nuevas Opportunities/Decisions incluyen versión en JSON; claves de tesis incluyen versión para evitar sobrescribir historia de otro motor.
 
 Pullback real, recovery y confirmación reemplazan NEAR_EMA como admisión TP. BO añade expansión ATR temporal/cuerpo/cierre y pace. Regime utiliza separación/eficiencia/ATR relativo correcto. RevalidateOpportunity es stateless y vuelve a comprobar la tesis, no sólo TTL/elegibilidad. Score se actualiza con la evidencia vigente antes de ejecutar en ambos modos. Los cambios no relajan PortfolioRisk ni el flujo LIVE seguro.
 
 Runner opcional TP/BO conserva parciales defaults y hard SL+TP de seguridad confirmado. Los snapshots guardan versión, exitPolicy, partialTaken, BE, trailing, Stop, time stop y excursiones. Hitos0,25/0,5/1/1,5/2/3/4R conservan primer timestamp observado; timeToPartial sólo se registra tras parcial confirmado. MFE/MAE se normalizan contra distancia inicial y cantidad original. MAE before winner significa máxima excursión adversa antes del cierre neto positivo; giveback usa precio de salida registrado (ponderado cuando la contabilidad así lo informa). Ticks/OHLC no prueban un camino continuo; históricos sin cruces no reciben timestamps inventados.
 
-Learning V3.1 utiliza bootstrap symbol-day/confianza; Research lo alimenta con cierres previos y reloj histórico. V3 conserva fórmula de Learning y Research base. Comparaciones y factor isolation no activan políticas ni declaran ganador.
+Learning V3 Pro utiliza bootstrap symbol-day/confianza; Research lo alimenta con cierres previos y reloj histórico. V3 conserva fórmula de Learning y Research base. Comparaciones y factor isolation no activan políticas ni declaran ganador.
+
+## Decisiones: lifecycle explicable
+
+Decisiones muestra únicamente Opportunities activas al abrirse. `DETECTED`, `WATCHING` y `READY` cuentan; `EXECUTED`, cualquier descarte, `INVALIDATED` y `EXPIRED` no cuentan. Esta definición se comparte con Centro de mando. El histórico está separado en Ejecutadas, Descartadas, Expiradas y Todas, con paginación backend y scope de entorno/moneda.
+
+`decisionHistory.lifecycle` guarda transiciones con timestamp, tipo, código interno, razón humana y evidencia disponible. `CONFIRMATION_STARTED`, `CONFIRMATION_CONFIRMED` y `CONFIRMATION_RESET` acompañan al certificado V3 Pro existente. Los códigos de reset describen condiciones reales: por ejemplo `RSI_RECOVERY_LOST`, `MOMENTUM_LOST`, `ATR_EXPANSION_LOST`, `REGIME_NO_LONGER_ELIGIBLE` y `FRESHNESS_LOST`. Los checks con más de una condición conservan el motivo compuesto; no se atribuye arbitrariamente la falla a una sola parte. Valores anteriores/actuales/requeridos se guardan sólo si existen.
+
+Expiración y resultados terminales quedan en la misma historia, sin una segunda fila de Decision por cada tick. Un TTL cuyo inicio de confirmación fue observado, sin confirmación posterior, muestra que no confirmó a tiempo; no inventa la condición que la interrumpió. Si no se instrumentó la confirmación histórica, el motivo muestra No disponible. Una incidencia de ejecución no prueba ausencia de fill. El detalle termina en execution handoff y enlaza la posición cuando existe.
+
+El checklist diferencia Cumplió, No cumplió y No evaluado / sin evidencia persistida. Históricos sin policy snapshot muestran No disponible para los thresholds de entonces; nunca se sustituyen por configuración actual. Las rutas de auditoría originales no cambian.
 
 ---
 

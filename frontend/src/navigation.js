@@ -1,7 +1,8 @@
 export const pages = [
   ['center', 'Centro de mando'],
   ['scanner', 'Mercados'],
-  ['portfolio', 'Cartera'],
+  ['decisions', 'Decisiones'],
+  ['portfolio', 'Portafolio'],
   ['settings', 'Configuración'],
   ['help', 'Ayuda'],
 ];

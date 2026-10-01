@@ -14,6 +14,7 @@ function explanation(error){
 class TelegramService{
   constructor(events){this.events=events;}
   async send(text,{strict=false}={}){
+    if(typeof text!=='string'||!text.trim())return {ok:false,ignored:true};
     let x;
     try{
     x=await db.TelegramConfiguration.findOne();

@@ -1,0 +1,75 @@
+// A downstream observer: these values never decide whether a setup is valid.
+// Reasons come from the actual detectDetailed outcome, not a second strategy run.
+function capture(strategies, symbol) {
+  return {
+    pending: new Map([...strategies.alphaPending || []].filter(([key]) => key.startsWith(symbol + ':')).map(([key, value]) => [key, value.raw])),
+    candidate: strategies.contexts?.get(symbol)?.candidate ? { ...strategies.contexts.get(symbol).candidate } : null,
+  };
+}
+const reasonCodes = {
+  'Features incompletas': 'FEATURES_INCOMPLETE', 'Features numéricas inválidas': 'FEATURES_INVALID',
+  'Volumen observado inválido': 'VOLUME_INVALID', 'Régimen o volatilidad incompatible': 'REGIME_OR_VOLATILITY_INCOMPATIBLE',
+  'Dirección de contexto incompatible': 'CONTEXT_DIRECTION_LOST', 'Invalidación atravesada': 'STRUCTURE_INVALIDATED',
+  'RR actual insuficiente': 'REWARD_RISK_LOST', 'Sin pullback real y recovery posteriores demostrados': 'PULLBACK_EVIDENCE_LOST',
+  'HL/LH no confirmado; fallback no autorizado': 'STRUCTURE_LOST', 'Estructura o distancia EMA inválida': 'STRUCTURE_OR_EMA_PROXIMITY_LOST',
+  'Recovery de momentum no vigente': 'MOMENTUM_LOST', 'Volume pace insuficiente o todavía no fiable': 'VOLUME_CONDITION_LOST',
+  'Faltan métricas V3.1 de ruptura': 'BREAKOUT_FEATURES_INCOMPLETE', 'Ruptura perdida o extensión excesiva': 'BREAKOUT_EXTENSION_INVALID',
+  'Rango o compresión inválida': 'RANGE_OR_COMPRESSION_LOST', 'Nivel de ruptura dejó de ser vigente': 'BREAKOUT_LEVEL_CHANGED',
+  'Sin expansión ATR temporal': 'ATR_EXPANSION_LOST', 'Volumen de ruptura insuficiente': 'VOLUME_CONDITION_LOST',
+  'Vela o momentum débiles': 'CANDLE_OR_MOMENTUM_LOST', 'Candidato RSI no vigente': 'RSI_CANDIDATE_NOT_VALID',
+  'Recovery RSI perdió su trail': 'RSI_RECOVERY_LOST', 'Extremo escapó del rango': 'PRICE_OUTSIDE_RANGE',
+};
+function failureEvidence(reason, previous, features, policy, now) {
+  const m = features?.['5m'], old = previous.featuresSnapshot?.['5m'], c = policy.strategyPolicies?.[previous.strategy] || {};
+  const result = { code: reasonCodes[reason] || 'SETUP_CONDITION_LOST', reason };
+  if (result.code === 'RSI_RECOVERY_LOST' && previous.meanReversionEvidence && m) {
+    const e = previous.meanReversionEvidence;
+    Object.assign(result, { previousValue: old?.rsi, currentValue: m.rsi, requiredValue: e.extremeRsi + (previous.direction === 'LONG' ? 1 : -1) * e.trail, threshold: e.trail });
+  }
+  if (result.code === 'MOMENTUM_LOST' && m) Object.assign(result, { previousValue: { rsi: old?.rsi, roc5: old?.roc5, price: old?.close, ema20: old?.ema20 }, currentValue: { rsi: m.rsi, roc5: m.roc5, price: m.close, ema20: m.ema20 }, requiredValue: { rsi: previous.direction === 'LONG' ? c.recoveryRsiLong : c.recoveryRsiShort } });
+  if (result.code === 'ATR_EXPANSION_LOST') Object.assign(result, { previousValue: old?.atrExpansionRatio, currentValue: m?.atrExpansionRatio, threshold: c.minAtrExpansionRatio });
+  if (result.code === 'VOLUME_CONDITION_LOST' && m && now != null) {
+    const signal = c.confirmationMode === 'CANDLE_CLOSE' ? features['5mClosed'] || m : m;
+    const v = require('./alpha').volumeEvidence(signal, c, now);
+    Object.assign(result, { previousValue: old?.volumePaceNormalized, currentValue: v.pace, threshold: c.minVolumeRatio, reliable: v.reliable, valueKind: 'VOLUME_PACE' });
+  }
+  if (result.code === 'BREAKOUT_EXTENSION_INVALID' && m && previous.breakoutEvidence) {
+    const sign = previous.direction === 'LONG' ? 1 : -1, level = previous.breakoutEvidence.level;
+    const extension = (m.close - level) * sign / Math.max(m.atr, 1e-12);
+    if (Number.isFinite(extension)) Object.assign(result, { code: extension <= 0 ? 'BREAKOUT_RETURNED_INSIDE_RANGE' : 'BREAKOUT_EXTENSION_INVALID', previousValue: old ? (old.close - level) * sign / Math.max(old.atr, 1e-12) : undefined, currentValue: extension, threshold: c.maxExtensionAtr });
+  }
+  return JSON.parse(JSON.stringify(result)); // Absent evidence stays absent.
+}
+function confirmationChanges(before, strategies, result, symbol, features, policy, now) {
+  const events = [];
+  for (const [key, previous] of before.pending) {
+    const current = strategies.alphaPending?.get(key)?.raw;
+    if (current && current.id === previous.id && current.confirmation?.conditionValidSince === previous.confirmation?.conditionValidSince) continue;
+    const outcome = result.outcomes.find(item => item.strategy === previous.strategy);
+    const expired = now >= previous.validUntil;
+    // Keep whole reasons containing semicolons (e.g. structural fallback).
+    const failures = Object.keys(reasonCodes).filter(reason => outcome?.reason?.includes(reason)).map(reason => failureEvidence(reason, previous, features, policy, now));
+    if (!failures.length) failures.push({ code: expired ? 'OPPORTUNITY_TTL_REACHED' : outcome?.eligible === false || outcome?.status === 'DISABLED' ? 'REGIME_NO_LONGER_ELIGIBLE' : current ? 'CONDITION_VALID_SINCE_RESET' : 'SETUP_CONDITION_LOST', reason: outcome?.reason || (expired ? 'La oportunidad alcanzó su vencimiento.' : 'La confirmación pendiente dejó de existir.'), ...(outcome?.status === 'DISABLED' ? { currentValue: outcome.status } : {}) });
+    events.push({ opportunity: previous, event: { key: `reset:${previous.id}:${previous.confirmation?.conditionValidSince}`, type: 'CONFIRMATION_RESET', at: new Date(now).toISOString(), code: failures[0].code, reason: failures.map(item => item.reason).join('; '), evidence: { failures, previousStage: previous.signalStage, conditionValidSince: previous.confirmation?.conditionValidSince } } });
+  }
+  return events;
+}
+function initialEvents(op, at) {
+  const instance = op.strategyEngineVersion === '3.1' ? op.id : 'baseline';
+  const events = [{ key: `created:${instance}`, type: 'OPPORTUNITY_CREATED', at: new Date(op.timestamp || at).toISOString(), evidence: { strategy: op.strategy, regime: op.regime, regimeConfidence: op.regimeConfidence, depthAtr: op.setupTrace?.depthAtr, durationMs: op.setupTrace?.pullbackDurationMs, meanReversion: op.meanReversionEvidence } }];
+  if (op.confirmation) {
+    events.push({ key: `started:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_STARTED', at: new Date(op.confirmation.conditionValidSince).toISOString(), evidence: { mode: op.confirmation.mode, requiredMs: op.confirmation.requiredMs }, checks: ['regime', 'setup', 'recovery', ...(op.strategy === 'TREND_PULLBACK' ? ['momentum', 'volume', 'structure'] : op.strategy === 'BREAKOUT' ? ['volume', 'candleMomentum'] : [])] });
+    if (op.confirmation.confirmationAt) events.push({ key: `confirmed:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_CONFIRMED', at: new Date(op.confirmation.confirmationAt).toISOString(), evidence: op.confirmation, checks: ['confirmation'] });
+  }
+  if (op.score != null) events.push({ key: `score:first:${instance}`, type: 'SCORE_CALCULATED', at: new Date(at).toISOString(), evidence: { score: op.score, breakdown: op.scoreBreakdown } });
+  if (op.setupTrace) {
+    const t = op.setupTrace;
+    for (const [type, value] of [['TREND_DETECTED', t.trendDetectedAt], ['EMA_APPROACH', t.candidateAt], ['PULLBACK_OBSERVED', t.pullbackStartedAt], ['MOMENTUM_RECOVERED', t.recoveryEventAt || t.priceRecoveryEvent?.at]]) if (value) {
+      const evidence = type === 'TREND_DETECTED' ? { direction: op.direction } : type === 'EMA_APPROACH' ? { candidateVolumeRatio: t.candidateVolumeRatio } : type === 'PULLBACK_OBSERVED' ? { localHighLowBeforePullback: t.localHighLowBeforePullback } : { recoveryConditions: t.recoveryConditions, recoveryVolumeRatio: t.recoveryVolumeRatio };
+      events.push({ key: `${type}:${instance}`, type, at: new Date(value).toISOString(), evidence });
+    }
+  }
+  if (op.strategy === 'BREAKOUT') events.push({ key: `breakout:detected:${instance}`, type: 'BREAKOUT_DETECTED', at: new Date(op.timestamp || at).toISOString(), evidence: { ...(op.breakoutEvidence || { rangeHigh: op.featuresSnapshot?.['15m']?.rangeHigh, rangeLow: op.featuresSnapshot?.['15m']?.rangeLow, compression: op.featuresSnapshot?.['15m']?.compression }), volumePace: op.featuresSnapshot?.['5m']?.volumePaceNormalized, volumeRatio: op.featuresSnapshot?.['5m']?.volumeRatio, bodyToRange: op.featuresSnapshot?.['5m']?.bodyToRange, closeLocation: op.featuresSnapshot?.['5m']?.closeLocation } });
+  return events.map(event => ({ ...event, instance }));
+}
+module.exports = { capture, confirmationChanges, failureEvidence, initialEvents };

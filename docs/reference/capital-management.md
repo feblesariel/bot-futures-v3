@@ -41,7 +41,7 @@ En LIVE, guardar allocatedCapital después no cambia balance, Bot Equity, histor
 
 Reiniciar PAPER es un RESET TOTAL: STOPPED, confirmación literal `RESET PAPER` y aceptación adicional si se descartan posiciones PAPER abiertas. Borra el dataset PAPER completo y reinicia saldo, asignación, initial/peak, bases, locks y Champion/Challenger PAPER. No conserva history/Orders/Fills del experimento anterior. LIVE queda intacto. La generación identifica la nueva cuenta, no un archivo visible de la anterior.
 
-Centro de mando presenta Balance de margen, Disponible V3 (cash), PnL no realizado V3 y PnL realizado hoy V3. Si restricciones de seguridad reducen el margen utilizable, se indica aparte. Cartera conserva Saldo disponible de la cuenta: es otra cifra y puede variar con flotante. Las políticas y monedas de cada modo se conservan por separado. No se sobrescriben balances ni ledgers existentes: sólo un reset explícito elimina datos.
+Centro de mando presenta Balance de margen, Disponible V3 (cash), PnL no realizado V3 y PnL realizado hoy V3. Si restricciones de seguridad reducen el margen utilizable, se indica aparte. Portafolio conserva Saldo disponible de la cuenta: es otra cifra y puede variar con flotante. Las políticas y monedas de cada modo se conservan por separado. No se sobrescriben balances ni ledgers existentes: sólo un reset explícito elimina datos.
 
 Cambiar USDC/USDT exige STOPPED y sin posiciones. PAPER cambia denominación ficticia a 1:1, preservando curva, bases/pico/locks; no simula conversión real ni ganancia FX. PAPER_SETTLEMENT_CHANGE registra transición y se invalidan oportunidades anteriores. LIVE usa ledger independiente por stablecoin, sin convertir dinero real.
 
@@ -68,11 +68,11 @@ La card Disponible V3 conserva `cashFreeCapital` como cifra principal. Si `freeC
 
 ## Cifras de cuenta y presentación
 
-La proyección `AccountingService.presentation` es de lectura: no cambia ledger, bases ni lógica de riesgo. Cada cifra tiene una fuente única para Centro de mando y Cartera:
+La proyección `AccountingService.presentation` es de lectura: no cambia ledger, bases ni lógica de riesgo. Cada cifra tiene una fuente única para Centro de mando y Portafolio:
 
 | Cifra | PAPER | LIVE | Flotante / costos / externas | Actualización |
 | --- | --- | --- | --- | --- |
-| Saldo de cartera | Configuration.paperBalance | assets[].walletBalance de Binance | Ya incorpora importes realizados, comisiones y funding registrados. LIVE incluye actividad externa de la cuenta. | Fills/funding/reconciliación, no sólo ticks |
+| Saldo de portafolio | Configuration.paperBalance | assets[].walletBalance de Binance | Ya incorpora importes realizados, comisiones y funding registrados. LIVE incluye actividad externa de la cuenta. | Fills/funding/reconciliación, no sólo ticks |
 | Balance de margen | paperBalance + suma de PnL no realizado | assets[].marginBalance (fallback walletBalance + unrealizedProfit) | Incluye flotante y, en LIVE, posiciones externas. No descuenta dos veces costos registrados. | PAPER con precios; LIVE con lectura REST |
 | PnL no realizado V3 | (precio actual − entrada) × cantidad restante × signo | exchangeSnapshot.unrealizedPnl reconciliado | Sólo posiciones propias; sin fees/funding futuros. PAPER utiliza el último precio del stream 5m, no un mark oficial ni una liquidación ficticia. | PAPER con precios; LIVE con reconciliación |
 | Saldo disponible | max(0, balance de margen − margen reservado de posiciones) | assets[].availableBalance, sin recalcularlo | PAPER puede variar con flotante. LIVE ya refleja obligaciones de la cuenta: no restar de nuevo margen externo. | Igual que el balance de margen |
@@ -87,9 +87,9 @@ La proyección `AccountingService.presentation` es de lectura: no cambia ledger,
 
 Bot Equity, capital operativo y Risk Basis mantienen las fórmulas anteriores. LONG/SHORT representan riesgo propio por dirección, no wallet ni PnL. «Valor al iniciar el día» y «Valor actual» eran bases/valor patrimonial V3 del ledger; no saldos Binance adicionales. Se retiran de la vista principal por redundancia, sin modificar su cálculo.
 
-Cartera agrega únicamente USDT/USDC: en LIVE «Valor total estimado» = suma de balances de margen, con aproximación explícita 1 stablecoin = 1 USD (sin cotización FX ni activos no soportados). PAPER muestra su Balance total en la moneda simulada única. Su PnL realizado hoy V3 excluye actividad externa: no se presenta como rendimiento diario completo de la cuenta Binance. El dashboard consulta cada 4 s; Cartera/Mercados/historial cada 10 s. No se congelan cifras por estética.
+Portafolio agrega únicamente USDT/USDC: en LIVE «Valor total estimado» = suma de balances de margen, con aproximación explícita 1 stablecoin = 1 USD (sin cotización FX ni activos no soportados). PAPER muestra su Balance total en la moneda simulada única. Su PnL realizado hoy V3 excluye actividad externa: no se presenta como rendimiento diario completo de la cuenta Binance. El dashboard consulta cada 4 s; Portafolio/Mercados/historial cada 10 s. No se congelan cifras por estética.
 
-Risk basis=capital operativo; OFF añade cap initialBotEquity. El porcentaje máximo de riesgo, leverage y límites de cartera no cambian al reinvertir.
+Risk basis=capital operativo; OFF añade cap initialBotEquity. El porcentaje máximo de riesgo, leverage y límites de portafolio no cambian al reinvertir.
 
 ## Reinvertir ganancias ON / OFF
 

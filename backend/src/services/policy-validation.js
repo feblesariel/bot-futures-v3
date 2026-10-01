@@ -33,7 +33,7 @@ const policyLimits = {
 function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
   const issues = [];
   const issue=(field,message)=>issues.push({field,message,rule:'STRATEGIC_POLICY'});
-  if(!['3','3.1'].includes(policy.strategyEngineVersion??'3'))issue('strategyEngineVersion','Seleccione V3 o V3.1.');
+  if(!['3','3.1'].includes(policy.strategyEngineVersion??'3'))issue('strategyEngineVersion','Seleccione V3 Base o V3 Pro.');
   if(policy.strategyEngineVersion==='3.1'){
     for(const field of ['regimeMinSeparationAtr','regimeMinEfficiency'])if(!Number.isFinite(Number(policy[field]))||Number(policy[field])<0||Number(policy[field])>1)issue(field,'Calidad mínima de régimen fuera de rango 0–1.');
     if(typeof policy.learningConfidenceAware!=='boolean')issue('learningConfidenceAware','Debe ser booleano.');

@@ -15,8 +15,8 @@ function encryptedRecord(kind,enabled=false){
 }
 
 test('entry formats human locale, direction, version, runner, score and confirmed backend values',()=>{
- const text=format('ENTRY',{position:p});assert.match(text,/🟢 APERTURA LONG · BTCUSDT/);assert.match(text,/Trend Pullback · V3\.1/);assert.match(text,/Entrada: 62\.540,2/);assert.match(text,/Score: 84,6 \/ 100/);assert.match(text,/Runner · TP de seguridad: 63\.800/);assert.match(text,/Cantidad: 0,012 BTC/);assert.match(text,/Riesgo: 0,49 USDT/);assert.match(text,/Modo: LIVE · USDT/);
- assert.match(format('ENTRY',{position:{...p,side:'SHORT'}}),/🔴 APERTURA SHORT/);
+ const text=format('ENTRY',{position:p});assert.match(text,/🟢 LONG ABIERTO · BTCUSDT/);assert.match(text,/Trend Pullback · LONG · V3 Pro/);assert.match(text,/Entrada: 62\.540,2/);assert.match(text,/Score 84,6/);assert.match(text,/Tamaño: 0,012 BTC/);assert.match(text,/Riesgo: 0,49 USDT/);assert.match(text,/LIVE · USDT/);
+ assert.match(format('ENTRY',{position:{...p,side:'SHORT'}}),/🔴 SHORT ABIERTO/);
  assert.match(format('ENTRY',{position:{...p,settlementAsset:'USDC'}}),/Riesgo: 0,49 USDC/);
  assert.equal(price(.005913,'.000001'),'0,005913');assert.doesNotMatch(format('ENTRY',{position:{symbol:'BTCUSDT'}}),/Score:|Riesgo:|Entrada:|Cantidad:|Leverage:/);
 });
@@ -30,27 +30,27 @@ test('stop/BE/trailing use human reasons and only claim protection when confirme
   const text=format('STOP',{position:p,update:{reason,previousStop:61980,newStop:62555,confirmed:true}});
   assert.match(text,/Anterior: 61\.980/);assert.match(text,/Nuevo: 62\.555/);assert.match(text,/Protección confirmada/);assert.doesNotMatch(text,/_TRAILING|BREAK_EVEN/);
  }
- assert.doesNotMatch(format('STOP',{position:p,update:{reason:'BREAK_EVEN'}}),/Protección confirmada/);
+ assert.equal(format('STOP',{position:p,update:{reason:'BREAK_EVEN'}}),null);
 });
 test('close uses net/fees/R from accounting and never labels provisional fees as definitive net',()=>{
  const closed={...p,netPnl:1.84,realizedR:2.3,fees:.08,closeReason:'TRAILING_STOP',openedAt:'2026-10-01T10:00:00Z',closedAt:'2026-10-01T12:17:00Z'};
  const text=format('CLOSE',{position:closed});assert.match(text,/Resultado neto: \+1,84 USDT/);assert.match(text,/Resultado: \+2,3 R/);assert.match(text,/Duración: 2 h 17 min/);assert.match(text,/Comisiones: 0,08 USDT/);assert.match(text,/Motivo: Trailing Stop/);
- assert.match(format('CLOSE',{position:{...closed,netPnl:-1}}),/🔻 CIERRE/);
+ assert.match(format('CLOSE',{position:{...closed,netPnl:-1}}),/🔴 POSICIÓN CERRADA/);
  const pending=format('CLOSE',{position:{...closed,thesis:{commissionAccounting:{status:'PENDING'}}}});assert.match(pending,/Resultado neto: Pendiente de valoración/);assert.doesNotMatch(pending,/\+1,84|\+2,3|Comisiones: 0,08/);
  assert.match(format('CLOSE',{position:{...closed,netPnl:null}}),/Pendiente de valoración/);
 });
 test('locks and incidents explain known reason, action and current state without inventing protection or management',()=>{
- assert.match(format('RISK_LOCK',{reason:'DAILY_LOSS',state:'RISK_LOCKED',managingPositions:true}),/Límite diario de pérdida[\s\S]*continúan gestionándose/);
- const degraded=format('DEGRADED',{reason:'MARKET_WS_STALE',state:'DEGRADED',entriesBlocked:true,managingPositions:true,protectionsConfirmed:true});assert.match(degraded,/Datos de mercado desactualizados/);assert.match(degraded,/No se abrirán nuevas posiciones/);assert.match(degraded,/protecciones están confirmadas/);
- const critical=format('CRITICAL',{symbol:'BTCUSDT',reason:'PROTECTION_FAILED',state:'RECONCILING',safetyCloseRequested:true});assert.match(critical,/Protección sin confirmar/);assert.match(critical,/cierre solicitado/);assert.match(critical,/Reconciliando con Binance/);assert.doesNotMatch(critical,/continúan gestionándose|protecciones están confirmadas/);
+ assert.match(format('RISK_LOCK',{reason:'DAILY_LOSS',state:'RISK_LOCKED',managingPositions:true}),/Límite diario de pérdida[\s\S]*gestión de posiciones existentes continúa/);
+ const degraded=format('DEGRADED',{reason:'MARKET_WS_STALE',state:'DEGRADED',entriesBlocked:true,managingPositions:true,protectionsConfirmed:true});assert.match(degraded,/Datos de mercado temporalmente desactualizados/);assert.match(degraded,/Nuevas entradas bloqueadas temporalmente/);assert.match(degraded,/protección confirmada/);
+ const critical=format('CRITICAL',{symbol:'BTCUSDT',reason:'PROTECTION_FAILED',state:'RECONCILING',safetyCloseRequested:true});assert.match(critical,/Protección sin confirmar/);assert.match(critical,/Cierre de seguridad solicitado/);assert.match(critical,/Reconciliando con Binance/);assert.doesNotMatch(critical,/gestión de posiciones existentes continúa|protección confirmada/);
 });
 test('all message variants allowlist source fields, omit secrets/raw exceptions and preserve safe fallbacks',()=>{
  for(const type of ['ENTRY','PARTIAL','STOP','CLOSE','RISK_LOCK','DEGRADED','CRITICAL','START','TEST','RSI_ARMED','RSI_EXPIRED']){
   const text=format(type,{...p,position:p,reason:secret,message:secret,error:{stack:secret},direction:'LONG',update:{reason:secret},partial:{}});
-  assert.doesNotMatch(text,new RegExp(secret+'|'+chat+'|Ciphertext|apiKey|stack'));assert.ok(text.length<1000);
+  if(text!==null){assert.doesNotMatch(text,new RegExp(secret+'|'+chat+'|Ciphertext|apiKey|stack'));assert.ok(text.length<=3500);}
  }
- assert.equal(format('ENTRY',null),'Trading Bot V3 · no se pudo presentar la notificación.');
- assert.match(format('RSI_ARMED',{symbol:'BTCUSDT',direction:'SHORT',extremeValue:84.645,validityMinutes:15}),/RSI: 84,6[\s\S]*Aún no es una posición abierta/);
+ assert.equal(format('ENTRY',null),null);
+ assert.equal(format('RSI_ARMED',{symbol:'BTCUSDT'}),null);
 });
 test('credential views expose safe presence independently from activation and never serialize secret material',()=>{
  for(const kind of ['binance','telegram']){

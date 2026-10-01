@@ -1,4 +1,4 @@
-# Documentación de Trading Bot V3
+# Documentación de Binance Futures Trading Bot V3
 
 Guías de uso y referencias técnicas. La documentación canónica conserva comportamiento y procedimientos; los resultados puntuales se comunican en la entrega, sin añadir informes de incidentes al repositorio.
 
@@ -35,7 +35,7 @@ Para una instalación nueva, lea Instalación y Manual de uso. Para una cuenta o
 | Documento | Contenido |
 | --- | --- |
 | [Capital y contabilidad](reference/capital-management.md) | Equity, cash, margen, PnL y reinversión |
-| [Riesgo de cartera](reference/portfolio-risk.md) | Presupuestos, sizing y restricciones |
+| [Riesgo de portafolio](reference/portfolio-risk.md) | Presupuestos, sizing y restricciones |
 | [Comisiones LIVE](reference/live-commissions.md) | Evidencia nativa, conversión histórica y reservas |
 | [Integración Binance](reference/binance-api.md) | Pipeline y endpoints |
 | [Reconciliación de órdenes](reference/order-reconciliation.md) | Respuestas inciertas, no-fill e idempotencia |

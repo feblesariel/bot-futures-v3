@@ -1,7 +1,9 @@
 const { randomUUID } = require("node:crypto");
-const {formatNotification}=require("./notification-formatters");
 const { Op, where, json } = require("sequelize");
 const db = require("../models");
+const opportunityLifecycle = require('./opportunity-lifecycle');
+const decisionObservation = require('./decision-observability');
+const { activeDecisions } = require('./decision-view');
 const cfg = require("../config");
 const UniverseService = require("./universe");
 const MarketService = require("./market");
@@ -115,7 +117,7 @@ class AutonomousEngine {
         settlementAsset: "USDT",
         onboardingCompleted: false,
         paperBalance: 0,
-        policy: mergePolicy({}),
+        policy: require("./policy").factoryPolicy(),
       },
     });
     return bot;
@@ -142,6 +144,8 @@ class AutonomousEngine {
     while (this.decisionBusy || this.tickBusy.size || this.manualPositionActions || this.execution.lock || this.execution.closing.size) await wait(25);
     await this.execution.paperAccountingQueue;
     await this.exits.flushAll();
+    this.observePendingReset('ENGINE_CONTEXT_RESET', 'El contexto del motor se reinició.');
+    await Promise.allSettled([...(this.observationJobs || [])]);
     this.market.books.clear(); this.market.frameUpdated.clear(); this.market.initialized = false;
     this.universe.clear(); this.watchRows = []; this.watchResidence.clear();
     this.features.clear(); this.regimes.clear(); this.opportunities.clear();
@@ -166,13 +170,11 @@ class AutonomousEngine {
     this.features.clear();
     this.regimes.clear();
     this.opportunities.clear();
+    this.observePendingReset('SETTLEMENT_CHANGED', 'Cambió el universo de contratos de la moneda.');
     this.strategies.invalidate();
     this.shadow.open.clear(); this.shadow.strategies.reset();
     await db.Decision.update({ status: 'SHADOW_INVALIDATED' }, { where: { mode: (await this.config()).mode, status: 'SHADOW_OPEN' } });
-    await db.Opportunity.update(
-      { status: "INVALIDATED", finalizedAt: new Date() },
-      { where: { mode: (await this.config()).mode, status: ["DETECTED", "WATCHING", "READY"] } },
-    );
+    await this.invalidateOpportunities({ mode: (await this.config()).mode }, 'SETTLEMENT_CHANGED', 'Cambió el universo de contratos de la moneda.');
     await this.scan(true);
     await this.events.add(
       "SETTLEMENT_CHANGED",
@@ -263,25 +265,21 @@ class AutonomousEngine {
       const transition = outcome.transition;
       if (!transition || outcome.strategy !== "MEAN_REVERSION") continue;
       if (transition.reason === "ZONE_ENTRY" && outcome.armed) {
-        const side = outcome.armed.direction,
-          text = formatNotification('RSI_ARMED',{symbol,direction:side,extremeValue:outcome.armed.extremeValue,currentRequiredTrail:outcome.armed.currentRequiredTrail,validityMinutes:policy.strategyPolicies.MEAN_REVERSION.extremeValidityMinutes});
+        const side = outcome.armed.direction;
         await this.events.add(
           "RSI_EXTREME_ARMED",
           `${symbol}: candidato ${side} por entrada a zona RSI.`,
           "WARN",
-          { candidateId: outcome.armed.candidateId },
+          { symbol, ...outcome.armed, policySnapshot: opportunityLifecycle.policyEvidence(policy, 'MEAN_REVERSION') },
         );
-        void this.telegram.send(text).catch(() => {});
       }
       if (transition.reason === "EXTREME_EXPIRED" && outcome.expired) {
-        const text = formatNotification('RSI_EXPIRED',{symbol,validityMinutes:policy.strategyPolicies.MEAN_REVERSION.extremeValidityMinutes});
         await this.events.add(
           "RSI_EXTREME_EXPIRED",
           `${symbol}: candidato RSI vencido; esperando reset de zona.`,
           "INFO",
-          { candidateId: outcome.expired.candidateId },
+          { symbol, ...outcome.expired },
         );
-        void this.telegram.send(text).catch(() => {});
       }
     }
   }
@@ -331,6 +329,8 @@ class AutonomousEngine {
       };
     } else if (value === 'STOPPED' || value === 'PAUSED') this.degradation = null;
     await this.events.add(escalating ? 'ENGINE_DEGRADATION_ESCALATED' : 'ENGINE_STATE_CHANGED', `${from} -> ${value}`, 'INFO', {
+      mode: bot.mode, settlementAsset: bot.settlementAsset,
+      notificationContext: { policy: this.policy(bot), analyzedMarkets: this.lastAnalyzedCount, activeWatch: this.watchRows?.length },
       from, to: value, reason: metadata.reason || this.degradation?.reason || value,
       component: metadata.component || this.degradation?.component || 'ENGINE',
       errorCode: metadata.code || null,
@@ -538,6 +538,7 @@ class AutonomousEngine {
       return;
     }
     if (["STALE", "ERROR", "RECONNECTING"].includes(state)) {
+      this.observePendingReset('FRESHNESS_LOST', reason || state);
       this.strategies.invalidate();
       this.marketRecoveryPending = true;
       void this.events
@@ -682,11 +683,6 @@ class AutonomousEngine {
         throw Object.assign(Error('El lease se perdió durante START.'), { code: 'DATABASE_LEASE_LOST' });
       await this.setState("RUNNING", "Autonomous Engine iniciado.");
       this.marketRecoveryPending = false;
-      void this.telegram
-        .send(
-          formatNotification('START',{mode:bot.mode,settlementAsset:bot.settlementAsset,strategyEngineVersion:policy.strategyEngineVersion,eligibleMarkets:this.universe.rows.filter(x=>x.eligible).length}),
-        )
-        .catch(() => {});
       return this.snapshot();
     } catch (error) {
       const expectedGuard = error.expectedGuard === true || ['ONBOARDING_REQUIRED', 'PRIVATE_VALIDATION_REQUIRED', 'LIVE_CONFIRMATION_REQUIRED'].includes(error.code);
@@ -955,6 +951,7 @@ class AutonomousEngine {
         ]),
       ]);
     this.lastScan = new Date();
+    this.lastAnalyzedCount = top.length;
     await this.events.add(
       "SCAN_COMPLETED",
       `${top.length} analizados; Active Watch ${chosen.length}.`,
@@ -963,7 +960,7 @@ class AutonomousEngine {
       total: this.universe.total,
       eligible: this.universe.rows.filter((x) => x.eligible).length,
       analyzed: top.length,
-      watchlist: chosen.map((x) => ({
+      watchlist: [...chosen].sort((a,b)=>b.watchPriorityScore-a.watchPriorityScore).map((x) => ({
         symbol: x.symbol,
         score: x.watchPriorityScore,
       })),
@@ -1002,6 +999,7 @@ class AutonomousEngine {
           market = this.universe.get(symbol);
         if (!features || !market?.eligible) continue;
         this.analysisBusy?.add(symbol);
+        const observationBefore = decisionObservation.capture(this.strategies, symbol);
         const regime = classify(features,policy),
           result = this.strategies.detectDetailed(
             symbol,
@@ -1010,10 +1008,12 @@ class AutonomousEngine {
             market,
             policy,
           );
+        const observedAt = Date.now();
         this.features.set(symbol, features);
         this.regimes.set(symbol, regime);
         await this.strategyTransitions(symbol, result.outcomes, policy);
         for(const detected of result.detected||[])await this.persistOpportunity(detected,"DETECTED");
+        this.observeDetection(observationBefore, result, symbol, features, policy, observedAt, bot);
         const diagnostic = result.outcomes.find(item => item.strategy === 'TREND_PULLBACK' && item.setupTrace);
         const diagnosticSlot = features['5m']?.openTime;
         if (diagnostic && !result.opportunities.length && this.diagnosticSlots.get(symbol) !== diagnosticSlot) {
@@ -1254,10 +1254,12 @@ class AutonomousEngine {
           ...candidate,
         };
         const valid = this.validateOpportunity(raw, policy);
+        this.observeOpportunity(raw, { key: `evaluation:${bot.revision || 0}`, type: 'EVALUATION_STARTED', at: new Date().toISOString(), evidence: { policySnapshot: opportunityLifecycle.policyEvidence(policy, raw.strategy) } });
         if (!valid.valid) {
           await this.rejectOpportunity(raw, valid.status, valid.reason);
           continue;
         }
+        this.observeOpportunity(raw, { key: 'revalidation:initial', type: 'REVALIDATION_APPROVED', at: new Date().toISOString(), checks: ['revalidation', 'freshness', 'regime', 'spread', 'funding'], evidence: { phase: 'INITIAL' } });
         const exposure = this.portfolio.exposure(
           raw,
           policy,
@@ -1306,6 +1308,7 @@ class AutonomousEngine {
           );
           continue;
         }
+        this.observeOpportunity(op, { key: 'score:approved', type: 'SCORE_APPROVED', at: new Date().toISOString(), checks: ['score'], evidence: { score: op.score, minScore: policy.minScore, breakdown: op.scoreBreakdown } });
         if (
           n(policy.symbolCooldownMinutes) > 0 &&
           (await db.Position.findOne({
@@ -1354,16 +1357,8 @@ class AutonomousEngine {
         }
         if (op.dbId) {
           const record = await db.Opportunity.findByPk(op.dbId);
-          const history = [
-            ...(record?.decisionHistory?.items || []),
-            { status: "READY", at: new Date().toISOString() },
-          ];
-          await record?.update({
-            status: "READY",
-            riskUsd: plan.riskUsd,
-            portfolio: { state: portfolio, plan },
-            decisionHistory: { items: history },
-          });
+          if (record) await this.updateOpportunityRecord(record, current => ({ status: 'READY', riskUsd: plan.riskUsd, portfolio: { state: portfolio, plan },
+            decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus(current.decisionHistory, 'READY', new Date().toISOString()), [{ key: `risk:approved:${current.decisionHistory?.activeInstance}`, instance: current.decisionHistory?.activeInstance, type: 'RISK_APPROVED', at: new Date().toISOString(), checks: ['risk', 'capital', 'cooldown'], evidence: { riskUsd: plan.riskUsd, plan } }]) }));
         }
 
         try {
@@ -1382,6 +1377,7 @@ class AutonomousEngine {
           if(policy.strategyEngineVersion==='3.1'){
             const fresh=this.validateOpportunity(op,policy);
             if(!fresh.valid){await this.rejectOpportunity(op,fresh.status,fresh.reason);continue;}
+            this.observeOpportunity(op, { key: 'revalidation:execution', type: 'REVALIDATION_APPROVED', at: new Date().toISOString(), checks: ['revalidation', 'freshness', 'regime', 'spread', 'funding'], evidence: { phase: 'BEFORE_EXECUTION' } });
             const historical=this.learning.adjustment(this.cachedLearning?.stats||[],op);
             Object.assign(op,scoring.score({...op,historicalMultiplier:historical.multiplier,learning:historical},{
               weights:bot.champion?.scoringWeights||{},
@@ -1411,6 +1407,7 @@ class AutonomousEngine {
             "EXECUTED",
             { portfolio, plan },
             position.id,
+            'Entrada ejecutada; oportunidad entregada a la gestión de la posición.',
           );
           await this.journal(
             op.symbol,
@@ -1454,7 +1451,9 @@ class AutonomousEngine {
     }
   }
   async persistOpportunity(op, status) {
-    const mode = (await this.config()).mode;
+    const bot = await this.config(), mode = bot.mode;
+    const at = new Date().toISOString();
+    const policySnapshot = opportunityLifecycle.policyEvidence(this.policy(bot), op.strategy);
     const thesisKey = `${mode}:${op.settlementAsset || "USDT"}:${op.symbol}:${op.strategy}:${op.direction}:V${op.strategyEngineVersion||"3"}:${this.cycleId || "runtime"}`;
     const values = {
       mode,
@@ -1485,7 +1484,7 @@ class AutonomousEngine {
       warnings: { items: op.warnings },
       features: op.featuresSnapshot,
       scoreBreakdown: op.scoreBreakdown,
-      decisionHistory: { items: [{ status, at: new Date().toISOString() }] },
+      decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ policySnapshot, activeInstance: op.strategyEngineVersion === '3.1' ? op.id : 'baseline' }, status, at), decisionObservation.initialEvents(op, at)),
     };
     let [record, created] = await db.Opportunity.findOrCreate({
       where: { opportunityKey: thesisKey },
@@ -1498,37 +1497,108 @@ class AutonomousEngine {
       [record, created] = await db.Opportunity.findOrCreate({ where: { opportunityKey: nextKey }, defaults: { ...values, opportunityKey: nextKey } });
     }
     if (!created) {
-      const history = [
-        ...(record.decisionHistory?.items || []).slice(-63),
-        { status, at: new Date().toISOString() },
-      ];
-      await record.update({ ...values, opportunityKey: record.opportunityKey, decisionHistory: { items: history } });
+      await this.updateOpportunityRecord(record, current => ({ ...values, opportunityKey: current.opportunityKey,
+        decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ ...current.decisionHistory, policySnapshot: current.decisionHistory?.policySnapshot || policySnapshot, activeInstance: op.strategyEngineVersion === '3.1' ? op.id : 'baseline', ...(opportunityLifecycle.isActiveOpportunity({ status }) ? { terminal: null } : {}) }, status, at), decisionObservation.initialEvents(op, at)) }));
     }
     op.dbId = record.id;
     return record;
   }
-  async finalizeOpportunity(op, status, portfolio = {}, positionId = null) {
+  async finalizeOpportunity(op, status, portfolio = {}, positionId = null, reason = null) {
     const record = op.dbId
         ? await db.Opportunity.findByPk(op.dbId)
         : await this.persistOpportunity(op, status),
-      history = [
-        ...(record.decisionHistory?.items || []).slice(-63),
-        { status, at: new Date().toISOString() },
-      ];
+      at = new Date().toISOString();
     // Several batch candidates may refer to one deduplicated thesis. A later
     // rejection cannot erase the successful execution or its ownership link.
     if (record.positionId != null || record.status === 'EXECUTED') return record;
-    await record.update({
-      status,
-      portfolio,
-      positionId,
-      finalizedAt: new Date(),
-      decisionHistory: { items: history },
+    await this.updateOpportunityRecord(record, current => {
+      if (current.positionId != null || current.status === 'EXECUTED') return null;
+      const type = status === 'EXECUTED' ? 'OPPORTUNITY_EXECUTED' : status === 'EXPIRED' ? 'OPPORTUNITY_EXPIRED' : status === 'INVALIDATED' ? 'OPPORTUNITY_INVALIDATED' : 'OPPORTUNITY_REJECTED';
+      const terminal = { code: status, reason, at, previousStatus: current.status };
+      const evidence = { previousStatus: current.status, positionId, ...(status === 'EXPIRED' ? { expiredAt: at, validUntil: current.validUntil, lastKnownStage: current.decisionHistory?.lifecycle?.at(-1)?.type || current.status, ...(current.decisionHistory?.policySnapshot?.opportunityTtlMinutes != null ? { thresholdMinutes: current.decisionHistory.policySnapshot.opportunityTtlMinutes } : {}) } : {}) };
+      const history = opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus(current.decisionHistory, status, at, { reason }), [{ key: `terminal:${current.decisionHistory?.activeInstance || 'legacy'}:${status}`, instance: current.decisionHistory?.activeInstance, type, at, code: status, reason, evidence }]);
+      return { status, portfolio, positionId, finalizedAt: new Date(), score: op.score ?? current.score, scoreBreakdown: op.scoreBreakdown || current.scoreBreakdown, decisionHistory: { ...history, terminal } };
     });
+    return record;
   }
   async rejectOpportunity(op, status, reason, portfolio = {}) {
-    await this.finalizeOpportunity(op, status, portfolio);
+    await this.finalizeOpportunity(op, status, portfolio, null, reason);
     await this.journal(op.symbol, op, status, [reason], null, null, portfolio);
+  }
+  updateOpportunityRecord(record, transform) {
+    // Serialize all JSON history writes in this engine; fresh reload preserves
+    // a reset recorded while the execution batch still holds an older proposal.
+    this.opportunityWrites ||= new Map();
+    const previous = this.opportunityWrites.get(record.id) || Promise.resolve();
+    const task = previous.catch(() => {}).then(async () => {
+      if (record.reload) await record.reload();
+      const values = transform(record);
+      if (values) await record.update(values);
+      return record;
+    });
+    this.opportunityWrites.set(record.id, task);
+    void task.finally(() => { if (this.opportunityWrites.get(record.id) === task) this.opportunityWrites.delete(record.id); }).catch(() => {});
+    return task;
+  }
+  observeOpportunity(op, event) {
+    const instance = op.strategyEngineVersion === '3.1' ? op.id : 'baseline';
+    event = { ...event, instance, key: `${instance}:${event.key}` };
+    // Failures in added telemetry must never call fail(), change health, or
+    // grant/revoke trading permission. Writes run downstream of detection.
+    const job = async () => {
+      if (!op.dbId) return;
+      const record = await db.Opportunity.findByPk(op.dbId);
+      if (record) await this.updateOpportunityRecord(record, current => current.decisionHistory?.lifecycle?.some(item => item.key === event.key) ? null : ({ decisionHistory: opportunityLifecycle.appendLifecycle(current.decisionHistory, [event]) }));
+    };
+    this.observationJobs ||= new Set();
+    const task = job().catch(error => console.error(JSON.stringify({ type: 'DECISION_OBSERVATION_ERROR', opportunityId: op.dbId, code: error.code || 'PERSISTENCE_FAILED' }))).finally(() => this.observationJobs.delete(task));
+    this.observationJobs.add(task);
+  }
+  observePendingReset(code, reason) {
+    const at = new Date().toISOString();
+    for (const { raw } of this.strategies.alphaPending?.values() || []) this.observeOpportunity(raw, {
+      key: `reset:${raw.id}:${raw.confirmation?.conditionValidSince}`, type: 'CONFIRMATION_RESET', at, code, reason,
+      evidence: { previousStage: raw.signalStage, conditionValidSince: raw.confirmation?.conditionValidSince },
+    });
+  }
+  observeDetection(before, result, symbol, features, policy, now, context = {}) {
+    for (const { opportunity, event } of decisionObservation.confirmationChanges(before, this.strategies, result, symbol, features, policy, now)) this.observeOpportunity(opportunity, event);
+    const after = this.strategies.contexts.get(symbol)?.candidate;
+    if (before.candidate && after?.candidateId === before.candidate.candidateId && after.currentRequiredTrail !== before.candidate.currentRequiredTrail) void this.events.add('RSI_TRAIL_CHANGED', `${symbol}: cambió el trail RSI requerido.`, 'INFO', { mode: context.mode, symbol, candidateId: after.candidateId, previousValue: before.candidate.currentRequiredTrail, currentValue: after.currentRequiredTrail, extremeRsi: after.extremeValue, at: new Date(now).toISOString() });
+    if (before.candidate && !after) {
+      const op = [...(result.detected || []), ...result.opportunities].find(item => item.strategy === 'MEAN_REVERSION');
+      const state = this.strategies.contexts.get(symbol);
+      if (state.status === 'SIGNAL_TRIGGERED') {
+        const evidence = op?.meanReversionEvidence || { at: before.candidate.enteredAt, extremeRsi: before.candidate.extremeValue, trail: before.candidate.currentRequiredTrail, candidateId: before.candidate.candidateId };
+        // Baseline V3 gains JSON evidence only; no numeric feature or trading
+        // criterion changes. Alpha already supplies this exact evidence.
+        if (op && !op.meanReversionEvidence) { op.meanReversionEvidence = evidence; op.featuresSnapshot = { ...op.featuresSnapshot, meanReversionEvidence: evidence }; }
+        void this.events.add('RSI_SIGNAL_TRIGGERED', `${symbol}: recuperación RSI completada.`, 'INFO', { mode: context.mode, symbol, candidateId: evidence.candidateId, direction: before.candidate.direction, extremeRsi: evidence.extremeRsi, requiredTrail: evidence.trail, currentRsi: features['5m'].rsi, recovery: Math.abs(features['5m'].rsi - evidence.extremeRsi), at: new Date(now).toISOString(), ...(op ? {} : { proposalReason: result.outcomes.find(item => item.strategy === 'MEAN_REVERSION')?.reason }) });
+      } else if (!result.outcomes.some(item => item.expired?.candidateId === before.candidate.candidateId)) {
+        void this.events.add('RSI_CANDIDATE_RESET', `${symbol}: candidato RSI reseteado.`, 'INFO', { mode: context.mode, symbol, ...before.candidate, code: state.lastTransition?.reason || 'CANDIDATE_RESET', reason: result.outcomes.find(item => item.strategy === 'MEAN_REVERSION')?.reason, at: new Date(now).toISOString() });
+      }
+    }
+  }
+  async expireOpportunities(bot, now = Date.now()) {
+    const records = await db.Opportunity.findAll({ where: { mode: bot.mode, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES], validUntil: { [Op.lt]: new Date(now) } } });
+    for (const record of records) await this.updateOpportunityRecord(record, current => {
+      if (!opportunityLifecycle.isActiveOpportunity(current) || new Date(current.validUntil).getTime() >= now) return null;
+      const at = new Date(now).toISOString(), history = current.decisionHistory || {};
+      const confirmed = history.lifecycle?.some(event => event.type === 'CONFIRMATION_CONFIRMED' && event.instance === history.activeInstance) || current.features?.signalConfirmation?.confirmationAt;
+      const trackedConfirmation = history.lifecycle?.some(event => event.type === 'CONFIRMATION_STARTED' && event.instance === history.activeInstance);
+      const reason = confirmed ? 'Expirada: alcanzó su vencimiento antes de la ejecución.' : trackedConfirmation ? 'Expirada: no consiguió confirmación dentro del tiempo permitido.' : 'Expirada: alcanzó su vencimiento. No disponible la evidencia histórica de confirmación.';
+      const evidence = { expiredAt: at, validUntil: current.validUntil, previousStatus: current.status, lastKnownStage: history.lifecycle?.at(-1)?.type || current.features?.signalConfirmation?.stage || current.status,
+        ...(history.policySnapshot?.opportunityTtlMinutes != null ? { thresholdMinutes: history.policySnapshot.opportunityTtlMinutes } : {}) };
+      return { status: 'EXPIRED', finalizedAt: new Date(now), decisionHistory: { ...opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus(history, 'EXPIRED', at, { reason }), [{ key: `terminal:${history.activeInstance || 'legacy'}:EXPIRED`, instance: history.activeInstance, type: 'OPPORTUNITY_EXPIRED', at, code: 'EXPIRED', reason, evidence }]), terminal: { code: 'EXPIRED', reason, at, previousStatus: current.status } } };
+    });
+  }
+  async invalidateOpportunities(context, code, reason) {
+    const records = await db.Opportunity.findAll({ where: { ...context, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] } });
+    for (const record of records) await this.updateOpportunityRecord(record, current => {
+      if (!opportunityLifecycle.isActiveOpportunity(current)) return null;
+      const at = new Date().toISOString(), history = current.decisionHistory || {};
+      return { status: 'INVALIDATED', finalizedAt: new Date(), decisionHistory: { ...opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus(history, 'INVALIDATED', at, { reason }), [{ key: `terminal:${history.activeInstance || 'legacy'}:INVALIDATED`, instance: history.activeInstance, type: 'OPPORTUNITY_INVALIDATED', at, code, reason, evidence: { previousStatus: current.status } }]), terminal: { code, reason, at, previousStatus: current.status } } };
+    });
   }
   async journal(
     symbol,
@@ -2017,16 +2087,7 @@ class AutonomousEngine {
       if (candle && this.market.fresh(position.symbol)) await this.onTick(position.symbol, candle);
     }
     const now = Date.now();
-    await db.Opportunity.update(
-      { status: "EXPIRED", finalizedAt: new Date() },
-      {
-        where: {
-          mode: bot.mode,
-          status: ["DETECTED", "WATCHING", "READY"],
-          validUntil: { [Op.lt]: new Date() },
-        },
-      },
-    );
+    await this.expireOpportunities(bot, now);
     await this.pruneDiagnostics(bot.mode, now);
     if (bot.state === "DEGRADED") await this.recoverDegraded();
   }
@@ -2053,7 +2114,7 @@ class AutonomousEngine {
       // Public, reconstructible Research cache, not its reproducibility evidence
       // (parameters/results/version) and never private fills or market books.
       await db.CandleCache.destroy({ where: { updatedAt: cutoff(retentionDays.candleCache) }, limit: 1000, transaction });
-      await db.Event.destroy({ where: { mode, createdAt: cutoff(retentionDays.operationalEvents), type: { [Op.notIn]: ['CAPITAL_ALLOCATION_CHANGE', 'PAPER_SETTLEMENT_CHANGE', 'REINVESTMENT_SIMPLIFIED'] }, [Op.and]: db.sequelize.literal("JSON_EXTRACT(metadata, '$.positionId') IS NULL") }, limit: 1000, transaction });
+      await db.Event.destroy({ where: { mode, createdAt: cutoff(retentionDays.operationalEvents), type: { [Op.notIn]: ['CAPITAL_ALLOCATION_CHANGE', 'PAPER_SETTLEMENT_CHANGE', 'REINVESTMENT_SIMPLIFIED', 'TELEGRAM_DELIVERY', 'TELEGRAM_RISK_STATE', 'POLICY_DEFAULTS_RESTORED'] }, [Op.and]: db.sequelize.literal("JSON_EXTRACT(metadata, '$.positionId') IS NULL") }, limit: 1000, transaction });
     });
     this.lastRetentionAt.set(mode, now);
   }
@@ -2144,13 +2205,14 @@ class AutonomousEngine {
             (requiresMarket && market.state !== "CONNECTED")
           ? "DEGRADED"
           : !requiresMarket && bot.state === 'STOPPED' ? 'READY' : "HEALTHY";
-    const [events, privateCredentials] = await Promise.all([
+    const [events, privateCredentials, activeDecisionSnapshot] = await Promise.all([
       db.Event.findAll({
       where: { mode: bot.mode },
       order: [["id", "DESC"]],
       limit: 8,
       }),
       db.ExchangeCredential.count(),
+      activeDecisions(bot),
     ]);
     return {
       mode: bot.mode,
@@ -2171,8 +2233,9 @@ class AutonomousEngine {
       policy,
       capital: risk,
       accountAssets: equity ? this.accountAssets || [] : [],
+      activeDecisions: activeDecisionSnapshot,
       opportunityCounts: {
-        activeTheses: await db.Opportunity.count({ where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: ['DETECTED', 'WATCHING', 'READY'], validUntil: { [Op.gt]: new Date() } } }),
+        activeTheses: activeDecisionSnapshot.total,
         pendingRuntimeCandidates: this.opportunities.size,
         pendingRuntimeTheses: new Set([...this.opportunities.values()].map(op => op.dbId || `${op.symbol}:${op.strategy}:${op.direction}`)).size,
       },
@@ -2192,7 +2255,7 @@ class AutonomousEngine {
         total: this.universe.total,
         eligible: this.universe.rows.filter((item) => item.eligible).length,
         top: this.universe.rows.slice(0, policy.topN),
-        watchlist: this.watchRows.map((item) => ({
+        watchlist: [...this.watchRows].sort((a,b)=>b.watchPriorityScore-a.watchPriorityScore).map((item) => ({
           symbol: item.symbol,
           settlementAsset: item.settlementAsset,
           watchPriorityScore: item.watchPriorityScore,

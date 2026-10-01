@@ -142,7 +142,7 @@ const labels = {
   REJECTED_RISK_BUDGET: 'Presupuesto de riesgo agotado',
   REJECTED_INSUFFICIENT_CAPITAL: 'Capital utilizable insuficiente',
   INSUFFICIENT_MEANINGFUL_RISK: 'Riesgo residual demasiado pequeño',
-  REJECTED_INSUFFICIENT_MEANINGFUL_RISK: 'Operación demasiado reducida por los límites de cartera',
+  REJECTED_INSUFFICIENT_MEANINGFUL_RISK: 'Operación demasiado reducida por los límites de portafolio',
   REJECTED_LIQUIDATION_SAFETY: 'Distancia de liquidación insuficiente',
   MAX_RISK_PER_TRADE: 'Riesgo máximo por operación',
   MAX_TOTAL_OPEN_RISK: 'Riesgo total',

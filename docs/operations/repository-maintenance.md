@@ -30,7 +30,7 @@ Las pruebas Node reemplazan models/config y usan transportes aislados. Requieren
 | live-audit / live-orders / live-commissions | Integración, respuestas inciertas, protecciones y comisiones |
 | accounting / history / observability | PnL, capital, snapshots, parciales y trazabilidad |
 | engine-recovery | Degradación, recuperación y START |
-| market / strategies / research | Frescura, contexto, cartera cronológica y OOS |
+| market / strategies / research | Frescura, contexto, portafolio cronológica y OOS |
 | frontend | Formatos, comisiones por settlement, pendientes y detalle de posición con disclosures |
 
 Los archivos concretos están en backend/test y frontend/test. Conserve el resultado real de cada validación en el registro de entrega; no fijar conteos ni PASS históricos en estas guías.

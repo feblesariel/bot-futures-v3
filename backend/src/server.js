@@ -16,6 +16,7 @@ const db = require("./models"),
   { ResearchService } = require("./services/research"),
   { mergePolicy } = require("./services/policy");
 const { active: contextActive, scope, resetPaper, decisionsPage, validateAllocation } = require('./services/environment');
+const { opportunitiesPage, opportunityDetail } = require('./services/decision-view');
 const { initializePaper, hasPaperActivity, transferPaperSettlement } = require('./services/accounting');
 const { scannerView } = require('./services/scanner-view');
 const connectionDiagnostics = require('./services/connection-diagnostics');
@@ -77,6 +78,9 @@ async function main() {
     await db.BacktestRun.update({status:'ERROR',error:'Research interrumpido por un reinicio del servidor; vuelva a ejecutarlo.'},{where:{status:'RUNNING'}});
     await engine.initialize();
   } catch (error) { await lock.stop(); throw error; }
+  const operationalNotifications = new (require('./services/operational-notifications'))(engine, telegram);
+  engine.operationalNotifications = operationalNotifications;
+  operationalNotifications.start();
   let closing = false,
     requests = 0;
   const app = express();
@@ -224,6 +228,9 @@ async function main() {
         onboardingCompleted: Boolean(bot.onboardingCompleted),
         ...(bot.mode === "PAPER" ? { paperBalance: bot.paperBalance, paperInitialEquity: bot.paperInitialEquity } : {}),
         policy: mergePolicy(bot.policy),
+        riskProfiles: require('./services/risk-profiles').presets,
+        riskProfileLabels: require('./services/risk-profiles').labels,
+        factoryPolicy: require('./services/policy').factoryPolicy(),
         policyFields: require('./services/policy-context').fields,
         policyLimits: { ...require('./services/policy-validation').policyLimits, ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0 } } : {}) },
         champion: bot.champion,
@@ -265,7 +272,10 @@ async function main() {
       if (!["PAPER", "LIVE"].includes(nextMode)) throw fault("Modo inválido.");
       const saved = bot.environmentPolicies?.[nextMode];
       require('./services/policy-context').validatePolicyPayload(req.body,modeChanged ? saved?.policy || mergePolicy({}) : mergePolicy(bot.policy),nextMode);
-      const policy = require('./services/policy-context').contextPolicy(bot,nextMode,req.body.policy);
+      let policy = require('./services/policy-context').contextPolicy(bot,nextMode,req.body.policy);
+      const profiles = require('./services/risk-profiles');
+      if (req.body.applyRiskProfile) policy = profiles.applyPreset(policy,req.body.applyRiskProfile);
+      policy.riskProfile = profiles.profileName(policy);
       if(nextMode==='PAPER' && bot.paperInitialEquity!=null && Number(bot.paperInitialEquity)>0) {
         if(req.body.policy?.allocatedCapital!=null && Number(req.body.policy.allocatedCapital)!==Number(bot.paperInitialEquity))throw fault('Para cambiar el capital PAPER utilice Reiniciar PAPER. Guardar límites no modifica el saldo ni el experimento actual.','PAPER_CAPITAL_REQUIRES_RESET',409);
         policy.allocatedCapital=Number(bot.paperInitialEquity);
@@ -341,7 +351,7 @@ async function main() {
       });
       if (modeChanged) await engine.changeMode();
       else if (settlementChanged) await engine.changeSettlement(nextSettlement);
-      else if(engineVersionChanged){engine.strategies.reset();engine.opportunities.clear();engine.features.clear();engine.regimes.clear();engine.cachedLearning=null;await engine.restoreCooldowns();await db.Opportunity.update({status:'INVALIDATED',finalizedAt:new Date()},{where:{mode:nextMode,settlementAsset:nextSettlement,status:['DETECTED','WATCHING','READY']}});}
+      else if(engineVersionChanged){engine.observePendingReset('ENGINE_VERSION_CHANGED','Cambió la versión del motor.');engine.strategies.reset();engine.opportunities.clear();engine.features.clear();engine.regimes.clear();engine.cachedLearning=null;await engine.restoreCooldowns();await engine.invalidateOpportunities({mode:nextMode,settlementAsset:nextSettlement},'ENGINE_VERSION_CHANGED','Cambió la versión del motor.');}
       res.json({
         success: true,
         policy,
@@ -353,6 +363,7 @@ async function main() {
       } finally { engine.contextBusy = false; }
     }),
   );
+  app.post('/api/config/restore-defaults', wrap(async (req,res) => res.json(await require('./services/restore-defaults').restoreDefaults(engine,research,req.body))));
   app.get('/api/paper/reset-preview', wrap(async (req, res) => {
     const bot = await engine.config();
     if (bot.mode !== 'PAPER') throw fault('El reset sólo existe en PAPER.', 'PAPER_CONTEXT_REQUIRED', 409);
@@ -473,24 +484,6 @@ async function main() {
     "/api/scanner/refresh",
     wrap(async (req, res) => res.json(await engine.scan())),
   );
-  app.post(
-    "/api/market/reconnect",
-    wrap(async (req, res) => {
-      if (!engine.market.active)
-        throw fault(
-          "Market Data no está activo. Inicie el motor o recupere una posición PAPER.",
-          "MARKET_NOT_ACTIVE",
-          409,
-        );
-      const state = engine.market.snapshot().state;
-      // Healthy or already recovering: a repeated manual request must not
-      // tear down subscriptions. The service also guards its lock/backoff.
-      if (!['DISCONNECTED', 'STALE', 'ERROR'].includes(state))
-        return res.json({ success: true, skipped: true, market: engine.market.snapshot() });
-      await engine.market.reconnect("MANUAL");
-      res.json({ success: true, market: engine.market.snapshot() });
-    }),
-  );
   app.get(
     "/api/scanner",
     wrap(async (req, res) => res.json(
@@ -533,6 +526,9 @@ async function main() {
       ),
     ),
   );
+  // Product view: one row per Opportunity, separate from the existing audit API.
+  app.get('/api/decision-opportunities', wrap(async (req, res) => res.json(await opportunitiesPage(await engine.config(), req.query))));
+  app.get('/api/decision-opportunities/:id', wrap(async (req, res) => res.json(await opportunityDetail(await engine.config(), req.params.id))));
   app.get(
     "/api/decisions/:id",
     wrap(async (req, res) => {
@@ -886,13 +882,14 @@ async function main() {
   });
   const server = app.listen(cfg.port, () =>
     console.log(
-      `Trading Bot V3 Autonomous\nWeb: http://localhost:${cfg.port}\nHealth: http://localhost:${cfg.port}/health`,
+      `${require("./services/product").PRODUCT_DISPLAY_NAME}\nWeb: http://localhost:${cfg.port}\nHealth: http://localhost:${cfg.port}/health`,
     ),
   );
   const shutdown = async (reason) => {
     if (closing) return;
     closing = true;
     logger.warn({ reason }, "shutdown started");
+    operationalNotifications.stop();
     server.close();
     await Promise.all([engine.shutdown(),research.shutdown()]);
     const deadline = Date.now() + 30000;

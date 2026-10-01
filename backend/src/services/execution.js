@@ -1,5 +1,4 @@
 const db = require("../models");
-const {formatNotification}=require("./notification-formatters");
 const { quantize } = require("./binance");
 const { paperExecutionPrice } = require('./paper-costs');
 const {valueCommissions,pendingMessage} = require('./commissions');
@@ -207,11 +206,6 @@ class ExecutionService {
           "INFO",
           { positionId: position.id },
         );
-        void this.telegram
-          .send(
-            formatNotification('ENTRY',{position}),
-          )
-          .catch(() => {});
         return position;
       } catch (error) {
         if (mode === "LIVE") {
@@ -233,6 +227,7 @@ class ExecutionService {
                   "UNPROTECTED_CLOSE_FAILED",
                   `${position.symbol}: ${closeError.message}`,
                   "CRITICAL",
+                  { positionId: position.id },
                 )
                 .catch(() => {});
             }
@@ -624,11 +619,6 @@ class ExecutionService {
           "INFO",
           { positionId: current.id },
         );
-        void this.telegram
-          .send(
-            formatNotification('CLOSE',{position:current}),
-          )
-          .catch(() => {});
       } else
         await this.events.add(
           "POSITION_PARTIAL",
