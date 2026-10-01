@@ -40,6 +40,8 @@ Market mantiene una suscripción 5m por contrato vigilado, acotada por `watchN`.
 
 Los guards de decisión, la cola de ejecución y los cupos persistidos controlan concurrencia. El lease MySQL impide dos procesos propietarios sobre la misma base. Execution persiste intent y `clientOrderId` antes del POST; recovery consulta su resultado sin reenviar ENTRY.
 
+`EngineActivity` proyecta actividad de las tareas reales del motor en el snapshot del dashboard. Sus marcas de scan/análisis/evaluación son observacionales y se limpian al terminar; no intervienen en trading ni generan persistencia o requests adicionales. El backend decide mensajes y prioridades; React presenta la proyección y retira información caducada. [Actividad y legibilidad](autonomous-engine.md#estados-degradados-y-recuperación).
+
 ## Persistencia y contextos
 
 PAPER y LIVE conservan políticas, monedas, datasets y versiones de aprendizaje independientes. Cambiar contexto exige motor detenido, ninguna posición propia abierta y ningún Research en ejecución. Se esperan trabajos en vuelo, descartan respuestas antiguas y reconstruyen mercado y caches.

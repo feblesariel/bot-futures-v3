@@ -69,6 +69,10 @@ Disponible V3 sigue mostrando cash libre realizado y autorizado. Capacidad opera
 
 ## Estados y recuperación
 
+Motor autónomo muestra Actividad actual dentro del panel existente: escaneo, análisis consolidado, evaluación real, espera o gestión. Un símbolo aparece sólo si permanece en evaluación al menos tres segundos. Cupos completos muestran Límite de posiciones alcanzado; entradas pausadas y motor detenido nunca se presentan como búsqueda de entradas. Degradación y reconciliación tienen prioridad. El próximo escaneo es aproximado y sólo aparece con un timer programado; sin actualización durante 15 segundos se muestra Actividad sin actualizar. No hay animaciones ni frases simuladas.
+
+El timeline del detalle utiliza hora compacta de 24 horas, siempre en una línea, con fecha completa en el tooltip. SL y TP comparten la fila Protección; valores largos pueden apilarse en móvil. Las cuatro tarjetas de Rendimiento V3 comparten dimensiones, padding y tipografía, con cuatro, dos o una columna según el espacio.
+
 | Estado o mensaje | Significado |
 | --- | --- |
 | STARTING | Cargando y validando datos |

@@ -67,6 +67,8 @@ class AutonomousEngine {
     this.opportunities = new Map();
     this.pendingTicks = new Map();
     this.tickBusy = new Set();
+    this.analysisBusy = new Set();
+    this.activityProjection = new (require('./engine-activity'))();
     this.manualPositionActions = 0;
     this.closeAll = new (require('./close-all'))(this);
     this.scanPromise = null;
@@ -551,9 +553,10 @@ class AutonomousEngine {
         );
       clearInterval(this.scanTimer);
       this.scanTimer = setInterval(
-        () => void this.scan().catch((error) => this.fail(error, 'SCANNER')),
+        () => { this.nextScanAt=Date.now()+scanIntervalMs(policy);void this.scan().catch((error) => this.fail(error, 'SCANNER')); },
         scanIntervalMs(policy),
       );
+      this.nextScanAt=Date.now()+scanIntervalMs(policy);
       if (this.databaseBlocked || cfg.databaseLeaseReady !== true)
         throw Object.assign(Error('El lease se perdió durante START.'), { code: 'DATABASE_LEASE_LOST' });
       await this.setState("RUNNING", "Autonomous Engine iniciado.");
@@ -710,6 +713,7 @@ class AutonomousEngine {
     if (this.scanPromise) return this.scanPromise;
     this.scanPromise = this.performScan(administrative).finally(() => {
       this.scanPromise = null;
+      this.scanActivity = null;
     });
     return this.scanPromise;
   }
@@ -717,6 +721,7 @@ class AutonomousEngine {
     const bot = await this.config(),
       policy = this.policy(bot);
     if (!administrative && (this.stopping || this.contextBusy)) return { canceled: true };
+    this.scanActivity = 'MARKETS';
     this.cycleId = randomUUID();
     const top = await this.universe.refresh(policy),
       ranked = [];
@@ -808,6 +813,7 @@ class AutonomousEngine {
       if (!chosen.some((x) => x.symbol === symbol))
         this.watchResidence.delete(symbol);
     this.watchRows = chosen;
+    this.scanActivity = 'ACTIVE_WATCH';
     if (
       chosen.some((x) => !old.has(x.symbol)) ||
       [...old].some((x) => !chosen.some((y) => y.symbol === x))
@@ -849,6 +855,7 @@ class AutonomousEngine {
     this.tickBusy.add(symbol);
     try {
       while (this.pendingTicks.has(symbol)) {
+        this.analysisBusy?.delete(symbol);
         if (cfg.databaseLeaseReady === false) return;
         const current = this.pendingTicks.get(symbol);
         this.pendingTicks.delete(symbol);
@@ -873,6 +880,7 @@ class AutonomousEngine {
           features = this.market.features(symbol),
           market = this.universe.get(symbol);
         if (!features || !market?.eligible) continue;
+        this.analysisBusy?.add(symbol);
         const regime = classify(features),
           result = this.strategies.detectDetailed(
             symbol,
@@ -946,6 +954,7 @@ class AutonomousEngine {
       }
     } finally {
       this.tickBusy.delete(symbol);
+      this.analysisBusy?.delete(symbol);
     }
   }
   validateOpportunity(op, policy) {
@@ -1099,6 +1108,7 @@ class AutonomousEngine {
       const prepared = [];
 
       for (const candidate of candidates) {
+        if(this.evaluatingOpportunity?.symbol!==candidate.symbol)this.evaluatingOpportunity={symbol:candidate.symbol,since:Date.now()};
         const raw = {
           id: candidate.id || randomUUID(),
           timestamp: candidate.timestamp || Date.now(),
@@ -1152,6 +1162,7 @@ class AutonomousEngine {
       prepared.forEach(({op},index) => { op.batchSelection={id:batchId,rank:index+1,comparedAt:new Date().toISOString(),tieBreakOrder:['score','expectedRR','liquidity','spreadPct','absFunding','symbol','strategy'],candidates:comparison}; });
 
       for (const { op } of prepared) {
+        if(this.evaluatingOpportunity?.symbol!==op.symbol)this.evaluatingOpportunity={symbol:op.symbol,since:Date.now()};
         if ((await this.config()).state !== "RUNNING") break;
         const finalValidity = this.validateOpportunity(op, policy);
         if (!finalValidity.valid) { await this.rejectOpportunity(op, finalValidity.status, finalValidity.reason, { portfolio }); continue; }
@@ -1291,6 +1302,7 @@ class AutonomousEngine {
       }
     } finally {
       this.decisionBusy = false;
+      this.evaluatingOpportunity = null;
     }
   }
   async persistOpportunity(op, status) {
@@ -2001,6 +2013,7 @@ class AutonomousEngine {
           ? "DEGRADED"
           : bot.state,
       engineState: bot.state,
+      engineActivity: (this.activityProjection ||= new (require('./engine-activity'))()).read(this,bot,policy,open,market,risk),
       ...this.recoveryStatus(bot, market),
       engineTransition: this.starting ? 'STARTING' : this.stopping ? 'STOPPING' : this.contextBusy ? 'CONFIGURING' : null,
       liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER',

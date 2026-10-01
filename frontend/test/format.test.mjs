@@ -19,3 +19,9 @@ test('native multi-asset commissions retain tiny amounts and label historical eq
   assert.match(format.commissionValue(0.002628099,'USDT'),/^≈ 0,0026281 USDT$/);
   assert.equal(format.commissionValue(null,'USDT'),'Valoración pendiente');
 });
+test('timeline hours use complete compact 24-hour time without meridiem fragments',()=>{
+ assert.equal(format.timelineTime('2026-09-30T22:01:54Z','UTC'),'22:01:54');
+ assert.equal(format.timelineTime('2026-09-30T00:00:00Z','UTC'),'00:00:00');
+ assert.match(format.timelineTime('2026-09-30T22:01:54Z'),/^\d{2}:\d{2}:\d{2}$/);
+ assert.equal(format.timelineTime(null),'—');assert.equal(format.timelineTime('invalid'),'—');
+});

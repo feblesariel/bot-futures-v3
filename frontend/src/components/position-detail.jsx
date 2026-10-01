@@ -1,12 +1,12 @@
 import React from 'react';
-import {money,signedMoney,price,percent,date,status,num,quantity,formatR,formatDuration,formatEntryReason} from '../format';
+import {money,signedMoney,price,percent,date,status,num,quantity,formatR,formatDuration,formatEntryReason,timelineTime} from '../format';
 import {Modal,MetricCard as Metric,Badge,BadgeGroup} from './ui';
 import {CommissionLine,commissionSummary} from './commissions';
 
 const available=(value,formatter)=>value==null||value===''?'No disponible':formatter(value);
 const tone=value=>value==null?'':Number(value)>0?'positive':Number(value)<0?'negative':'';
 function DetailFields({fields}) {
-  return <dl className="position-fields">{fields.map(([label,value,help])=><div key={label}><dt title={help}>{label}</dt><dd>{value}</dd></div>)}</dl>;
+  return <dl className="position-fields">{fields.map(([label,value,help,className])=><div key={label} className={className}><dt title={help}>{label}</dt><dd>{value}</dd></div>)}</dl>;
 }
 
 function EntryExplanation({position}) {
@@ -48,7 +48,7 @@ function PositionTimeline({position,pending}) {
     return `Salida ${level(d.exitPrice??d.price)} · ${pending?'Neto pendiente de valoración':cash(d.netPnl)}`;
   };
   return events.length?<ol className="position-timeline">{events.map((event,index)=><li key={event.id||index}>
-    <time title={date(event.at)} dateTime={event.at||undefined}>{event.at?new Date(event.at).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—'}</time>
+    <time title={date(event.at)} dateTime={event.at||undefined}>{timelineTime(event.at)}</time>
     <div className="timeline-event"><h4>{String(event.reason||'').startsWith('SAFETY_FLATTEN')?'Cierre de seguridad':event.type==='POSITION_OPENED'?`Abrió ${position.side}`:titles[event.type]}</h4><p>{text(event)}</p></div>
   </li>)}</ol>:<p className="hint">No hay eventos de gestión confirmados en este registro.</p>;
 }
@@ -80,8 +80,7 @@ export default function PositionDetail({position,close}) {
     [position.mode==='LIVE'?'Actual · marca Binance':'Actual',level(position.markPrice??position.currentPrice)],
     [sameMargin?'Tamaño / Margen':'Tamaño actual',cash(current.notional??position.notional)],
     ...(sameMargin?[]:[['Margen',cash(current.margin??position.margin)]]),
-    ['SL',level(current.stopPrice??stop.currentStop??position.currentStop??position.stopPrice)],
-    ['TP',level(current.targetPrice??position.targetPrice)],
+    ['Protección',<span className="protection-pair"><span><small>SL</small> {level(current.stopPrice??stop.currentStop??position.currentStop??position.stopPrice)}</span><span><small>TP</small> {level(current.targetPrice??position.targetPrice)}</span></span>,undefined,'position-protection'],
     ['Riesgo actual',cash(risk.currentRiskUsd??position.plannedRiskUsd)],
   ];
   return <Modal title={position.symbol} className="position-detail" close={close}>

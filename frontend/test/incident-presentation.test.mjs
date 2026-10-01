@@ -4,6 +4,38 @@ import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 import {fileURLToPath} from 'node:url';
+import {readFile} from 'node:fs/promises';
+import postcss from 'postcss';
+
+test('responsive layout keeps uniform performance boxes, unbroken time and shared protection at supported widths',async()=>{
+ const stylesheet=postcss.parse(await readFile(new URL('../src/style.css',import.meta.url),'utf8'));
+ const styles=(selectors,width)=>{
+  const result={};
+  stylesheet.walkRules(rule=>{
+   if(!rule.selectors.some(selector=>selectors.includes(selector)))return;
+   for(let parent=rule.parent;parent;parent=parent.parent){
+    if(parent.type!=='atrule'||parent.name!=='media')continue;
+    const min=parent.params.match(/min-width:\s*(\d+)px/),max=parent.params.match(/max-width:\s*(\d+)px/);
+    if((min&&width<Number(min[1]))||(max&&width>Number(max[1])))return;
+   }
+   rule.walkDecls(declaration=>{result[declaration.prop]=declaration.value;});
+  });return result;
+ };
+ for(const [width,columns] of [[320,1],[375,2],[768,2],[1440,4]]){
+  const grid=styles(['.command-performance .metrics.compact','.command-performance .performance-metrics'],width);
+  assert.equal(grid.display,'grid');assert.equal(grid['grid-auto-rows'],'135px');assert.match(grid['grid-template-columns'],columns===1?/minmax\(0,\s*1fr\)/:new RegExp(`repeat\\(${columns},\\s*minmax\\(0,\\s*1fr\\)\\)`));
+  const box=styles(['.metric','.command-performance .metric','.command-performance .performance-metrics > .metric'],width);
+  assert.equal(box.height,'100%');assert.equal(box.padding,'var(--space-2) var(--space-3)');assert.equal(box['min-width'],'0');assert.equal(box['box-sizing'],'border-box');
+  const time=styles(['.position-timeline time','.position-detail .position-timeline time'],width);assert.equal(time['white-space'],'nowrap');assert.equal(time.width,'8ch');
+  const timeline=styles(['.position-timeline li','.position-detail .position-timeline li'],width);assert.equal(timeline['grid-template-columns'],'max-content minmax(0,1fr)');
+  const protection=styles(['.position-fields > .position-protection'],width);assert.equal(protection.display,'flex');assert.equal(protection['grid-column'],'1 / -1');
+  assert.equal(styles(['.protection-pair > span'],width)['white-space'],'nowrap');
+  const overview=styles(['.command-overview'],width);assert.equal(overview['align-items'],'stretch');
+  const activity=styles(['.engine-activity'],width);assert.equal(activity['min-width'],'0');assert.match(activity['grid-template-columns'],/minmax\(0,1fr\)/);
+ }
+ // Every principal value inherits the same typography, including commissions.
+ assert.equal(styles(['.command-performance .commission-metric strong'],1440)['font-size'],undefined);
+});
 
 test('performance renders four compact cards and consistent pending/valued results',async()=>{
  const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true},appType:'custom'});
@@ -36,6 +68,9 @@ test('performance renders four compact cards and consistent pending/valued resul
   }
   const open={...position,status:'OPEN_PROTECTED',closeReason:null,openedAt:'2026-09-30T10:00:00Z',initialExposure:{quantity:100,margin:20,notional:20,entryPrice:.2},currentExposure:{quantity:100,margin:20,notional:20,stopPrice:.19,targetPrice:.22},riskEvolution:{initialRiskUsd:1,currentRiskUsd:1},unrealizedResult:{pnl:1.32},entryContext:{opportunity:{score:82,reasons:['Tendencia 1h/4h alineada.','Momentum 5m recuperó LONG.']},allocation:{sizing:{requestedRisk:1}}},Orders:[{exchangeOrderId:'audit-order-123'}],Fills:[{exchangeTradeId:'audit-trade-456'}]};
   const openHtml=renderToStaticMarkup(React.createElement(Detail,{position:open,close:()=>{}}));
+  assert.match(openHtml,/class="position-protection"/);assert.match(openHtml,/<small>SL<\/small> 0,19/);assert.match(openHtml,/<small>TP<\/small> 0,22/);
+  const movedHtml=renderToStaticMarkup(React.createElement(Detail,{position:{...open,currentExposure:{...open.currentExposure,stopPrice:1.2999,targetPrice:1.4094},stopPrice:99,targetPrice:100},close:()=>{}}));
+  assert.match(movedHtml,/<small>SL<\/small> 1,2999/);assert.match(movedHtml,/<small>TP<\/small> 1,4094/);assert.doesNotMatch(movedHtml,/<small>SL<\/small> 99/);
   assert.match(openHtml,/PnL no realizado.*\+1,32 USDT/);assert.match(openHtml,/Por qué entró/);assert.match(openHtml,/82.*100/);assert.doesNotMatch(openHtml,/Inicial → Actual|Ver análisis completo|audit-order-123|audit-trade-456|<details/);
   const reduced={...open,currentExposure:{...open.currentExposure,quantity:67,margin:13.4,notional:13.4},managementState:{partial:{state:'COMPLETED',actualPct:33,triggerR:1.5}},riskEvolution:{initialRiskUsd:1,currentRiskUsd:.7}};
   const reducedHtml=renderToStaticMarkup(React.createElement(Detail,{position:reduced,close:()=>{}}));assert.match(reducedHtml,/Inicial → Actual/);assert.match(reducedHtml,/33%.*1,5 R/);
@@ -62,5 +97,11 @@ test('performance renders four compact cards and consistent pending/valued resul
   const confirmation=renderToStaticMarkup(React.createElement(CloseAllConfirmation,{positions:[own],mode:'LIVE',asset:'USDT',confirm:()=>{},cancel:()=>{}}));assert.match(confirmation,/reduce-only/);assert.match(confirmation,/WLDUSDT/);assert.match(confirmation,/Cerrar 1 posición/);
   assert.doesNotMatch(renderToStaticMarkup(React.createElement(CloseAllConfirmation,{positions:[own],mode:'PAPER',asset:'USDT',confirm:()=>{},cancel:()=>{}})),/reduce-only/);
   const result=renderToStaticMarkup(React.createElement(CloseAllResults,{operation:{state:'PARTIAL',entriesPaused:true,results:[{positionId:1,symbol:'WLDUSDT',status:'CLOSED'},{positionId:2,symbol:'NEARUSDT',status:'RECONCILING',message:'Confirmación pendiente'}]}}));assert.match(result,/Cerrada ✓/);assert.match(result,/Confirmación pendiente/);assert.doesNotMatch(result,/Todo cerrado/);
+  const {default:Activity}=await server.ssrLoadModule('/src/components/engine-activity.jsx');
+  for(const [type,message] of [['SCANNING','Actualizando mercados elegibles'],['POSITION_LIMIT_REACHED','Límite de posiciones alcanzado'],['PAUSED','Entradas pausadas'],['STOPPED','Motor detenido']]){
+   const content=renderToStaticMarkup(React.createElement(Activity,{activity:{type,message,validUntil:new Date(Date.now()+15000).toISOString()}}));assert.match(content,new RegExp(message));assert.match(content,new RegExp(`data-activity="${type}"`));
+  }
+  assert.equal(renderToStaticMarkup(React.createElement(Activity,{activity:{type:'DEGRADED',message:'Funcionamiento degradado'}})),'');
+  const stale=renderToStaticMarkup(React.createElement(Activity,{activity:{type:'EVALUATING_OPPORTUNITY',message:'Evaluando oportunidad en BTCUSDT',validUntil:new Date(0).toISOString()}}));assert.match(stale,/Actividad sin actualizar/);assert.doesNotMatch(stale,/BTCUSDT/);
  } finally {await server.close();}
 });

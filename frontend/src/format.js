@@ -15,6 +15,10 @@ export const money = (value, asset = settlementAsset) =>
   !missing(value) && Number.isFinite(Number(value))
     ? `${new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value))} ${asset}`
     : "—";
+export const timelineTime=(value,timeZone)=>{
+  if(missing(value)||!Number.isFinite(new Date(value).getTime()))return '—';
+  return new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',...(timeZone?{timeZone}:{})}).format(new Date(value));
+};
 export const compactNumber = value => {
   if (missing(value) || !Number.isFinite(Number(value))) return '—';
   const amount = Number(value), absolute = Math.abs(amount);

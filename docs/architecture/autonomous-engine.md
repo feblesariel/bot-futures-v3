@@ -18,6 +18,10 @@ Cada plan guarda sizing completo y constraint; remanente positivo demasiado pequ
 
 ## Estados degradados y recuperación
 
+El dashboard recibe `engineActivity`: tipo, mensaje, detalle, símbolo opcional, `since`, siguiente escaneo programado, actualización y caducidad. Es una proyección informativa de las operaciones en curso; no altera scanner, decisiones, riesgo ni ejecución. Escaneos y análisis rápidos se consolidan; un símbolo de oportunidad sólo se muestra si su evaluación permanece durante tres segundos. Al terminar una operación se retira inmediatamente su actividad, sin mantener un símbolo anterior como actual. El refresh existente de la pantalla evita cambios por tick; no hay frases rotativas ni polling adicional.
+
+DEGRADED/RECONCILING, PAUSED/STOPPED, cupos completos y riesgo bloqueado tienen prioridad inmediata sobre análisis normal. Los cupos cuentan posiciones propias del modo y settlement activos; al alcanzar el límite no se presenta búsqueda de entradas. La gestión continua sólo se anuncia con posiciones protegidas, ownership de DB y streams de mercado frescos. `nextActionAt` procede del timer real; no se inventa una próxima acción. La actividad caduca tras 15 segundos sin actualización, mediante un único timeout visual; el aviso de degradación existente conserva su causa y prioridad.
+
 DEGRADED bloquea nuevas entradas. El gestor de exits PAPER se ejecuta antes del guard de entradas y continúa con DB y precios frescos. No se inventan fills durante interrupciones.
 
 MARKET_WS_STALE, TRANSIENT_DATABASE_ERROR (deadlock/timeout de lock), PUBLIC_REST_UNAVAILABLE (red del scanner) y TRANSIENT_CONNECTIVITY_ERROR son causas de recuperación automática en PAPER. Antes de volver a RUNNING se comprueban lease, DB, mercado y timeframes frescos, watchlist y scan reciente, posiciones protegidas y sus streams, contexto mode/stablecoin, política, riesgo financiero, timers únicos y ausencia de ejecución/decisión incierta. REST del scanner exige un scan nuevo. LIVE nunca auto-reanuda entradas.

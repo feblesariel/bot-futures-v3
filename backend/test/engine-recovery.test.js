@@ -4,6 +4,65 @@ const { service, resetModels, row } = require('./helpers');
 const Engine = service('engine');
 const db = require('../src/models');
 const cfg = require('../src/config');
+const Activity=service('engine-activity');
+
+function activityFixture(){
+ const now=Date.UTC(2026,8,30,10),bot={state:'RUNNING',mode:'PAPER',settlementAsset:'USDT'},policy={maxOpenPositions:4};
+ const engine={market:{active:true,fresh:()=>true},watchRows:Array.from({length:8},()=>({})),analysisBusy:new Set(),scanTimer:1,nextScanAt:now+120000};
+ const market={state:'CONNECTED'},risk={state:'NORMAL'},projection=new Activity();
+ cfg.databaseLeaseReady=true;
+ return {now,bot,policy,engine,market,risk,read:(positions=[],at=now)=>projection.read(engine,bot,policy,positions,market,risk,at)};
+}
+const activityPosition=id=>({id,symbol:'TESTUSDT',mode:'PAPER',settlementAsset:'USDT',managedByBot:true,status:'OPEN_PROTECTED'});
+
+test('engine activity reports real scan stages, consolidated analysis and scheduled waiting',()=>{
+ const f=activityFixture();f.engine.scanPromise=Promise.resolve();
+ assert.equal(f.read().type,'SCANNING');assert.equal(f.read().message,'Actualizando mercados elegibles');
+ f.engine.scanActivity='ACTIVE_WATCH';assert.equal(f.read().message,'Actualizando Active Watch · 8 mercados');
+ f.engine.scanPromise=null;f.engine.analysisBusy.add('NEARUSDT');const analyzing=f.read();
+ assert.equal(analyzing.type,'ANALYZING');assert.equal(analyzing.symbol,null);assert.match(analyzing.message,/8 mercados/);
+ f.engine.analysisBusy.clear();const waiting=f.read();assert.equal(waiting.type,'WAITING_NEXT_SCAN');assert.match(waiting.detail,/~2 min/);
+ assert.equal(waiting.nextActionAt,new Date(f.engine.nextScanAt).toISOString());assert.equal(Date.parse(waiting.validUntil)-f.now,15000);
+ f.engine.scanTimer=null;assert.equal(f.read().nextActionAt,null);assert.equal(f.read().detail,null);
+});
+test('rapid opportunity symbols are debounced for three seconds, then only the actual stable symbol is shown',()=>{
+ const f=activityFixture();f.engine.decisionBusy=true;
+ for(const [index,symbol] of ['BTCUSDT','ETHUSDT','NEARUSDT','PUMPUSDT'].entries()){
+  f.engine.evaluatingOpportunity={symbol,since:f.now+index*100};const value=f.read([],f.now+index*100+50);
+  assert.equal(value.type,'EVALUATING_OPPORTUNITY');assert.equal(value.symbol,null);assert.equal(value.message,'Evaluando oportunidades');
+ }
+ const stable=f.read([],f.now+3300);assert.equal(stable.symbol,'PUMPUSDT');assert.equal(stable.message,'Evaluando oportunidad en PUMPUSDT');
+ f.engine.decisionBusy=false;assert.equal(f.read([],f.now+3301).type,'WAITING_NEXT_SCAN'); // Ended work is never kept as current.
+});
+test('position limit immediately overrides scans and evaluations, counting only own active context',()=>{
+ const f=activityFixture(),positions=[1,2,3,4].map(activityPosition);f.engine.decisionBusy=true;f.engine.evaluatingOpportunity={symbol:'BTCUSDT',since:f.now-5000};
+ assert.equal(f.read([],f.now).type,'EVALUATING_OPPORTUNITY');
+ const capped=f.read(positions,f.now+1);assert.equal(capped.type,'POSITION_LIMIT_REACHED');assert.match(capped.detail,/Gestionando 4 posiciones/);assert.doesNotMatch(capped.message,/Evaluando|Analizando/);
+ f.engine.scanPromise=Promise.resolve();assert.equal(f.read(positions,f.now+2).type,'POSITION_LIMIT_REACHED');
+ const foreign=[{...positions[0],managedByBot:false},{...positions[0],mode:'LIVE'},{...positions[0],settlementAsset:'USDC'},{...positions[0],strategy:'IMPORTED'}];
+ assert.equal(f.read(foreign).type,'EVALUATING_OPPORTUNITY');
+});
+test('PAUSED and STOPPED override current work immediately and management claims require real fresh protected streams',()=>{
+ const f=activityFixture(),positions=[activityPosition(1)];f.engine.scanPromise=Promise.resolve();assert.equal(f.read().type,'SCANNING');
+ f.bot.state='PAUSED';assert.equal(f.read(positions,f.now+1).type,'PAUSED');assert.match(f.read(positions).detail,/continúan gestionándose/);
+ f.engine.market.fresh=()=>false;assert.doesNotMatch(f.read(positions).detail,/continúan gestionándose/);
+ f.bot.state='STOPPED';const stopped=f.read([],f.now+2);assert.equal(stopped.type,'STOPPED');assert.match(stopped.detail,/Market Data conectado/);assert.equal(stopped.nextActionAt,null);
+ f.market.state='DISCONNECTED';assert.equal(f.read().detail,null);
+});
+test('DEGRADED, lease loss and reconciliation take immediate priority over normal activity and capacity',()=>{
+ const f=activityFixture(),positions=[1,2,3,4].map(activityPosition);f.engine.scanPromise=Promise.resolve();assert.equal(f.read().type,'SCANNING');
+ f.bot.state='DEGRADED';assert.equal(f.read(positions,f.now+1).type,'DEGRADED');
+ f.bot.state='RECONCILING';assert.equal(f.read(positions,f.now+2).type,'RECONCILING');
+ f.bot.state='RUNNING';f.engine.liveReconciliationPromise=Promise.resolve();assert.equal(f.read(positions,f.now+3).type,'RECONCILING');
+ f.engine.liveReconciliationPromise=null;f.market.state='STALE';assert.equal(f.read(positions,f.now+4).type,'DEGRADED');
+ f.market.state='CONNECTED';cfg.databaseLeaseReady=false;
+ try{assert.equal(f.read(positions,f.now+5).type,'DEGRADED');}finally{cfg.databaseLeaseReady=true;}
+});
+test('blocked risk never presents normal entry analysis, and protected management is projected separately',()=>{
+ const f=activityFixture();f.engine.scanPromise=Promise.resolve();f.risk.state='RISK_LOCKED';f.risk.reason='Límite diario alcanzado';
+ const locked=f.read();assert.equal(locked.type,'RISK_LOCKED');assert.equal(locked.detail,'Límite diario alcanzado');
+ f.risk.state='NORMAL';f.engine.scanPromise=null;assert.equal(f.read([activityPosition(1)]).type,'MANAGING_POSITIONS');
+});
 
 function fixture() {
   cfg.databaseLeaseReady = true;

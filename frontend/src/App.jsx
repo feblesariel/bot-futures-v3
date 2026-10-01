@@ -21,6 +21,7 @@ import {
 import { Card, MetricCard as Metric, EmptyState as Empty, Badge, DataTable as Table, LoadingState as SectionLoading, ErrorState as SectionError, Pagination as Pager, Button, Modal, Alert, FormField, AppShell, Sidebar, PageContainer, BadgeGroup, ButtonGroup } from './components/ui';
 import PositionDetail, { ManagementBadges } from './components/position-detail';
 import PerformanceCards from './components/performance-cards';
+import EngineActivity from './components/engine-activity';
 import CloseAllButton from './components/close-all';
 import ContractLink from './components/contract-link';
 import {availableCapitalView,capacityHelp} from './operation-ux';
@@ -983,6 +984,7 @@ function CommandCenter({
           {risk.reason && <div className="engine-risk-notice"><span>{risk.reason}</span><details><summary>Ver límites</summary><RiskLockDetail risk={risk} policy={p} /></details></div>}
           <DegradedNotice dashboard={d} />
           {controls.liveDisabled && <div className="engine-notice"><span>Inicio LIVE deshabilitado</span><Button variant="small ghost" onClick={() => setPage('settings')}>Ver preparación</Button></div>}
+          <EngineActivity activity={d.engineActivity}/>
           <div className="button-row">
             <button
               className="button primary"
