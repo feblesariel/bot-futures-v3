@@ -15,10 +15,22 @@ export const money = (value, asset = settlementAsset) =>
   !missing(value) && Number.isFinite(Number(value))
     ? `${new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value))} ${asset}`
     : "—";
-export const timelineTime=(value,timeZone)=>{
-  if(missing(value)||!Number.isFinite(new Date(value).getTime()))return '—';
-  return new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',...(timeZone?{timeZone}:{})}).format(new Date(value));
+const timeFields = { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' };
+const validDate = value => !missing(value) && Number.isFinite(new Date(value).getTime());
+// Use the browser's local timezone for every screen; an explicit zone is
+// available for deterministic tests. h23 avoids locale-dependent 12-hour time.
+export const date = (value, timeZone) => {
+  if (!validDate(value)) return '—';
+  const parts = new Intl.DateTimeFormat('es-AR', {
+    day: '2-digit', month: '2-digit', year: 'numeric', ...timeFields,
+    ...(timeZone ? { timeZone } : {}),
+  }).formatToParts(new Date(value));
+  const fields = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return `${fields.day}/${fields.month}/${fields.year} ${fields.hour}:${fields.minute}:${fields.second}`;
 };
+export const timelineTime = (value, timeZone) => validDate(value)
+  ? new Intl.DateTimeFormat('es-AR', { ...timeFields, ...(timeZone ? { timeZone } : {}) }).format(new Date(value))
+  : '—';
 export const compactNumber = value => {
   if (missing(value) || !Number.isFinite(Number(value))) return '—';
   const amount = Number(value), absolute = Math.abs(amount);
@@ -49,7 +61,7 @@ export const formatPrice = price;
 export const formatQuantity = quantity;
 export const formatPercent = value => percent(value);
 export const formatR = value => missing(value) || !Number.isFinite(Number(value)) ? '—' : `${num(value, 2)} R`;
-export const formatScore = value => num(value, 2);
+export const formatScore = value => num(value, 2, 2);
 export const formatConfidence = value => {
   const text = num(value, 1, 1);
   return text === '—' ? text : `${text} / 100`;
@@ -58,14 +70,10 @@ export const formatRsi = value => num(value, 1);
 export const formatFunding = value => missing(value) ? '—' : `${num(Number(value) * 100, 4)}%`;
 export const formatSpread = value => missing(value) ? '—' : `${num(value, 4)}%`;
 export const formatDuration = seconds => { if (missing(seconds) || !Number.isFinite(Number(seconds))) return '—'; const s = Math.max(0, Math.floor(Number(seconds))), m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? `${d} d ${h % 24} h` : h ? `${h} h ${m % 60} min` : m ? `${m} min ${s % 60} s` : `${s} s`; };
-export const formatDateTime = value => date(value);
+export const formatDateTime = date;
 export const ratio = (value) => num(value, 2);
 export const percent = (value, max = 2, min = 0) =>
   !missing(value) && Number.isFinite(Number(value)) ? `${num(value, max, min)}%` : "—";
-export const date = (value) =>
-  value && Number.isFinite(new Date(value).getTime())
-    ? new Date(value).toLocaleString("es-AR")
-    : "—";
 const labels = {
   RUNNING: "En marcha",
   STOPPED: "Detenido",

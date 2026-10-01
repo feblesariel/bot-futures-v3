@@ -70,9 +70,9 @@ FeatureEngine añade pace, ATR relativo por observación, separación EMA/ATR, e
 
 notification-formatters.js centraliza idioma, números y plantillas Telegram a partir de datos confirmados; no calcula resultados financieros ni decide eventos. Los call sites existentes cambian sólo texto, manteniendo disparadores y envío no bloqueante. credential-status.js proyecta presencia de secretos sin descifrarlos ni serializarlos. Las conexiones distinguen configuración, activación y diagnóstico. Research permanece en backend y su presentación está fuera de navegación; la ruta anterior se normaliza a Centro de mando.
 
-## Decisiones y proyección de observabilidad
+## Oportunidades y proyección de observabilidad
 
-La pantalla Decisiones proyecta Opportunities persistidas, una fila por oportunidad, y termina en la entrega de la entrada a Portafolio. `opportunity-lifecycle.js` define como activas `DETECTED`, `WATCHING` y `READY`; los estados terminales nunca cuentan. La vista no deduce estados desde el reloj: maintenance registra explícitamente el vencimiento. Centro de mando y el tab En evaluación comparten el mismo dataset `activeDecisions` del dashboard y su total, sin contadores independientes.
+La pantalla Oportunidades proyecta Opportunities persistidas, una fila por oportunidad, y termina en la entrega de la entrada a Portafolio. `opportunity-lifecycle.js` define como activas `DETECTED`, `WATCHING` y `READY`; los estados terminales nunca cuentan. La vista no deduce estados desde el reloj: maintenance registra explícitamente el vencimiento. Centro de mando y el tab En evaluación comparten el mismo dataset `activeDecisions` del dashboard y su total, sin contadores independientes.
 
 `GET /api/decision-opportunities` pagina por estado; `GET /api/decision-opportunities/:id` proyecta conclusión, timeline, checklist, score, política persistida y vínculo a posición. Las rutas anteriores de auditoría siguen disponibles. La vista activa reutiliza la actualización del dashboard; el histórico se consulta sólo al elegirlo. Ninguna de estas lecturas ejecuta scanner, estrategias, scoring, Research ni llamadas Binance.
 

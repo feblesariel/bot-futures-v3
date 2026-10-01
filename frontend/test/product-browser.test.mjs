@@ -59,9 +59,9 @@ test('complete product: safe fixture, all screens and responsive widths, presets
     if(url.pathname.startsWith('/api/')){
       requests.push({path:url.pathname,method:req.method});res.setHeader('Content-Type','application/json');
       if(req.method!=='GET'){res.statusCode=403;res.end(JSON.stringify({message:'Las mutaciones no se ejecutan en esta auditoría.'}));return;}
-      const result=url.pathname==='/api/config'?config:url.pathname==='/api/dashboard'?dashboard:url.pathname==='/api/scanner'?scanner:url.pathname==='/api/portfolio'?dashboard:{rows:[],total:0,pages:1,page:1};res.end(JSON.stringify(result));return;
+      const result=url.pathname==='/api/config'?config:url.pathname==='/api/dashboard'?dashboard:url.pathname==='/api/scanner'?scanner:url.pathname==='/api/portfolio'?dashboard:url.pathname==='/api/decision-opportunities/counts'?{active:0,executed:0,notExecuted:0,mode:'PAPER',settlementAsset:'USDT'}:{rows:[],total:0,pages:1,page:1};res.end(JSON.stringify(result));return;
     }
-    if(url.pathname==='/__product-test.html'&&!url.searchParams.has('html-proxy')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(url.pathname,`<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Binance Futures Trading Bot V3</title><div id="root"></div><script type="module">${script}</script></html>`));return;}
+    if(['/__product-test.html','/opportunities','/decisions'].includes(url.pathname)&&!url.searchParams.has('html-proxy')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(url.pathname,`<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Binance Futures Trading Bot V3</title><div id="root"></div><script type="module">${script}</script></html>`));return;}
     next();
   });}}],server:{host:'127.0.0.1',port:0,hmr:false},optimizeDeps:{include:['react','react-dom/client','axios']},appType:'custom'});
   let browser,socket,call;
@@ -76,10 +76,11 @@ test('complete product: safe fixture, all screens and responsive widths, presets
     const viewport=width=>call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
     const capture=async(name,width)=>{if(![1366,390].includes(width))return;const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(path.join(screenshots,`${name}-${width}.png`),Buffer.from(shot.data,'base64'));};
     await until('document.querySelector(".sidebar nav")');
-    for(const [key,label] of [['center','Centro de mando'],['scanner','Mercados'],['decisions','Decisiones'],['portfolio','Portafolio'],['settings','Configuración'],['help','Ayuda']]){
+    for(const [key,label] of [['center','Centro de mando'],['scanner','Mercados'],['decisions','Oportunidades'],['portfolio','Portafolio'],['settings','Configuración'],['help','Ayuda']]){
       await evaluate(`[...document.querySelectorAll('.sidebar nav button')].find(x=>x.textContent===${JSON.stringify(label)}).click()`);
       await until(`document.querySelector('.top h1')?.textContent===${JSON.stringify(label)} && !document.querySelector('.section-loading')`);
       if(key==='scanner'){await until('document.querySelector(".markets-scanner table")');assert.equal(await evaluate('document.querySelectorAll(".active-watch-chip").length'),0);assert.equal(await evaluate('document.body.textContent.includes("Reconectar")'),false);assert.equal(await evaluate('document.querySelectorAll(".markets-scanner tbody tr").length'),10);}
+      if(key==='decisions'){assert.equal(await evaluate('location.pathname'),'/opportunities');assert.equal(await evaluate('document.querySelectorAll("[role=tab]").length'),3);assert.equal(await evaluate('document.querySelector("[role=tab][aria-selected=true]").textContent'),'En evaluación0');}
       for(const width of [1366,1440,1920,768,390]){
         await viewport(width);assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'),false,`${key} overflow ${width}`);
         if(key==='center'){
@@ -89,6 +90,13 @@ test('complete product: safe fixture, all screens and responsive widths, presets
         }
         await capture(key,width);
       }
+    }
+    for(const route of ['/decisions?source=bookmark#evidence','/opportunities']){
+      await call('Page.navigate',{url:new URL(route,pageUrl).href});
+      await until('document.querySelector(".top h1")?.textContent==="Oportunidades"');
+      assert.equal(await evaluate('location.pathname'),'/opportunities');
+      assert.equal(await evaluate('document.querySelector("[role=tab][aria-selected=true]").textContent'),'En evaluación0');
+      if(route.startsWith('/decisions')){assert.equal(await evaluate('location.search'),'?source=bookmark');assert.equal(await evaluate('location.hash'),'#evidence');}
     }
     await evaluate('[...document.querySelectorAll(".sidebar nav button")].find(x=>x.textContent==="Configuración").click()');await until('document.querySelector(".risk-settings")');
     await evaluate(`const profile=[...document.querySelectorAll('select')].find(x=>[...x.options].some(o=>o.value==='AGGRESSIVE'));profile.value='AGGRESSIVE';profile.dispatchEvent(new Event('change',{bubbles:true}));`);

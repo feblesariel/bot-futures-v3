@@ -60,7 +60,7 @@ Una posición conserva strategyEngineVersion en versionSnapshot, policySnapshot,
 
 ## Observabilidad de oportunidades
 
-La vista Decisiones sigue detección, setup, confirmación, score, riesgo, revalidación y resultado terminal. La única definición activa está en `opportunity-lifecycle.js`: `DETECTED`, `WATCHING`, `READY`. El dashboard devuelve tanto las filas activas como el total obtenido de esas mismas filas; Decisiones usa ese snapshot por defecto.
+La vista Oportunidades sigue detección, setup, confirmación, score, riesgo, revalidación y resultado terminal. La única definición activa está en `opportunity-lifecycle.js`: `DETECTED`, `WATCHING`, `READY`. El dashboard devuelve tanto las filas activas como el total obtenido de esas mismas filas; Oportunidades usa ese snapshot por defecto.
 
 Se persisten transiciones significativas en `decisionHistory.lifecycle`: creación, inicio/confirmación/reset de confirmación, primer cálculo de score, aprobación de score/riesgo/revalidación y resultado. Repeticiones idénticas no agregan eventos ni estados a la historia. La instrumentación observa el resultado real del detector; no modifica thresholds, elegibilidad, ranking, sizing ni ejecución.
 

@@ -25,7 +25,7 @@ import PerformanceCards from './components/performance-cards';
 import EngineActivity from './components/engine-activity';
 import CloseAllButton from './components/close-all';
 import ContractLink from './components/contract-link';
-import {pages,redirectResearch} from './navigation';
+import {pages,redirectResearch,isOpportunityPath,syncOpportunityRoute} from './navigation';
 import CredentialStatus from './components/credential-status';
 import StrategySettings from './components/strategy-settings';
 import {availableCapitalView,capacityHelp} from './operation-ux';
@@ -508,7 +508,7 @@ function App() {
   const [authed, setAuthed] = useState(
       Boolean(sessionStorage.getItem("v3_token")),
     ),
-    [page, setPage] = useState(() => window.location.pathname === '/decisions' ? 'decisions' : 'center'),
+    [page, setPage] = useState(() => isOpportunityPath(window.location.pathname) ? 'decisions' : 'center'),
     [data, setData] = useState(null),
     [decisionPosition, setDecisionPosition] = useState(null),
     [config, setConfig] = useState(null),
@@ -525,8 +525,7 @@ function App() {
     [backendHealth, setBackendHealth] = useState(null);
   const contextEpoch = useRef(0), lastContext = useRef(null), loadFlight = useRef(null);
   useEffect(() => {
-    if (page === 'decisions') window.history.replaceState(null, '', '/decisions');
-    else if (window.location.pathname === '/decisions') window.history.replaceState(null, '', '/');
+    syncOpportunityRoute(page, window.location, window.history);
   }, [page]);
   const load = useCallback(() => {
     const epoch = contextEpoch.current;
@@ -1284,9 +1283,9 @@ const glossaryGroups = [
   ['Uso cotidiano', [
     ['Binance Futures Trading Bot V3', 'Seleccione PAPER o LIVE, stablecoin, capital autorizado, perfil de riesgo y V3 Base o V3 Pro. Iniciar requiere cumplir todas las protecciones del motor.'],
     ['V3 Base / V3 Pro', 'Nombres visibles de los motores 3 y 3.1. El nombre no migra políticas existentes ni reescribe snapshots históricos.'],
-    ['Decisiones', 'Explica oportunidades evaluadas, confirmaciones perdidas, score y motivos de descarte.'],
+    ['Oportunidades', 'Seguimiento de oportunidades detectadas y evaluadas por el motor: confirmación, score y motivo final.'],
     ['Portafolio', 'Muestra posiciones abiertas y su gestión. Historial contiene los resultados de posiciones cerradas.'],
-    ['Telegram operativo', 'Informa inicio, pausa, detención, incidentes, recuperación automática, aperturas confirmadas, parciales, break-even, trailing, cierres y bloqueos de riesgo. Los candidatos y descartes se consultan en Decisiones.'],
+    ['Telegram operativo', 'Informa inicio, pausa, detención, incidentes, recuperación automática, aperturas confirmadas, parciales, break-even, trailing, cierres y bloqueos de riesgo. Los candidatos y descartes se consultan en Oportunidades.'],
     ['Restaurar configuración predeterminada', 'Restaura únicamente parámetros del contexto activo con el motor detenido y sin posiciones propias abiertas. Conserva capital operativo, balances, historial y credenciales. Factory scanner: Top N 30 / Active Watch 8.'],
     ['Personalizado', 'Un campo de riesgo modificado manualmente deja de coincidir con el perfil seleccionado. Volver a seleccionar un preset restaura todos sus límites; no modifica scanner, estrategias ni motor.'],
     ['Recuperación de Market Data', 'El watchdog detecta datos stale y reconecta automáticamente. LIVE vuelve a RUNNING sólo después de validar datos frescos, reconciliación y protecciones.'],

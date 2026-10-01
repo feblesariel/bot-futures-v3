@@ -1,5 +1,5 @@
 const db = require('../models');
-const { Op, where: sqlWhere, json } = require('sequelize');
+const { Op, where: sqlWhere, json, fn, col } = require('sequelize');
 const { activeOpportunityWhere, isActiveOpportunity, ACTIVE_OPPORTUNITY_STATUSES } = require('./opportunity-lifecycle');
 const number = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 const strategyNames = { MEAN_REVERSION: 'Reversión a la media', TREND_PULLBACK: 'Pullback de tendencia', BREAKOUT: 'Ruptura', PAPER_TEST: 'Prueba PAPER' };
@@ -96,11 +96,24 @@ function detail(op, decisions = [], candidateEvents = []) {
 }
 function queryWhere(bot, query = {}) {
   const filter = query.status || 'active', scope = { mode: bot.mode, settlementAsset: bot.settlementAsset };
-  const conditions = { active: activeOpportunityWhere(bot), executed: { ...scope, status: 'EXECUTED' }, expired: { ...scope, status: 'EXPIRED' }, discarded: { ...scope, status: { [Op.notIn]: [...ACTIVE_OPPORTUNITY_STATUSES, 'EXECUTED', 'EXPIRED'] } }, all: scope };
+  const conditions = { active: activeOpportunityWhere(bot), executed: { ...scope, status: 'EXECUTED' }, notExecuted: { ...scope, status: { [Op.notIn]: [...ACTIVE_OPPORTUNITY_STATUSES, 'EXECUTED'] } }, expired: { ...scope, status: 'EXPIRED' }, discarded: { ...scope, status: { [Op.notIn]: [...ACTIVE_OPPORTUNITY_STATUSES, 'EXECUTED', 'EXPIRED'] } }, all: scope };
   if (!conditions[filter]) throw Object.assign(Error('Filtro de decisiones inválido.'), { code: 'INVALID_DECISION_FILTER', status: 400 });
   const result = { ...conditions[filter] };
   for (const key of ['symbol', 'strategy']) if (query[key]) result[key] = String(query[key]).slice(0, 80);
   return result;
+}
+async function opportunitiesCounts(bot) {
+  // Read-only product projection. Group in SQL instead of loading history.
+  const groups = await db.Opportunity.findAll({
+    attributes: ['status', [fn('COUNT', col('id')), 'total']],
+    where: queryWhere(bot, { status: 'all' }), group: ['status'], raw: true,
+  });
+  const counts = { active: 0, executed: 0, notExecuted: 0 };
+  for (const group of groups) {
+    const key = isActiveOpportunity(group) ? 'active' : group.status === 'EXECUTED' ? 'executed' : 'notExecuted';
+    counts[key] += Number(group.total);
+  }
+  return { ...counts, mode: bot.mode, settlementAsset: bot.settlementAsset, capturedAt: new Date().toISOString() };
 }
 async function activeDecisions(bot, query = {}) {
   const records = await db.Opportunity.findAll({ where: queryWhere(bot, { ...query, status: 'active' }), order: [['detectedAt', 'DESC'], ['id', 'DESC']] });
@@ -126,4 +139,4 @@ async function opportunityDetail(bot, id) {
   const events = ids.size ? await db.Event.findAll({ where: { mode: bot.mode, [Op.or]: [...ids].map(id => sqlWhere(json('metadata.candidateId'), id)) }, order: [['id', 'ASC']], limit: 1000 }) : [];
   return detail(op, decisions, events.map(item => item.toJSON ? item.toJSON() : item));
 }
-module.exports = { summary, detail, stage, checklist, queryWhere, activeDecisions, opportunitiesPage, opportunityDetail };
+module.exports = { summary, detail, stage, checklist, queryWhere, activeDecisions, opportunitiesCounts, opportunitiesPage, opportunityDetail };

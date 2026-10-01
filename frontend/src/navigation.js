@@ -1,11 +1,18 @@
 export const pages = [
   ['center', 'Centro de mando'],
   ['scanner', 'Mercados'],
-  ['decisions', 'Decisiones'],
+  ['decisions', 'Oportunidades'],
   ['portfolio', 'Portafolio'],
   ['settings', 'Configuración'],
   ['help', 'Ayuda'],
 ];
+
+export const isOpportunityPath = pathname => /^\/(?:opportunities|decisions)\/?$/i.test(pathname);
+export function syncOpportunityRoute(page, location, history) {
+  if (page === 'decisions') {
+    if (location.pathname !== '/opportunities') history.replaceState(null, '', '/opportunities' + (location.search || '') + (location.hash || ''));
+  } else if (isOpportunityPath(location.pathname)) history.replaceState(null, '', '/');
+}
 
 // Research infrastructure remains available through the authenticated API.
 // Its former presentation route is intentionally outside product navigation.

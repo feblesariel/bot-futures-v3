@@ -26,6 +26,27 @@ test('timeline hours use complete compact 24-hour time without meridiem fragment
  assert.equal(format.timelineTime(null),'—');assert.equal(format.timelineTime('invalid'),'—');
 });
 
+test('canonical dates distinguish morning and evening with padded dates and local 24-hour time', () => {
+  const zone = 'America/Argentina/Buenos_Aires';
+  assert.equal(format.date('2026-10-01T21:39:57Z', zone), '01/10/2026 18:39:57');
+  assert.equal(format.date('2026-10-01T09:39:57Z', zone), '01/10/2026 06:39:57');
+  assert.equal(format.date('2026-10-02T03:00:00Z', zone), '02/10/2026 00:00:00');
+  assert.equal(format.date('2026-10-01T02:59:59Z', zone), '30/09/2026 23:59:59');
+  assert.equal(format.date('2026-10-01T21:39:57Z', 'UTC'), '01/10/2026 21:39:57');
+  assert.equal(format.formatDateTime, format.date);
+  for (const value of [null, undefined, '', 'invalid']) assert.equal(format.date(value), '—');
+  assert.equal(format.timelineTime('2026-10-01T21:39:57Z', zone), '18:39:57');
+  assert.equal(format.date('2026-10-01T21:39:57Z').split(' ')[1], format.timelineTime('2026-10-01T21:39:57Z'));
+});
+
+test('score presentation always has two decimals without altering the numeric value', () => {
+  assert.equal(format.formatScore(57.331928), '57,33');
+  assert.equal(format.formatScore(70), '70,00');
+  assert.equal(format.formatScore(57.3), '57,30');
+  assert.equal(format.formatScore(0), '0,00');
+  for (const value of [null, undefined, '', NaN]) assert.equal(format.formatScore(value), '—');
+});
+
 test('regime confidence displays Spanish locale, exactly one decimal, and never clamps backend values',()=>{
  assert.equal(format.formatConfidence(9.391492797849),'9,4 / 100');
  assert.equal(format.formatConfidence(21.312345),'21,3 / 100');assert.equal(format.formatConfidence(33.5),'33,5 / 100');

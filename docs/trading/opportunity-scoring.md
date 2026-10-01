@@ -24,9 +24,9 @@ componentSources identifica métricas dinámicas y la oportunidad conserva break
 
 Buckets por versión añaden count, win rate, expectancy net R, PF, MFE/MAE, ganador/perdedor medios y DD de cierres. Ausencia de muestra se indica explícitamente; DD de buckets no es DD mark-to-market de una portafolio independiente.
 
-## Lectura del score en Decisiones
+## Lectura del score en Oportunidades
 
-Decisiones muestra el score y las contribuciones ponderadas exactamente como quedaron persistidos, sin recalcularlos en React. El score no es probabilidad de ganar. Confidence describe acuerdo entre reglas de régimen y tampoco representa probabilidad de éxito.
+Oportunidades muestra el score y las contribuciones ponderadas exactamente como quedaron persistidos, sin recalcularlos en React. El score no es probabilidad de ganar. Confidence describe acuerdo entre reglas de régimen y tampoco representa probabilidad de éxito.
 
 El mínimo proviene del policy snapshot guardado al iniciar la evaluación final (`EVALUATION_STARTED`) o, antes de esa etapa, de `decisionHistory.policySnapshot.minScore`; un registro anterior sin snapshot muestra No disponible. El desglose está colapsado y explica régimen, setup, estructura, momentum, volumen, volatilidad, liquidez, R:R, spread, funding, correlación y ajuste histórico de Learning. Un score calculado no prueba que el pipeline haya evaluado o aprobado minScore: el checklist lo distingue.
 

@@ -40,7 +40,7 @@ HARD_TARGET conserva targets tradicionales: MR2R, TP2,2R, BO2,3R. PARTIAL_RUNNER
 
 La revalidación stateless comprueba otra vez tesis, régimen, dirección, estructura/rango, recovery/trail, momentum, volumen, volatilidad, extensión, invalidación y RR. Devuelve REJECTED_SETUP_NO_LONGER_VALID si se perdió el setup, aunque su TTL siga vigente. No avanza el lifecycle. Consulte [score](opportunity-scoring.md), [riesgo](../reference/portfolio-risk.md) y [Research](../research/backtesting.md).
 
-## Evidencia de lifecycle en Decisiones
+## Evidencia de lifecycle en Oportunidades
 
 La observabilidad no cambia las reglas V3 Base / V3 Pro. Mean Reversion registra el armado RSI con candidateId, dirección, RSI inicial, trail y política; cambios de trail dinámico y señal completada guardan extremo, RSI vigente y recovery. No se persiste cada variación del RSI. El mínimo/máximo relevante queda en la evidencia de señal; no se presenta como una serie completa de ticks.
 

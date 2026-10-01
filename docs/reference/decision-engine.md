@@ -254,15 +254,19 @@ Runner opcional TP/BO conserva parciales defaults y hard SL+TP de seguridad conf
 
 Learning V3 Pro utiliza bootstrap symbol-day/confianza; Research lo alimenta con cierres previos y reloj histórico. V3 conserva fórmula de Learning y Research base. Comparaciones y factor isolation no activan políticas ni declaran ganador.
 
-## Decisiones: lifecycle explicable
+## Oportunidades: lifecycle explicable
 
-Decisiones muestra únicamente Opportunities activas al abrirse. `DETECTED`, `WATCHING` y `READY` cuentan; `EXECUTED`, cualquier descarte, `INVALIDATED` y `EXPIRED` no cuentan. Esta definición se comparte con Centro de mando. El histórico está separado en Ejecutadas, Descartadas, Expiradas y Todas, con paginación backend y scope de entorno/moneda.
+Oportunidades muestra únicamente Opportunities activas al abrirse. `DETECTED`, `WATCHING` y `READY` cuentan; `EXECUTED`, cualquier descarte, `INVALIDATED` y `EXPIRED` no cuentan. Esta definición se comparte con Centro de mando. Las únicas tabs son En evaluación, Ejecutadas y No ejecutadas. Esta última agrupa todos los estados terminales no ejecutados, incluidos REJECTED y variantes, INVALIDATED y EXPIRED; conserva status, terminalReason e historia sin modificaciones. El histórico utiliza paginación backend (20 por página, máximo 100), orden detectedAt DESC / id DESC y scope de entorno/moneda. GET /api/decision-opportunities/counts agrega los estados en SQL sin cargar filas históricas. El contador activo de la UI procede del mismo snapshot del Centro de mando, y la agregación usa el mismo predicado canónico. /opportunities es la ruta visible; /decisions mantiene compatibilidad mediante redirect en el navegador.
 
 `decisionHistory.lifecycle` guarda transiciones con timestamp, tipo, código interno, razón humana y evidencia disponible. `CONFIRMATION_STARTED`, `CONFIRMATION_CONFIRMED` y `CONFIRMATION_RESET` acompañan al certificado V3 Pro existente. Los códigos de reset describen condiciones reales: por ejemplo `RSI_RECOVERY_LOST`, `MOMENTUM_LOST`, `ATR_EXPANSION_LOST`, `REGIME_NO_LONGER_ELIGIBLE` y `FRESHNESS_LOST`. Los checks con más de una condición conservan el motivo compuesto; no se atribuye arbitrariamente la falla a una sola parte. Valores anteriores/actuales/requeridos se guardan sólo si existen.
 
 Expiración y resultados terminales quedan en la misma historia, sin una segunda fila de Decision por cada tick. Un TTL cuyo inicio de confirmación fue observado, sin confirmación posterior, muestra que no confirmó a tiempo; no inventa la condición que la interrumpió. Si no se instrumentó la confirmación histórica, el motivo muestra No disponible. Una incidencia de ejecución no prueba ausencia de fill. El detalle termina en execution handoff y enlaza la posición cuando existe.
 
 El checklist diferencia Cumplió, No cumplió y No evaluado / sin evidencia persistida. Históricos sin policy snapshot muestran No disponible para los thresholds de entonces; nunca se sustituyen por configuración actual. Las rutas de auditoría originales no cambian.
+
+La presentación utiliza fecha y hora canónicas, sin salto de línea, y ordena fecha, contrato, dirección, estrategia, estado, score y resultado. Todas las pantallas usan `DD/MM/AAAA HH:mm:ss`, formato de 24 horas y zona horaria local del navegador; las timelines comparten el mismo criterio horario. Las columnas distribuyen todo el ancho disponible. En tablet/móvil las filas se apilan. El detalle comparte el lenguaje visual de posiciones: identidad, conclusión inmediata, resumen compacto y razones de la estrategia traducidas únicamente desde checks aprobados persistidos. Score y mínimo proceden del snapshot y se muestran con dos decimales; la composición queda colapsada.
+
+La timeline principal muestra hitos y un único terminal identificado por el código/motivo publicados para la Opportunity. Eventos posteriores o descartes auxiliares permanecen en Información técnica, cerrada inicialmente junto con los controles, parámetros y evidencia completa. La proyección frontend no evalúa estrategias, no completa checks ausentes y no modifica lifecycle, historial ni persistencia.
 
 ---
 

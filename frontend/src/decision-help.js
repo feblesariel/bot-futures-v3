@@ -31,7 +31,11 @@ export const decisionHelp = {
   candle: 'Proporción del cuerpo y ubicación del cierre dentro del rango de la vela utilizadas para evaluar una ruptura.',
   candleMomentum: 'Calidad de la vela y dirección del momentum. El filtro requiere que ambas condiciones sean compatibles con la ruptura.',
 };
-export const decisionTabs = [['active', 'En evaluación'], ['executed', 'Ejecutadas'], ['discarded', 'Descartadas'], ['expired', 'Expiradas'], ['all', 'Todas']];
+export const decisionTabs = [['active', 'En evaluación'], ['executed', 'Ejecutadas'], ['notExecuted', 'No ejecutadas']];
+export function decisionTabCounts(dashboard, counts) {
+  // Active is exactly the command center snapshot, never another poll's count.
+  return { active: dashboard.activeDecisions?.total ?? null, executed: counts?.executed ?? null, notExecuted: counts?.notExecuted ?? null };
+}
 export function decisionsDataset(dashboard, filter = 'active', historical = null, page = 1, pageSize = 20) {
   if (filter !== 'active') return historical || { rows: [], total: 0, page, pages: 1 };
   const active = dashboard.activeDecisions || { rows: [], total: 0 };

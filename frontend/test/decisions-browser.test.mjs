@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -38,25 +38,41 @@ function protocol(socket) {
   });
   return (method, params = {}) => new Promise((resolve, reject) => { const id = ++sequence; pending.set(id, { resolve, reject }); socket.send(JSON.stringify({ id, method, params })); });
 }
-const activeRows = ['DETECTED', 'WATCHING', 'READY'].map((status, index) => ({ id: index + 1, symbol: ['LINKUSDT', 'XRPUSDT', 'SOLUSDT'][index], strategy: 'MEAN_REVERSION', strategyName: 'Reversión a la media', direction: 'LONG', status, stage: ['CONFIRMANDO', 'OBSERVANDO', 'LISTA'][index], active: true, score: null, humanReason: 'En evaluación', detectedAt: '2026-10-01T07:30:49Z' }));
+const activeRows = ['DETECTED', 'WATCHING', 'READY'].map((status, index) => ({ id: index + 1, symbol: ['LINKUSDT', 'XRPUSDT', 'SOLUSDT'][index], strategy: 'MEAN_REVERSION', strategyName: 'Reversión a la media', direction: 'LONG', status, stage: ['CONFIRMANDO', 'OBSERVANDO', 'LISTA'][index], active: true, score: index === 0 ? 57.331928 : null, humanReason: 'En evaluación', detectedAt: '2026-10-01T21:39:57Z' }));
 
 test('browser verifies active-only defaults, tabs, page 2, detail/help and responsive shared Watch', { timeout: 60000 }, async context => {
   const binary = await browserBinary();
   if (!binary) { context.skip('Instale Chromium/Edge o indique CHROME_BIN para ejecutar la integración visual.'); return; }
   const profile = await mkdtemp(path.join(os.tmpdir(), 'v3-decisions-test-'));
-  const apiReads = [], detail = { ...activeRows[0], status: 'REJECTED_SETUP_NO_LONGER_VALID', stage: 'DESCARTADA', active: false, score: 61.59, scoreMin: 73, conclusion: 'No se abrió posición: confirmación perdida.', positionId: 99,
-    checklist: [{ key: 'revalidation', label: 'Revalidación', state: 'FAIL', reason: 'Confirmación perdida' }, { key: 'risk', label: 'Riesgo autorizado', state: 'NOT_EVALUATED' }],
-    timeline: [{ key: 'reset', title: 'Confirmación perdida', at: '2026-10-01T07:31:08Z', evidence: { failures: [{ reason: 'Recovery RSI perdió su trail', code: 'RSI_RECOVERY_LOST', currentValue: 28.9, requiredValue: 29.46 }] } }], scoreBreakdown: { setup: 7.038 }, policyValues: { minScore: 73, strategy: { confirmationSeconds: 19 } }, technical: { code: 'REJECTED_SETUP_NO_LONGER_VALID', decisionIds: [55] }, missingEvidence: [] };
+  const screenshots=path.join(os.tmpdir(),'bot-v3-decision-ui-review');await mkdir(screenshots,{recursive:true});
+  const apiReads = [], detail = { ...activeRows[0], symbol:'USELESSUSDT',strategy:'TREND_PULLBACK',strategyName:'Pullback de tendencia',strategyEngineVersion:'3.1',direction:'SHORT',status:'REJECTED_LOW_SCORE',stage:'DESCARTADA',active:false,score:57.331928,scoreMin:70,conclusion:'No se abrió posición: score insuficiente.',positionId:99,
+    detectedAt:'2026-10-01T21:25:44Z',finalizedAt:'2026-10-01T21:34:11Z',regime:{name:'TREND_DOWN',confidence:38.034},
+    checklist:['regime','setup','structure','momentum','volume'].map(key=>({key,label:key,state:'PASS'})).concat([{key:'risk',label:'Riesgo autorizado',state:'NOT_EVALUATED'}]),
+    timeline:[
+      {key:'created',type:'OPPORTUNITY_CREATED',title:'Oportunidad creada',at:'2026-10-01T21:25:44Z'},
+      {key:'start',type:'CONFIRMATION_STARTED',title:'Confirmación iniciada',at:'2026-10-01T21:25:44Z',evidence:{mode:'PERSISTENCE',requiredMs:507155,conditionValidSince:1790889944000}},
+      {key:'confirmed',type:'CONFIRMATION_CONFIRMED',title:'Confirmación conseguida',at:'2026-10-01T21:26:00Z'},
+      {key:'score',type:'SCORE_CALCULATED',title:'Score calculado',at:'2026-10-01T21:34:09Z',evidence:{score:57.331928}},
+      {key:'revalidation',type:'REVALIDATION_APPROVED',title:'Revalidación aprobada',at:'2026-10-01T21:34:10Z'},
+      {key:'terminal',type:'OPPORTUNITY_REJECTED',code:'REJECTED_LOW_SCORE',title:'Descartada por score',reason:'Score menor al mínimo.',at:'2026-10-01T21:34:11Z'},
+      {key:'auxiliary',type:'OPPORTUNITY_REJECTED',code:'REJECTED_STALE',title:'Descarte auxiliar por datos stale',reason:'Datos de mercado desactualizados.',at:'2026-10-01T21:34:13Z'}
+    ],scoreBreakdown:{setup:7.038},policyValues:{minScore:70,strategy:{confirmationSeconds:19,confirmationMode:'PERSISTENCE'}},technical:{code:'REJECTED_LOW_SCORE',reasons:'Score menor al mínimo.',decisionIds:[55]},missingEvidence:[]};
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, cacheDir: path.join(profile, 'vite-cache'), plugins: [{ name: 'decision-fixture-api', configureServer(vite) { vite.middlewares.use(fixtureMiddleware); } }], server: { host: '127.0.0.1', port: 0, hmr: false }, optimizeDeps: { include: ['react', 'react-dom/client', 'axios'] }, appType: 'custom' });
-  const script = `import React from 'react'; import {createRoot} from 'react-dom/client'; import Decisions,{EvaluationMetric} from '/src/components/decisions.jsx'; import ActiveWatch from '/src/components/active-watch.jsx'; import '/src/style.css';
+  const script = `import React from 'react'; import {createRoot} from 'react-dom/client'; import Decisions,{EvaluationMetric} from '/src/components/decisions.jsx'; import ActiveWatch from '/src/components/active-watch.jsx'; import '/src/style.css';import {date} from '/src/format.js';window.fixtureDate=date;
     function Fixture(){const [dashboard,setDashboard]=React.useState({activeDecisions:{rows:${JSON.stringify(activeRows)},total:3}}); window.fixtureDashboard=setDashboard; return React.createElement('div',{className:'shell'},React.createElement('aside',{className:'sidebar'},'Fixtures'),React.createElement('main',{className:'main'},React.createElement(EvaluationMetric,{dashboard,open(){}}),React.createElement('section',{className:'card'},React.createElement(ActiveWatch,{items:${JSON.stringify(['BTC', 'ETH', 'SOL', 'XRP', 'LINK', 'PAXG', 'AAVE', 'BNB', 'HYPE', 'MON'].map(symbol => ({ symbol: symbol + 'USDT', watchPriorityScore: 58.07 })))} })),React.createElement(Decisions,{dashboard,viewPosition(id){window.fixturePosition=id;}})));} createRoot(document.getElementById('root')).render(React.createElement(Fixture));`;
   async function fixtureMiddleware(req, res, next) {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname.startsWith('/api/')) {
-      apiReads.push({ path: url.pathname, status: url.searchParams.get('status'), page: url.searchParams.get('page') });
+      apiReads.push({ method:req.method, path: url.pathname, status: url.searchParams.get('status'), page: url.searchParams.get('page') });
       res.setHeader('Content-Type', 'application/json');
-      if (/\/decision-opportunities\/\d+$/.test(url.pathname)) res.end(JSON.stringify(detail));
-      else { const page = Number(url.searchParams.get('page') || 1); res.end(JSON.stringify({ rows: [{ ...activeRows[0], id: page === 2 ? 22 : 21, symbol: page === 2 ? 'PAGE2USDT' : 'HISTORYUSDT', status: 'EXPIRED', stage: 'EXPIRADA', active: false, humanReason: 'No confirmó a tiempo' }], total: 41, page, pages: 3, pageSize: 20 })); }
+      if(req.method!=='GET'){res.statusCode=403;res.end(JSON.stringify({message:'Fixture de sólo lectura'}));return;}
+      if (url.pathname === '/api/decision-opportunities/counts') res.end(JSON.stringify({ active: 999, executed: 7, notExecuted: 41, mode: 'LIVE', settlementAsset: 'USDT' }));
+      else if (/\/decision-opportunities\/\d+$/.test(url.pathname)) res.end(JSON.stringify(detail));
+      else {
+        const page = Number(url.searchParams.get('page') || 1), executed = url.searchParams.get('status') === 'executed';
+        const rows = executed ? [{ ...activeRows[0], id: 20, symbol: 'EXECUTEDUSDT', status: 'EXECUTED', stage: 'EJECUTADA', active: false, humanReason: 'Entrada ejecutada' }] : page === 2 ? [{ ...activeRows[0], id: 22, symbol: 'PAGE2USDT', status: 'EXPIRED', stage: 'EXPIRADA', active: false, humanReason: 'No confirmó a tiempo' }] : ['REJECTED_LOW_SCORE', 'INVALIDATED', 'EXPIRED'].map((status, index) => ({ ...activeRows[0], id: 21 + index, symbol: ['HISTORYUSDT', 'INVALIDATEDUSDT', 'EXPIREDUSDT'][index], status, stage: status === 'EXPIRED' ? 'EXPIRADA' : 'DESCARTADA', active: false, humanReason: ['Score insuficiente', 'Setup invalidado', 'Expirada sin confirmar'][index] }));
+        res.end(JSON.stringify({ rows, total: executed ? 7 : 41, page, pages: executed ? 1 : 3, pageSize: 20 }));
+      }
       return;
     }
     if (url.pathname === '/__decision-test.html' && !url.searchParams.has('html-proxy')) { res.setHeader('Content-Type', 'text/html'); res.end(await server.transformIndexHtml(url.pathname, `<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div><script type="module">${script}</script></html>`)); return; }
@@ -75,29 +91,79 @@ test('browser verifies active-only defaults, tabs, page 2, detail/help and respo
     await call('Runtime.enable'); await call('Log.enable');
     const evaluate = async expression => { const result = await call('Runtime.evaluate', { expression, returnByValue: true }); if (result.exceptionDetails) throw Error(result.exceptionDetails.text); return result.result.value; };
     const until = async expression => { for (let i = 0; i < 200; i++) { if (await evaluate(`Boolean(${expression})`)) return; await pause(50); } throw Error('La UI no alcanzó el estado esperado: ' + expression + '. ' + browserErrors.join(' | ') + ' ' + await evaluate('JSON.stringify({url:location.href,ready:document.readyState,html:document.documentElement.outerHTML.slice(0,500)})')); };
-    await call('Page.enable'); await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    const capture=async(name)=>{const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(path.join(screenshots,name+'.png'),Buffer.from(shot.data,'base64'));};
+    await call('Page.enable');
+    await call('Emulation.setTimezoneOverride', { timezoneId: 'America/Argentina/Buenos_Aires' });
+    await call('Page.reload');
+    await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('document.querySelectorAll(".decision-row").length===3');
-    assert.equal(apiReads.length, 0); assert.equal(await evaluate('document.querySelector(".evaluation-metric strong").textContent'), '3');
+    await until('document.querySelectorAll("[role=tab]")[2].textContent==="No ejecutadas41"');
+    assert.ok(apiReads.every(request => request.path === '/api/decision-opportunities/counts')); assert.equal(await evaluate('document.querySelector(".evaluation-metric strong").textContent'), '3');
+    assert.deepEqual(await evaluate('[...document.querySelectorAll("[role=tab]")].map(x=>x.textContent)'), ['En evaluación3', 'Ejecutadas7', 'No ejecutadas41']);
     assert.equal(await evaluate('document.querySelector(".decision-tabs [aria-selected=true]").textContent'), 'En evaluación3');
+    let desktopTracks;
     for (const width of [1366, 1440, 1920, 1024, 768, 390]) {
       await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'), false);
+      if(width<600)assert.equal(await evaluate('document.querySelector(".decision-tabs").scrollWidth>document.querySelector(".decision-tabs").clientWidth'),false,'All three tabs and counts fit mobile without horizontal scrolling');
+      assert.equal(await evaluate('document.querySelector(".decision-time").textContent===window.fixtureDate("2026-10-01T21:39:57Z")'),true);
+      assert.equal(await evaluate('document.querySelector(".decision-time").textContent'),'01/10/2026 18:39:57');
+      assert.equal(await evaluate('document.querySelector(".decision-score").firstChild.textContent'),'57,33');
+      assert.equal(await evaluate('(()=>{const range=document.createRange();range.selectNodeContents(document.querySelector(".decision-time"));return new Set([...range.getClientRects()].map(r=>Math.round(r.top))).size;})()'),1);
+      if(width>=1366){
+        assert.equal(await evaluate('document.querySelector(".decision-result").getBoundingClientRect().width>=document.querySelector(".decision-strategy").getBoundingClientRect().width'),true);
+        assert.equal(await evaluate('getComputedStyle(document.querySelector(".decision-row")).gridTemplateColumns.split(" ").length'),7);
+        const geometry = await evaluate('(()=>{const row=document.querySelector(".decision-row"),head=document.querySelector(".decision-columns"),style=getComputedStyle(row),tracks=style.gridTemplateColumns.split(" ").map(parseFloat),right=row.getBoundingClientRect().right-parseFloat(style.paddingRight);return {tracks,header:getComputedStyle(head).gridTemplateColumns.split(" ").map(parseFloat),used:tracks.reduce((sum,size)=>sum+size,0)+6*parseFloat(style.columnGap),available:row.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),last:row.lastElementChild.getBoundingClientRect().right,right};})()');
+        assert.deepEqual(geometry.tracks,geometry.header);
+        assert.ok(Math.abs(geometry.used-geometry.available)<1,'Columns fill the available width');
+        assert.ok(Math.abs(geometry.last-geometry.right)<1,'Result reaches the right table edge');
+        if(width===1366)desktopTracks=geometry.tracks;
+        if(width===1920)assert.ok(geometry.tracks.every((size,index)=>size>desktopTracks[index]),'Every column shares additional desktop space');
+      }else assert.equal(await evaluate('getComputedStyle(document.querySelector(".decision-columns")).display'),'none');
+      if([1366,390].includes(width))await capture('table-'+width);
       assert.equal(await evaluate('new Set([...document.querySelectorAll(".active-watch-chip")].map(x=>Math.round(x.getBoundingClientRect().top))).size'), 1);
       if (width >= 1366) assert.equal(await evaluate('document.querySelector(".active-watch").scrollWidth>document.querySelector(".active-watch").clientWidth'), false);
     }
-    await evaluate('document.querySelectorAll("[role=tab]")[3].click()'); await until('document.body.textContent.includes("HISTORYUSDT")');
+    await evaluate('document.querySelectorAll("[role=tab]")[1].click()'); await until('document.body.textContent.includes("EXECUTEDUSDT")');
+    assert.equal(await evaluate('document.body.textContent.includes("HISTORYUSDT")'), false);
+    await evaluate('document.querySelectorAll("[role=tab]")[2].click()'); await until('document.body.textContent.includes("HISTORYUSDT")');
+    assert.equal(await evaluate('document.body.textContent.includes("EXECUTEDUSDT")'), false);
+    assert.deepEqual(await evaluate('[...document.querySelectorAll(".decision-result")].map(x=>x.textContent)'), ['Score insuficiente', 'Setup invalidado', 'Expirada sin confirmar']);
     await evaluate('[...document.querySelectorAll(".pager button")].find(x=>x.textContent.includes("Siguiente")).click()'); await until('document.body.textContent.includes("PAGE2USDT")');
-    assert.ok(apiReads.some(request => request.status === 'expired' && request.page === '2'));
+    assert.ok(apiReads.some(request => request.status === 'notExecuted' && request.page === '2'));
     await evaluate('document.querySelector(".decision-row").click()'); await until('document.querySelector(".decision-detail")');
-    assert.equal(await evaluate('document.querySelector(".decision-conclusion").textContent'), detail.conclusion);
-    assert.equal(await evaluate('document.querySelector("progress").value'), 61.59);
-    await evaluate('document.querySelector(".decision-help").focus()'); assert.equal(await evaluate('getComputedStyle(document.querySelector(".decision-help [role=tooltip]")).display'), 'block');
-    await evaluate('[...document.querySelectorAll(".decision-detail summary")].find(x=>x.textContent.includes("desglose")).click()'); assert.ok(await evaluate('document.querySelector(".decision-detail").textContent.includes("7,04")'));
-    assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'), false);
+    assert.equal(await evaluate('document.querySelector(".decision-conclusion").textContent'),'No se abrió una posición porque el score final fue 57,33, inferior al mínimo requerido de 70,00.');
+    assert.equal(await evaluate('document.querySelector(".decision-date").textContent'),'01/10/2026 18:25:44');
+    assert.equal(await evaluate('document.querySelector(".decision-score-card strong").textContent'),'57,33 / 100');
+    assert.equal(await evaluate('document.querySelector(".decision-score-card small").textContent'),'Mínimo requerido: 70,00');
+    assert.ok(await evaluate('[...document.querySelectorAll(".decision-overview .metric > span")].some(label=>label.textContent==="Duración")'));
+    assert.equal(await evaluate('document.querySelector("progress").value'),57.331928);
+    assert.equal(await evaluate('document.querySelector(".decision-score-composition").open'),false);
+    assert.equal(await evaluate('document.querySelector(".decision-technical").open'),false);
+    assert.equal(await evaluate('document.querySelector(".decision-timeline").textContent.includes("stale")'),false);
+    assert.equal(await evaluate('document.querySelectorAll(".decision-timeline > li").length'),5);
+    for(const width of [1366,1440,1920,1024,768,390,360]){
+      await call('Emulation.setDeviceMetricsOverride',{width,height:width<600?640:900,deviceScaleFactor:1,mobile:width<600});
+      assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'),false);
+      assert.equal(await evaluate('document.querySelector(".decision-detail").scrollWidth>document.querySelector(".decision-detail").clientWidth'),false);
+      assert.equal(await evaluate('document.querySelector(".decision-detail").scrollTop'),0);
+      assert.equal(await evaluate('(()=>{const conclusion=document.querySelector(".decision-conclusion").getBoundingClientRect(),modal=document.querySelector(".decision-detail").getBoundingClientRect();return conclusion.top>=modal.top&&conclusion.bottom<=modal.bottom;})()'),true);
+      if([1366,390].includes(width))await capture('detail-'+width);
+    }
+    await evaluate('document.querySelector(".decision-help").focus()');assert.equal(await evaluate('getComputedStyle(document.querySelector(".decision-help [role=tooltip]")).display'),'block');
+    await evaluate('document.querySelector(".decision-score-composition > summary").click()');assert.equal(await evaluate('document.querySelector(".decision-score-composition").open'),true);assert.ok(await evaluate('document.querySelector(".decision-score-composition").textContent.includes("7,04")'));
+    await evaluate('document.querySelector(".decision-technical > summary").click()');
+    await evaluate('[...document.querySelectorAll(".decision-technical summary")].find(x=>x.textContent.includes("Registro completo")).click()');
+    assert.ok(await evaluate('document.querySelector(".decision-technical").textContent.includes("PERSISTENCE")'));
+    assert.ok(await evaluate('document.querySelector(".decision-technical").textContent.includes("507.155")'));
+    assert.ok(await evaluate('document.querySelector(".decision-technical").textContent.includes("Descarte auxiliar por datos stale")'));
+    assert.equal(await evaluate('document.querySelector(".decision-timeline").textContent.includes("Descarte auxiliar")'),false);
     await evaluate('[...document.querySelectorAll(".decision-detail button")].find(x=>x.textContent.includes("Ver posición")).click()'); assert.equal(await evaluate('window.fixturePosition'), 99);
     await evaluate('[...document.querySelectorAll(".decision-detail button")].find(x=>x.textContent.includes("Cerrar")).click()');
     await evaluate('document.querySelectorAll("[role=tab]")[0].click(); window.fixtureDashboard({activeDecisions:{rows:[],total:0}})'); await until('document.body.textContent.includes("No hay oportunidades en evaluación.")');
+    assert.ok(apiReads.every(request=>request.method==='GET'));
     assert.equal(await evaluate('document.querySelectorAll(".decision-row").length'), 0); assert.equal(await evaluate('document.querySelector(".evaluation-metric strong").textContent'), '0');
+    assert.equal(await evaluate('document.querySelector(".decision-tabs [aria-selected=true]").textContent'), 'En evaluación0');
   } finally {
     if (call) await call('Browser.close').catch(() => {}); socket?.close();
     await server.close();

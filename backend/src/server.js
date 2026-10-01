@@ -16,7 +16,7 @@ const db = require("./models"),
   { ResearchService } = require("./services/research"),
   { mergePolicy } = require("./services/policy");
 const { active: contextActive, scope, resetPaper, decisionsPage, validateAllocation } = require('./services/environment');
-const { opportunitiesPage, opportunityDetail } = require('./services/decision-view');
+const { opportunitiesCounts, opportunitiesPage, opportunityDetail } = require('./services/decision-view');
 const { initializePaper, hasPaperActivity, transferPaperSettlement } = require('./services/accounting');
 const { scannerView } = require('./services/scanner-view');
 const connectionDiagnostics = require('./services/connection-diagnostics');
@@ -528,6 +528,7 @@ async function main() {
   );
   // Product view: one row per Opportunity, separate from the existing audit API.
   app.get('/api/decision-opportunities', wrap(async (req, res) => res.json(await opportunitiesPage(await engine.config(), req.query))));
+  app.get('/api/decision-opportunities/counts', wrap(async (req, res) => res.json(await opportunitiesCounts(await engine.config()))));
   app.get('/api/decision-opportunities/:id', wrap(async (req, res) => res.json(await opportunityDetail(await engine.config(), req.params.id))));
   app.get(
     "/api/decisions/:id",
