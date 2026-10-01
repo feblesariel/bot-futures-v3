@@ -32,6 +32,11 @@ const activeStatuses = [
   "RECONCILING",
   "MANUAL_REVIEW_REQUIRED",
 ];
+const LIVE_AUTO_RECOVERY_REASONS = Object.freeze(['MARKET_WS_STALE']);
+function canAutoRecover(mode, reason, component, requested) {
+  return requested === true && (mode === 'PAPER' ||
+    (mode === 'LIVE' && component === 'MARKET_WS' && LIVE_AUTO_RECOVERY_REASONS.includes(reason)));
+}
 // Routine diagnostics cover a full weekly cycle; terminal non-trade outcomes
 // cover the monthly review window. Trade/ownership/accounting are never purged.
 const retentionDays = { routineDecisions: 7, terminalOutcomes: 30, snapshots: 14, candleCache: 90, operationalEvents: 180 };
@@ -288,9 +293,17 @@ class AutonomousEngine {
   async transitionState(value, message, metadata = {}) {
     const bot = await this.config();
     const from = bot.state;
-    if (from === value) return;
-    if (metadata.expectedFrom && from !== metadata.expectedFrom) return;
+    const requestedAutoRecovery = canAutoRecover(bot.mode, metadata.reason, metadata.component, metadata.autoRecoverable) &&
+      (bot.mode !== 'LIVE' || !metadata.code);
+    const autoRecoverable = requestedAutoRecovery && (bot.mode !== 'LIVE' || (from === 'RUNNING' && value === 'DEGRADED'));
+    const escalating = from === 'DEGRADED' && value === 'DEGRADED' && metadata.replaceAutoIncident &&
+      this.degradation?.autoRecoverable && !requestedAutoRecovery;
+    if (from === value && !escalating) return;
+    if (metadata.expectedFrom && from !== metadata.expectedFrom && !escalating) return;
     if (metadata.expectedIncident && this.degradation !== metadata.expectedIncident) return;
+    if (metadata.reason === 'AUTO_RECOVERY' && metadata.expectedIncident &&
+        (!this.recoveryReady(bot, metadata.expectedIncident, metadata.recoveryPositions || []) ||
+         (bot.mode === 'LIVE' && this.liveRecoveryBlocker(metadata.recoveryPositions || [], true)))) return;
     if (value === 'RUNNING' && cfg.databaseLeaseReady !== true)
       throw Object.assign(Error('Ownership de DB perdido durante transición a RUNNING.'), { code: 'DATABASE_LEASE_LOST' });
     await bot.update({ state: value });
@@ -301,29 +314,35 @@ class AutonomousEngine {
       this.lastHealthyAt = now;
       if (this.degradation) this.lastRecoveryAt = now;
       this.degradation = null;
+      if (metadata.reason === 'AUTO_RECOVERY') {
+        this.marketRecoveryPending = false;
+        this.lastError = null;
+      }
     } else if (value === 'DEGRADED' || value === 'RECONCILING') {
       this.degradation = {
         reason: metadata.reason || metadata.code || (value === 'RECONCILING' ? 'RECONCILIATION_REQUIRED' : 'UNKNOWN_ENGINE_FAILURE'),
         component: metadata.component || 'ENGINE', since: now,
         errorCode: metadata.code || null,
-        autoRecoverable: metadata.autoRecoverable === true,
-        requiresManualStart: metadata.autoRecoverable !== true,
+        autoRecoverable,
+        requiresManualStart: !autoRecoverable,
         infrastructureRecovered: false,
         mode: bot.mode, settlementAsset: bot.settlementAsset,
         positionIds: metadata.positionIds || [],
       };
     } else if (value === 'STOPPED' || value === 'PAUSED') this.degradation = null;
-    await this.events.add('ENGINE_STATE_CHANGED', `${from} -> ${value}`, 'INFO', {
+    await this.events.add(escalating ? 'ENGINE_DEGRADATION_ESCALATED' : 'ENGINE_STATE_CHANGED', `${from} -> ${value}`, 'INFO', {
       from, to: value, reason: metadata.reason || this.degradation?.reason || value,
       component: metadata.component || this.degradation?.component || 'ENGINE',
       errorCode: metadata.code || null,
       autoRecoverable: this.degradation?.autoRecoverable || false,
       requiresManualStart: this.degradation?.requiresManualStart || false,
     });
-    await this.events.add(`ENGINE_${value}`, message, 'INFO', metadata);
+    const { recoveryPositions, ...eventMetadata } = metadata;
+    await this.events.add(`ENGINE_${value}`, message, 'INFO', eventMetadata);
   }
   async degrade(reason, component, errorCode = null, autoRecoverable = false, message = reason, positionIds = []) {
-    await this.setState('DEGRADED', message, { reason, component, code: errorCode, autoRecoverable, positionIds, expectedFrom: 'RUNNING' });
+    await this.setState('DEGRADED', message, { reason, component, code: errorCode, autoRecoverable, positionIds,
+      expectedFrom: 'RUNNING', replaceAutoIncident: true });
   }
   async onLeaseChange(ready, code) {
     this.databaseBlocked = !ready;
@@ -354,12 +373,14 @@ class AutonomousEngine {
       degradedReason: effectiveReason,
       degradedSince: d?.since || (bot.state === 'DEGRADED' ? bot.updatedAt : null),
       degradedComponent: d?.component || null,
-      infrastructureRecovered: d?.infrastructureRecovered || false,
+      infrastructureRecovered: d?.infrastructureRecovered || Boolean(!d && bot.state === 'RUNNING' &&
+        this.lastRecoveryAt && fresh && cfg.databaseLeaseReady === true),
       recoveryState: d?.requiresManualStart && d.infrastructureRecovered ? 'RECOVERED_WAITING_FOR_MANUAL_START' :
         d?.autoRecoverable ? 'AUTO_RECOVERY_PENDING' : d ? 'WAITING_FOR_MANUAL_START' : null,
       requiresManualStart: d ? d.requiresManualStart : bot.state === 'DEGRADED',
       manualStartReason: d?.requiresManualStart ? d.reason : bot.state === 'DEGRADED' && !d ? 'UNKNOWN_PREVIOUS_INCIDENT' : null,
       recoveryPending: Boolean(d?.autoRecoverable && !d.infrastructureRecovered),
+      recoveryBlocker: d?.recoveryBlocker || null,
       retryAfterMs: market.retryAfterMs || 0,
       leaseStatus: cfg.databaseLeaseReady === true ? 'HELD' : 'LOST',
       ownershipStatus: cfg.databaseLeaseReady === true ? 'CONFIRMED' : 'UNCONFIRMED',
@@ -375,6 +396,76 @@ class AutonomousEngine {
         message: ['COMMISSION_VALUATION_PENDING','COMMISSION_CONVERSION_REQUIRED'].includes(d?.errorCode) ? require('./commissions').pendingMessage : d?.errorCode==='BINANCE_FILL_UNKNOWN'?'Binance confirmó una orden pero aún faltan fills por verificar en userTrades. Nuevas entradas bloqueadas.':d?.reason || 'ENGINE_ERROR' } : null,
     };
   }
+  recoveryReady(bot, d, open = []) {
+    const market = this.market.snapshot();
+    return bot.state === 'DEGRADED' && bot.mode === d.mode && bot.settlementAsset === d.settlementAsset &&
+      !this.starting && !this.stopping && !this.contextBusy && !this.databaseBlocked &&
+      cfg.databaseLeaseReady === true && !this.leaseLossPending &&
+      !this.execution.lock && !this.execution.closing.size && !this.decisionBusy && !this.scanPromise &&
+      !this.manualPositionActions && !this.closeAll?.busy && !this.liveReconciliationPromise &&
+      Boolean(this.scanTimer && this.reconcileTimer && this.lastScan && this.watchRows?.length) &&
+      Date.now() - new Date(this.lastScan).getTime() <= 2 * scanIntervalMs(this.policy(bot)) &&
+      this.watchRows.every(row => market.watched.includes(row.symbol)) &&
+      open.every(p => !p.managedByBot || (p.status === 'OPEN_PROTECTED' && market.watched.includes(p.symbol) &&
+        this.market.fresh(p.symbol) && this.market.features(p.symbol))) &&
+      this.recoveryStatus(bot, market).marketFresh &&
+      (bot.mode !== 'LIVE' || (cfg.liveEnabled === true && !d.requiresManualStart && !d.errorCode &&
+        canAutoRecover(bot.mode, d.reason, d.component, d.autoRecoverable)));
+  }
+  liveRecoveryBlocker(open, reconciled = false) {
+    const warnings = this.accountingWarnings || [];
+    if (warnings.some(item => item.valuationStatus === 'FILL_UNKNOWN') ||
+        open.some(p => p.managedByBot && p.thesis?.commissionAccounting?.status === 'FILL_UNKNOWN'))
+      return { reason: 'BINANCE_FILL_UNKNOWN', component: 'ACCOUNTING' };
+    if (warnings.some(item => !['PENDING', 'VALUED'].includes(item.valuationStatus)))
+      return { reason: 'LIVE_ACCOUNTING_INVALID', component: 'ACCOUNTING' };
+    for (const p of [...open.filter(p => p.managedByBot), ...(this.executionIncidents || [])]) {
+      const state = p.thesis?.executionState || p;
+      const accounting = p.thesis?.commissionAccounting?.status || p.commissionValuationStatus;
+      if (accounting && !['VALUED', 'PENDING'].includes(accounting))
+        return { reason: accounting === 'FILL_UNKNOWN' ? 'BINANCE_FILL_UNKNOWN' : 'LIVE_ACCOUNTING_INVALID', component: 'ACCOUNTING' };
+      if (p.status === 'MANUAL_REVIEW_REQUIRED') return { reason: 'MANUAL_REVIEW_REQUIRED', component: 'EXECUTION' };
+      if (p.status === 'RECONCILING') return { reason: 'RECONCILIATION_REQUIRED', component: 'LIVE_RECONCILIATION' };
+      if (p.status === 'OPEN_UNPROTECTED' || state.exposure === 'UNPROTECTED' || state.protectionsConfirmed === false)
+        return { reason: 'POSITION_UNPROTECTED', component: 'EXECUTION' };
+      if (p.status !== 'OPEN_PROTECTED' || state.reconciliationPending ||
+          ['UNKNOWN', 'SUBMITTING', 'ORDER_UNCERTAIN'].includes(state.orderStatus) ||
+          ['UNKNOWN', 'ORDER_UNCERTAIN'].includes(state.exposure) || state.historicalFillState === 'UNKNOWN' ||
+          ['AWAITING_RECONCILIATION', 'TRADES_OR_EXPOSURE_UNRESOLVED', 'MANUAL_REVIEW_REQUIRED'].includes(state.orderResolutionState))
+        return { reason: 'ORDER_UNCERTAIN', component: 'EXECUTION' };
+      if (p.exchangeSnapshot?.ownershipConflict || state.exchangeFlatConfirmed || state.exchangeCurrentlyFlat)
+        return { reason: 'EXPOSURE_MISMATCH', component: 'EXECUTION' };
+      if (reconciled && (state.exposure !== 'PROTECTED' || state.protectionsConfirmed !== true || state.fillConfirmed !== true))
+        return { reason: 'EXECUTION_STATE_UNKNOWN', component: 'EXECUTION' };
+    }
+    if (reconciled && (this.lastMismatchEventAt || !this.lastReconciliation || !this.liveAccount ||
+        !Number.isFinite(new Date(this.lastReconciliation).getTime()) ||
+        new Date(this.lastReconciliation) < new Date(this.degradation?.since) ||
+        Date.now() - new Date(this.lastReconciliation).getTime() > Math.max(60000, 2 * cfg.reconcileMs) ||
+        new Date(this.liveAccount.updatedAt).getTime() !== new Date(this.lastReconciliation).getTime()))
+      return { reason: 'RECONCILIATION_REQUIRED', component: 'LIVE_RECONCILIATION' };
+    if (reconciled && open.some(p => p.managedByBot &&
+        (!(Number(p.remainingQuantity) > 0) || !Number.isFinite(Number(p.remainingQuantity)) ||
+         p.exchangeSnapshot?.protectionSource !== 'BINANCE' || !p.exchangeSnapshot.slOrderId || !p.exchangeSnapshot.tpOrderId ||
+         !(Number(p.exchangeSnapshot.lastSync) >= new Date(this.degradation?.since).getTime()))))
+      return { reason: 'EXPOSURE_MISMATCH', component: 'EXECUTION' };
+    return null;
+  }
+  async blockLiveRecovery(d, blocker) {
+    if (this.degradation !== d) return;
+    await this.setState('DEGRADED', 'Recuperación LIVE bloqueada: requiere intervención manual.', {
+      reason: blocker.reason, component: blocker.component, autoRecoverable: false,
+      replaceAutoIncident: true, expectedFrom: 'DEGRADED', expectedIncident: d,
+    });
+    this.marketRecoveryPending = false;
+  }
+  async hasUnresolvedLiveOrders() {
+    return (await db.Order.count({ where: { mode: 'LIVE', [Op.or]: [
+      { status: { [Op.notIn]: ['FILLED', 'CANCELED', 'CANCELLED', 'REJECTED', 'EXPIRED', 'EXPIRED_IN_MATCH', 'NEW', 'WORKING'] } },
+      { status: null },
+      { status: ['NEW', 'WORKING'], [Op.or]: [{ kind: { [Op.notIn]: ['SL', 'TP', 'SL_REPLACE'] } }, { kind: null }] },
+    ] } })) > 0;
+  }
   async recoverDegraded() {
     if (this.recoveryBusy || this.starting || this.stopping || this.contextBusy ||
         this.databaseBlocked || cfg.databaseLeaseReady !== true) return;
@@ -385,24 +476,44 @@ class AutonomousEngine {
     try {
       const bot = await this.config();
       if (bot.state !== 'DEGRADED' || bot.mode !== d.mode || bot.settlementAsset !== d.settlementAsset) return;
-      const market = this.market.snapshot();
-      if (!this.recoveryStatus(bot, market).marketFresh || !this.scanTimer || !this.reconcileTimer ||
-          !this.lastScan || Date.now() - new Date(this.lastScan).getTime() > 2 * scanIntervalMs(this.policy(bot)) ||
-          !this.watchRows?.length || this.watchRows.some(row => !market.watched.includes(row.symbol)) ||
+      if (!this.recoveryReady(bot, d) ||
           (d.reason === 'PUBLIC_REST_UNAVAILABLE' && new Date(this.lastScan) <= new Date(d.since))) return;
       await db.sequelize.authenticate();
-      const open = await db.Position.findAll({ where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses } });
-      if (open.some(p => p.managedByBot && (p.status !== 'OPEN_PROTECTED' || !market.watched.includes(p.symbol))) ||
-          this.execution.lock || this.execution.closing.size || this.decisionBusy || this.scanPromise) return;
+      let open = await db.Position.findAll({ where: { mode: bot.mode,
+        ...(bot.mode === 'PAPER' ? { settlementAsset: bot.settlementAsset } : {}), status: activeStatuses } });
+      if (bot.mode === 'LIVE') {
+        let blocker = this.liveRecoveryBlocker(open);
+        if (blocker) return await this.blockLiveRecovery(d, blocker);
+        if (await this.hasUnresolvedLiveOrders())
+          return await this.blockLiveRecovery(d, { reason: 'ORDER_UNCERTAIN', component: 'EXECUTION' });
+        if (!this.recoveryReady(bot, d)) return;
+        const startedAt = Date.now();
+        const reconciliation = await this.reconcileLive();
+        if (!reconciliation || new Date(this.lastReconciliation).getTime() < startedAt) {
+          d.recoveryBlocker = 'RECONCILIATION_NOT_CONFIRMED';
+          return;
+        }
+        open = await db.Position.findAll({ where: { mode: 'LIVE', status: activeStatuses } });
+        blocker = this.liveRecoveryBlocker(open, true);
+        if (blocker) return await this.blockLiveRecovery(d, blocker);
+        if (await this.hasUnresolvedLiveOrders())
+          return await this.blockLiveRecovery(d, { reason: 'ORDER_UNCERTAIN', component: 'EXECUTION' });
+      }
+      const market = this.market.snapshot();
+      if (open.some(p => p.managedByBot && (p.status !== 'OPEN_PROTECTED' || !market.watched.includes(p.symbol) ||
+          !this.market.fresh(p.symbol) || !this.market.features(p.symbol))) || !this.recoveryReady(bot, d)) return;
       this.validatePolicy(this.policy(bot));
       const equity = await this.financial(bot, open);
       const risk = await this.portfolio.state(bot.mode, this.policy(bot), equity, open);
-      if (risk.state === 'RISK_LOCKED') return;
-      if (bot.mode === 'LIVE') return; // LIVE requires explicit reconciliation and START.
-      if (epoch !== this.stateEpoch || this.degradation !== d || this.databaseBlocked || cfg.databaseLeaseReady !== true ||
-          (await this.config()).state !== 'DEGRADED' || !this.recoveryStatus(bot).marketFresh) return;
-      d.infrastructureRecovered = true;
+      if (risk.state === 'RISK_LOCKED' || (bot.mode === 'LIVE' && !['NORMAL', 'REDUCED_RISK'].includes(risk.state))) return;
+      const current = await this.config();
+      if (epoch !== this.stateEpoch || this.degradation !== d || !this.recoveryReady(current, d, open)) return;
+      if (bot.mode === 'LIVE') {
+        const blocker = this.liveRecoveryBlocker(open, true);
+        if (blocker) return await this.blockLiveRecovery(d, blocker);
+      }
       if (d.requiresManualStart) {
+        d.infrastructureRecovered = true;
         if (!d.recoveredEventSent) {
           d.recoveredEventSent = true;
           await this.events.add('ENGINE_RECOVERED_WAITING_FOR_MANUAL_START', 'Infraestructura validada; nuevas entradas requieren START explícito.', 'WARN', { reason: d.reason, component: d.component });
@@ -410,9 +521,14 @@ class AutonomousEngine {
         return;
       }
       await this.setState('RUNNING', 'Recuperación automática validada.', { reason: 'AUTO_RECOVERY', component: d.component,
-        expectedFrom: 'DEGRADED', expectedIncident: d });
-      this.marketRecoveryPending = false;
-    } catch (error) { this.lastError = error.message; }
+        expectedFrom: 'DEGRADED', expectedIncident: d, recoveryPositions: bot.mode === 'LIVE' ? open : undefined });
+    } catch (error) {
+      this.lastError = error.message;
+      if (d.mode === 'LIVE' && this.degradation === d) {
+        d.recoveryBlocker = 'RECOVERY_VALIDATION_FAILED';
+        await this.fail(error, 'LIVE_RECOVERY').catch(() => {});
+      }
+    }
     finally { this.recoveryBusy = false; }
   }
   onMarketStatus(state, reason, error) {
@@ -461,8 +577,9 @@ class AutonomousEngine {
     this.marketRecoveryBusy = true;
     try {
       await this.marketDegradePromise;
-      if (this.market.snapshot().state === 'CONNECTED') this.marketRecoveryPending = false;
       await this.recoverDegraded();
+      if (this.market.snapshot().state === 'CONNECTED' && !this.degradation?.autoRecoverable)
+        this.marketRecoveryPending = false;
     } finally {
       this.marketRecoveryBusy = false;
     }
@@ -515,6 +632,9 @@ class AutonomousEngine {
         code: "ENGINE_BUSY",
       });
     const bot = await this.config();
+    if (this.degradation?.autoRecoverable && bot.state === 'DEGRADED')
+      throw Object.assign(Error('Recuperación automática en curso. Nuevas entradas temporalmente bloqueadas.'),
+        { status: 409, code: 'AUTO_RECOVERY_PENDING' });
     if (bot.state === "RUNNING") return this.snapshot();
     if(this.closeAll?.busy)throw Object.assign(Error('Cierre conjunto en curso; entradas pausadas.'),{code:'CLOSE_ALL_BUSY',status:409});
     this.starting = true;
@@ -2111,3 +2231,4 @@ class AutonomousEngine {
 function scanIntervalMs(policy) { return Math.max(60000, Number(policy.scanMinutes) * 60000); }
 module.exports = AutonomousEngine;
 module.exports.scanIntervalMs = scanIntervalMs;
+module.exports.LIVE_AUTO_RECOVERY_REASONS = LIVE_AUTO_RECOVERY_REASONS;

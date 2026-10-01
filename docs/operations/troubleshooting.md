@@ -33,7 +33,7 @@ El lease es un GET_LOCK en conexión MySQL dedicada, con heartbeat y verificaci�
 
 Consulte degradedReason/component, lastError, requiresManualStart, recoveryState, lease, DB y mercado. Un proceso vivo y lastReconciliation reciente no prueban un estado de ejecución resuelto.
 
-PAPER puede recuperar fallos transitorios después de verificar infraestructura y estado. LIVE no auto-reanuda entradas. Un lock financiero puede coexistir con salud técnica correcta; una comisión valorativamente pendiente puede coexistir con ejecución protegida.
+PAPER puede recuperar fallos transitorios después de verificar infraestructura y estado. LIVE auto-recupera únicamente MARKET_WS_STALE cuando DB/lease/ownership, mercado multi-timeframe, reconciliación, ejecución, fills, exposición, protecciones, contabilidad y riesgo pasan los guards. CONNECTED y marketFresh=true por sí solos no autorizan RUNNING. Durante AUTO_RECOVERY_PENDING, START está bloqueado y las nuevas entradas permanecen detenidas. Una causa crítica posterior se registra como ENGINE_DEGRADATION_ESCALATED y requiere intervención. Un lock financiero puede coexistir con salud técnica correcta; una comisión valorativamente pendiente puede coexistir con ejecución protegida.
 
 ## Orden incierta y posición flat
 

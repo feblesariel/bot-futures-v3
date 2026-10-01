@@ -190,11 +190,13 @@ const basicLimitKeys = new Set([
   "maxOpenPositions",
 ]);
 
-function engineControls(d, busy) {
+export function engineControls(d, busy) {
   const state = d.engineState || d.state;
   const transitioning = Boolean(d.engineTransition) || ['STARTING', 'STOPPING'].includes(state);
   const liveDisabled = d.mode === 'LIVE' && (d.liveAvailability === 'DISABLED_BY_SERVER' || d.liveAvailable === false || d.privateValidationRequired);
-  const startReason = busy ? 'Hay una operación en curso.' : transitioning ? 'El motor está en transición.' : state === 'RUNNING' ? 'El motor ya está en marcha.' : liveDisabled ? 'Inicio LIVE deshabilitado en el servidor.' : d.policyValidation?.valid === false ? 'Revise la política en Configuración.' : d.mode === 'LIVE' && d.capital?.state === 'RISK_LOCKED' ? d.capital.reason || 'Entradas bloqueadas por riesgo.' : d.mode === 'LIVE' && !(Number(d.policy?.allocatedCapital) > 0) ? 'Asigne capital a V3 antes de iniciar.' : null;
+  const autoRecovery = d.recoveryState === 'AUTO_RECOVERY_PENDING' ||
+    (state === 'DEGRADED' && d.recoveryPending && !d.requiresManualStart);
+  const startReason = busy ? 'Hay una operación en curso.' : transitioning ? 'El motor está en transición.' : autoRecovery ? 'Recuperación automática en curso. Nuevas entradas temporalmente bloqueadas.' : state === 'RUNNING' ? 'El motor ya está en marcha.' : liveDisabled ? 'Inicio LIVE deshabilitado en el servidor.' : d.policyValidation?.valid === false ? 'Revise la política en Configuración.' : d.mode === 'LIVE' && d.capital?.state === 'RISK_LOCKED' ? d.capital.reason || 'Entradas bloqueadas por riesgo.' : d.mode === 'LIVE' && !(Number(d.policy?.allocatedCapital) > 0) ? 'Asigne capital a V3 antes de iniciar.' : null;
   return {
     state, liveDisabled,
     displayState: busy === 'start' ? 'STARTING' : busy === 'pause' ? 'PAUSING' : busy === 'stop' ? 'STOPPING' : d.engineTransition || state,
@@ -214,19 +216,24 @@ const degradedMessages = {
   COMMISSION_VALUATION_PENDING: 'La comisión nativa Binance está confirmada y su valoración histórica está pendiente. El riesgo usa una reserva estimada; el resultado neto exacto sigue pendiente.',
   BINANCE_FILL_UNKNOWN: 'Binance confirmó una orden, pero V3 todavía no pudo verificar todos sus fills en userTrades. Nuevas entradas bloqueadas.',
   EXECUTION_STATE_UNKNOWN: 'No se pudo confirmar el estado de la orden en Binance. Se requiere reconciliación antes de volver a operar.',
+  ORDER_UNCERTAIN: 'Hay una orden cuyo resultado no está confirmado. Se requiere revisión manual.',
+  MANUAL_REVIEW_REQUIRED: 'Existe un estado de ejecución que requiere revisión manual.',
+  POSITION_UNPROTECTED: 'Una posición propia no tiene sus protecciones confirmadas.',
+  EXPOSURE_MISMATCH: 'La exposición propia no coincide con la evidencia confirmada en Binance.',
+  LIVE_ACCOUNTING_INVALID: 'La contabilidad LIVE contiene una inconsistencia que bloquea nuevas entradas.',
   BINANCE_ORDER_REJECTED: 'Binance rechazó una orden por precisión de cantidad o precio. V3 verifica que no haya fills antes de liberar el intento.',
   RECONCILIATION_REQUIRED: 'Hay una reconciliación pendiente.',
   RECONCILIATION_FAILED: 'No se pudo completar la reconciliación.',
   UNKNOWN_PREVIOUS_INCIDENT: 'El incidente anterior no tiene un motivo registrado.',
 };
 
-function DegradedNotice({ dashboard: d }) {
+export function DegradedNotice({ dashboard: d }) {
   if (!['DEGRADED', 'RECONCILING'].includes(d.engineState) && d.state !== 'DEGRADED') return d.accountingWarnings?.length ? <div className="engine-risk-notice"><b>Contabilidad pendiente de valuación.</b> Las comisiones nativas están confirmadas. Los balances Binance siguen disponibles; el riesgo utiliza una reserva estimada y los resultados netos exactos esperan valoración.{d.accountingWarnings.map(item=><div key={item.positionId}>{item.symbol}: comisión {nativeFeesText(item.commissions)}</div>)}</div> : null;
   const reason = d.degradedReason || 'UNKNOWN_PREVIOUS_INCIDENT';
   return <div className="engine-risk-notice">
     <div><b>Funcionamiento degradado.</b> {['COMMISSION_CONVERSION_REQUIRED','COMMISSION_VALUATION_PENDING'].includes(d.lastError?.code) ? degradedMessages.COMMISSION_VALUATION_PENDING : degradedMessages[d.lastError?.code] || degradedMessages[reason] || 'El motor detectó una condición que bloquea nuevas entradas.'}</div>
     {(d.executionIncidents || []).map(item=><div key={item.positionId}>{item.symbol}: {item.orderStatus === 'NOT_SENT' ? 'orden no enviada' : item.orderStatus === 'REJECTED' ? 'orden rechazada' : item.fillConfirmed ? 'fill confirmado' : 'resultado de la orden pendiente'} · {item.exchangeCurrentlyFlat || item.exchangeFlatConfirmed ? item.historicalFillState === 'NO_FILL' ? 'sin fill histórico y sin exposición actual en Binance' : 'Binance informa posición plana ahora; el resultado histórico de la entrada sigue en revisión' : item.exposure === 'PROTECTED' ? 'exposición con SL/TP confirmados' : 'exposición actual por verificar'}{item.status === 'MANUAL_REVIEW_REQUIRED' ? ' · requiere revisión manual' : ''}{item.commissionValuationStatus === 'PENDING' ? ' · comisión pendiente de valuación' : item.commissionValuationStatus === 'FILL_UNKNOWN' ? ' · fills pendientes de verificar' : ''}.</div>)}
-    <div>Estado: {d.requiresManualStart ? d.infrastructureRecovered ? 'Conexión recuperada; esperando inicio manual.' : 'Esperando recuperación y revisión manual.' : d.infrastructureRecovered ? 'Validando recuperación automática.' : 'Recuperando automáticamente.'}</div>
+    <div>Estado: {d.requiresManualStart ? d.infrastructureRecovered ? 'Conexión recuperada; esperando inicio manual.' : 'Esperando recuperación y revisión manual.' : 'Recuperando automáticamente. Nuevas entradas temporalmente bloqueadas.'}</div>
     {d.requiresManualStart && <div>Acción requerida: revise el motivo e inicie nuevamente el motor cuando la infraestructura esté sana.</div>}
     <div>Las posiciones existentes continúan gestionándose mientras haya datos frescos y base disponible.</div>
     <details><summary>Ver detalles técnicos</summary>

@@ -83,7 +83,7 @@ El timeline del detalle utiliza hora compacta de 24 horas, siempre en una línea
 | RECONCILING / ORDER_UNCERTAIN | Resultado de ejecución pendiente; START debe bloquearse |
 | Comisión pendiente de valoración | Importe nativo conocido; neto exacto pendiente |
 
-PAPER puede recuperar fallos transitorios después de validar infraestructura. LIVE no auto-reanuda entradas. RECOVERED_WAITING_FOR_MANUAL_START requiere revisar el incidente antes de iniciar. Restart deja entradas STOPPED.
+PAPER puede recuperar fallos transitorios después de validar infraestructura. LIVE también recupera automáticamente MARKET_WS_STALE, únicamente tras validar mercado, DB/ownership, reconciliación segura, ejecución, fills, exposición, protecciones, contabilidad y riesgo. Durante AUTO_RECOVERY_PENDING se bloquean nuevas entradas y el botón START; al recuperarse vuelve al estado normal sin intervención. Una causa crítica o no incluida en la allowlist exige revisión manual. RECOVERED_WAITING_FOR_MANUAL_START requiere revisar el incidente antes de iniciar. Restart deja entradas STOPPED.
 
 Las protecciones duras LIVE permanecen en Binance durante una interrupción de Node; la gestión dinámica necesita proceso, datos y ownership. [Motor autónomo](../architecture/autonomous-engine.md) y [Diagnóstico](../operations/troubleshooting.md).
 
