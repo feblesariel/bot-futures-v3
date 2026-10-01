@@ -26,6 +26,12 @@ Los tres controles de correlación son intencionales: score prioriza alternativa
 
 `initialRiskUsd` conserva el riesgo confirmado al abrir. `plannedRiskUsd` representa riesgo abierto al stop vigente y cantidad restante; no se sobrescribe la base inicial. La proyección informa reducción por parcial, mejora de stop o ambos. Margen liberado, PnL realizado, flotante y riesgo reducido son magnitudes separadas. Riesgo cero al stop no elimina slippage, gaps, comisiones o funding futuros.
 
+## Invariantes V3.1
+
+V3.1 modifica calidad de señales, no hard limits. Se conservan risk per trade, total, direccional, estrategia, símbolo, correlación, pérdidas diaria/semanal, DD, leverage, max positions, minimumEffectiveRiskFraction, liquidation safety y post-fill. Score/estructura nuevos pueden reducir o cambiar el riesgo solicitado dentro de los mismos techos; no crean exposición autorizada adicional.
+
+Runner mantiene SL obligatorio. El TP distante de seguridad no mejora artificialmente RR: PortfolioRisk usa referenceTarget/scoreExpectedRR V3.1 para validar el target tradicional también después del fill. BTC beta, factor de mercado, retorno y correlación residual son diagnósticos de returns alineados por timestamp; con evidencia insuficiente devuelven desconocido y riskBudgetEffect=NONE. No modifican sizing ni los caps existentes.
+
 ---
 
 [Volver al índice](../README.md)

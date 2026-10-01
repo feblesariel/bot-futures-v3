@@ -24,6 +24,7 @@ import PerformanceCards from './components/performance-cards';
 import EngineActivity from './components/engine-activity';
 import CloseAllButton from './components/close-all';
 import ContractLink from './components/contract-link';
+import Research from './components/research';
 import {availableCapitalView,capacityHelp} from './operation-ux';
 import {CommissionDetail,commissionSummary} from './components/commissions';
 
@@ -31,6 +32,7 @@ const pages = [
   ["center", "Centro de mando"],
   ["scanner", "Mercados"],
   ["portfolio", "Cartera"],
+  ["research", "Research"],
   ["settings", "Configuración"],
   ["help", "Ayuda"],
 ];
@@ -859,6 +861,7 @@ function App() {
             {page === "settings" && (
               <Settings key={c.mode} config={c} action={action} busy={busy} />
             )}
+            {page === "research" && <Research key={c.mode+':'+c.settlementAsset} config={c}/>}
             {page === "help" && <Glossary />}
           </>
         )}
@@ -1308,6 +1311,12 @@ function History() {
   </>;
 }
 
+export function StrategyVersionField({policy,setPolicy}) {
+  return <label>Motor estratégico<select value={policy.strategyEngineVersion||"3"} onChange={event=>setPolicy(old=>({...old,strategyEngineVersion:event.target.value}))}>
+    <option value="3">V3 · baseline</option><option value="3.1">V3.1 · Alpha Engine</option>
+  </select><small>Selección independiente por entorno. Misma lógica estratégica en PAPER y LIVE; no inicia operaciones.</small></label>;
+}
+
 function StrategySettings({ policy, setPolicy }) {
   const update = (name, key, value) =>
     setPolicy((old) => ({
@@ -1331,7 +1340,7 @@ function StrategySettings({ policy, setPolicy }) {
     ],
     TREND_PULLBACK: [
       "Tendencia clara en 1h/4h.",
-      "Precio cerca de EMA20, estructura compatible y momentum a favor. El detalle registra si hubo un retroceso previo real.",
+      "V3: proximidad EMA20. V3.1: pullback real previo, estructura y recuperación confirmada antes de entrar.",
       "Swing relevante más un buffer de volatilidad ATR.",
       "Horizonte y trailing propios de una operación tendencial.",
     ],
@@ -1385,6 +1394,26 @@ function StrategySettings({ policy, setPolicy }) {
                 </span>
               </label>
             )}
+            {policy.strategyEngineVersion==='3.1'&&<div className="form-grid strategy-grid">
+              <label>Confirmación<select value={value.confirmationMode||'PERSISTENCE'} onChange={e=>update(name,'confirmationMode',e.target.value)}><option value="PERSISTENCE">Persistencia intrabar</option><option value="CANDLE_CLOSE">Cierre de vela 5m</option>{name==='TREND_PULLBACK'&&<option value="STRUCTURAL">Estructura y persistencia</option>}</select></label>
+              <NumberField label="Persistencia (segundos)" value={value.confirmationSeconds??15} set={v=>update(name,'confirmationSeconds',v)}/>
+              <NumberField label="Volumen fiable desde (segundos)" value={value.minVolumePaceElapsedSeconds??60} set={v=>update(name,'minVolumePaceElapsedSeconds',v)}/>
+              {name==='TREND_PULLBACK'&&<>
+                <label className="switch"><input type="checkbox" checked={value.requireStructuralSwing!==false} onChange={e=>update(name,'requireStructuralSwing',e.target.checked)}/><span>Exigir Higher Low / Lower High</span></label>
+                <label className="switch"><input type="checkbox" checked={value.allowEma50StructureFallback===true} onChange={e=>update(name,'allowEma50StructureFallback',e.target.checked)}/><span>Autorizar fallback EMA50 si no se exige swing</span></label>
+                <NumberField label="Profundidad mínima (ATR)" value={value.minPullbackDepthAtr??.35} set={v=>update(name,'minPullbackDepthAtr',v)}/>
+                <NumberField label="Duración mínima del pullback (s)" value={value.minPullbackDurationSeconds??30} set={v=>update(name,'minPullbackDurationSeconds',v)}/>
+              </>}
+              {name==='BREAKOUT'&&<>
+                <NumberField label="Expansi?n ATR temporal mínima" value={value.minAtrExpansionRatio??1.05} set={v=>update(name,'minAtrExpansionRatio',v)}/>
+                <NumberField label="Cuerpo / rango m?nimo" value={value.minBodyToRange??.5} set={v=>update(name,'minBodyToRange',v)}/>
+                <NumberField label="Cierre direccional m?nimo (0?1)" value={value.minCloseLocation??.7} set={v=>update(name,'minCloseLocation',v)}/>
+              </>}
+              {name!=='MEAN_REVERSION'&&<>
+                <label>Salida final<select value={value.exitMode||'HARD_TARGET'} onChange={e=>update(name,'exitMode',e.target.value)}><option value="HARD_TARGET">Target tradicional</option><option value="PARTIAL_RUNNER">Parcial + runner</option></select><small>Runner: Stop obligatorio, parcial y protecci?n antes de trailing. TP distante de seguridad.</small></label>
+                {value.exitMode==='PARTIAL_RUNNER'&&<NumberField label="Target de seguridad (R)" value={value.safetyTargetR??8} set={v=>update(name,'safetyTargetR',v)}/>}
+              </>}
+            </div>}
             <div className="form-grid strategy-grid">
               {name === "MEAN_REVERSION" && (
                 <>
@@ -1998,6 +2027,7 @@ function Settings({ config, action, busy }) {
             </select>
             <small>Rellena límites visibles; no promete rentabilidad.</small>
           </label>
+          <StrategyVersionField policy={policy} setPolicy={setPolicy}/>
           {limits
             .filter(([key]) => basicLimitKeys.has(key) && applicable(key))
             .map(([key, label, help]) => (

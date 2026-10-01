@@ -1,30 +1,26 @@
-# Aprendizaje
+# Learning y versiones
 
-## Dataset
+Learning usa exclusivamente operaciones propias de estrategias productivas, cerradas con resultado neto conocido. Excluye tests técnicos/importadas y LIVE con fills o comisiones pendientes. Los datasets se separan por environment, settlementAsset y strategyEngineVersion; PAPER además usa paperGeneration. Un registro histórico sin versión se interpreta como V3. La separación de versión se filtra en SQL antes del límite learningWindowTrades, sin reescribir filas anteriores.
 
-El dataset se particiona por modo y stablecoin. Sólo entran posiciones propias cerradas del entorno activo; posiciones externas quedan excluidas. PAPER usa la generación actual. Cambiar de modo limpia cache y carga sus versiones de Champion/Challenger; nunca importa automáticamente aprendizaje del otro modo. Reset TOTAL PAPER borra sus outcomes/snapshots y reinicia sus versiones, manteniendo LIVE intacto.
+## Baseline V3
 
-En LIVE se excluyen operaciones con comisiones PENDING o fills FILL_UNKNOWN, incluso si un registro histórico tiene netPnl cero. La valoración completa invalida la cache. Performance separa grossPnl, nativos por activo, fees settlement valoradas, pendientes, funding y neto; un neto incompleto no se trata como exacto. [Comisiones LIVE](../reference/live-commissions.md).
+Se mantienen grupos por estrategia, régimen, símbolo, dirección, volatilidad y score; decaimiento por learningHalfLifeDays, minimumSampleSize, fórmula histórica de ajuste de score ±5 y multiplicador limitado. count es bruto, weightSum es suma de pesos y ESS=(sum(w))²/sum(w²) es Kish. effectiveSample conserva su significado antiguo de suma de pesos. Los grupos anidados no son muestras independientes ni se suman para inflar sample.
 
-## Agrupación y ajustes
+## V3.1 confidence-aware
 
-Se guardan oportunidad, régimen, features, score desglosado, tesis, riesgo, versiones, resultado neto, R, MFE y MAE. `LearningEngine` agrupa la ventana rolling (500 por defecto) por estrategia, régimen, símbolo, dirección, volatilidad, score, estrategia+régimen y estrategia+régimen+dirección. Aplica decay con half-life de 90 días. Sólo con `minimumSampleSize=50` un contexto puede ajustar score, siempre entre -5 y +5. Nunca modifica hard limits.
+Cada grupo incorpora clusterCount e intervalo de confianza 95% de expectancy R ponderada. El bootstrap determinista remuestrea bloques symbol-day UTC, con 1.000 réplicas y semilla fija. Fechas de outcomes y asOf gobiernan el decaimiento; datos desconocidos no se inventan como R=0. Cluster count o ESS no demuestran independencia entre símbolos que comparten un shock de mercado.
 
-## Champion, Challenger y Shadow
+El ajuste elige el grupo elegible más específico, exige minimumSampleSize, al menos 10 clusters y ESS20. Si el intervalo incluye cero o falta evidencia, ajuste=0 y multiplier=1. Evidencia robusta positiva/negativa permite ajuste limitado a ±5; multiplier conserva 0,80–1,05 y nunca relaja hard caps. learningConfidenceAware=false permite comparar la fórmula compatible mediante policy explícita; V3 mantiene su fórmula.
 
-Champion es la política activa. Challenger versiona score mínimo, pesos y políticas de estrategia/salida. Promoción exige motor detenido, PROMOVER y walk-forward OOS del Challenger realmente evaluado (hash/versión/mode/asset coincidentes), >=3 ventanas, minimumSampleSize cierres OOS y sin advertencias. Conteo IS o Shadow hard SL/TP no basta. No hay auto-promote; este gate mínimo no certifica edge.
+PAPER y LIVE usan exactamente estas reglas con sus respectivos outcomes/costos. Una señal no cambia por un switch de entorno; un historial realizado diferente sí puede producir un ajuste distinto. Research V3.1 alimenta Learning cronológicamente con cierres previos de la simulación y reloj histórico, sin incluir trades futuros. V3 Research conserva scoring base compatible.
 
-Shadow ejecuta su propio `StrategyEngine` y configuración Challenger sobre el mismo market data: detecta tesis, puntúa y pasa por portfolio sin reutilizar la decisión Champion. Persiste `SHADOW_OPEN/SHADOW_CLOSED`, fees, slippage, R y resultado; crea cero órdenes y cero posiciones LIVE. Sus outcomes actuales usan hard Stop/Target, por lo que no sustituyen una validación PAPER prolongada de partial/trailing.
+## Evidencia y presentación
 
-No hay código autoeditable, entrenamiento ML ni auto-optimización directa en LIVE. Expectancy observada con pocas operaciones no justifica cambiar reglas. Research y sus APIs se conservan para validación interna y evidencia del gate Champion/Challenger; no tienen pantalla de usuario ni generan trabajo por visitar el dashboard.
+El indicador del Centro de mando sigue mostrando estado y muestra del contexto/versión seleccionados. Research muestra count, weightSum, ESS, clusters, expectancy ponderada e intervalo; los buckets descriptivos incluyen 70–74, 75–79, 80–84, 85–89 y90+. No se mezclan V3/V3.1 en Learning; los totales financieros sí suman el dinero real del contexto y exponen análisis separado por versión.
 
-## Presentación y tamaño de muestra
+Champion/Challenger/Shadow se conservan para investigación. Una promoción requiere configuración exacta y walk-forward OOS suficiente, motor detenido y acción humana existente; no hay auto-promote. V3.1 es seleccionable sin promoción. Shadow ejecuta su detector independiente y no envía órdenes; sus salidas hard SL/TP no sustituyen validación de runner.
 
-Centro de mando muestra Sin datos, Recolectando datos o Activo. Cuenta operaciones cerradas propias con neto completo del modo/stablecoin actuales (y generación PAPER), dentro de learningWindowTrades. Activo significa que al menos una estrategia tiene minimumSampleSize operaciones; no garantiza muestra suficiente para todos los contextos. El progreso por estrategia evita confundir el total global con la muestra mínima. Un fallo de consulta se muestra No disponible, no cero operaciones.
-
-Cada grupo expone count bruto, weightSum=sum(w) y effectiveSampleSize=(sum(w))²/sum(w²) (Kish). El campo antiguo effectiveSample sigue significando suma de pesos, sólo por compatibilidad. ESS describe concentración de pesos, no independencia temporal ni de símbolos. Los grupos strategy/regime/direction, strategy/regime y strategy son anidados; adjustment.sample usa max(count), equivalente a su unión, y contextEvidence guarda cada grupo. No se suman muestras solapadas. La fórmula de score/sizing y el gate count>=minimumSampleSize se conservan: un gate ESS requiere investigación independiente.
-
-Contexto Learning se persiste dentro de la oportunidad/tesis al decidir. Research actual aplica pesos de configuración y scoring determinista, pero no reproduce entrenamiento contextual online. ML/LLM continúa fuera del loop de trading: no se añadió IA. [Validación y alcance](../operations/repository-maintenance.md).
+No hay LLM, entrenamiento generativo, autoedición ni aumento de caps. Un bootstrap no demuestra edge: validar en PAPER prolongado y OOS/cost stress. [Backtesting](backtesting.md) y [mantenimiento](../operations/repository-maintenance.md).
 
 ---
 

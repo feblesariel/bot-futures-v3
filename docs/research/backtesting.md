@@ -19,7 +19,7 @@ La opción de Trend Pullback ejecuta once variantes de un solo factor: baseline,
 - OHLC 1m no reconstruye el orden de ticks intraminuto ni ejecuciones intravela exactas.
 - Spread y profundidad históricos no están en las velas. Si no se suministra book histórico se usan proxies explícitos; el dataset real incorpora filtros ExchangeInfo actuales, no reconstruye todos sus cambios históricos.
 - Funding depende de eventos descargados de Binance; no se inventan pagos faltantes. Score de funding futuro no puede reconstruir un nextFundingTime histórico ausente.
-- Research usa scoring base y no reentrena Learning contextual en cada evento. Batch temporal por minuto no es idéntico a los tres segundos del WS productivo.
+- Research V3 usa scoring base; V3.1 alimenta Learning con cierres previos. Batch temporal por minuto no es idéntico a los tres segundos del WS productivo.
 - Leverage/liquidación es el modelo conservador del sizing, no una emulación exacta del liquidation engine de Binance.
 
 ## Reproducibilidad y comparaciones
@@ -28,7 +28,7 @@ El timeline tiene fases explícitas: observar cierres1m/gestionar todas las posi
 
 Stop con gap llena desde el peor entre open y stop según dirección, más costo adverso. Stop prevalece sobre target en vela ambigua. La vela de salida sólo aporta open/nivel de salida a MFE/MAE; el resto puede haber ocurrido después del fill. Esto es conservador, no reconstrucción exacta. Se guardan exitEvents/stopUpdates, retornos al rango de Breakout y excursiones etiquetadas. Se conserva capital compartido, funding, parcial, BE, trailing, time stop y DD mark-to-market.
 
-`POST /api/backtests`, con sesión autenticada y contexto PAPER de una PC preparada, admite `from/to` ISO explícitos o days; `useChallenger` selecciona configuración real. Ejemplo de payload reproducible (fechas/símbolos deben pertenecer al dataset disponible):
+`POST /api/backtests`, con sesión autenticada y contexto PAPER o LIVE de una PC preparada (siempre simulación, sin órdenes), admite `from/to` ISO explícitos o days; `useChallenger` selecciona configuración real. Ejemplo de payload reproducible (fechas/símbolos deben pertenecer al dataset disponible):
 
 ```json
 {
@@ -59,13 +59,23 @@ Sensibilidad explícita, un factor por variante, baseline común, IS70%/OOS30% i
 | COSTS | Todas las fees y slippage total adverso de entrada/salida×1,5/2, incluido componente adaptativo |
 | EXITS | Sin parcial; sin BE; sin trailing; distancia ATR trailing×0,85/1,15 (no altera SWING/R_BASED) |
 
-Estos valores son sondas diagnósticas, no recomendaciones ni tuning. Explorar muchas variantes contamina el holdout: la selección exige otro período no inspeccionado, walk-forward, robustez por símbolo/régimen y stress de costos. No cambiar producción por el mejor resultado local. Ningún indicador nuevo decide producción; atrExpansionRatio es una feature diagnóstica del ATR existente.
+Estos valores son sondas diagnósticas, no recomendaciones ni tuning. Explorar muchas variantes contamina el holdout: la selección exige otro período no inspeccionado, walk-forward, robustez por símbolo/régimen y stress de costos. No cambiar producción por el mejor resultado local. En V3 baseline atrExpansionRatio es diagnóstica; V3.1 la utiliza productivamente.
 
 `outcomeAnalysis` y cada ventana OOS informan buckets70–74/75–79/80–84/85–89/90+, sample, win rate, expectancyR/neta, PF, DD de cierres, MAE/MFE; familias/régimen/cierre, +1R→target, BE, trailing y parciales. Win rate es frecuencia observada, no probabilidad calibrada por Score. Hay sesgo de selección por admisión y posiciones censuradas abiertas al final (`openAtEnd`). Un cierre BE no permite saber su target futuro: estudiar el contrafactual NO_BE en la misma cartera cronológica.
 
-Scanner `scannerPanel` acepta observaciones contemporáneas `{timestamp,complete,eligibleCount,rows:[{symbol,quoteVolume,analysisMs,relevantSetups}]}` de un detector/lifecycle independiente sobre Top50; timestamp es epoch ms finito y único. `scannerRecall` compara Top20/30/50 contra ese panel; incompleto/inválido devuelve INSUFFICIENT_DATA y ausente NOT_EVALUATED. No usa el Active Watch truncado para declarar recall100%. Su adquisición durante observación ampliada sigue pendiente en PC operativa; no añade consultas al scanner productivo ni garantiza recall del universo entero. La integridad del collector suministrado no se puede demostrar desde los conteos del panel.
+Scanner `scannerPanel` acepta observaciones contemporáneas `{timestamp,complete,eligibleCount,rows:[{symbol,quoteVolume,analysisMs,relevantSetups}]}` de un detector/lifecycle independiente sobre Top50; timestamp es epoch ms finito y único. `scannerRecall` compara Top20/30/50 contra ese panel; incompleto/inválido devuelve INSUFFICIENT_DATA y ausente NOT_EVALUATED. No usa el Active Watch truncado para declarar recall100%. Su adquisición explícita está disponible en Research; no añade consultas al scanner operativo ni garantiza recall del universo entero. La integridad del collector suministrado no se puede demostrar desde los conteos del panel.
 
 Promoción requiere el mismo hash completo del Challenger, versión, modo/asset, >=3 ventanas no superpuestas, minimumSampleSize cierres OOS y sin advertencias. Es un gate documental mínimo, no test estadístico de rentabilidad: sigue requiriendo revisión humana. Shadow hard SL/TP no sustituye evidencia de salidas avanzadas.
+
+## Comparación productiva V3 / V3.1
+
+POST /api/backtests acepta strategyEngineVersion=3/3.1 y compareVersions=true, independientemente de la versión operativa seleccionada. La pantalla Research permite comparar sin cambiar configuración/activar trading. Mismo dataset/hash, capital, restricciones, timeframe y costos por nivel: filas V3/V3.1 para ×1, ×1,5 y ×2. Stress escala fees y slippage adverso, preservando funding histórico. Cada fila guarda fingerprints, PnL cerrado, expectancyR, PF, win rate, ganador/perdedor medios, DD mark-to-market, MFE/MAE, fees, tiempo acumulado de posiciones y contribución de ganadores >=3R.
+
+Walk-forward por cada versión/costo conserva warm-up y OOS no superpuestos. OpenAtEnd identifica censura. Las advertencias incluyen muestra insuficiente y falta de robustez bajo costos adversos; no hay ganador automático ni autoactivación LIVE. V3.1 usa confirmación/revalidación/snapshots y runner del core; el reloj de calculate es histórico, no Date.now del host. Learning V3.1 consume únicamente cierres anteriores de su simulación, con bootstrap determinista.
+
+Familias adicionales, sólo con V3.1: TP_REAL_PULLBACK, TP_STRUCTURE, TP_CONFIRMATION, TP_VOLUME; BREAKOUT_COMPRESSION, BREAKOUT_EXPANSION, BREAKOUT_VOLUME, BREAKOUT_CANDLE; REGIME_STRENGTH, RELATIVE_ATR, DYNAMIC_SCORE, RUNNER, TIME_STOP, LEARNING_CONFIDENCE. Cada variante cambia un factor conceptual, conserva caps/capital y usa holdout exploratorio. No modifica políticas operativas ni optimiza defaults por el mejor backtest. Las familias baseline siguen disponibles.
+
+El collector Top50 ahora permite adquisición pública explícita desde Research. Panel/lifecycle se mantienen separados de Active Watch y se persisten en BacktestRun, sin archivos de evidencia ni operaciones. Capturas muestreadas no demuestran recall intratick; conteos se interpretan con disponibilidad/duración/gaps y nunca se completan con ceros ficticios.
 
 ---
 

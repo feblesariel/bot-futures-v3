@@ -60,6 +60,12 @@ Incertidumbre de ejecución, protección u ownership bloquea entradas. Una valor
 
 Tests permanentes usan modelos y transporte aislados, sin credenciales ni DB operativa. Research utiliza un worker y cartera cronológica compartida. ML/LLM no forma parte del loop de trading. Build, doctor, tests, lecturas y órdenes reales tienen alcances distintos: [Mantenimiento](../operations/repository-maintenance.md).
 
+## Motor estratégico V3.1
+
+StrategyEngine comparte detectores V3 baseline y V3.1 Alpha (alpha.js) con ambos entornos. No existen inteligencias Paper/Live separadas. policy.strategyEngineVersion selecciona 3/3.1 por environmentPolicies; snapshots/versionSnapshot y JSON de Opportunities/Decisions conservan la versión, sin migración ni reconstrucción de historia. La revalidación stateless precede PortfolioRisk/Execution en ambos modos y se repite tras lecturas asíncronas.
+
+FeatureEngine añade pace, ATR relativo por observación, separación EMA/ATR, eficiencia direccional y calidad de vela sin sustituir features V3. ExitManager utiliza exclusivamente snapshot de cada posición; PARTIAL_RUNNER conserva SL obligatorio y TP distante confirmado mediante las rutas LIVE existentes. trade-analytics.js proyecta hitos/extremos y beta/residuales descriptivos, sin modificar presupuestos de riesgo. Research usa el mismo core y mantiene ejecución histórica fuera del proceso operativo.
+
 ---
 
 [Volver al índice](../README.md)

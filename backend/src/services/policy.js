@@ -7,5 +7,10 @@ const defaults={allocatedCapital:5000,riskProfile:'BALANCED',maxRiskPerTradePct:
 // Operational admission rule: portfolio constraints may remove at most half
 // the risk the signal requested. This is not a fitted strategy threshold.
 defaults.minimumEffectiveRiskFraction = 0.5;
-function mergePolicy(policy={}){const merged={...defaults,...policy};merged.strategyPolicies={};for(const [name,value] of Object.entries(strategyDefaults))merged.strategyPolicies[name]={...value,...(policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{})};delete merged.strategyPolicies.MEAN_REVERSION.weakTrendAllowed;delete merged.correlationScorePenalty;merged.exitRules=merged.strategyPolicies;return merged;}
+defaults.strategyEngineVersion='3';
+defaults.dynamicScoreEnabled=true;defaults.useRelativeAtr=true;
+defaults.regimeMinSeparationAtr=.2;defaults.regimeMinEfficiency=.2;defaults.learningConfidenceAware=true;
+const alphaDefaults={confirmationMode:'PERSISTENCE',confirmationSeconds:15,minVolumePaceElapsedSeconds:60,exitMode:'HARD_TARGET',safetyTargetR:8};
+const alphaStrategies={TREND_PULLBACK:{requireStructuralSwing:true,allowEma50StructureFallback:false,minPullbackDepthAtr:.35,minPullbackDurationSeconds:30},BREAKOUT:{maxCompression:.85,minAtrExpansionRatio:1.05,minBodyToRange:.5,minCloseLocation:.7},MEAN_REVERSION:{}};
+function mergePolicy(policy={}){const merged={...defaults,...policy};merged.strategyPolicies={};for(const [name,value] of Object.entries(strategyDefaults))merged.strategyPolicies[name]={...value,...(merged.strategyEngineVersion==='3.1'?{...alphaDefaults,...alphaStrategies[name]}:{}),...(policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{})};delete merged.strategyPolicies.MEAN_REVERSION.weakTrendAllowed;delete merged.correlationScorePenalty;merged.exitRules=merged.strategyPolicies;return merged;}
 module.exports={defaults,strategyDefaults,mergePolicy};

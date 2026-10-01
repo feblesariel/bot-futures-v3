@@ -208,7 +208,7 @@ Champion/Challenger guarda weights/policies/minScore versionados. La API Researc
 
 Research `simulate` reutiliza StrategyEngine, score, PortfolioRiskEngine.plan/postFill y cálculo trailing. Histórico1m aproxima intravela5m; contextos mayores cerrados, sin velas futuras. Stop gana si stop/target coinciden en misma1m. Se corrigió expiración histórica comparada erróneamente con Date.now del host y saldo que omitía funding. Holdout local ejecuta simulaciones separadas sin posiciones heredadas desde in-sample.
 
-Research productivo ejecuta el cálculo en un worker thread y usa `simulatePortfolio`: un timeline común administra posiciones antes de comparar candidatos, comparte saldo/margen/riesgo, llama plan/postFill y mantiene locks diarios/semanales/DD, concentración y correlación por timestamps. Cierres alimentan cooldown de símbolo y RSI. `portfolioize` ya no participa del flujo productivo. Production y Research usan HTF cerradas. Límites restantes: proxies históricos de spread/profundidad, filtros actuales, scoring base sin reentrenamiento Learning, batching por minuto y aproximación OHLC. No se anuncia validación suficiente para LIVE.
+Research productivo ejecuta el cálculo en un worker thread y usa `simulatePortfolio`: un timeline común administra posiciones antes de comparar candidatos, comparte saldo/margen/riesgo, llama plan/postFill y mantiene locks diarios/semanales/DD, concentración y correlación por timestamps. Cierres alimentan cooldown de símbolo y RSI. `portfolioize` ya no participa del flujo productivo. Production y Research usan HTF cerradas. Límites restantes: proxies históricos de spread/profundidad, filtros actuales, scoring base V3 o Learning cronológico V3.1, batching por minuto y aproximación OHLC. No se anuncia validación suficiente para LIVE.
 
 Walk-forward: train/test/step configurables; warm-up10d, IS y OOS separados. Config fija por ventanas, no entrenamiento ML ni optimización automática. Ahora se rechaza step<test para evitar OOS superpuestos. Cada ventana obtiene drawdown mark-to-market de la cartera compartida y conserva aparte DD de cierres; el agregado OOS sobre trades es de cierres y no representa una única trayectoria capitalizada entre ventanas. Se conserva la advertencia sobre longestDD si la recuperación no ocurre antes del final.
 
@@ -222,7 +222,7 @@ Una penalización de correlación y un rechazo REJECTED_CORRELATION son resultad
 
 `PullbackTrace.observe` v2 registra trendDetectedAt, pullbackStartedAt, extremo previo, máxima profundidad adversa, distancia EMA20, EMA touch/cross, higherLow/lowerHigh, ROC5/RSI/volume ratio/volumen medio, recoveryEventAt y confirmationAt. Conserva hasta 48 slots de vela (actualizaciones de la misma vela reemplazan el slot), no un array infinito por tick. Reinicia ante gap>5min, pullback con edad>=48×5min, pérdida de elegibilidad, cierre o reset de contexto. Se persiste en features.setupTrace del candidato y en decisiones NO_SETUP deduplicadas por símbolo/vela 5m.
 
-TREND_OBSERVED, NEAR_EMA, REAL_PULLBACK_OCCURRED y RECOVERY_CONFIRMED son diagnóstico. La corrección observada es movimiento adverso de precio, no una certificación de swing estructural. El requisito de un pullback previo o higherLow estricto sólo se aplica a variantes Research solicitadas explícitamente; no modifica thresholds productivos (1,1 ATR, RSI48/52, volumen0,35, buffer0,45 ATR). setupTrace conserva tiempos, profundidad, volumen candidato al primer acercamiento a EMA, volumen de recuperación y volumen trigger sólo cuando pasan todos los filtros del setup; se consulta mediante API/journal. Una recuperación inferida por trayectoria no prueba que el trade ganará.
+En V3 baseline TREND_OBSERVED, NEAR_EMA, REAL_PULLBACK_OCCURRED y RECOVERY_CONFIRMED son diagnóstico. La corrección observada es movimiento adverso de precio, no una certificación de swing estructural. En V3 baseline el requisito de pullback previo o higherLow estricto se aplica a variantes Research; V3.1 productivo lo exige según policy. Esto conserva los thresholds del baseline V3 (1,1 ATR, RSI48/52, volumen0,35, buffer0,45 ATR). setupTrace conserva tiempos, profundidad, volumen candidato al primer acercamiento a EMA, volumen de recuperación y volumen trigger sólo cuando pasan todos los filtros del setup; se consulta mediante API/journal. Una recuperación inferida por trayectoria no prueba que el trade ganará.
 
 ## 15. Separación de entornos y reset
 
@@ -243,6 +243,16 @@ Learning excluye PENDING y FILL_UNKNOWN, incluso si un registro antiguo conserva
 ## 18. Límites y validación
 
 Las reglas deterministas se verifican con la suite permanente. Transacciones, WebSocket, worker, interfaz y ejecución real requieren comprobaciones de integración separadas. [Procedimiento](../operations/repository-maintenance.md).
+
+## V3.1 Alpha Engine productivo
+
+Las ecuaciones baseline V3 anteriores permanecen disponibles. V3.1 no es un Challenger obligatorio: policy.strategyEngineVersion selecciona una implementación compartida por PAPER/LIVE. Véanse [estrategias](../trading/strategies.md) y [score](../trading/opportunity-scoring.md) para reglas nuevas. Las nuevas Opportunities/Decisions incluyen versión en JSON; claves de tesis incluyen versión para evitar sobrescribir historia de otro motor.
+
+Pullback real, recovery y confirmación reemplazan NEAR_EMA como admisión TP. BO añade expansión ATR temporal/cuerpo/cierre y pace. Regime utiliza separación/eficiencia/ATR relativo correcto. RevalidateOpportunity es stateless y vuelve a comprobar la tesis, no sólo TTL/elegibilidad. Score se actualiza con la evidencia vigente antes de ejecutar en ambos modos. Los cambios no relajan PortfolioRisk ni el flujo LIVE seguro.
+
+Runner opcional TP/BO conserva parciales defaults y hard SL+TP de seguridad confirmado. Los snapshots guardan versión, exitPolicy, partialTaken, BE, trailing, Stop, time stop y excursiones. Hitos0,25/0,5/1/1,5/2/3/4R conservan primer timestamp observado; timeToPartial sólo se registra tras parcial confirmado. MFE/MAE se normalizan contra distancia inicial y cantidad original. MAE before winner significa máxima excursión adversa antes del cierre neto positivo; giveback usa precio de salida registrado (ponderado cuando la contabilidad así lo informa). Ticks/OHLC no prueban un camino continuo; históricos sin cruces no reciben timestamps inventados.
+
+Learning V3.1 utiliza bootstrap symbol-day/confianza; Research lo alimenta con cierres previos y reloj histórico. V3 conserva fórmula de Learning y Research base. Comparaciones y factor isolation no activan políticas ni declaran ganador.
 
 ---
 

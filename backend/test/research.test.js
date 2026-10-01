@@ -83,3 +83,26 @@ test('promotion requires matching evaluated config and OOS, never IS count/versi
   assert.equal(promotionEvidence([run],challenger,policy,'PAPER','USDT').eligible,true);
   assert.equal(promotionEvidence([run],{...challenger,minScore:75},policy,'PAPER','USDT').eligible,false);
 });
+test('paired V3/V3.1 comparison uses shared inputs, explicit stress and no automatic winner or activation',()=>{
+ const {compareVersions}=service('research'),p=mergePolicy({settlementAsset:'USDC'}),data=[dataset('TESTUSDC',Date.UTC(2025,0,1),100)];
+ const original=structuredClone({p,data}),r=compareVersions(data,p,'AUTO',data[0].rows[0].openTime,data[0].rows.at(-1).openTime);
+ assert.deepEqual(r.rows.map(x=>[x.strategyEngineVersion,x.costMultiplier]),[['3',1],['3',1.5],['3',2],['3.1',1],['3.1',1.5],['3.1',2]]);
+ assert.equal(r.automaticWinner,false);assert.equal(r.automaticActivation,false);assert.equal(r.capital,p.allocatedCapital);assert.equal(r.settlementAsset,'USDC');
+ assert.ok(r.rows.every(x=>x.warnings.includes('Muestra insuficiente.')));assert.deepEqual({p,data},original);
+ assert.equal(r.dataFingerprint,compareVersions(data,p,'AUTO',r.from,r.to).dataFingerprint);
+});
+test('V3.1 factor isolation changes only its named factor, never production or risk limits',()=>{
+ const {researchSensitivity}=service('research'),p=mergePolicy({strategyEngineVersion:'3.1'}),data=[dataset('TESTUSDT',Date.UTC(2025,0,1),100)];
+ const families=['TP_REAL_PULLBACK','TP_STRUCTURE','TP_CONFIRMATION','TP_VOLUME','BREAKOUT_COMPRESSION','BREAKOUT_EXPANSION','BREAKOUT_VOLUME','BREAKOUT_CANDLE','REGIME_STRENGTH','RELATIVE_ATR','DYNAMIC_SCORE','RUNNER','TIME_STOP','LEARNING_CONFIDENCE'];
+ const r=researchSensitivity(data,p,'AUTO',data[0].rows[0].openTime,data[0].rows.at(-1).openTime,families);
+ for(const family of families)assert.ok(r.rows.some(x=>x.name===family||x.name.startsWith(family+':')),family);
+ assert.equal(r.productionChanged,false);assert.equal(r.automaticPromotion,false);assert.equal(r.method,'ONE_FACTOR_AT_A_TIME');
+ assert.ok(r.rows.every(x=>!('maxRiskPerTradePct' in x.parameters)&&!('maxLeverage' in x.parameters)));
+});
+test('Research Alpha runner keeps distant safety target and gates trailing behind partial plus protection',()=>{
+ const p=position();p.strategy='BREAKOUT';p.target=116;p.policySnapshot=mergePolicy({strategyEngineVersion:'3.1',paperFeePct:0,paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0,strategyPolicies:{BREAKOUT:{exitMode:'PARTIAL_RUNNER',trailingAtr:1}}});
+ applyExit(p,{openTime:60000,open:101,low:100.5,high:102.1,close:102},p.policySnapshot,[],{'15m':{atr:.5}});
+ assert.equal(p.partial,true);assert.equal(p.currentStop,100);assert.equal(p.target,116);
+ const events=applyExit(p,{openTime:120000,open:104,low:103,high:105,close:105},p.policySnapshot,[],{'15m':{atr:.5}});
+ assert.equal(events.length,0);assert.ok(Math.abs(p.remaining-.67)<1e-12);assert.equal(p.currentStop,104.5);assert.equal(p.excursion.maxMfeR,2.5);
+});

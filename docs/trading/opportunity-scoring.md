@@ -12,9 +12,17 @@ Funding (máximo 4): signedCost=rate*(LONG:+1,SHORT:-1)*holdingHours/intervalHou
 
 Correlación resta hasta 4 puntos cuando abs(coeficiente)>=0,7. Correlación desconocida de la misma dirección recibe supuesto conservador, no coeficiente cero. Portfolio aplica además reducción de sizing: ranking y riesgo son mecanismos separados y auditados, no un descuento oculto duplicado. Se eliminó la antigua opción correlationScorePenalty que no controlaba esta fórmula. Detalles completos: [auditoría actual](../reference/decision-engine.md).
 
-scoreBreakdown.componentSources explicita constantes de familia (setup/structure, BO momentum/volatility) frente a ROC/RSI, volume ratio, liquidez, RR y categorías ATR dinámicas. Decimales sirven para reproducir la fórmula; no significan precisión predictiva. Spread del score mantiene escala fija0,12% y correlación de ranking umbral0,7; los filtros/caps configurables son controles separados. Los tres mecanismos de correlación (ranking, multiplier y cap agregado) están documentados en [riesgo](../reference/portfolio-risk.md).
+En V3 baseline scoreBreakdown.componentSources explicita constantes de familia (setup/structure, BO momentum/volatility) frente a ROC/RSI, volume ratio, liquidez, RR y categorías ATR dinámicas. Decimales sirven para reproducir la fórmula; no significan precisión predictiva. Spread del score mantiene escala fija0,12% y correlación de ranking umbral0,7; los filtros/caps configurables son controles separados. Los tres mecanismos de correlación (ranking, multiplier y cap agregado) están documentados en [riesgo](../reference/portfolio-risk.md).
 
 Research agrega calibración descriptiva por buckets 70–74/75–79/80–84/85–89/90+: count, frecuencia de wins, expectancy R/neta, PF, DD de cierres y MAE/MFE. Hay sesgo por minScore/admisión y censura de posiciones abiertas; no se usa para cambiar minScore ni convertir score en probabilidad. Ranking empata por score, RR, liquidez, spread y absFunding, finalmente por símbolo/estrategia. batchSelection guarda alternativas/rango; el riesgo se actualiza después de cada fill sin rerank global. Los resultados empíricos requieren una muestra documentada.
+
+## Score dinámico V3.1
+
+Se mantienen pesos, escala0–100, minScore y ajuste Learning±5. V3 conserva qualities/fórmula compatibles. V3.1 calcula setupQuality, structureQuality, momentumQuality, volumeQuality y volatilitySuitability continuas: TP usa profundidad/duración/distancia EMA, recovery, HL/LH/fallback, separación/régimen, ROC/RSI/eficiencia/persistencia y pace; BO usa compresión/penetración/extensión, estabilidad de rango, cuerpo/cierre/ROC, volumen y ATR expansion; MR usa extremo RSI, distancia a media, espacio dentro de rango, volatilidad y recovery.
+
+componentSources identifica métricas dinámicas y la oportunidad conserva breakdown, evidencia y versión. El score sigue siendo calidad interna, no probabilidad de ganar. Runner puntúa y valida RR al target tradicional de referencia, no usa8R de seguridad para fabricar calidad. La revalidación actualiza features/qualities y vuelve a puntuar antes del último plan sin mutar lifecycle del detector. dynamicScoreEnabled permite aislamiento en Research, sin activar cambios globales.
+
+Buckets por versión añaden count, win rate, expectancy net R, PF, MFE/MAE, ganador/perdedor medios y DD de cierres. Ausencia de muestra se indica explícitamente; DD de buckets no es DD mark-to-market de una cartera independiente.
 
 ---
 

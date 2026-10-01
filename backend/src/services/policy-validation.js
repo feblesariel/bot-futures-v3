@@ -32,6 +32,20 @@ const policyLimits = {
 
 function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
   const issues = [];
+  const issue=(field,message)=>issues.push({field,message,rule:'STRATEGIC_POLICY'});
+  if(!['3','3.1'].includes(policy.strategyEngineVersion??'3'))issue('strategyEngineVersion','Seleccione V3 o V3.1.');
+  if(policy.strategyEngineVersion==='3.1'){
+    for(const field of ['regimeMinSeparationAtr','regimeMinEfficiency'])if(!Number.isFinite(Number(policy[field]))||Number(policy[field])<0||Number(policy[field])>1)issue(field,'Calidad mínima de régimen fuera de rango 0–1.');
+    if(typeof policy.learningConfidenceAware!=='boolean')issue('learningConfidenceAware','Debe ser booleano.');
+    for(const [name,c] of Object.entries(policy.strategyPolicies||{})){
+      if(!['PERSISTENCE','CANDLE_CLOSE','STRUCTURAL'].includes(c.confirmationMode))issue(name+'.confirmationMode','Modo de confirmación inválido.');
+      if(c.confirmationMode==='STRUCTURAL'&&name!=='TREND_PULLBACK')issue(name+'.confirmationMode','La confirmación estructural corresponde a Trend Pullback.');
+      for(const [field,min,max] of [['confirmationSeconds',1,300],['minVolumePaceElapsedSeconds',30,300],['minPullbackDepthAtr',.1,5],['minPullbackDurationSeconds',1,3600],['minAtrExpansionRatio',1,5],['minBodyToRange',.1,1],['minCloseLocation',.5,1]])if(c[field]!=null&&(!Number.isFinite(Number(c[field]))||c[field]<min||c[field]>max))issue(name+'.'+field,`${field} fuera de rango ${min}–${max}.`);
+      if(name==='TREND_PULLBACK'&&['requireStructuralSwing','allowEma50StructureFallback'].some(field=>typeof c[field]!=='boolean'))issue(name,'Política estructural debe ser explícita.');
+      if(!['HARD_TARGET','PARTIAL_RUNNER'].includes(c.exitMode))issue(name+'.exitMode','Política de salida inválida.');
+      if(c.exitMode==='PARTIAL_RUNNER'&&(name==='MEAN_REVERSION'||!(c.safetyTargetR>=c.targetR&&c.safetyTargetR<=20)||!(c.partialAtR>0&&c.partialFraction>0&&c.partialFraction<1&&c.breakEvenAtR>0&&c.trailingAtR>=c.partialAtR)))issue(name+'.exitMode','Runner requiere parcial, BE, trailing y target distante de seguridad.');
+    }
+  }
   for (const [field, limit] of Object.entries(policyLimits)) {
     const raw = policy[field], value = Number(raw ?? 0);
     const add = (rule, message) => issues.push({ field, value: raw ?? null, rule, allowed: { ...limit, ...(limit.maxField ? { maxFieldValue: policy[limit.maxField] } : {}) }, message: `${field}=${String(raw)}: ${message}` });

@@ -4,6 +4,10 @@ Aplicación para investigar y operar contratos perpetuos de Binance USD-M Future
 
 El modo inicial es **PAPER**. **LIVE utiliza dinero real** y está deshabilitado por defecto mediante `LIVE_AUTONOMOUS_ENABLED=false`. V3 utiliza una base independiente de V2 y conserva contextos separados para PAPER y LIVE.
 
+## V3 y V3.1 Alpha Engine
+
+V3 baseline y V3.1 son versiones productivas de un único motor estratégico determinista, disponibles en PAPER y LIVE con selección independiente por contexto. El código nuevo no activa V3.1 ni cambia la selección LIVE. Configuración exige motor detenido y sin posiciones propias abiertas para cambiar versión; cada posición conserva su policy/version snapshot. PAPER simula ejecución/costos; LIVE confirma Binance. [Estrategias](docs/trading/strategies.md), [configuración](docs/operations/configuration.md) y [comparación Research](docs/research/backtesting.md).
+
 ## Instalación
 
 Requiere Node.js 20+ y MySQL 8+. Desde la raíz de este proyecto:

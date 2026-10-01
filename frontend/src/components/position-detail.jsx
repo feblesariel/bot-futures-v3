@@ -32,7 +32,7 @@ function AutomaticManagement({position}) {
   const state=(value,trigger)=>({COMPLETED:'✓ Realizado',ACTIVE:'✓ Activo',ACTIVATED:'✓ Se activó',PENDING:position.status==='CLOSED'?'No activado':trigger!=null?`Pendiente · desde ${formatR(trigger)}`:'Pendiente',TRIGGERED:'Ejecutado',NOT_TRIGGERED:'No activado',ELIGIBLE_IF_BELOW_0_25R:'Plazo cumplido · evalúa condición',NOT_CONFIGURED:'No configurado'})[value]||'No disponible';
   return <section className="position-section"><h3>Gestión automática</h3><dl className="management-strip">
     {[['Parcial',state(m.partial?.state,m.partial?.triggerR)],['Break-even',state(m.breakEven?.state,m.breakEven?.triggerR)],['Trailing',state(m.trailing?.state,m.trailing?.triggerR)],['Time stop',`${state(m.timeStop?.state)}${m.timeStop?.hours!=null?` · ${num(m.timeStop.hours)} h`:''}`]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-  </dl>{m.timeStop?.state==='NOT_TRIGGERED'&&<p className="hint">Posición cerrada antes de activar el time stop.</p>}</section>;
+  </dl>{position.exitPolicy?.mode==='PARTIAL_RUNNER'&&<p className="hint">Runner · trailing tras parcial y protección. El TP es un límite de seguridad.</p>}{m.timeStop?.state==='NOT_TRIGGERED'&&<p className="hint">Posición cerrada antes de activar el time stop.</p>}</section>;
 }
 const titles={POSITION_OPENED:'Abrió',PARTIAL_EXIT:'Cerró un parcial',BREAK_EVEN_ACTIVATED:'Movió Stop a break-even',TRAILING_ACTIVATED:'Trailing activado',STOP_MOVED:'Stop actualizado',FUNDING_APPLIED:'Funding aplicado',TIME_STOP_TRIGGERED:'Cierre por tiempo',TAKE_PROFIT:'Take Profit',STOP_LOSS:'Stop Loss',TRAILING_STOP:'Trailing Stop',BREAK_EVEN_CLOSE:'Cierre en break-even',MANUAL_CLOSE:'Cierre manual',POSITION_CLOSED:'Posición cerrada',RECOVERY_RECONCILIATION:'Estado recuperado y verificado'};
 function PositionTimeline({position,pending}) {
@@ -85,6 +85,7 @@ export default function PositionDetail({position,close}) {
   ];
   return <Modal title={position.symbol} className="position-detail" close={close}>
     <header className="position-identity"><Badge size="sm" tone={position.side==='LONG'?'good':'danger'}>{position.side}</Badge>
+      <Badge size="sm">V{position.versionSnapshot?.strategyEngineVersion||position.policySnapshot?.strategyEngineVersion||'3'}</Badge>
       <span>{external?'Externa · sólo lectura':status(position.strategy)}</span><span>{position.mode} · {asset}</span><span className="position-state" data-state={position.status}>{status(position.status)}</span>
     </header>
     <div className="position-headline metrics">

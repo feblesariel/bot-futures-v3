@@ -32,6 +32,14 @@ numérico: los snapshots no guardan el orden canónico de desempate del scanner.
 Un cambio de API requiere cargar el backend actualizado en una ventana operativa
 preparada. Compilar el frontend no reemplaza el proceso Node en ejecución.
 
+## V3.1 y medición de recall
+
+Top N, Active Watch, residencia e histéresis no se cambian automáticamente. Con V3.1 seleccionado, preview utiliza evidencia de pullback, estructura, compresión, expansión y cuerpo; no avanza lifecycle ni consume señales. V3 mantiene previews compatibles.
+
+Research ofrece Capturar observación Top20/30/50 (POST /api/research/scanner-recall). Un collector independiente lee datos públicos de Top50, sin alterar Universe/Market operativos ni crear WS. Conserva lifecycle separado V3/V3.1, cuenta episodios de setup válido por timestamp/volumen y persiste panel en BacktestRun. Capturas repetidas dentro de30s se reutilizan; gaps>5min reinician lifecycle. No es adquisición automática del dashboard.
+
+Recall mide setups observados frente a Top50, no admisión de cartera, recall intratick ni universo completo. Los reads ocurren dentro de una ventana, no simultáneamente. Panel incompleto implica INSUFFICIENT_DATA; sin señales recall=null, nunca100% inventado. Los tiempos son sumas de análisis/captura, no latencia concurrente. Aún se necesita medición prolongada para decidir Top N.
+
 ---
 
 [Volver al índice](../README.md)

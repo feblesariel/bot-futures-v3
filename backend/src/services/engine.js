@@ -121,7 +121,7 @@ class AutonomousEngine {
     };
   }
   async learningStatistics(bot, policy) {
-    const key = JSON.stringify([bot.mode, bot.settlementAsset, bot.paperGeneration, bot.revision, policy.minimumSampleSize, policy.learningWindowTrades, policy.learningHalfLifeDays]);
+    const key = JSON.stringify([bot.mode, bot.settlementAsset, bot.paperGeneration, bot.revision, policy.strategyEngineVersion, policy.minimumSampleSize, policy.learningWindowTrades, policy.learningHalfLifeDays]);
     if (!this.cachedLearning || this.cachedLearning.key !== key || Date.now() - this.cachedLearning.at > 300000) {
       const stats = await this.learning.stats(policy.minimumSampleSize, { ...policy, mode: bot.mode });
       this.cachedLearning = { key, at: Date.now(), stats };
@@ -735,7 +735,7 @@ class AutonomousEngine {
             await this.market.hydrate(item.symbol);
             const features = this.market.features(item.symbol);
             if (!features) throw Error("Timeframes incompletos o stale.");
-            const regime = classify(features),
+            const regime = classify(features,policy),
               preview = this.strategies.preview(
                 item.symbol,
                 regime,
@@ -881,7 +881,7 @@ class AutonomousEngine {
           market = this.universe.get(symbol);
         if (!features || !market?.eligible) continue;
         this.analysisBusy?.add(symbol);
-        const regime = classify(features),
+        const regime = classify(features,policy),
           result = this.strategies.detectDetailed(
             symbol,
             regime,
@@ -892,6 +892,7 @@ class AutonomousEngine {
         this.features.set(symbol, features);
         this.regimes.set(symbol, regime);
         await this.strategyTransitions(symbol, result.outcomes, policy);
+        for(const detected of result.detected||[])await this.persistOpportunity(detected,"DETECTED");
         const diagnostic = result.outcomes.find(item => item.strategy === 'TREND_PULLBACK' && item.setupTrace);
         const diagnosticSlot = features['5m']?.openTime;
         if (diagnostic && !result.opportunities.length && this.diagnosticSlots.get(symbol) !== diagnosticSlot) {
@@ -972,7 +973,7 @@ class AutonomousEngine {
       };
     const market = this.universe.get(op.symbol),
       features = this.market.features(op.symbol) || this.features.get(op.symbol),
-      regime = features ? classify(features) : null,
+      regime = features ? classify(features,policy) : null,
       price = n(
         features?.["5m"]?.close ||
           this.market.books.get(op.symbol)?.["5m"]?.at(-1)?.close,
@@ -1014,6 +1015,16 @@ class AutonomousEngine {
         reason:
           "El precio atravesó la invalidación estructural antes de ejecutar.",
       };
+    if(policy.strategyEngineVersion==='3.1'&&op.strategy!=='PAPER_TEST'){
+      // A batch can retain a confirmed proposal after intervening ticks reset
+      // its persistence. Verify its current certificate without advancing it.
+      const current=this.strategies.alphaPending?.get(`${op.symbol}:${op.strategy}`)?.raw;
+      if(!current||current.id!==op.id||current.signalStage!=='CONFIRMED'||current.confirmation?.conditionValidSince!==op.confirmation?.conditionValidSince)
+        return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'La confirmación vigente desapareció o se reinició.'};
+      const checked=this.strategies.revalidateOpportunity(op,regime,features,policy);
+      if(!checked.valid)return checked;
+      Object.assign(op,checked.opportunity);
+    }
     const target = n(op.targetCandidates?.[0]);
     if (price && target && (op.direction === 'LONG' ? price >= target : price <= target))
       return { valid: false, status: 'INVALIDATED', reason: 'El precio alcanzó el objetivo antes de la entrada.' };
@@ -1247,6 +1258,21 @@ class AutonomousEngine {
             plan = this.portfolio.plan(op, policy, portfolio, positions, this.features, exchange);
             if (!plan.accepted) { await this.rejectOpportunity(op, plan.reason, plan.detail, { portfolio, plan }); continue; }
           }
+          if(policy.strategyEngineVersion==='3.1'){
+            const fresh=this.validateOpportunity(op,policy);
+            if(!fresh.valid){await this.rejectOpportunity(op,fresh.status,fresh.reason);continue;}
+            const historical=this.learning.adjustment(this.cachedLearning?.stats||[],op);
+            Object.assign(op,scoring.score({...op,historicalMultiplier:historical.multiplier,learning:historical},{
+              weights:bot.champion?.scoringWeights||{},
+              correlation:this.portfolio.exposure(op,policy,portfolio,positions,this.features).maxCorrelation,
+              historicalAdjustment:historical.points,
+            }));
+            if(op.score<policy.minScore){await this.rejectOpportunity(op,'REJECTED_LOW_SCORE','Score revalidado insuficiente.');continue;}
+            plan=this.portfolio.plan(op,policy,portfolio,positions,this.features,exchange);
+            if(!plan.accepted){await this.rejectOpportunity(op,plan.reason,plan.detail,{portfolio,plan});continue;}
+            if(bot.mode==='PAPER')plan=this.portfolio.preparePaperPlan(op,plan,policy,portfolio,positions,this.features,exchange);
+            if(!plan.accepted){await this.rejectOpportunity(op,plan.reason,plan.detail,{portfolio,plan});continue;}
+          }
           const position = await this.execution.open(
             op,
             plan,
@@ -1276,6 +1302,7 @@ class AutonomousEngine {
             position.id,
           );
           this.strategies.context(op.symbol).holdPosition();
+          if(policy.strategyEngineVersion==='3.1'){this.strategies.alphaPending?.delete(op.symbol+':'+op.strategy);this.strategies.pullbackTrace.states.delete(op.symbol);}
           positions.push(position);
           if (position.thesis?.commissionAccounting?.status && position.thesis.commissionAccounting.status !== 'VALUED') {
             this.accountingWarnings = [{positionId:position.id,symbol:position.symbol,exposure:'PROTECTED',valuationStatus:position.thesis.commissionAccounting.status,commissions:position.thesis.commissionAccounting.commissions.filter(item=>item.status === 'PENDING')}];
@@ -1307,7 +1334,7 @@ class AutonomousEngine {
   }
   async persistOpportunity(op, status) {
     const mode = (await this.config()).mode;
-    const thesisKey = `${mode}:${op.settlementAsset || "USDT"}:${op.symbol}:${op.strategy}:${op.direction}:${this.cycleId || "runtime"}`;
+    const thesisKey = `${mode}:${op.settlementAsset || "USDT"}:${op.symbol}:${op.strategy}:${op.direction}:V${op.strategyEngineVersion||"3"}:${this.cycleId || "runtime"}`;
     const values = {
       mode,
       opportunityKey: thesisKey,
@@ -1416,7 +1443,7 @@ class AutonomousEngine {
       status,
       score: op?.score,
       reasons: { items: reasons },
-      features: routine ? (features?.setupTrace ? { setupTrace: features.setupTrace } : {}) : features || op?.featuresSnapshot || {},
+      features: {strategyEngineVersion:op?.strategyEngineVersion||bot.policy?.strategyEngineVersion||'3',...(routine ? (features?.setupTrace ? { setupTrace: features.setupTrace } : {}) : features || op?.featuresSnapshot || {})},
       scoreBreakdown: op?.scoreBreakdown || {},
       // WATCHING is routine; the full candidate already lives in Opportunity.
       // EXECUTED/rejections keep their exact proposal for traceability.
@@ -2031,6 +2058,7 @@ class AutonomousEngine {
       ...(bot.mode === "PAPER" ? { paperInitialEquity: bot.paperInitialEquity } : {}),
       portfolio: this.portfolioDetails(open, risk),
       market,
+      marketFactorDiagnostics: require('./trade-analytics').marketFactorDiagnostics(this.features, `BTC${bot.settlementAsset || 'USDT'}`),
       connections: {
         backend: "CONNECTED",
         database: "CONNECTED",

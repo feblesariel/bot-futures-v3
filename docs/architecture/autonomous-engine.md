@@ -48,6 +48,12 @@ El intent y clientOrderId se persisten antes del POST. Ante timeout o respuesta 
 
 La reconciliación reintenta valoración con backoff persistido de 30 s hasta 15 min. RUNNING puede coexistir con `accountingState=PARTIALLY_VALUED`; START exige fills, ownership, SL/TP y capital válidos. Una advertencia no autoriza reanudar automáticamente un estado detenido o degradado. [Política y persistencia](../reference/live-commissions.md).
 
+## V3.1 compartido y recuperación
+
+La versión seleccionada por contexto se lee al detectar y revalidar; PAPER y LIVE utilizan StrategyEngine/Regime/score/PortfolioRisk/ExitManager compartidos. La confirmación DETECTED/CONFIRMED utiliza timestamps de eventos, sin sleeps ni un motor paralelo. EXECUTABLE requiere revalidación completa justo antes de plan/ejecución, además de salud/frescura/caps existentes.
+
+Una posición conserva strategyEngineVersion en versionSnapshot, policySnapshot, targetPolicy, partialTaken, stopUpdates, stop vigente y excursion. Al recuperar no se convierte a la política global actual. Runner sólo permite trailing tras parcial y Stop al menos en BE, y continúa dependiendo de confirmación/reconciliación LIVE. Instalar esta versión requiere restart del backend; reiniciar no selecciona V3.1 ni inicia LIVE automáticamente.
+
 ---
 
 [Volver al índice](../README.md)

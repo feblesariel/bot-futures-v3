@@ -36,6 +36,12 @@ Cerrar todas pausa nuevas entradas y procesa sólo posiciones PAPER propias de l
 
 Las comisiones PAPER ya están en la stablecoin simulada: Comisiones hoy muestra sólo su total, sin BNB ni equivalentes redundantes. Conserva tarifa y fills simulados existentes. [Lectura del detalle](../getting-started/user-manual.md#posiciones-y-detalle).
 
+## V3.1 productivo en PAPER
+
+Puede seleccionarse V3.1 y ejecutarse normalmente con el motor autónomo sobre mercado público, no sólo en backtest. Señal/score/revalidación/riesgo/salidas son los mismos que LIVE; fills, fees, slippage, funding y balance permanecen simulados. La selección es independiente de LIVE y no resetea la simulación.
+
+PARTIAL_RUNNER utiliza ExitManager productivo: parcial una vez, BE y trailing hacia un TP distante de seguridad. Los milestones/excursiones se guardan en exitState; la recuperación usa el snapshot original. Costos o fill adverso pueden rechazar un setup idéntico que un fill diferente permitiría: esa diferencia pertenece a ejecución/post-fill.
+
 ---
 
 [Volver al índice](../README.md)

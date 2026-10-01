@@ -47,6 +47,12 @@ La trazabilidad utiliza órdenes propias `BOTV3_`, trades reconciliados, income 
 
 El proveedor público Spot valora cada fill con la vela UTC completa de 1m y conserva nativo, fuente, camino y evidencia. Una valoración pendiente no degrada por sí sola una exposición protegida con reserva válida; los netos exactos permanecen pendientes. No deshabilitar feeBurn como workaround. [Convención, estados y reintentos](../reference/live-commissions.md). La presentación prioriza el total equivalente en la moneda activa y conserva el desglose nativo bajo detalle; no altera native fees, Binance, balances ni protecciones.
 
+## Compatibilidad V3.1 y runner LIVE
+
+V3.1 se puede seleccionar explícitamente con motor detenido y sin posiciones propias activas; instalar código no cambia la versión LIVE ni autoriza START. Signal/Regime/features/score/ranking/confirmación/revalidación/riesgo/ExitManager son compartidos con PAPER. Binance sigue siendo fuente de fills, fees multi-activo, funding, balance, filtros y exposición.
+
+Runner es opcional y policy-versioned. Conserva Hard Stop obligatorio y añade TP distante de seguridad (default8R) mediante Algo Orders existentes. OPEN_PROTECTED continúa exigiendo SL+TP confirmados; no se introdujo ausencia de protección ni se relajó safety flatten. Parcial usa MARKET reduce-only existente, Stop replacement confirma antes de limpiar protección anterior, y reconciliación debe confirmar remanente antes de continuar. Client IDs, ownership, close-all, lease, accounting pending y BNB valuation mantienen sus controles. Las pruebas LIVE son mocks, no validación financiera del exchange real.
+
 ---
 
 [Volver al índice](../README.md)

@@ -59,6 +59,21 @@ La interfaz incluye este glosario desde **Ayuda**. Estas definiciones describen 
 
 [Integración Binance](binance-api.md), [comisiones](live-commissions.md) y [reconciliación](order-reconciliation.md).
 
+## Términos V3.1
+
+| Término | Significado |
+| --- | --- |
+| V3 / V3.1 | Baseline / Alpha Engine productivos de un único core, seleccionados por entorno |
+| Real pullback | Corrección previamente observada con profundidad/duración suficientes, antes del recovery |
+| DETECTED / CONFIRMED / EXECUTABLE | Detectado / confirmación completa / tesis revalidada para admisión |
+| Volume pace | Volumen relativo normalizado por tiempo de vela, desconocido antes del mínimo fiable |
+| Relative ATR percentile | Percentil de ATR dividido por el close correspondiente de cada observación |
+| Regime quality | Calidad continua de separación EMA/ATR y eficiencia; no probabilidad |
+| Partial runner | Parcial, protección y trailing principal, con SL obligatorio y TP distante de seguridad |
+| Reference target | Target tradicional usado en score/RR para no inflar calidad con el TP de seguridad |
+| Cluster confidence | Intervalo bootstrap de bloques symbol-day; no garantiza independencia ni edge |
+| Giveback R | Diferencia entre MFE R observado y R al precio de salida registrado |
+
 ---
 
 [Volver al índice](../README.md)

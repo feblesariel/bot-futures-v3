@@ -13,7 +13,9 @@ const periods = {'5m':300000,'15m':900000,'1h':3600000,'4h':14400000};
 // One chronological account for all symbols. Shared detectors/scoring/risk and
 // exit calculator; no post-filtering of independently sized finished trades.
 function simulatePortfolio(datasets, rawPolicy, selection, evaluationFrom, helpers) {
-  const { normalize, fold, applyExit, metrics } = helpers, policy = mergePolicy(rawPolicy), strategies = new StrategyEngine({researchRules: rawPolicy.researchRules || {}}), risk = new PortfolioRiskEngine();
+  const { normalize, fold, applyExit, metrics } = helpers, policy = mergePolicy(rawPolicy), strategies = new StrategyEngine({researchRules: rawPolicy.researchRules || {}}), risk = new PortfolioRiskEngine(),learning=new (require('./learning'))();
+  let learningCache={count:-1,stats:[]};
+  const adjustment=(op,at)=>{if(policy.strategyEngineVersion!=='3.1')return {points:0,multiplier:1};if(learningCache.count!==trades.length){const rows=trades.slice(-policy.learningWindowTrades).map(t=>({symbol:t.symbol,strategy:t.strategy,side:t.side,settlementAsset:policy.settlementAsset,closedAt:new Date(t.exitAt),netPnl:t.netPnl,realizedR:t.r,versionSnapshot:{strategyEngineVersion:policy.strategyEngineVersion},thesis:{opportunity:t.opportunity}}));learningCache={count:trades.length,stats:learning.statistics(rows,policy.minimumSampleSize,{...policy,mode:rawPolicy.mode||'PAPER'},{},at)};}return learning.adjustment(learningCache.stats,op);};
   const initial = n(policy.allocatedCapital), fee = n(policy.paperFeePct)/100;
   let balance=initial, peak=initial, maxEquityDrawdownPct=0, lastEquity=initial, dailyBase=initial, weeklyBase=initial, keys=null, dailyLocked=false, weeklyLocked=false;
   const frames=new Map(), partial=new Map(), featureMap=new Map(), prices=new Map(), open=[], trades=[], decisions=[], timeline=new Map(), cooldown=new Map();
@@ -53,6 +55,7 @@ function simulatePortfolio(datasets, rawPolicy, selection, evaluationFrom, helpe
         for(const e of events)balance+=e.gross-e.fee;
         if(p.remaining<=1e-10) {
           const sign=p.side==='LONG'?1:-1;
+          if(p.excursion){p.excursion.source='OHLC_1M_OBSERVED_CLOSES_AND_EXIT';p.excursion.maeBeforeWinnerR=p.net>0?p.excursion.maxMaeR:null;p.excursion.givebackR=Math.max(0,p.excursion.maxMfeR-((events.at(-1)?.exit||bar.close)-p.entry)*sign/Math.max(1e-12,Math.abs(p.entry-p.initialStop)));}
           trades.push({...p,exit:events.at(-1)?.exit||bar.close,exitAt:observedAt,reason:events.at(-1)?.reason||'EXIT',netPnl:p.net,r:p.net/Math.max(1e-12,p.riskUsd),mfe:Math.max(0,(p.side==='LONG'?p.high-p.entry:p.entry-p.low)*p.quantity),mae:Math.max(0,(p.side==='LONG'?p.entry-p.low:p.high-p.entry)*p.quantity),excursionSource:'OHLC_1M_CONSERVATIVE_EXIT_BAR'});
           open.splice(open.indexOf(p),1);cooldown.set(symbol,observedAt+n(policy.symbolCooldownMinutes)*60000);
           strategies.context(symbol).setCooldown(observedAt+n(policy.strategyPolicies.MEAN_REVERSION.cooldownMinutes)*60000,observedAt);
@@ -62,19 +65,22 @@ function simulatePortfolio(datasets, rawPolicy, selection, evaluationFrom, helpe
       const book=frames.get(symbol), building=partial.get(symbol);
       for(const [key,period] of Object.entries(periods)){const previous=building[key],next=fold(previous,bar,period);if(previous&&previous.openTime!==next.openTime){book[key].push(previous);if(book[key].length>160)book[key].shift();}building[key]=next;}
       if(Object.values(book).some(x=>x.length<60))continue;
-      const features=Object.fromEntries(Object.keys(periods).map(key=>[key,calculate(['5m','15m'].includes(key) || building[key].openTime+periods[key]<=observedAt ? [...book[key],building[key]] : book[key])]));
+      const features=Object.fromEntries(Object.keys(periods).map(key=>[key,calculate(['5m','15m'].includes(key) || building[key].openTime+periods[key]<=observedAt ? [...book[key],building[key]] : book[key],{now:observedAt,durationMs:periods[key]})]));
+      if(policy.strategyEngineVersion==='3.1'){const closed=building['5m'].openTime+periods['5m']<=observedAt?[...book['5m'],building['5m']]:book['5m'];if(closed.length>=60)features['5mClosed']=calculate(closed,{now:observedAt,durationMs:periods['5m']});}
       featureMap.set(symbol,features);
     }
     for(const {symbol,bar,data} of ordered) {
       if(observedAt<(evaluationFrom||0))continue;
       const features=featureMap.get(symbol);
       if(!features)continue;
-      const regime=classify(features), market=data.market||{settlementAsset:policy.settlementAsset,quoteVolume:1e9,topBookNotional:1e5,trades:1e5,liquidityProxy:1e9,spreadPct:.02,funding:0,filters:[{filterType:'MARKET_LOT_SIZE',stepSize:'.000001',minQty:'.000001',maxQty:'1000000000'},{filterType:'MIN_NOTIONAL',notional:'1'}]};
+      const regime=classify(features,policy), market=data.market||{settlementAsset:policy.settlementAsset,quoteVolume:1e9,topBookNotional:1e5,trades:1e5,liquidityProxy:1e9,spreadPct:.02,funding:0,filters:[{filterType:'MARKET_LOT_SIZE',stepSize:'.000001',minQty:'.000001',maxQty:'1000000000'},{filterType:'MIN_NOTIONAL',notional:'1'}]};
       for(const op of strategies.detect(symbol,regime,features,market,policy,observedAt).filter(x=>selection==='AUTO'||!selection||x.strategy===selection))candidates.push({op,market});
     }
     portfolioAt(observedAt); // Also observes equity/risk locks when there is no setup.
-    const ranked=candidates.map(({op,market})=>({op:score(op,{weights:policy.scoringWeights || {},correlation:risk.exposure(op,policy,portfolioAt(observedAt),positionViews(),featureMap).maxCorrelation}),market})).sort((a,b)=>b.op.score-a.op.score||b.op.expectedRR-a.op.expectedRR||b.op.liquidity-a.op.liquidity||a.op.spreadPct-b.op.spreadPct||Math.abs(a.op.funding)-Math.abs(b.op.funding)||a.op.symbol.localeCompare(b.op.symbol)||a.op.strategy.localeCompare(b.op.strategy));
-    for(const {op,market} of ranked){
+    const ranked=candidates.map(({op,market})=>({op:score({...op,historicalMultiplier:adjustment(op,observedAt).multiplier},{weights:policy.scoringWeights || {},historicalAdjustment:adjustment(op,observedAt).points,correlation:risk.exposure(op,policy,portfolioAt(observedAt),positionViews(),featureMap).maxCorrelation}),market})).sort((a,b)=>b.op.score-a.op.score||b.op.expectedRR-a.op.expectedRR||b.op.liquidity-a.op.liquidity||a.op.spreadPct-b.op.spreadPct||Math.abs(a.op.funding)-Math.abs(b.op.funding)||a.op.symbol.localeCompare(b.op.symbol)||a.op.strategy.localeCompare(b.op.strategy));
+    for(const item of ranked){
+      let {op}=item;const {market}=item;
+      if(policy.strategyEngineVersion==='3.1'){const checked=strategies.revalidateOpportunity(op,classify(featureMap.get(op.symbol),policy),featureMap.get(op.symbol),policy,observedAt);if(!checked.valid){decisions.push({time:observedAt,symbol:op.symbol,status:checked.status,reason:checked.reason});continue;}op=score({...checked.opportunity,historicalMultiplier:adjustment(checked.opportunity,observedAt).multiplier},{weights:policy.scoringWeights||{},historicalAdjustment:adjustment(checked.opportunity,observedAt).points,correlation:risk.exposure(op,policy,portfolioAt(observedAt),positionViews(),featureMap).maxCorrelation});}
       const portfolio=portfolioAt(observedAt), positions=positionViews();
       let status=op.score<policy.minScore?'REJECTED_LOW_SCORE':observedAt<(cooldown.get(op.symbol)||0)?'COOLDOWN':null;
       let plan=status?null:risk.plan(op,policy,portfolio,positions,featureMap,market,observedAt);
@@ -85,8 +91,9 @@ function simulatePortfolio(datasets, rawPolicy, selection, evaluationFrom, helpe
       const entry=ExecutionService.prototype.paperFill(costContext,policy).entry, entryFee=entry*plan.quantity*fee, post=risk.validatePostFill({op,fillPrice:entry,entryCommission:entryFee,quantity:plan.quantity,leverage:plan.leverage,policy,portfolio,positions,featureMap,exchange:market,plan});
       if(!post.accepted){decisions.push({time,symbol:op.symbol,status:post.reason,violations:post.violations});continue;}
       balance-=entryFee;
-      open.push({symbol:op.symbol,side:op.direction,strategy:op.strategy,regime:op.regime,score:op.score,opportunity:op,openTime:observedAt,entry,initialStop:op.stopPrice,currentStop:op.stopPrice,target:op.targetCandidates[0],quantity:plan.quantity,remaining:plan.quantity,riskUsd:post.actualRisk,entryFee,fees:entryFee,gross:0,net:-entryFee,funding:0,lastFunding:observedAt,high:entry,low:entry,atr:(op.featuresSnapshot || op.features)['15m'].atr,fee,costContext,exitEvents:[],stopUpdates:[],margin:post.margin,notional:post.actualNotional,leverage:plan.leverage});
+      open.push({strategyEngineVersion:policy.strategyEngineVersion,policySnapshot:policy,exitPolicy:op.exitPolicy,symbol:op.symbol,side:op.direction,strategy:op.strategy,regime:op.regime,score:op.score,opportunity:op,openTime:observedAt,entry,initialStop:op.stopPrice,currentStop:op.stopPrice,target:op.targetCandidates[0],quantity:plan.quantity,remaining:plan.quantity,riskUsd:post.actualRisk,entryFee,fees:entryFee,gross:0,net:-entryFee,funding:0,lastFunding:observedAt,high:entry,low:entry,atr:(op.featuresSnapshot || op.features)['15m'].atr,fee,costContext,exitEvents:[],stopUpdates:[],margin:post.margin,notional:post.actualNotional,leverage:plan.leverage});
       strategies.context(op.symbol).holdPosition();
+      strategies.alphaPending?.delete(op.symbol+':'+op.strategy);strategies.pullbackTrace.states.delete(op.symbol);
       decisions.push({time:observedAt,symbol:op.symbol,status:'EXECUTED',score:op.score,portfolio:portfolioAt(observedAt),plan,postFill:post});
     }
   }

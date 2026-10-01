@@ -265,12 +265,14 @@ async function main() {
       if (!["PAPER", "LIVE"].includes(nextMode)) throw fault("Modo inválido.");
       const saved = bot.environmentPolicies?.[nextMode];
       require('./services/policy-context').validatePolicyPayload(req.body,modeChanged ? saved?.policy || mergePolicy({}) : mergePolicy(bot.policy),nextMode);
-      const policy = mergePolicy({ ...(modeChanged ? saved?.policy || { allocatedCapital: nextMode === "PAPER" ? Number(bot.paperBalance) : 0 } : bot.policy), ...req.body.policy });
+      const policy = require('./services/policy-context').contextPolicy(bot,nextMode,req.body.policy);
       if(nextMode==='PAPER' && bot.paperInitialEquity!=null && Number(bot.paperInitialEquity)>0) {
         if(req.body.policy?.allocatedCapital!=null && Number(req.body.policy.allocatedCapital)!==Number(bot.paperInitialEquity))throw fault('Para cambiar el capital PAPER utilice Reiniciar PAPER. Guardar límites no modifica el saldo ni el experimento actual.','PAPER_CAPITAL_REQUIRES_RESET',409);
         policy.allocatedCapital=Number(bot.paperInitialEquity);
       }
       engine.validatePolicy(policy, { allowUnallocatedCapital: nextMode === 'LIVE' });
+      const engineVersionChanged=policy.strategyEngineVersion!==(modeChanged?saved?.policy?.strategyEngineVersion||'3':bot.policy?.strategyEngineVersion||'3');
+      if(engineVersionChanged&&await db.Position.count({where:{mode:nextMode,managedByBot:true,status:active}}))throw fault('Cierre las posiciones propias antes de cambiar el motor estratégico.','OPEN_POSITIONS_BLOCK_ENGINE_CHANGE',409);
       const nextSettlement = requestedSettlement;
       if (!["USDT", "USDC"].includes(nextSettlement))
         throw fault(
@@ -339,6 +341,7 @@ async function main() {
       });
       if (modeChanged) await engine.changeMode();
       else if (settlementChanged) await engine.changeSettlement(nextSettlement);
+      else if(engineVersionChanged){engine.strategies.reset();engine.opportunities.clear();engine.features.clear();engine.regimes.clear();engine.cachedLearning=null;await engine.restoreCooldowns();await db.Opportunity.update({status:'INVALIDATED',finalizedAt:new Date()},{where:{mode:nextMode,settlementAsset:nextSettlement,status:['DETECTED','WATCHING','READY']}});}
       res.json({
         success: true,
         policy,
@@ -783,6 +786,7 @@ async function main() {
       ),
     ),
   );
+  app.post('/api/research/scanner-recall',wrap(async(req,res)=>{const bot=await engine.config();res.json(await research.observeScannerRecall(engine.policy(bot),bot.mode));}));
   app.post(
     "/api/backtests",
     wrap(async (req, res) => {
@@ -799,13 +803,14 @@ async function main() {
       if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to || to > Date.now()) throw fault('Período Research inválido.', 'INVALID_RESEARCH_PERIOD', 400);
       if (req.body.useChallenger && !bot.challenger?.version) throw fault('No existe Challenger para evaluar.', 'CHALLENGER_REQUIRED', 400);
       const version = req.body.useChallenger ? bot.challenger : bot.champion;
-      const evaluatedPolicy = mergePolicy({ ...bot.policy, ...(req.body.useChallenger ? { minScore: version.minScore, strategyPolicies: version.strategyPolicies } : {}), scoringWeights: version?.scoringWeights || {}, settlementAsset: bot.settlementAsset });
+      const evaluatedPolicy = mergePolicy({ ...bot.policy, ...(req.body.useChallenger ? { minScore: version.minScore, strategyPolicies: version.strategyPolicies } : {}), scoringWeights: version?.scoringWeights || {},strategyEngineVersion:req.body.strategyEngineVersion??bot.policy?.strategyEngineVersion??'3',settlementAsset:bot.settlementAsset });
       engine.validatePolicy(evaluatedPolicy);
       const researchFamilies = req.body.researchFamilies || ['TREND_PULLBACK'];
-      if (!Array.isArray(researchFamilies) || researchFamilies.some(x => !['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT','COSTS','EXITS'].includes(x))) throw fault('Familias de sensibilidad inválidas.', 'INVALID_RESEARCH_OPTIONS', 400);
+      if (!Array.isArray(researchFamilies) || researchFamilies.some(x => !['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT','COSTS','EXITS','TP_REAL_PULLBACK','TP_STRUCTURE','TP_CONFIRMATION','TP_VOLUME','BREAKOUT_COMPRESSION','BREAKOUT_EXPANSION','BREAKOUT_VOLUME','BREAKOUT_CANDLE','REGIME_STRENGTH','RELATIVE_ATR','DYNAMIC_SCORE','RUNNER','TIME_STOP','LEARNING_CONFIDENCE'].includes(x))) throw fault('Familias de sensibilidad inválidas.', 'INVALID_RESEARCH_OPTIONS', 400);
       const options = {
         mode: bot.mode,
         sensitivity: Boolean(req.body.sensitivity),
+        compareVersions:Boolean(req.body.compareVersions),
         walkForward: Boolean(req.body.walkForward),
         trainDays: n(req.body.trainDays || 30),
         testDays: n(req.body.testDays || 10),

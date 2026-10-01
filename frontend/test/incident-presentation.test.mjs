@@ -49,6 +49,8 @@ test('performance renders four compact cards and consistent pending/valued resul
   const {default:Detail}=await server.ssrLoadModule('/src/components/position-detail.jsx');
   const position={id:1,symbol:'PUMPUSDT',mode:'LIVE',status:'CLOSED',settlementAsset:'USDT',closeReason:'SAFETY_FLATTEN_PROTECTION_UNCONFIRMED',netPnl:-.07,realizedResult:{netPnl:-.07,grossPnl:-.03242,commissionValuationStatus:'PENDING'},thesis:{commissionAccounting:{status:'PENDING',feesNative:fees,commissions:[]}},managementState:{timeStop:{hours:36,state:'NOT_TRIGGERED'}},managementTimeline:[{id:'close:1:3',type:'POSITION_CLOSED',reason:'SAFETY_FLATTEN_PROTECTION_UNCONFIRMED',data:{netPnl:-.07,grossPnl:-.03242,exitPrice:.005905}}]};
   const modal=renderToStaticMarkup(React.createElement(Detail,{position,close:()=>{}}));
+  const alphaModal=renderToStaticMarkup(React.createElement(Detail,{position:{...position,versionSnapshot:{strategyEngineVersion:'3.1'}},close:()=>{}}));
+  assert.match(alphaModal,/V3\.1/);assert.doesNotMatch(alphaModal,/Detalle técnico y financiero|Ver análisis completo/);
   assert.match(modal,/Resultado final/);assert.match(modal,/Pendiente/);assert.match(modal,/No activado/);assert.match(modal,/Cierre de seguridad/);
   assert.doesNotMatch(modal,/-0,07|Finalizado|binance confirmed close|SAFETY_FLATTEN_PROTECTION_UNCONFIRMED|Ver análisis completo|Detalle técnico y financiero|<details/);
   const {commissionView,CommissionDetail,feeCardAmount}=await server.ssrLoadModule('/src/components/commissions.jsx');
@@ -74,6 +76,7 @@ test('performance renders four compact cards and consistent pending/valued resul
   assert.match(openHtml,/PnL no realizado.*\+1,32 USDT/);assert.match(openHtml,/Por qué entró/);assert.match(openHtml,/82.*100/);assert.doesNotMatch(openHtml,/Inicial → Actual|Ver análisis completo|audit-order-123|audit-trade-456|<details/);
   const reduced={...open,currentExposure:{...open.currentExposure,quantity:67,margin:13.4,notional:13.4},managementState:{partial:{state:'COMPLETED',actualPct:33,triggerR:1.5}},riskEvolution:{initialRiskUsd:1,currentRiskUsd:.7}};
   const reducedHtml=renderToStaticMarkup(React.createElement(Detail,{position:reduced,close:()=>{}}));assert.match(reducedHtml,/Inicial → Actual/);assert.match(reducedHtml,/33%.*1,5 R/);
+  const runnerHtml=renderToStaticMarkup(React.createElement(Detail,{position:{...reduced,exitPolicy:{mode:'PARTIAL_RUNNER',hardTargetRole:'SAFETY'}},close:()=>{}}));assert.match(runnerHtml,/Runner.*TP es un límite de seguridad/);assert.doesNotMatch(reducedHtml,/TP es un límite de seguridad/);
   const definitive={...position,thesis:{commissionAccounting:{status:'VALUED'}},realizedResult:{netPnl:2.47,commissions:.0062,funding:0,commissionValuationStatus:'VALUED'},realizedR:1.34};
   assert.match(renderToStaticMarkup(React.createElement(Detail,{position:definitive,close:()=>{}})),/Resultado final.*\+2,47 USDT/);
   const {default:ContractLink}=await server.ssrLoadModule('/src/components/contract-link.jsx');
@@ -103,5 +106,13 @@ test('performance renders four compact cards and consistent pending/valued resul
   }
   assert.equal(renderToStaticMarkup(React.createElement(Activity,{activity:{type:'DEGRADED',message:'Funcionamiento degradado'}})),'');
   const stale=renderToStaticMarkup(React.createElement(Activity,{activity:{type:'EVALUATING_OPPORTUNITY',message:'Evaluando oportunidad en BTCUSDT',validUntil:new Date(0).toISOString()}}));assert.match(stale,/Actividad sin actualizar/);assert.doesNotMatch(stale,/BTCUSDT/);
+  const {StrategyVersionField}=await server.ssrLoadModule('/src/App.jsx');
+  for(const version of ['3','3.1']){
+   const field=renderToStaticMarkup(React.createElement(StrategyVersionField,{policy:{strategyEngineVersion:version},setPolicy:()=>assert.fail('render cannot change configuration')}));
+   assert.match(field,new RegExp(`value="${version.replace('.','\\.')}" selected=""`));assert.match(field,/no inicia operaciones/);
+  }
+  const {default:Research}=await server.ssrLoadModule('/src/components/research.jsx');
+  const research=renderToStaticMarkup(React.createElement(Research,{config:{mode:'LIVE',settlementAsset:'USDC',policy:{strategyEngineVersion:'3.1'}}}));
+  assert.match(research,/BTCUSDC/);assert.match(research,/Comparar V3 \/ V3\.1/);assert.match(research,/Capturar observación Top20 \/ 30 \/ 50/);assert.match(research,/no selecciona ni activa/);
  } finally {await server.close();}
 });

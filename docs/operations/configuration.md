@@ -131,6 +131,12 @@ GET /api/config publica policyFields con categoría, fuente y editabilidad. PUT 
 
 Las policies guardadas son independientes por modo. Cambiar contexto restaura la del destino sin trasladar controles de simulación. Fuente, importe real y evidencia no son parámetros editables. [Endpoints](../reference/binance-api.md) y [Comisiones](../reference/live-commissions.md).
 
+## Selección V3 / V3.1
+
+Motor estratégico muestra V3 baseline / V3.1 Alpha Engine. PAPER y LIVE conservan selección independiente; PAPER→V3.1 no activa LIVE. Guardar requiere STOPPED; cambiar versión exige cero posiciones propias activas del entorno objetivo. Configuración no reinicia Node, inicia trading, resetea PAPER ni modifica posiciones históricas. Las posiciones abiertas gestionan su snapshot; oportunidades activas se invalidan al cambiar versión.
+
+Los defaults estratégicos nuevos se completan al guardar V3.1. Los parámetros comunes explícitos se preservan: no se cambian caps, leverage, cupos ni Top N. En Parámetros avanzados aparecen confirmación/persistencia, mínimo de tiempo para pace, estructura/fallback TP y calidad BO. TP/BO permiten HARD_TARGET o PARTIAL_RUNNER con parcial/BE/trailing y TP de seguridad. MR conserva salida tradicional. Runner inválido, sin parcial/protección/trailing o target seguro, se rechaza.
+
 ---
 
 [Volver al índice](../README.md)

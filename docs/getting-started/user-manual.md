@@ -21,7 +21,7 @@ En una instalación con historia, revise su contexto antes de cualquier actualiz
 | Configuración | Políticas, credenciales y preparación LIVE |
 | Ayuda | Glosario y significado de métricas |
 
-Learning aparece como indicador; Research, Shadow y los datos detallados de decisiones se conservan internamente. El dashboard no inicia experimentos por visitarlo.
+Learning aparece como indicador; Research tiene una vista de comparación, mientras Shadow y los datos detallados de decisiones siguen disponibles mediante API. El dashboard no inicia experimentos por visitarlo.
 
 ## Capital y límites
 
@@ -112,6 +112,14 @@ No es un procedimiento de diagnóstico ni de mantenimiento. [PAPER](../operation
 Telegram requiere Bot Token y Chat ID guardados desde Configuración. Binance y Telegram almacenan secretos cifrados. No publique .env ni regenere APP_MASTER_KEY después de guardar credenciales.
 
 Si falla la carga inicial, use Reintentar y consulte detalles técnicos. Una base nueva válida abre onboarding. Un 500/503 o fallo de red no elimina la sesión; logout del navegador no detiene el backend.
+
+## Elegir motor y validar V3.1
+
+En Configuración, Motor estratégico permite V3 / V3.1. Cada entorno conserva su selección; seleccionar PAPER no modifica LIVE. Guarde con motor detenido y sin posiciones propias abiertas si cambia versión. Instalar una actualización no activa V3.1 ni START. Parámetros avanzados de estrategia incluyen confirmación, estructura y runner opcional; caps y parciales defaults se conservan.
+
+El detalle de posición muestra un badge V3/V3.1 y motivos reales: pullback confirmado, HL/LH o fallback autorizado, recovery y volumen. Sigue siendo simple, con resumen/gestión/timeline/motivos, sin paneles técnicos nuevos.
+
+Research permite comparar V3/V3.1 sobre mismos datos con costos ×1/1,5/2 y walk-forward OOS, mostrar buckets y confianza de Learning. Actualizar resultados no activa una versión. Capturar recall Top20/30/50 es una lectura pública explícita, sin modificar scanner ni enviar órdenes; repetir capturas permite observar el lifecycle y sus límites. No se ejecuta al visitar el Centro de mando.
 
 ---
 

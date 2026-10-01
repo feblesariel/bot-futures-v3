@@ -99,12 +99,14 @@ function metrics(trades, initial) {
     longestDrawdownMs: longest,
     longTrades: trades.filter((t) => t.side === "LONG").length,
     shortTrades: trades.filter((t) => t.side === "SHORT").length,
+    timeInMarketMs:trades.reduce((sum,t)=>sum+Math.max(0,t.exitAt-t.openTime),0),
+    tailContribution:profit?trades.filter(t=>t.r>=3&&t.netPnl>0).reduce((sum,t)=>sum+t.netPnl,0)/profit:null,
   };
 }
 function applyExit(position, bar, policy, fundingRows, currentFeatures = null) {
   const long = position.side === "LONG",
     unit = Math.abs(position.entry - position.initialStop),
-    rules = policy.strategyPolicies[position.strategy] || {},
+    rules = (position.policySnapshot||policy).strategyPolicies[position.strategy] || {},
     events = [];
   for (const funding of fundingRows || [])
     if (
@@ -140,6 +142,7 @@ function applyExit(position, bar, policy, fundingRows, currentFeatures = null) {
     events.push(event);
     (position.exitEvents ||= []).push(event);
   };
+  const observe=price=>{if((position.policySnapshot||policy).strategyEngineVersion==='3.1')position.excursion=require('./trade-analytics').observeExcursion(position.excursion,{price,entry:position.entry,stop:position.initialStop,openedAt:position.openTime,at:bar.openTime+60000,partial:position.partial,target:position.target});};
   if (stopHit || targetHit) {
     // A gap through the stop cannot be executed at the better stop price.
     const raw = stopHit ? (long ? Math.min(bar.open, position.currentStop) : Math.max(bar.open, position.currentStop)) : position.target;
@@ -147,6 +150,7 @@ function applyExit(position, bar, policy, fundingRows, currentFeatures = null) {
     // future extrema to a position already closed. Tick order remains unknown.
     position.high = Math.max(position.high, bar.open, raw);
     position.low = Math.min(position.low, bar.open, raw);
+    observe(raw);
     close(
       raw,
       1,
@@ -172,7 +176,8 @@ function applyExit(position, bar, policy, fundingRows, currentFeatures = null) {
       (position.stopUpdates ||= []).push({ time: bar.openTime+60000, price: next, reason: 'BREAK_EVEN' });
     }
   }
-  if (rules.trailingAtR && r >= n(rules.trailingAtR)) {
+  const runnerReady=exitCalculator.runnerReady({policySnapshot:position.policySnapshot||policy,partialTaken:position.partial,side:position.side,currentStop:position.currentStop,entryPrice:position.entry},rules);
+  if (rules.trailingAtR && r >= n(rules.trailingAtR) && runnerReady) {
     const next = exitCalculator.trailingPrice({ side: position.side, entryPrice: position.entry, stopPrice: position.initialStop, currentStop: position.currentStop, thesis: { opportunity: { featuresSnapshot: { '15m': { atr: position.atr } } } } }, rules, position.high, position.low, r, currentFeatures);
     if (long ? next > position.currentStop : next < position.currentStop) {
       position.currentStop = next;
@@ -186,6 +191,7 @@ function applyExit(position, bar, policy, fundingRows, currentFeatures = null) {
     r < 0.25
   )
     close(bar.close, 1, "TIME_STOP");
+  observe(bar.close);
   return events;
 }
 function simulatePortfolio(datasets, policy, selection = 'AUTO', evaluationFrom = null) {
@@ -337,6 +343,26 @@ function researchSensitivity(datasets, rawPolicy, strategy, from, to, families) 
     for(const value of [1.5,2])add('BO:VOLUME='+value,strategyPatch('BREAKOUT',{minVolumeRatio:value}));
     for(const value of [policy.strategyPolicies.BREAKOUT.maxExtensionAtr*.85,policy.strategyPolicies.BREAKOUT.maxExtensionAtr*1.15])add('BO:MAX_EXTENSION='+value,strategyPatch('BREAKOUT',{maxExtensionAtr:value}));
   }
+  const alpha=policy.strategyEngineVersion==='3.1';
+  if(alpha){
+    const factors={
+      TP_REAL_PULLBACK:['TREND_PULLBACK',{minPullbackDepthAtr:.5}],
+      TP_STRUCTURE:['TREND_PULLBACK',{requireStructuralSwing:false,allowEma50StructureFallback:true}],
+      TP_CONFIRMATION:['TREND_PULLBACK',{confirmationSeconds:30}],
+      TP_VOLUME:['TREND_PULLBACK',{minVolumeRatio:policy.strategyPolicies.TREND_PULLBACK.minVolumeRatio*1.5}],
+      BREAKOUT_COMPRESSION:['BREAKOUT',{maxCompression:.65}],
+      BREAKOUT_EXPANSION:['BREAKOUT',{minAtrExpansionRatio:1.25}],
+      BREAKOUT_VOLUME:['BREAKOUT',{minVolumeRatio:1.75}],
+      BREAKOUT_CANDLE:['BREAKOUT',{minBodyToRange:.65}],
+    };
+    for(const [family,[strategy,patch]] of Object.entries(factors))if(families.includes(family))add(family,strategyPatch(strategy,patch));
+    if(families.includes('REGIME_STRENGTH'))add('REGIME_STRENGTH',{regimeMinEfficiency:.35});
+    if(families.includes('RELATIVE_ATR'))add('RELATIVE_ATR',{useRelativeAtr:false});
+    if(families.includes('DYNAMIC_SCORE'))add('DYNAMIC_SCORE',{dynamicScoreEnabled:false});
+    if(families.includes('LEARNING_CONFIDENCE'))add('LEARNING_CONFIDENCE',{learningConfidenceAware:false});
+    if(families.includes('RUNNER'))for(const name of ['TREND_PULLBACK','BREAKOUT'])add('RUNNER:'+name,strategyPatch(name,{exitMode:'PARTIAL_RUNNER'}));
+    if(families.includes('TIME_STOP'))for(const name of ['TREND_PULLBACK','BREAKOUT','MEAN_REVERSION'])add('TIME_STOP:'+name,strategyPatch(name,{timeStopHours:policy.strategyPolicies[name].timeStopHours*1.25}));
+  }
   if(families.includes('COSTS'))for(const multiplier of [1.5,2])add('COSTS:x'+multiplier,{paperFeePct:policy.paperFeePct*multiplier,researchCostMultiplier:multiplier});
   if(families.includes('EXITS'))for(const [name,key] of [['NO_PARTIAL','partialAtR'],['NO_BREAK_EVEN','breakEvenAtR'],['NO_TRAILING','trailingAtR']])add('EXITS:'+name,{strategyPolicies:Object.fromEntries(Object.entries(policy.strategyPolicies).map(([family,rules])=>[family,{...rules,[key]:0}]))});
   if(families.includes('EXITS'))for(const multiplier of [.85,1.15])add('EXITS:TRAILING_DISTANCE_x'+multiplier,{strategyPolicies:Object.fromEntries(Object.entries(policy.strategyPolicies).map(([family,rules])=>[family,{...rules,trailingAtr:rules.trailingAtr*multiplier}]))});
@@ -350,6 +376,18 @@ function researchSensitivity(datasets, rawPolicy, strategy, from, to, families) 
       return {name:v.name,parameters:v.patch,configurationFingerprint:configurationFingerprint(candidate),inSample:inside.metrics,outOfSample:outside.metrics,outOfSampleAnalysis:outcomeAnalysis(outside.trades,policy.allocatedCapital),openAtEnd:outside.openAtEnd,confidence:outside.metrics.trades<30?'INSUFFICIENT_DATA':'DESCRIPTIVE_ONLY'};
     })};
 }
+function compareVersions(datasets,rawPolicy,strategy,from,to,options={}){
+  const {configurationFingerprint,outcomeAnalysis}=require('./research-analysis'),{createHash}=require('node:crypto');
+  const dataFingerprint=createHash('sha256').update(JSON.stringify(datasets)).digest('hex');
+  const rows=[];
+  for(const strategyEngineVersion of ['3','3.1'])for(const costMultiplier of [1,1.5,2]){
+    const policy=mergePolicy({...rawPolicy,strategyEngineVersion,paperFeePct:rawPolicy.paperFeePct*costMultiplier,researchCostMultiplier:costMultiplier});
+    const result=simulatePortfolio(datasets,policy,strategy,from);
+    const oos=options.walkForward?walkForwardPortfolio(datasets,policy,strategy,options):null;
+    rows.push({strategyEngineVersion,costMultiplier,configurationFingerprint:configurationFingerprint(policy),metrics:result.metrics,outcomeAnalysis:outcomeAnalysis(result.trades,policy.allocatedCapital),openAtEnd:result.openAtEnd,walkForward:oos,warnings:[...(oos?.warnings||[]),...(result.metrics.trades<30?['Muestra insuficiente.']:[]),...(costMultiplier>1&&(result.metrics.expectancyR<=0||result.metrics.profitFactor==null||result.metrics.profitFactor<1)?['No demuestra robustez bajo costos adversos.']:[]) ]});
+  }
+  return {method:'PAIRED_SHARED_DATA_PORTFOLIO',dataFingerprint,from,to,capital:rawPolicy.allocatedCapital,settlementAsset:rawPolicy.settlementAsset,automaticWinner:false,automaticActivation:false,rows,caveats:['Mismo dataset, capital, límites y costos por cada nivel de stress.','Funding histórico preservado; stress escala fees y slippage adverso.','La comparación no demuestra rentabilidad futura ni autoriza LIVE.']};
+}
 class ResearchService {
   constructor(binance) {
     this.binance = binance;
@@ -361,6 +399,18 @@ class ResearchService {
     this.stopping=true;
     await this.worker?.terminate();
     while(this.running)await new Promise(resolve=>setTimeout(resolve,50));
+  }
+  async observeScannerRecall(rawPolicy,mode){
+    if(this.running||this.stopping)throw Object.assign(Error('Research ocupado.'),{code:'RESEARCH_BUSY',status:409});
+    this.running=true;
+    try {
+      this.recallCollector ||= new (require('./scanner-recall'))(this.binance);
+      const result=await this.recallCollector.observe({...rawPolicy,mode});
+      const fingerprint=require('./research-analysis').configurationFingerprint({...rawPolicy,mode});
+      if(!this.recallRecord||this.recallRecord.parameters.configurationFingerprint!==fingerprint)this.recallRecord=await db.BacktestRun.create({mode,settlementAsset:rawPolicy.settlementAsset,symbol:'TOP50',strategy:'AUTO',status:'COMPLETED',parameters:{kind:'SCANNER_RECALL',policy:rawPolicy,configurationFingerprint:fingerprint},metrics:{}});
+      await this.recallRecord.update({metrics:{scannerRecallVersions:result.versions,scannerRecallCapture:result}});
+      return this.recallRecord;
+    }finally{this.running=false;}
   }
   async candles(symbol, from, to) {
     const rows = await db.CandleCache.findAll({
@@ -479,7 +529,7 @@ class ResearchService {
         settlementAsset,
         strategy,
         status: "RUNNING",
-        parameters: { from, to, settlementAsset, policy, options, configurationFingerprint: require('./research-analysis').configurationFingerprint(policy), engineVersion: 'research-shared-v3.5' },
+        parameters: { from, to, settlementAsset, policy, options, configurationFingerprint: require('./research-analysis').configurationFingerprint(policy), engineVersion:'research-shared-v3.1',strategyEngineVersion:policy.strategyEngineVersion },
       });
       const datasets = [];
       for (const symbol of symbols) {
@@ -526,4 +576,5 @@ module.exports = {
   portfolioize,
   applyExit,
   computeResearch,
+  compareVersions,
 };
