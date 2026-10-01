@@ -69,4 +69,18 @@ function valuedFillCommission(fill, position) {
   });
   return saved ? Number(fill.commission)*saved.conversionPrice : null;
 }
-module.exports = {valueCommissions,valuedFillCommission,pendingError,pendingMessage,nativeTotals};
+// Presentation only: actual fees and validated equivalents, never reserves.
+function commissionPresentation(items, settlementAsset, complete = true) {
+  const rows=items.map(item=>({amount:String(item.nativeAmount??item.amount),asset:item.nativeAsset??item.asset,convertedAmount:item.convertedAmount}));
+  const assets=nativeTotals(rows).filter(item=>Number(item.amount)!==0).map(native=>{
+    const related=rows.filter(item=>item.asset===native.asset),pending=related.filter(item=>item.convertedAmount==null);
+    const confirmed=related.reduce((sum,item)=>sum+(item.convertedAmount==null?0:Number(item.convertedAmount)),0);
+    return {asset:native.asset,nativeAmount:native.amount,settlementEquivalent:pending.length?null:confirmed,
+      confirmedSettlementEquivalent:confirmed,pendingNativeAmount:pending.length?nativeTotals(pending)[0].amount:'0',
+      valuationStatus:pending.length?'PENDING':'VALUED'};
+  });
+  const confirmedTotal=rows.reduce((sum,item)=>sum+(item.convertedAmount==null?0:Number(item.convertedAmount)),0);
+  const pending=!complete || rows.some(item=>item.convertedAmount==null);
+  return {settlementAsset,valuationStatus:pending?'PENDING':'VALUED',total:pending?null:confirmedTotal,confirmedTotal:!complete&&!rows.length?null:confirmedTotal,assets};
+}
+module.exports = {valueCommissions,valuedFillCommission,pendingError,pendingMessage,nativeTotals,commissionPresentation};

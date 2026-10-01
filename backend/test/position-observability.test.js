@@ -27,6 +27,9 @@ test('opening projection keeps initial and current exposure equal without redund
   assert.equal(audit.initialExposure.margin, 600);
   assert.equal(audit.currentExposure.margin, 600);
   assert.equal(audit.currentExposure.reductionPct, 0);
+  assert.equal(audit.unrealizedResult.accumulatedNetPnl,23.73);
+  assert.equal(audit.realizedResult.commissionSummary.total,.27);
+  assert.deepEqual(audit.realizedResult.commissionSummary.assets.map(row=>row.asset),['USDT']);
 });
 
 test('partial preserves immutable initial quantity/margin and exposes current exposure, released margin and realized PnL', () => {
@@ -101,6 +104,14 @@ test('duplicate persisted partial evidence produces one timeline event', () => {
   const fill = { orderId: 2, side: 'SELL', quantity: 40, price: 5.16, commission: .09, commissionAsset: 'USDT', realizedPnl: 6.4, executedAt: '2026-09-30T10:00:00.000Z' };
   const audit = projectPositionHistory(sample({ remainingQuantity: 80, partialTaken: true }), [entryOrder, partial, partial], [entryFill, fill], [], now);
   assert.equal(audit.managementTimeline.filter(event => event.type === 'PARTIAL_EXIT').length, 1);
+});
+
+test('legacy aggregate fee presentation never invents native asset evidence',()=>{
+ const audit=projectPositionHistory(sample({fees:0.00000001}),[],[],[],now);
+ assert.equal(audit.realizedResult.commissionSummary.total,0.00000001);
+ assert.deepEqual(audit.realizedResult.commissionSummary.assets,[]);
+ const unknown=projectPositionHistory(sample({fees:null,netPnl:null}),[],[],[],now);
+ assert.equal(unknown.realizedResult.commissionSummary.total,null);
 });
 test('safety close projection merges its order and summary, keeps actual cause and never triggers time stop',()=>{
  const p=sample({status:'CLOSED',remainingQuantity:0,closedAt:'2026-09-30T09:00:06Z',closeReason:'BINANCE_CONFIRMED_CLOSE',thesis:{executionFailure:{message:'Hard Stop no confirmado por REST; no se continúa a Take Profit.'}}});

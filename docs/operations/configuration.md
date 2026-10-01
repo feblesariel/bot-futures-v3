@@ -107,7 +107,7 @@ Leverage, posiciones, topN/watchN y conteos Learning deben ser enteros. La polic
 
 ## Estimaciones y preparación LIVE
 
-`paperFeePct` sigue siendo PAPER_ONLY. `liveFeeEstimatePct` es un piso de seguridad para costos futuros y reservas de fees conocidas pendientes; no es la comisión que Binance cobra. No existe un “BNB fee %” configurable. Fuente Spot, vela UTC 1m y backoff son defaults internos; importe real, evidencia y conversiones son readonly. [Convención y fuentes](../reference/live-commissions.md).
+`paperFeePct` sigue siendo PAPER_ONLY. `liveFeeEstimatePct` es un piso de seguridad para costos futuros y reservas de fees conocidas pendientes; no es la comisión que Binance cobra. No existe un “BNB fee %” configurable. Fuente Spot, vela UTC 1m y backoff son defaults internos; importe real, evidencia y conversiones son readonly. [Convención y fuentes](../reference/live-commissions.md). La stablecoin activa fija la moneda principal de comisiones y resultados; no existe una moneda de presentación separada. `liveFeeEstimatePct` nunca se muestra como comisión pagada.
 
 En LIVE, Allocated Capital limita gasto; no cambia Account/Bot Equity, high-water mark ni PnL. PAPER utiliza un solo capital inicial para cuenta y presupuesto: se modifica mediante reset total confirmado, no mediante un campo Allocation independiente. First run inicializa la cuenta desde Capital inicial PAPER. Reiniciar PAPER es una acción aparte, confirmada, que elimina toda la simulación y fija saldo/asignación al nuevo capital. No toca LIVE. [Fórmulas](../reference/capital-management.md).
 

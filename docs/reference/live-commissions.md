@@ -32,6 +32,24 @@ El proveedor usa Binance **Spot público**, sin ticker actual ni precio de deriv
 
 Ejemplo ilustrativo: `0.00001 BNB` con cierre histórico `600 USDT/BNB` equivale a `0.006 USDT`. Ambos importes permanecen diferenciados.
 
+## Presentación en la stablecoin activa
+
+La cifra principal suma equivalentes históricos de fees reales en `settlementAsset`, nunca unidades nativas ni estimate + actual. La card usa hasta dos líneas secundarias; Detalle del rendimiento muestra todos los activos. Los importes se formatean hasta ocho decimales; el redondeo visual no altera lo persistido.
+
+| Caso ilustrativo | Valor principal | Desglose secundario |
+| --- | --- | --- |
+| Sólo USDT | 0,0321 USDT | Ninguno |
+| Sólo USDC | 0,0184 USDC | Ninguno |
+| BNB + USDT | 0,0321 USDT | 0,00002941 BNB ≈ 0,0226 USDT · 0,0095 USDT |
+| Sólo BNB, contexto USDC | 0,0218 USDC | 0,000028 BNB ≈ 0,0218 USDC |
+| Conversión incompleta | 0,021 USDT confirmados | Pendiente: 0,00000291 BNB |
+
+No aparecen filas con importe cero. BNB es un caso habitual, no una restricción: la UI acepta cualquier activo validado. En USDC se prioriza BNBUSDC histórico; un bridge sólo utiliza mercados y evidencia ya verificados por el proveedor.
+
+`commissionPresentation` proyecta `settlementAsset`, `total`, `confirmedTotal`, `valuationStatus` y `assets[]`. Cada asset contiene `nativeAmount`, `settlementEquivalent`, `confirmedSettlementEquivalent`, `pendingNativeAmount` y estado. El total definitivo es null si falta algún equivalente; reservas y estimaciones quedan fuera. Accounting publica `selected.commissionSummary`; el detalle utiliza `realizedResult.commissionSummary`. React formatea sin convertir ni sumar dinero.
+
+Una vela aún abierta deja PENDING y el retry normal espera su cierre; no es un fallo de ejecución. Al completar la valoración, el siguiente refresh actualiza la cifra y habilita el neto definitivo. Fuentes, timestamps, tasa, camino y referencias por fill siguen en detalle avanzado.
+
 ## Reserva provisional
 
 Mientras falta conversión, `convertedAmount=null`. La reserva se registra aparte:

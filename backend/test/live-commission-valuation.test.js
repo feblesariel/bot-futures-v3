@@ -2,7 +2,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {service,resetModels,row}=require('./helpers');
 const Prices=service('commission-prices');
-const {valueCommissions,valuedFillCommission}=service('commissions');
+const {valueCommissions,valuedFillCommission,commissionPresentation}=service('commissions');
 const {AccountingService,riskNet,periodKeys}=service('accounting');
 const {PortfolioRiskEngine}=service('portfolio');
 const Engine=service('engine'),Learning=service('learning');
@@ -19,6 +19,20 @@ function provider(markets=[market('BNB','USDT')],rates={'BNBUSDT':768.45},change
 test('USDT fee in USDT settlement uses native evidence with no price provider',async()=>{
  const v=await valueCommissions([fill(1,'USDT','0.004')],'USDT',{},()=>assert.fail('no FX'));
  assert.equal(v.convertedTotal,0.004);assert.equal(v.commissions[0].nativeAmount,'0.004');assert.equal(v.commissions[0].priceTimestamp,at);
+});
+
+test('commission presentation groups actual native assets and settlement equivalents without reserves',()=>{
+ const rows=[{amount:'0.00001',asset:'BNB',convertedAmount:.0076},{amount:'0.00002',asset:'BNB',convertedAmount:.0153},{amount:'0.005',asset:'USDT',convertedAmount:.005},{amount:'0',asset:'XYZ',convertedAmount:0,provisionalAmount:100}];
+ const summary=commissionPresentation(rows,'USDT');
+ assert.equal(summary.valuationStatus,'VALUED');assert.ok(Math.abs(summary.total-.0279)<1e-12);assert.equal(summary.assets.length,2);
+ assert.equal(summary.assets[0].nativeAmount,'0.00003');assert.ok(Math.abs(summary.assets[0].settlementEquivalent-.0229)<1e-12);
+ const pending=commissionPresentation([...rows,{amount:'0.00000291',asset:'BNB',convertedAmount:null,provisionalAmount:999}],'USDT');
+ assert.equal(pending.total,null);assert.equal(pending.confirmedTotal,summary.total);assert.equal(pending.assets[0].pendingNativeAmount,'0.00000291');
+ const valued=commissionPresentation([...rows,{amount:'0.00000291',asset:'BNB',convertedAmount:.002}],'USDT');
+ assert.ok(Math.abs(valued.total-.0299)<1e-12);assert.deepEqual(commissionPresentation(rows,'USDT'),summary);
+ const usdc=commissionPresentation([{nativeAmount:'0.000028',nativeAsset:'BNB',convertedAmount:.0218}],'USDC');
+ assert.equal(usdc.settlementAsset,'USDC');assert.equal(usdc.total,.0218);
+ const unknown=commissionPresentation([],'USDT',false);assert.equal(unknown.total,null);assert.equal(unknown.confirmedTotal,null);
 });
 test('BNB to USDT direct uses a completed historical 1m close with full raw evidence',async()=>{
  const p=provider(),v=await valueCommissions([fill()],'USDT',{},p.resolve);
@@ -158,6 +172,7 @@ test('financial presentation shows Binance margin and availability while net/fee
  resetModels({Position:{},Fill:{findAll:async()=>[executionFill]},Order:{findAll:async()=>[{id:7,kind:'ENTRY'}]}});
  const result=await new AccountingService().presentation({mode:'LIVE',settlementAsset:'USDT'},null,[{asset:'USDT',accountEquity:1000,availableBalance:900,usedMargin:5.85}],new Date(at+60000));
  assert.equal(result.selected.marginBalance,1000);assert.equal(result.selected.availableBalance,900);assert.equal(result.selected.feesToday,null);assert.equal(result.selected.realizedTradingPnlToday,0);assert.equal(result.selected.realizedPnlToday,null);assert.equal(result.summary.totalMarginBalance,1000);assert.deepEqual(result.selected.feesNativeToday,[{asset:'BNB',amount:'0.00000297'}]);
+ assert.equal(result.selected.commissionSummary.total,null);assert.equal(result.selected.commissionSummary.confirmedTotal,0);assert.equal(result.selected.commissionSummary.assets[0].pendingNativeAmount,'0.00000297');
 });
 test('Learning excludes incomplete net valuation even if a legacy record has netPnl zero',async()=>{
  const pending={strategy:'TREND_PULLBACK',netPnl:0,thesis:{commissionAccounting:{status:'PENDING'}}},valued={strategy:'TREND_PULLBACK',netPnl:1,thesis:{commissionAccounting:{status:'VALUED'}}};

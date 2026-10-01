@@ -43,6 +43,9 @@ La interfaz incluye este glosario desde **Ayuda**. Estas definiciones describen 
 
 - **Comisión nativa**: importe y commissionAsset exactos de userTrades.
 - **Comisión valorada**: equivalente histórico con precio, fuente, referencia y timestamps conservados.
+- **Comisiones confirmadas en settlement**: subtotal de equivalentes disponibles; con fees pendientes no es el total definitivo.
+- **PnL neto definitivo**: realizado por precio menos comisiones valoradas más funding; pendiente cuando falta valoración.
+- **SAFETY_FLATTEN_PROTECTION_UNCONFIRMED**: cierre de seguridad porque no se pudo demostrar protección Binance; distinto de Stop Loss o Take Profit.
 - **COMMISSION_VALUATION_PENDING**: fee nativa confirmada sin equivalente; warning con reserva válida y ejecución protegida.
 - **BINANCE_FILL_UNKNOWN**: trades incompletos; exige reconciliación y bloquea entradas.
 - **Intent**: Order persistida antes del POST con clientOrderId estable.

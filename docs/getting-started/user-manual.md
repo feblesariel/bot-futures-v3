@@ -49,13 +49,13 @@ Si falta valoración de una comisión, los balances Binance y el riesgo estructu
 
 ## Posiciones y detalle
 
-La tabla prioriza contrato/dirección, tamaño, margen, entrada/mark, PnL/ROI, stop, objetivo y leverage. Detalle separa exposición inicial y actual, resultado, gestión y contexto de entrada.
+El detalle muestra símbolo, estrategia, entorno y stablecoin, seguido de PnL, R y duración. En abiertas se ven entrada, precio actual, tamaño/margen, SL, TP y riesgo; si tamaño y margen coinciden no se duplican. Inicial → Actual aparece sólo ante cambios confirmados. En cerradas se priorizan resultado final, motivo, entrada → salida, cantidad inicial, comisiones y funding; el remanente cero queda en detalle avanzado.
 
-Por qué abrió esta operación muestra estrategia, régimen, score, razones, niveles y sizing persistidos. No utiliza mercado actual para explicar el pasado. Score y confidence no son probabilidades.
+Por qué entró muestra estrategia, score y hasta tres razones legibles del contexto persistido. Ver análisis completo conserva razones, score breakdown, features, correlación, Learning y allocation/sizing históricos. No utiliza mercado actual para explicar el pasado. Score y confidence no son probabilidades.
 
 Después de un parcial, la cantidad inicial se conserva y el remanente disminuye. Margen liberado vuelve a disponibilidad y no es ganancia. Una posición CLOSED conserva tamaño y precios iniciales confirmados, aunque restante sea cero.
 
-La timeline utiliza snapshots, Orders, Fills, stopUpdates y eventos. Datos antiguos sin evidencia muestran No disponible; el desglose técnico permanece en API/journal. Una externa no recibe señales atribuidas a V3 y es sólo lectura.
+Qué fue haciendo muestra apertura, parcial, BE, trailing, cambios de stop, funding, cierre y recovery relevante. Se basa en snapshots, Orders, Fills, stopUpdates y eventos; no muestra polls, ticks ni retries. Cada cierre conserva su identificador y motivo, sin duplicar su resumen. El time stop sólo dice Ejecutado cuando fue la causa real; de otro modo queda No activado. Un cierre de seguridad explica su causa humana; el código permanece bajo Detalle técnico y financiero, cerrado por defecto, junto con todas las proyecciones, IDs, órdenes, fills, conversiones, stop history y MFE/MAE. Datos sin evidencia muestran No disponible. Una externa es sólo lectura y no recibe gestión atribuida a V3.
 
 ## Estados y recuperación
 
@@ -85,7 +85,7 @@ Guarde API Key/Secret cifrados y pruebe conexión. El preflight muestra ✓ corr
 
 Una externa en el mismo contrato bloquea ENTRY; otras se evalúan con límites de cuenta. No se cierran, cancelan ni modifican desde esta preparación. Seleccionar LIVE para lectura no habilita ejecución autónoma. [Condiciones LIVE](../operations/live-mode.md).
 
-Comisiones Binance en Detalle muestra nativos por activo y equivalente histórico, o Valoración pendiente. Una comisión conocida sin convertir no equivale a un fill incierto; fills incompletos sí bloquean entradas. Learning espera el neto completo. [Comisiones LIVE](../reference/live-commissions.md).
+Comisiones hoy y las comisiones del detalle priorizan el total equivalente en la stablecoin activa. Si todas son USDT/USDC del contexto, muestran sólo el total. Si hay BNB u otros activos, añaden un desglose nativo compacto; Detalle del rendimiento permite leerlo completo. Mientras falta conversión, muestran el subtotal confirmado y los nativos pendientes; el neto definitivo y los resultados 7/30 días permanecen pendientes. Una comisión conocida sin convertir no equivale a un fill incierto; fills incompletos sí bloquean entradas. Learning espera el neto completo. [Comisiones LIVE](../reference/live-commissions.md).
 
 ## Reset PAPER
 

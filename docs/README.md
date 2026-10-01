@@ -1,6 +1,6 @@
 # Documentación de Trading Bot V3
 
-Guías de uso y referencias técnicas. Los documentos describen comportamiento y procedimientos; los resultados de una ejecución concreta se registran por separado.
+Guías de uso y referencias técnicas. La documentación canónica conserva comportamiento y procedimientos; los resultados puntuales se comunican en la entrega, sin añadir informes de incidentes al repositorio.
 
 ## Cómo empezar
 

@@ -21,6 +21,7 @@ import {
 import { Card, MetricCard as Metric, EmptyState as Empty, Badge, DataTable as Table, LoadingState as SectionLoading, ErrorState as SectionError, Pagination as Pager, Button, Modal, Alert, FormField, AppShell, Sidebar, PageContainer, BadgeGroup, ButtonGroup } from './components/ui';
 import PositionDetail, { ManagementBadges } from './components/position-detail';
 import PerformanceCards from './components/performance-cards';
+import {CommissionDetail,commissionSummary} from './components/commissions';
 
 const pages = [
   ["center", "Centro de mando"],
@@ -1025,8 +1026,9 @@ function CommandCenter({
           </div>
         </Card>
         <Card title="Rendimiento V3" className="command-performance">
-          <PerformanceCards performance={performance} account={account} risk={risk} mode={d.mode}/>
+          <PerformanceCards performance={performance} account={account} risk={risk} mode={d.mode} settlementAsset={d.settlementAsset}/>
           <details className="performance-detail"><summary>Detalle del rendimiento</summary>
+            <CommissionDetail summary={commissionSummary(account.commissionSummary,account.feesToday,account.feesNativeToday,account.valuationPending,d.settlementAsset)}/>
             <div className="inline-stats">
               <span>Operaciones cerradas hoy: <b>{performance.today?.trades ?? 0}</b></span>
               <span>R neto de cierres hoy: <b>{formatR(performance.today?.r)}</b></span>

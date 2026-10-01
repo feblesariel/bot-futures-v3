@@ -32,7 +32,7 @@ Crash de Node, restart manual o reboot requieren arranque externo. initialize re
 
 ## Persistencia de la gestión
 
-Orders/Fills auditan apertura, parciales y cierres; `exitState.stopUpdates` audita BE/trailing; `fundingState.events` guarda pagos nuevos; Event con `positionId` aporta recovery/reconciliación relevante. MFE/MAE usa checkpoints y no se convierte en log de ticks. La API proyecta `initialExposure`, `currentExposure`, `realizedResult`, `unrealizedResult`, `riskEvolution`, `managementState` y `managementTimeline` con el `policySnapshot` de cada posición.
+Orders/Fills auditan apertura, parciales y cierres; `exitState.stopUpdates` audita BE/trailing; `fundingState.events` guarda pagos nuevos; Event con `positionId` aporta recovery/reconciliación relevante. MFE/MAE usa checkpoints y no se convierte en log de ticks. La API proyecta `initialExposure`, `currentExposure`, `realizedResult`, `unrealizedResult`, `riskEvolution`, `managementState` y `managementTimeline` con el `policySnapshot` de cada posición. La UI oculta detalles internos bajo disclosure sin borrar historia ni alterar gestión. El cierre de seguridad mantiene el motivo de negocio; una posición cerrada por otra causa no marca el time stop como ejecutado.
 
 ## Recuperación LIVE
 

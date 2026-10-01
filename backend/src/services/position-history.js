@@ -104,7 +104,16 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
   const funding = finite(p.funding) ?? 0;
   const commissionAssetsValid = convertedFees.every(value=>value !== null);
   const calculatedNet = gross != null && fees != null && commissionAssetsValid ? gross - fees + funding : null;
+  const feeEvidence=fills.length
+    ? fills.map((fill,index)=>({amount:fill.commission??0,asset:fill.commissionAsset||p.settlementAsset,convertedAmount:convertedFees[index]}))
+    : p.thesis?.commissionAccounting?.commissions || [];
+  const commissionSummary=require('./commissions').commissionPresentation(feeEvidence,p.settlementAsset,
+    p.thesis?.commissionAccounting?.status!=='FILL_UNKNOWN' && feeEvidence.length>0);
+  // A legacy aggregate is not evidence of which asset Binance actually charged.
+  if(!feeEvidence.length && fees!=null && !valuationPending)
+    Object.assign(commissionSummary,{total:fees,confirmedTotal:fees,valuationStatus:'VALUED'});
   const realizedResult = {
+    commissionSummary,
     grossPnl: gross, commissions: fees, funding,
     nativeFees:p.thesis?.commissionAccounting?.feesNative||[],valuationStatus:p.thesis?.commissionAccounting?.status||'VALUED',pendingFees:p.thesis?.commissionAccounting?.commissions?.filter(item=>item.status==='PENDING')||[],
     netPnl: valuationPending ? null : finite(p.netPnl) ?? calculatedNet,
@@ -116,6 +125,7 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     reconciles: calculatedNet == null || finite(p.netPnl) == null ? null : Math.abs(calculatedNet - finite(p.netPnl)) < 1e-8,
   };
   const unrealizedResult = {
+    accumulatedNetPnl: realizedResult.netPnl!=null && finite(p.unrealizedPnl)!=null ? realizedResult.netPnl+finite(p.unrealizedPnl) : null,
     pnl: finite(p.unrealizedPnl), quantity: remainingQuantity,
     formula: p.mode === 'LIVE' ? 'Binance mark PnL for remaining quantity' : '(currentPrice - entryPrice) x remainingQuantity x side',
   };

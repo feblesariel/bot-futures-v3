@@ -2,7 +2,7 @@ const db = require('../models');
 const { Op } = require('sequelize');
 const n = value => Number(value || 0);
 const fault = (message, code) => Object.assign(Error(message), { code, status: 409 });
-const {valuedFillCommission,nativeTotals} = require('./commissions');
+const {valuedFillCommission,nativeTotals,commissionPresentation} = require('./commissions');
 
 function riskNet(position) {
   const accounting=position.thesis?.commissionAccounting;
@@ -126,6 +126,7 @@ class AccountingService {
         realizedTradingPnlToday: realized.grossPnl, feesToday: realized.valid ? realized.fees : null,
         realizedPnlToday: realized.valid ? realized.grossPnl - realized.fees : null,
         feesNativeToday:nativeTotals(realized.movements.flatMap(m=>m.nativeCommissions||[])),
+        commissionSummary:commissionPresentation(realized.movements.flatMap(m=>m.nativeCommissions||[]),a.asset),
         valuationPending:!realized.valid,realizedMovementsToday: realized.movements };
     });
     const selected = balances.find(a => a.asset === bot.settlementAsset) || null;

@@ -11,7 +11,7 @@ export function Input(props) { return <input {...props} />; }
 export function Select({ children, ...props }) { return <select {...props}>{children}</select>; }
 export function FormField({ label, help, children }) { return <label>{label}{children}{help && <small>{help}</small>}</label>; }
 export function Alert({ children, tone = 'warn' }) { return <div className={`alert ${tone}`} role="status">{children}</div>; }
-export function Modal({ title, children, close }) {
+export function Modal({ title, children, close, className = '' }) {
   const dialog = React.useRef(null);
   const closeRef = React.useRef(close);
   const titleId = React.useId();
@@ -20,7 +20,13 @@ export function Modal({ title, children, close }) {
     const previousFocus = document.activeElement;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    const focusable = () => [...(dialog.current?.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]') || [])].filter(element => element.getClientRects().length > 0);
+    const visible = element => {
+      if (!element.getClientRects().length) return false;
+      for (let parent=element.parentElement; parent && parent!==dialog.current; parent=parent.parentElement)
+        if (parent.tagName==='DETAILS' && !parent.open && !parent.querySelector(':scope > summary')?.contains(element)) return false;
+      return true;
+    };
+    const focusable = () => [...(dialog.current?.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"]') || [])].filter(visible);
     (focusable()[0] || dialog.current)?.focus();
     const onKey = event => {
       if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); }
@@ -38,7 +44,7 @@ export function Modal({ title, children, close }) {
       if (previousFocus?.isConnected) previousFocus.focus();
     };
   }, []);
-  return <div className="modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}><section ref={dialog} tabIndex={-1} className="modal card" role="dialog" aria-modal="true" aria-labelledby={titleId}><div className="card-head"><h2 id={titleId}>{title}</h2><Button variant="ghost" onClick={close}>Cerrar</Button></div>{children}</section></div>;
+  return <div className="modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}><section ref={dialog} tabIndex={-1} className={`modal card ${className}`} role="dialog" aria-modal="true" aria-labelledby={titleId}><div className="card-head"><h2 id={titleId}>{title}</h2><Button variant="ghost" onClick={close}>Cerrar</Button></div>{children}</section></div>;
 }
 export function LoadingState({ text = 'Cargando información…' }) { return <div className="section-loading" role="status"><div className="spinner" /><span>{text}</span></div>; }
 export function ErrorState({ message, retry = () => window.location.reload() }) { return <div className="section-error" role="alert"><h2>No se pudo cargar esta sección</h2><p>{message || 'Ocurrió un problema al consultar el servidor.'}</p><Button variant="primary" onClick={retry}>Reintentar</Button></div>; }

@@ -232,7 +232,7 @@ Reset total PAPER es transaccional, con confirmación RESET PAPER y aceptación 
 
 ## 16. Presentación y recovery
 
-El detalle humano utiliza contexto persistido de entrada y separa tamaño inicial confirmado de remanente. El desglose técnico permanece en API/journal; los datos históricos ausentes se muestran como No disponible.
+El detalle humano utiliza contexto persistido de entrada y muestra Inicial → Actual sólo ante diferencias confirmadas. El desglose técnico completo permanece en API/journal y en disclosures cerrados del modal, junto con Orders/Fills, IDs y evidencia de conversión. Los datos históricos ausentes se muestran como No disponible; un neto sin fees valoradas queda pendiente. [Presentación](../getting-started/user-manual.md#posiciones-y-detalle).
 
 Una Decision REJECTED_EXECUTION no prueba ausencia de fill. Para clasificar el resultado se consultan intent, clientOrderId, órdenes y trades. La resolución e idempotencia se documentan en [Reconciliación](order-reconciliation.md).
 

@@ -8,7 +8,7 @@ Se conservan fuentes, assets, package manifests y lockfiles, tests permanentes, 
 
 No se versionan node_modules, .env, secretos, frontend/dist, logs, caches, coverage ni reportes privados. El build genera frontend/dist, utilizado por Express: no eliminarlo de una instalación en uso para limpiar el repositorio. Tampoco borrar configuración, tablas o datos operativos.
 
-Los reportes locales de diagnóstico pueden eliminarse cuando se haya trasladado la información técnica necesaria a la documentación y ya no se requiera esa captura. No publicar balances, trades o IDs de cuenta. El historial financiero en MySQL no es un reporte descartable.
+No deje informes de incidente, evidencias privadas, dumps, screenshots, outputs ni scripts one-off en el working tree. Tras verificar su origen, elimine únicamente temporales creados para la tarea; incorpore conocimiento durable a las referencias canónicas. Conserve documentos históricos del usuario y tests permanentes, aunque sus nombres incluyan incident o audit. El historial financiero en MySQL no es un archivo descartable.
 
 ## Suite permanente
 
@@ -31,7 +31,7 @@ Las pruebas Node reemplazan models/config y usan transportes aislados. Requieren
 | accounting / history / observability | PnL, capital, snapshots, parciales y trazabilidad |
 | engine-recovery | Degradación, recuperación y START |
 | market / strategies / research | Frescura, contexto, cartera cronológica y OOS |
-| frontend | Formatos y unidades |
+| frontend | Formatos, comisiones por settlement, pendientes y detalle de posición con disclosures |
 
 Los archivos concretos están en backend/test y frontend/test. Conserve el resultado real de cada validación en el registro de entrega; no fijar conteos ni PASS históricos en estas guías.
 

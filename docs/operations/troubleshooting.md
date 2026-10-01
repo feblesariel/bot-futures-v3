@@ -43,7 +43,7 @@ Un intento definitivamente sin fill termina ENTRY_FAILED, conservando historia s
 
 ## Comisiones y resultados
 
-COMMISSION_VALUATION_PENDING conserva comisión nativa conocida sin equivalente histórico. Revise thesis.commissionAccounting, fillTimestamp, attempts/nextRetryAt y evidencia Spot. No cerrar la posición ni desactivar pago BNB para resolver contabilidad.
+COMMISSION_VALUATION_PENDING conserva comisión nativa conocida sin equivalente histórico. Revise thesis.commissionAccounting, fillTimestamp, attempts/nextRetryAt y evidencia Spot. No cerrar la posición ni desactivar pago BNB para resolver contabilidad. Si la vela del minuto del fill aún está abierta, esperar cierre y backoff es normal. El subtotal confirmado no incluye reservas; un neto pendiente no contradice el saldo Binance. [Desglose y convención](../reference/live-commissions.md).
 
 BINANCE_FILL_UNKNOWN significa trades incompletos y bloquea entradas. Activo desconocido, contradicción o reserva inválida también bloquean. [Comisiones LIVE](../reference/live-commissions.md).
 

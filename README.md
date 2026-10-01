@@ -17,6 +17,10 @@ Abra `http://localhost:3003`, o el puerto configurado. Setup instala dependencia
 
 Consulte [Instalación](docs/getting-started/installation.md) y [Mantenimiento](docs/operations/repository-maintenance.md) antes de actualizar una instalación existente.
 
+## Lectura de resultados
+
+Comisiones hoy prioriza el total en USDT/USDC; el desglose nativo aparece sólo si aporta información. Una valoración incompleta muestra el subtotal confirmado y los pendientes. El detalle de posición presenta resultado, protección, gestión y timeline humana, con evidencia completa en disclosures. [Manual de uso](docs/getting-started/user-manual.md).
+
 ## Documentación
 
 El [índice de documentación](docs/README.md) reúne las guías por tema:

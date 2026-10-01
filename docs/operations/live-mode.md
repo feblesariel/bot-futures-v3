@@ -43,7 +43,7 @@ La trazabilidad utiliza órdenes propias `BOTV3_`, trades reconciliados, income 
 
 ## Comisiones multi-activo LIVE
 
-El proveedor público Spot valora cada fill con la vela UTC completa de 1m y conserva nativo, fuente, camino y evidencia. Una valoración pendiente no degrada por sí sola una exposición protegida con reserva válida; los netos exactos permanecen pendientes. No deshabilitar feeBurn como workaround. [Convención, estados y reintentos](../reference/live-commissions.md).
+El proveedor público Spot valora cada fill con la vela UTC completa de 1m y conserva nativo, fuente, camino y evidencia. Una valoración pendiente no degrada por sí sola una exposición protegida con reserva válida; los netos exactos permanecen pendientes. No deshabilitar feeBurn como workaround. [Convención, estados y reintentos](../reference/live-commissions.md). La presentación prioriza el total equivalente en la moneda activa y conserva el desglose nativo bajo detalle; no altera native fees, Binance, balances ni protecciones.
 
 ---
 

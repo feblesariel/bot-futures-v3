@@ -14,7 +14,7 @@ Antes de ejecutar, preparePaperPlan reserva comisión de entrada y pérdida inme
 
 Funding HEAD ya usa intervalo de metadata (fallback8h), no8h fijo siempre. La tasa de entrada se mantiene para pagos posteriores y el precio utilizado es el observado al contabilizar; rateSource/estimated lo declaran. Cambios posteriores de tasa/intervalo y downtime siguen siendo limitaciones. No se fabrican ticks/fills ni funding exacto ausente. Research stress x1,5/x2 evalúa costos separadamente.
 
-Al cerrar, margin/notional/remainingQuantity actuales pueden ser cero; Detalle usa tamaño financiero inicial confirmado y muestra remanente por separado. El historial antiguo se reconstruye sólo desde datos persistidos fiables; margen/leverage ausentes muestran No disponible.
+Al cerrar, margin/notional/remainingQuantity actuales pueden ser cero; el detalle prioriza entrada/salida y tamaño inicial confirmado. El remanente queda en evidencia avanzada. El historial antiguo se reconstruye sólo desde datos persistidos fiables; margen/leverage desconocidos no se inventan.
 
 La herramienta **Prueba técnica PAPER** genera un LONG/SHORT con precio WS real y pasa por ranking, riesgo y ejecución PAPER. Omite el detector estratégico y el cooldown de reentrada de pruebas; respeta capital, exposición, lock y filtros. Verifica el circuito, no la rentabilidad. Sus operaciones se excluyen de Learning.
 
@@ -31,6 +31,8 @@ DEGRADED bloquea nuevas entradas. Con lease y precio fresco, onTick sigue llaman
 Entrada, parcial y cierre quedan en Orders/Fills. `thesis.initialExecution` conserva cantidad, precio, nocional, margen, leverage y riesgo iniciales. `remainingQuantity/notional/margin/plannedRiskUsd/currentStop` describen lo que queda. Stop updates sólo se guardan cuando mejoran y se deduplican al presentarlos. Cada funding PAPER futuro guarda hora programada, importe, tasa, cantidad y precio observado; no se inventan pagos antiguos.
 
 Tras restart, el detalle reconstruye apertura, parciales, BE, trailing, funding y cierre desde MySQL. No depende de memoria runtime ni escribe por tick para formar la timeline.
+
+Las comisiones PAPER ya están en la stablecoin simulada: Comisiones hoy muestra sólo su total, sin BNB ni equivalentes redundantes. Conserva tarifa y fills simulados existentes. [Lectura del detalle](../getting-started/user-manual.md#posiciones-y-detalle).
 
 ---
 

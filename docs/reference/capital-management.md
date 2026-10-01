@@ -117,7 +117,7 @@ La exposición inicial confirmada se toma de `thesis.initialExecution`; si falta
 
 La exposición actual usa `remainingQuantity`, `notional` y `margin`. Margen liberado = margen inicial confirmado − margen actual; describe capital ya no reservado, no ganancia. Riesgo inicial permanece inmutable. Riesgo abierto usa stop vigente y cantidad restante; puede reducirse por cantidad, stop o ambos.
 
-`realizedResult.netPnl` reconcilia `grossPnl - fees + funding`. El flotante usa sólo `remainingQuantity`. La tarjeta diaria usa fills propios de hoy UTC menos sus comisiones valoradas, incluso en posiciones abiertas. Si falta conversión, el neto exacto queda pendiente; las comisiones nativas permanecen visibles.
+`realizedResult.netPnl` reconcilia `grossPnl - fees + funding`. El flotante usa sólo `remainingQuantity`. La tarjeta diaria usa fills propios de hoy UTC menos sus comisiones valoradas, incluso en posiciones abiertas. Si falta conversión, el neto exacto queda pendiente; las comisiones nativas permanecen visibles. `unrealizedResult.accumulatedNetPnl` suma realizado neto y flotante sólo cuando ambos están disponibles. Mientras falta fee valuation el resumen abierto muestra PnL no realizado, sin llamarlo neto definitivo. `commissionSummary` expone total o subtotal confirmado y pendientes; las reservas no son comisiones pagadas. [Desglose por activo](live-commissions.md#presentación-en-la-stablecoin-activa).
 
 ## Comisiones y exposición provisional LIVE
 
