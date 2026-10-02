@@ -19,26 +19,35 @@ const text = new TextDecoder("utf-8", { fatal: true }).decode(
   fs.readFileSync(path.join(root, "README.md")),
 );
 for (const title of [
-  "Qué es",
-  "Arquitectura",
-  "Requisitos",
-  "Instalación",
-  "Configuración inicial",
-  "Cómo iniciar",
-  "Futuros",
-  "FX",
-  "Centro de mando",
-  "Portafolio",
-  "Seguridad",
-  "Base de datos",
-  "Recuperación/restart",
-  "Variables de entorno",
-  "Comandos",
-  "Limitaciones",
+  "1. Qué hace",
+  "2. Arranque del bot",
+  "3. Universo y scanner",
+  "4. Market data y timeframes",
+  "5. Régimen",
+  "6. Selector de estrategias",
+  "7. Mean Reversion",
+  "8. Trend Pullback",
+  "9. Breakout",
+  "10. Opportunity / episodio",
+  "11. Confirmación",
+  "12. Score",
+  "13. Batch / selección",
+  "14. Risk / portfolio",
+  "15. Sizing",
+  "16. Leverage y margin",
+  "17. Ejecución PAPER",
+  "18. Ejecución LIVE",
+  "19. Exit manager",
+  "20. Formas de cierre",
+  "21. Contabilidad",
+  "22. Restart / recovery",
+  "23. Learning",
+  "24. Ejemplo completo",
+  "25. Resumen visual",
 ])
   if (!text.includes("## " + title + "\n"))
     errors.push("Falta sección: " + title);
-if (!text.startsWith("# Trading Bot V3\n"))
+if (!text.startsWith("# Trading Bot V3 — Futuros\n"))
   errors.push("Nombre oficial incorrecto.");
 for (const m of text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g))
   if (
@@ -50,4 +59,4 @@ if (errors.length) {
   console.error(errors.join("\n"));
   process.exitCode = 1;
 } else
-  console.log("Documentation OK: README.md único, 16 secciones canónicas.");
+  console.log("Documentation OK: README.md único, 25 secciones canónicas de Futuros.");
