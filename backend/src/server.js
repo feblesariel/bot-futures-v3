@@ -19,6 +19,7 @@ const { opportunitiesCounts, opportunitiesPage, opportunityDetail } = require('.
 const { initializePaper, hasPaperActivity, transferPaperSettlement } = require('./services/accounting');
 const { scannerView } = require('./services/scanner-view');
 const connectionDiagnostics = require('./services/connection-diagnostics');
+const FX_ENABLED = process.env.FX_ENABLED === 'true';
 const safeException = error => ({
   name: /^[A-Za-z0-9_]{1,64}$/.test(String(error?.name || '')) ? error.name : 'Error',
   code: /^[A-Za-z0-9_-]{1,64}$/.test(String(error?.code || error?.original?.code || '')) ? (error.code || error.original.code) : null,
@@ -72,10 +73,10 @@ async function main() {
     binance = new Binance(secrets, events),
     telegram = new Telegram(events);
   engine = new Engine(binance, events, telegram);
-  fx = new (require('./services/fx/engine'))(db,secrets,{liveEnabled:cfg.fxLiveEnabled,leaseReady:()=>leaseReady,notify:async(type,data)=>{const text=require('./services/fx/notifications').format(type,data);if(text)await telegram.send(text);}});
+  if (FX_ENABLED) fx = new (require('./services/fx/engine'))(db,secrets,{liveEnabled:cfg.fxLiveEnabled,leaseReady:()=>leaseReady,notify:async(type,data)=>{const text=require('./services/fx/notifications').format(type,data);if(text)await telegram.send(text);}});
   try {
     await engine.initialize();
-    await fx.initialize();
+    if (fx) await fx.initialize();
   } catch (error) { await lock.stop(); throw error; }
   const operationalNotifications = new (require('./services/operational-notifications'))(engine, telegram);
   engine.operationalNotifications = operationalNotifications;
@@ -110,6 +111,8 @@ async function main() {
         });
     }
   });
+  if (!FX_ENABLED) app.use(['/api/fx', '/api/general/spot-balances'], (req, res) =>
+    res.status(503).json({ success: false, code: 'FX_DISABLED', state: 'DISABLED', message: 'FX está deshabilitado.' }));
   app.use('/api', wrap(async (req, res, next) => {
     if (req.path === '/login') return next();
     if (!leaseReady) throw fault('MySQL se está recuperando. Se conserva la sesión; las nuevas entradas están bloqueadas.', 'DATABASE_UNAVAILABLE', 503);
@@ -120,9 +123,9 @@ async function main() {
     if (engine.contextBusy && req.method !== 'GET') throw fault('Espere a que termine el cambio de entorno.', 'CONTEXT_BUSY', 409);
     next();
   }));
-  app.use('/api/fx',require('./services/fx/routes')(fx));
+  if (fx) app.use('/api/fx',require('./services/fx/routes')(fx));
   app.get('/api/general/overview',wrap(async(req,res)=>res.json(await require('./services/product-overview').overview(db,engine,fx))));
-  app.get('/api/general/history',wrap(async(req,res)=>res.json(await require('./services/product-history').history(db,await engine.config(),fx.mode,req.query))));
+  app.get('/api/general/history',wrap(async(req,res)=>res.json(await require('./services/product-history').history(db,await engine.config(),fx?.mode || (await db.FxEngineState.findOne({where:{selected:true},attributes:['mode']}))?.mode || 'PAPER',req.query))));
   app.get('/api/general/spot-balances',wrap(async(req,res)=>{const account=await fx.adapter.account();const inventory=await fx.inventory();res.json({at:new Date().toISOString(),assets:account.balances.filter(b=>Number(b.free)+Number(b.locked)>0).map(b=>{const owned=Number(inventory.items.find(i=>i.asset===b.asset)?.owned||0),total=Number(b.free)+Number(b.locked);return {asset:b.asset,external:Math.max(0,total-(fx.mode==='LIVE'?owned:0)),valueUSDT:inventory.rates[b.asset]?Math.max(0,total-(fx.mode==='LIVE'?owned:0))*inventory.rates[b.asset]:null};})});}));
 
   app.post(
@@ -168,7 +171,7 @@ async function main() {
           engineState: snapshot.engineState,
           lease: lock.snapshot(),
           market,
-          fx: { state:(await fx.store.get('EngineState',fx.mode)).state,mode:fx.mode,market:fx.market.snapshot(fx.p),private:fx.mode==='LIVE'?fx.adapter.health.private:'NOT_REQUIRED' },
+          fx: fx ? { state:(await fx.store.get('EngineState',fx.mode)).state,mode:fx.mode,market:fx.market.snapshot(fx.p),private:fx.mode==='LIVE'?fx.adapter.health.private:'NOT_REQUIRED' } : { enabled:false, state:'DISABLED', market:{state:'DISABLED'}, private:'NOT_REQUIRED' },
           lastScan: engine.lastScan,
           lastReconciliation: engine.lastReconciliation,
           uptimeSeconds: Math.round(process.uptime()),
@@ -407,7 +410,7 @@ async function main() {
           "ENGINE_MUST_STOP",
           409,
         );
-      if((await fx.store.get('EngineState',fx.mode)).state!=='STOPPED'||fx.busy||fx.transition||fx.executor.busy||(await fx.incomplete()).length)throw fault('Detenga FX y resuelva ejecuciones pendientes antes de cambiar credenciales.','FX_MUST_STOP',409);
+      if(fx && ((await fx.store.get('EngineState',fx.mode)).state!=='STOPPED'||fx.busy||fx.transition||fx.executor.busy||(await fx.incomplete()).length))throw fault('Detenga FX y resuelva ejecuciones pendientes antes de cambiar credenciales.','FX_MUST_STOP',409);
       if (typeof req.body.apiKey !== 'string' || !req.body.apiKey.trim() || typeof req.body.apiSecret !== 'string' || !req.body.apiSecret.trim())
         throw fault("Ingrese API Key y API Secret.");
       await secrets.saveBinance(req.body.apiKey, req.body.apiSecret);
@@ -709,7 +712,7 @@ async function main() {
     logger.warn({ reason }, "shutdown started");
     operationalNotifications.stop();
     server.close();
-    await Promise.all([engine.shutdown(),fx.shutdown()]);
+    await Promise.all([engine.shutdown(),fx?.shutdown()]);
     const deadline = Date.now() + 30000;
     while (requests && Date.now() < deadline) await wait(100);
     if (requests) {

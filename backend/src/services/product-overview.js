@@ -73,7 +73,7 @@ function consolidate(futures, fx) {
     };
   const totals = {};
   for (const mode of ["PAPER", "LIVE"]) {
-    const rows = [f, x].filter((a) => a.mode === mode);
+    const rows = [f, ...(fx.enabled === false ? [] : [x])].filter((a) => a.mode === mode);
     totals[mode] = Object.fromEntries(
       [
         "equity",
@@ -95,15 +95,15 @@ function consolidate(futures, fx) {
   return {
     areas: { futures: f, fx: x },
     totals,
-    defaultContext: f.mode === x.mode ? f.mode : "LIVE",
+    defaultContext: fx.enabled === false || f.mode === x.mode ? f.mode : "LIVE",
     unit: "USDT",
     dayTimezone: "UTC",
     scope: "BOT_OWNED_ONLY",
-    mixedContexts: f.mode !== x.mode,
+    mixedContexts: fx.enabled !== false && f.mode !== x.mode,
   };
 }
 async function overview(db, engine, fx) {
-  const results = await Promise.allSettled([engine.snapshot(), fx.snapshot()]);
+  const results = await Promise.allSettled([engine.snapshot(), fx ? fx.snapshot() : Promise.resolve({enabled:false,state:'DISABLED',configured:false,inventory:{valuationComplete:false,items:[]}})]);
   const futures =
       results[0].status === "fulfilled"
         ? results[0].value
@@ -140,7 +140,7 @@ async function overview(db, engine, fx) {
     order: [["id", "DESC"]],
     limit: 6,
   });
-  const cycles = await db.FxCycle.findAll({
+  const cycles = fx ? await db.FxCycle.findAll({
     where: {
       mode: fx.mode,
       kind: "ARBITRAGE",
@@ -149,13 +149,13 @@ async function overview(db, engine, fx) {
     attributes: ["id", "route", "actual", "completedAt", "mode", "status"],
     order: [["completedAt", "DESC"]],
     limit: 4,
-  });
-  const rebalances = await db.FxRebalance.findAll({
+  }) : [];
+  const rebalances = fx ? await db.FxRebalance.findAll({
     where: { mode: fx.mode, status: "COMPLETED" },
     attributes: ["id", "kind", "createdAt", "mode", "costUSDT"],
     order: [["createdAt", "DESC"]],
     limit: 2,
-  });
+  }) : [];
   const activity = [
     ...events.map((e) => ({
       id: "f" + e.id,
@@ -201,8 +201,8 @@ async function overview(db, engine, fx) {
       backend: "CONNECTED",
       database: "CONNECTED",
       futures: futures.connections?.binanceRest || "PUBLIC_ONLY",
-      spot: spot.marketHealth?.healthy ? "CONNECTED" : "CONNECTING",
-      marketData: spot.marketHealth?.healthy ? "CONNECTED" : "CONNECTING",
+      spot: !fx ? "DISABLED" : spot.marketHealth?.healthy ? "CONNECTED" : "CONNECTING",
+      marketData: !fx ? futures.market?.state || "NOT_INITIALIZED" : spot.marketHealth?.healthy ? "CONNECTED" : "CONNECTING",
     },
   };
 }
