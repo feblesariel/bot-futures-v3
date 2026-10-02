@@ -13,6 +13,7 @@ test('default startup skips FX entirely and its API cannot activate resources', 
     sequelize:{authenticate:async()=>{},close:async()=>{}},
     SchemaMigration:{findByPk:async()=>({})},
     Event:{findAll:async()=>[]},
+    ExchangeCredential:{findOne:async()=>null},
   };
   class Engine {
     constructor(){this.market={snapshot:()=>futures.market};}
@@ -71,6 +72,8 @@ test('default startup skips FX entirely and its API cannot activate resources', 
     const body = await overview.json();
     assert.equal(body.fx.state,'DISABLED');
     assert.equal(body.system.spot,'DISABLED');
+    assert.equal(body.system.marketData,'CONNECTED');
+    assert.equal(body.system.futuresCredentials.credentialsConfigured,false);
     assert.deepEqual(body.consolidation.totals.PAPER.areas,['FUTURES']);
     assert.equal(body.consolidation.defaultContext,'PAPER');
     assert.ok(!loaded.some(name=>name.startsWith('./services/fx/')));

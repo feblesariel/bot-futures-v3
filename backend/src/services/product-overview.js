@@ -103,6 +103,8 @@ function consolidate(futures, fx) {
   };
 }
 async function overview(db, engine, fx) {
+  const { credentialView, credentialFields } = require('./credential-status');
+  const credentials = credentialView(await db.ExchangeCredential.findOne({attributes:credentialFields('binance')}), 'binance');
   const results = await Promise.allSettled([engine.snapshot(), fx ? fx.snapshot() : Promise.resolve({enabled:false,state:'DISABLED',configured:false,inventory:{valuationComplete:false,items:[]}})]);
   const futures =
       results[0].status === "fulfilled"
@@ -201,8 +203,9 @@ async function overview(db, engine, fx) {
       backend: "CONNECTED",
       database: "CONNECTED",
       futures: futures.connections?.binanceRest || "PUBLIC_ONLY",
+      futuresCredentials: credentials,
       spot: !fx ? "DISABLED" : spot.marketHealth?.healthy ? "CONNECTED" : "CONNECTING",
-      marketData: !fx ? futures.market?.state || "NOT_INITIALIZED" : spot.marketHealth?.healthy ? "CONNECTED" : "CONNECTING",
+      marketData: futures.market?.state || "NOT_INITIALIZED",
     },
   };
 }

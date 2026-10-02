@@ -762,6 +762,31 @@ details > summary::-webkit-details-marker {
   display: flex;
   flex-direction: column;
 }
+.system-status-context,
+.system-status-footnote {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.system-status-context { margin: 0 0 8px; }
+.system-status-warning { color: var(--warning); font-size: 12px; line-height: 1.5; }
+.system-status-footnote { margin: 14px 0 0; }
+.system-status-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+.system-status-row:last-child { border-bottom: 0; }
+.system-status-row > div { min-width: 0; }
+.system-status-row strong { font-size: 12px; }
+.system-status-row p { color: var(--muted); font-size: 11px; line-height: 1.5; margin: 5px 0 0; }
+.system-status-row .badge { flex-shrink: 0; }
+@media (max-width: 480px) {
+  .system-status-row { flex-direction: column; gap: 8px; }
+}
 .health-indicator {
   display: flex;
   align-items: center;

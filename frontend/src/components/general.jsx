@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useProduct, useApiResource } from "../product-context";
 import { api } from "../api";
+import { systemStatusRows } from "../system-status.mjs";
 import { money, signedMoney, weight, assetAmount, date } from "../format";
 import {
   PageHeader,
@@ -11,7 +12,6 @@ import {
   Button,
   Icon,
   EmptyState,
-  HealthIndicator,
   DataTable,
   ErrorState,
   Pagination,
@@ -147,7 +147,7 @@ export function ProductCard({ area, navigate }) {
   );
 }
 export function CommandCenter({ navigate }) {
-  const { data } = useProduct(),
+  const { data, error } = useProduct(),
     [context, setContext] = useState(data.consolidation.defaultContext),
     totals = data.consolidation.totals[context];
   return (
@@ -229,31 +229,18 @@ export function CommandCenter({ navigate }) {
             </EmptyState>
           )}
         </Card>
-        <Card title="Estado del sistema">
-          <div className="health-list">
-            {[
-              ["Backend", data.system.backend],
-              ["Base de datos", data.system.database],
-              ["Binance Futures", data.system.futures],
-              ["Binance Spot", data.system.spot],
-              ["Precios de mercado", data.system.marketData],
-            ].map(([label, s]) => (
-              <HealthIndicator
-                key={label}
-                label={label}
-                healthy={["CONNECTED", "CONFIGURED", "PUBLIC_ONLY"].includes(s)}
-                text={
-                  s === "PUBLIC_ONLY"
-                    ? "Datos públicos"
-                    : s === "CONFIGURED"
-                      ? "Disponible"
-                      : s === "CONNECTED"
-                        ? "Operativo"
-                        : "Actualizando"
-                }
-              />
+        <Card title="Estado del sistema" description="Disponibilidad técnica, acceso y datos de mercado." className="system-status-card" extra={error ? <Badge tone="warn">Sin actualizar</Badge> : null}>
+          <p className="system-status-context">{data.futures.mode} · El acceso configurado no implica autorización para operar.</p>
+          {error && <p className="system-status-warning" role="status">No se pudo actualizar el estado. Los indicadores muestran la última respuesta recibida.</p>}
+          <div className="system-status-list">
+            {systemStatusRows(data).map(({label, text, detail, tone}) => (
+              <div className="system-status-row" key={label}>
+                <div><strong>{label}</strong><p>{detail}</p></div>
+                <Badge tone={tone}>{text}</Badge>
+              </div>
             ))}
           </div>
+          <p className="system-status-footnote">Última respuesta: {date(data.at)}. Si falla una actualización, esta tarjeta conserva el último estado recibido.</p>
         </Card>
       </div>
     </>
