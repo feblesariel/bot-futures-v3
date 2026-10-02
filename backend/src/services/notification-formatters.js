@@ -54,19 +54,11 @@ function entryExplanation(p, history) {
  const op=p.thesis?.opportunity||{},events=history?.lifecycle||[],instance=history?.activeInstance;
  const relevant=events.filter(e=>!instance||e.instance===instance);
  const passed=new Set(relevant.flatMap(e=>e.checks||[]));
- // Legacy Base snapshots keep evidence as generated reasons. Translate only
- // known forms; never echo arbitrary user/source text into Telegram.
+ // Translate known current evidence; never echo arbitrary source text.
  const sourceReasons=op.reasons||[];
- if(sourceReasons.includes('Tendencia 1h/4h alineada.'))passed.add('regime');
  if(sourceReasons.includes('Régimen RANGE confirmado.'))passed.add('regime');
- if(sourceReasons.some(text=>/^Pullback 15m a \d+(?:\.\d+)? ATR de EMA20 preservó estructura\.$/.test(text))){passed.add('setup');passed.add('structure');}
- if(sourceReasons.some(text=>/^Momentum 5m recuperó (LONG|SHORT)\.$/.test(text)))passed.add('momentum');
- if(sourceReasons.includes('Ruptura de rango 15m a favor de tendencia.')){passed.add('regime');passed.add('recovery');}
- if(sourceReasons.some(text=>/^Volumen \d+(?:\.\d+)?x y expansión de ATR confirmados\.$/.test(text)))passed.add('volume');
  const names={regime:op.regime==='RANGE'?'Mercado lateral':op.regime==='TREND_UP'?'Tendencia alcista':op.regime==='TREND_DOWN'?'Tendencia bajista':null,setup:p.strategy==='BREAKOUT'?'Rango y setup válidos':p.strategy==='TREND_PULLBACK'?'Pullback válido':null,recovery:p.strategy==='BREAKOUT'?'Ruptura confirmada':p.strategy==='MEAN_REVERSION'?'Recuperación RSI confirmada':'Momentum recuperado',structure:'Estructura preservada',momentum:'Momentum 5m recuperado',volume:'Volumen compatible',candleMomentum:'Vela y momentum válidos',revalidation:'Setup revalidado antes de ejecutar'};
  const lines=Object.entries(names).filter(([key,label])=>label&&passed.has(key)).map(([,label])=>`✓ ${label}`);
- if(sourceReasons.includes('Tendencia 1h/4h alineada.'))lines.push(`✓ Tendencia ${p.side==='SHORT'?'bajista':'alcista'} 1h / 4h`);
- if(sourceReasons.includes('Compresión y ruptura de rango confirmadas.'))lines.push('✓ Rango comprimido y ruptura confirmada');
  if(sourceReasons.some(text=>/^Expansión ATR temporal \d+(?:\.\d+)?x\.$/.test(text)))lines.push('✓ Expansión de volatilidad confirmada');
  for(const text of sourceReasons){const mr=text.match(/^RSI revirtió (\d+(?:\.\d+)?) puntos desde (\d+(?:\.\d+)?)\.$/);if(mr)lines.push(`✓ RSI ${p.side==='SHORT'?'máximo':'mínimo'} ${number(mr[2],1)} · recuperación ${number(mr[1],1)}`);}
  const mr=op.meanReversionEvidence||op.featuresSnapshot?.meanReversionEvidence||relevant.find(e=>e.evidence?.meanReversion)?.evidence.meanReversion;

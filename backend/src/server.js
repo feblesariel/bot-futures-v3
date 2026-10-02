@@ -13,7 +13,6 @@ const db = require("./models"),
   Binance = require("./services/binance"),
   Telegram = require("./services/telegram"),
   Engine = require("./services/engine"),
-  { ResearchService } = require("./services/research"),
   { mergePolicy } = require("./services/policy");
 const { active: contextActive, scope, resetPaper, decisionsPage, validateAllocation } = require('./services/environment');
 const { opportunitiesCounts, opportunitiesPage, opportunityDetail } = require('./services/decision-view');
@@ -53,9 +52,7 @@ const logger = pino({
 async function main() {
   connectionDiagnostics.configure({ mysqlHost: cfg.db.host, mysqlPort: cfg.db.port });
   await db.sequelize.authenticate();
-  if (!(await db.SchemaMigration.findByPk("015-v3-simple-reinvestment")))
-    throw Error("Run npm run migrate before starting V3.");
-  if(!(await db.SchemaMigration.findByPk(require('./services/fx/migration').NAME)))throw Error('Run node backend/scripts/migrate-fx.js before starting V3 Trading Bot.');
+  if (!(await db.SchemaMigration.findByPk('001-trading-bot-v3'))) throw Error('Run npm run migrate before starting Trading Bot V3.');
   let engine, fx, leaseReady = false, leaseChangePromise = Promise.resolve();
   cfg.databaseLeaseReady = false;
   const lock = new (require('./services/database-lease'))({ host: cfg.db.host, port: cfg.db.port, user: cfg.db.username, password: cfg.db.password, database: cfg.db.database }, `trading_v3_${cfg.db.database}`.slice(0, 64), (ready, code) => {
@@ -73,12 +70,10 @@ async function main() {
   const events = new Events(),
     secrets = new Secrets(),
     binance = new Binance(secrets, events),
-    telegram = new Telegram(events),
-    research = new ResearchService(binance);
+    telegram = new Telegram(events);
   engine = new Engine(binance, events, telegram);
   fx = new (require('./services/fx/engine'))(db,secrets,{liveEnabled:cfg.fxLiveEnabled,leaseReady:()=>leaseReady,notify:async(type,data)=>{const text=require('./services/fx/notifications').format(type,data);if(text)await telegram.send(text);}});
   try {
-    await db.BacktestRun.update({status:'ERROR',error:'Research interrumpido por un reinicio del servidor; vuelva a ejecutarlo.'},{where:{status:'RUNNING'}});
     await engine.initialize();
     await fx.initialize();
   } catch (error) { await lock.stop(); throw error; }
@@ -118,7 +113,7 @@ async function main() {
   app.use('/api', wrap(async (req, res, next) => {
     if (req.path === '/login') return next();
     if (!leaseReady) throw fault('MySQL se está recuperando. Se conserva la sesión; las nuevas entradas están bloqueadas.', 'DATABASE_UNAVAILABLE', 503);
-    if(req.path.startsWith('/fx'))return next();
+    if(req.path.startsWith('/fx')||req.path.startsWith('/general'))return next();
     const bot = await engine.config();
     if (req.query.mode && req.query.mode !== bot.mode || req.query.environment && req.query.environment !== bot.mode)
       throw fault('El entorno cambió. Recargue esta vista.', 'ENVIRONMENT_MISMATCH', 409);
@@ -126,12 +121,16 @@ async function main() {
     next();
   }));
   app.use('/api/fx',require('./services/fx/routes')(fx));
+  app.get('/api/general/overview',wrap(async(req,res)=>res.json(await require('./services/product-overview').overview(db,engine,fx))));
+  app.get('/api/general/history',wrap(async(req,res)=>res.json(await require('./services/product-history').history(db,await engine.config(),fx.mode,req.query))));
+  app.get('/api/general/spot-balances',wrap(async(req,res)=>{const account=await fx.adapter.account();const inventory=await fx.inventory();res.json({at:new Date().toISOString(),assets:account.balances.filter(b=>Number(b.free)+Number(b.locked)>0).map(b=>{const owned=Number(inventory.items.find(i=>i.asset===b.asset)?.owned||0),total=Number(b.free)+Number(b.locked);return {asset:b.asset,external:Math.max(0,total-(fx.mode==='LIVE'?owned:0)),valueUSDT:inventory.rates[b.asset]?Math.max(0,total-(fx.mode==='LIVE'?owned:0))*inventory.rates[b.asset]:null};})});}));
+
   app.post(
     "/api/login",
     wrap(async (req, res) => {
       const user = await db.User.findOne();
+      if (!user) throw fault("Falta completar la instalación local y crear el usuario de acceso.", "APPLICATION_SETUP_REQUIRED", 503);
       if (
-        !user ||
         user.email !== String(req.body.username || "").trim() ||
         !(await bcrypt.compare(req.body.password || "", user.passwordHash))
       )
@@ -232,7 +231,7 @@ async function main() {
         configurationAccess: { editable, reasonCode, reason, managedOpenPositions, canChangeMode: editable && !managedOpenPositions, canChangeSettlement: editable && !managedOpenPositions, contextChangeReason: reason || positionReason },
         revision: bot.revision,
         settlementAsset: bot.settlementAsset || "USDT",
-        onboardingCompleted: Boolean(bot.onboardingCompleted),
+        configured: Number(bot.policy.allocatedCapital)>0 && (bot.mode==='LIVE'||Number(bot.paperInitialEquity)>0),
         ...(bot.mode === "PAPER" ? { paperBalance: bot.paperBalance, paperInitialEquity: bot.paperInitialEquity } : {}),
         policy: mergePolicy(bot.policy),
         riskProfiles: require('./services/risk-profiles').presets,
@@ -240,8 +239,6 @@ async function main() {
         factoryPolicy: require('./services/policy').factoryPolicy(),
         policyFields: require('./services/policy-context').fields,
         policyLimits: { ...require('./services/policy-validation').policyLimits, ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0 } } : {}) },
-        champion: bot.champion,
-        challenger: bot.challenger,
         binance: require('./services/credential-status').credentialView(credential,'binance'),
         telegram: require('./services/credential-status').credentialView(tg,'telegram'),
         liveAvailable: cfg.liveEnabled,
@@ -256,6 +253,7 @@ async function main() {
       engine.contextBusy = true;
       try {
       const bot = await engine.config();
+      if(req.body.revision!=null&&Number(req.body.revision)!==Number(bot.revision))throw fault('La configuracion cambio. Recargue antes de guardar.','CONFIG_CONTEXT_CHANGED',409);
       const requestedSettlement = String(
         req.body.settlementAsset || (req.body.mode && req.body.mode !== bot.mode ? bot.environmentPolicies?.[req.body.mode]?.settlementAsset : null) || bot.settlementAsset || "USDT",
       ).toUpperCase();
@@ -275,7 +273,6 @@ async function main() {
           409,
         );
       const nextMode = req.body.mode || bot.mode, modeChanged = nextMode !== bot.mode;
-      if (research.running && (modeChanged || requestedSettlement !== bot.settlementAsset)) throw fault('Espere a que termine Research antes de cambiar el entorno.', 'RESEARCH_BUSY', 409);
       if (!["PAPER", "LIVE"].includes(nextMode)) throw fault("Modo inválido.");
       const saved = bot.environmentPolicies?.[nextMode];
       require('./services/policy-context').validatePolicyPayload(req.body,modeChanged ? saved?.policy || mergePolicy({}) : mergePolicy(bot.policy),nextMode);
@@ -287,7 +284,7 @@ async function main() {
         if(req.body.policy?.allocatedCapital!=null && Number(req.body.policy.allocatedCapital)!==Number(bot.paperInitialEquity))throw fault('Para cambiar el capital PAPER utilice Reiniciar PAPER. Guardar límites no modifica el saldo ni el experimento actual.','PAPER_CAPITAL_REQUIRES_RESET',409);
         policy.allocatedCapital=Number(bot.paperInitialEquity);
       }
-      engine.validatePolicy(policy, { allowUnallocatedCapital: nextMode === 'LIVE' });
+      engine.validatePolicy(policy, { allowUnallocatedCapital: true });
       const nextSettlement = requestedSettlement;
       if (!["USDT", "USDC"].includes(nextSettlement))
         throw fault(
@@ -324,9 +321,8 @@ async function main() {
             "LIVE_CONFIRMATION_REQUIRED",
           );
       }
-      const firstOnboarding = !bot.onboardingCompleted && req.body.onboardingCompleted === true;
+      const firstFunding = nextMode==='PAPER' && !(Number(bot.paperInitialEquity)>0) && Number(policy.allocatedCapital)>0;
       const previousAllocation = Number(bot.policy.allocatedCapital);
-      if (firstOnboarding && await hasPaperActivity()) throw fault('La cuenta ya tiene actividad PAPER. Conserve su saldo y use la configuración normal.', 'PAPER_ACTIVITY_BEFORE_ONBOARDING', 409);
       if (nextMode === 'LIVE' && Number(policy.allocatedCapital) > 0) {
         // Selecting the read-only LIVE context is not permission to trade.
         // Private execution gates remain in start/livePreflight.
@@ -337,22 +333,19 @@ async function main() {
           validateAllocation(policy.allocatedCapital, asset?.availableBalance || 0);
         }
       }
-      const environmentPolicies = { ...(bot.environmentPolicies || {}), [bot.mode]: { policy: bot.policy, settlementAsset: bot.settlementAsset, champion: bot.champion, challenger: bot.challenger } };
+      const environmentPolicies = { ...(bot.environmentPolicies || {}), [bot.mode]: { policy: bot.policy, settlementAsset: bot.settlementAsset } };
       if (modeChanged) await engine.changeMode();
       await db.sequelize.transaction(async transaction => {
       await bot.update({
         policy,
         environmentPolicies,
-        ...(modeChanged ? { champion: saved?.champion || {}, challenger: saved?.challenger || {} } : {}),
         mode: nextMode,
         settlementAsset: nextSettlement,
-        onboardingCompleted:
-          req.body.onboardingCompleted === true || bot.onboardingCompleted,
         revision: bot.revision + 1,
       }, { transaction });
-      if (firstOnboarding) await initializePaper(bot, Number(policy.allocatedCapital), transaction);
+      if (firstFunding) await initializePaper(bot, Number(policy.allocatedCapital), transaction);
       else if (settlementChanged && !modeChanged) await transferPaperSettlement(bot, previousSettlement, transaction);
-      if (!firstOnboarding && !modeChanged && previousAllocation !== Number(policy.allocatedCapital)) await db.Event.create({ mode: bot.mode, type: 'CAPITAL_ALLOCATION_CHANGE', level: 'INFO', message: `Capital asignado actualizado de ${previousAllocation} a ${policy.allocatedCapital} ${nextSettlement}.`, metadata: { mode: bot.mode, settlementAsset: nextSettlement, previousAllocation, allocatedCapital: Number(policy.allocatedCapital), changesPerformance: false } }, { transaction });
+      if (!firstFunding && !modeChanged && previousAllocation !== Number(policy.allocatedCapital)) await db.Event.create({ mode: bot.mode, type: 'CAPITAL_ALLOCATION_CHANGE', level: 'INFO', message: `Capital asignado actualizado de ${previousAllocation} a ${policy.allocatedCapital} ${nextSettlement}.`, metadata: { mode: bot.mode, settlementAsset: nextSettlement, previousAllocation, allocatedCapital: Number(policy.allocatedCapital), changesPerformance: false } }, { transaction });
       });
       if (modeChanged) await engine.changeMode();
       else if (settlementChanged) await engine.changeSettlement(nextSettlement);
@@ -361,22 +354,21 @@ async function main() {
         policy,
         mode: bot.mode,
         settlementAsset: bot.settlementAsset,
-        onboardingCompleted: bot.onboardingCompleted,
+        configured: Number(bot.policy.allocatedCapital)>0,
         ...(bot.mode === "PAPER" ? { paperBalance: bot.paperBalance, paperInitialEquity: bot.paperInitialEquity } : {}),
       });
       } finally { engine.contextBusy = false; }
     }),
   );
-  app.post('/api/config/restore-defaults', wrap(async (req,res) => res.json(await require('./services/restore-defaults').restoreDefaults(engine,research,req.body))));
+  app.post('/api/config/restore-defaults', wrap(async (req,res) => res.json(await require('./services/restore-defaults').restoreDefaults(engine,req.body))));
   app.get('/api/paper/reset-preview', wrap(async (req, res) => {
     const bot = await engine.config();
     if (bot.mode !== 'PAPER') throw fault('El reset sólo existe en PAPER.', 'PAPER_CONTEXT_REQUIRED', 409);
     const counts = {};
-    for (const name of ['Position','Order','Fill','Decision','Opportunity','BacktestRun','MarketSnapshot']) counts[name] = await db[name].count({ where: { mode: 'PAPER' } });
+    for (const name of ['Position','Order','Fill','Decision','Opportunity','MarketSnapshot']) counts[name] = await db[name].count({ where: { mode: 'PAPER' } });
     res.json({ counts, openPositions: await db.Position.count({ where: { mode: 'PAPER', status: active } }) });
   }));
   app.post('/api/paper/reset', wrap(async (req, res) => {
-    if (research.running) throw fault('Espere a que termine Research antes de eliminar la simulación PAPER.', 'RESEARCH_BUSY', 409);
     res.json(await resetPaper(engine, req.body));
   }));
   app.get('/api/live/preflight', wrap(async (req, res) => {
@@ -668,186 +660,6 @@ async function main() {
       } finally { engine.manualPositionActions--; }
     }),
   );
-  const promotionEligibility = async (bot) => {
-    if (!bot.challenger?.version)
-      return { eligible: false, reasons: ["No existe challenger."] };
-    const shadowRows = await db.Decision.findAll({
-        where: { ...scope(bot), status: "SHADOW_CLOSED" },
-        order: [["id", "DESC"]],
-        limit: 2000,
-      }),
-      shadow = shadowRows.filter(
-        (x) => x.proposal?.version === bot.challenger.version,
-      ).length,
-      runs = await db.BacktestRun.findAll({
-        where: { ...scope(bot), status: "COMPLETED" },
-        order: [["id", "DESC"]],
-        limit: 50,
-      }),
-      evidence = require('./services/research-analysis').promotionEvidence(runs, bot.challenger, bot.policy, bot.mode, bot.settlementAsset);
-    return { ...evidence, shadowSamples: shadow, shadowCompleteness: 'HARD_STOP_TARGET_ONLY' };
-  };
-  app.get(
-    "/api/learning",
-    wrap(async (req, res) => {
-      const bot = await engine.config(),
-        policy = engine.policy(bot);
-      res.json({
-        minimumSampleSize: policy.minimumSampleSize,
-        stats: await engine.learning.stats(policy.minimumSampleSize, { ...policy, mode: bot.mode }, req.query),
-        mode: bot.mode,
-        champion: bot.champion,
-        challenger: bot.challenger,
-        shadow: await engine.shadow.summary(bot.mode),
-        promotionEligibility: await promotionEligibility(bot),
-      });
-    }),
-  );
-  app.put(
-    "/api/challenger",
-    wrap(async (req, res) => {
-      const bot = await engine.config();
-      if (bot.state !== "STOPPED")
-        throw fault(
-          "Detenga el motor antes de editar challenger.",
-          "ENGINE_MUST_STOP",
-          409,
-        );
-      const minScore = n(req.body.minScore);
-      if (minScore < 50 || minScore > 100)
-        throw fault("Score challenger entre 50 y 100.");
-      const challenger = {
-        mode: bot.mode,
-        version: String(Date.now()),
-        minScore,
-        scoringWeights:
-          req.body.scoringWeights || bot.champion?.scoringWeights || {},
-        strategyPolicies:
-          req.body.strategyPolicies ||
-          bot.champion?.strategyPolicies ||
-          mergePolicy(bot.policy).strategyPolicies,
-      };
-      engine.validatePolicy(mergePolicy({ ...bot.policy, minScore, strategyPolicies: challenger.strategyPolicies }));
-      await bot.update({ challenger, revision: bot.revision + 1 });
-      res.json({ success: true, challenger });
-    }),
-  );
-  app.post(
-    "/api/challenger/promote",
-    wrap(async (req, res) => {
-      const bot = await engine.config();
-      if (bot.state !== "STOPPED" || req.body.confirmation !== "PROMOVER")
-        throw fault(
-          "Detenga el motor y confirme PROMOVER.",
-          "CONFIRMATION_REQUIRED",
-          409,
-        );
-      const evidence = await promotionEligibility(bot);
-      if (!evidence.eligible)
-        throw fault(
-          evidence.reasons.join(" "),
-          "PROMOTION_EVIDENCE_REQUIRED",
-          409,
-        );
-      const policy = mergePolicy({
-        ...bot.policy,
-        minScore: bot.challenger.minScore,
-        strategyPolicies: bot.challenger.strategyPolicies,
-      });
-      engine.validatePolicy(policy);
-      await bot.update({
-        champion: bot.challenger,
-        policy,
-        revision: bot.revision + 1,
-      });
-      res.json({ success: true, champion: bot.challenger, evidence });
-    }),
-  );
-  app.get(
-    "/api/backtests",
-    wrap(async (req, res) =>
-      res.json(
-        await db.BacktestRun.findAll({
-          where: scope(await engine.config()),
-          attributes: [
-            "id",
-            "mode",
-            "symbol",
-            "settlementAsset",
-            "strategy",
-            "status",
-            "metrics",
-            "error",
-            "createdAt",
-          ],
-          order: [["id", "DESC"]],
-          limit: 30,
-        }),
-      ),
-    ),
-  );
-  app.post('/api/research/scanner-recall',wrap(async(req,res)=>{const bot=await engine.config();res.json(await research.observeScannerRecall(engine.policy(bot),bot.mode));}));
-  app.post(
-    "/api/backtests",
-    wrap(async (req, res) => {
-      const bot = await engine.config(),
-        to = req.body.to == null ? Date.now() : new Date(req.body.to).getTime(),
-        from = req.body.from == null ? to - n(req.body.days || 21) * 86400000 : new Date(req.body.from).getTime(),
-        symbols = Array.isArray(req.body.symbols)
-          ? req.body.symbols
-          : String(
-              req.body.symbol || `BTC${bot.settlementAsset || "USDT"}`,
-            ).split(",");
-      if (research.running)
-        throw fault("Ya existe un backtest en curso.", "RESEARCH_BUSY", 409);
-      if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to || to > Date.now()) throw fault('Período Research inválido.', 'INVALID_RESEARCH_PERIOD', 400);
-      if (req.body.useChallenger && !bot.challenger?.version) throw fault('No existe Challenger para evaluar.', 'CHALLENGER_REQUIRED', 400);
-      const version = req.body.useChallenger ? bot.challenger : bot.champion;
-      const evaluatedPolicy = mergePolicy({ ...bot.policy, ...(req.body.useChallenger ? { minScore: version.minScore, strategyPolicies: version.strategyPolicies } : {}), scoringWeights: version?.scoringWeights || {},strategyEngineVersion:'3.1',settlementAsset:bot.settlementAsset });
-      engine.validatePolicy(evaluatedPolicy);
-      const researchFamilies = req.body.researchFamilies || ['TREND_PULLBACK'];
-      if (!Array.isArray(researchFamilies) || researchFamilies.some(x => !['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT','COSTS','EXITS','TP_REAL_PULLBACK','TP_STRUCTURE','TP_CONFIRMATION','TP_VOLUME','BREAKOUT_COMPRESSION','BREAKOUT_EXPANSION','BREAKOUT_VOLUME','BREAKOUT_CANDLE','REGIME_STRENGTH','RELATIVE_ATR','DYNAMIC_SCORE','RUNNER','TIME_STOP','LEARNING_CONFIDENCE'].includes(x))) throw fault('Familias de sensibilidad inválidas.', 'INVALID_RESEARCH_OPTIONS', 400);
-      const options = {
-        mode: bot.mode,
-        sensitivity: Boolean(req.body.sensitivity),
-        walkForward: Boolean(req.body.walkForward),
-        trainDays: n(req.body.trainDays || 30),
-        testDays: n(req.body.testDays || 10),
-        stepDays: n(req.body.stepDays || 10),
-        researchFamilies,
-        scannerPanel: req.body.scannerPanel || null,
-        evaluationKind: req.body.useChallenger ? 'CHALLENGER' : 'CHAMPION',
-        configVersion: version?.version || null,
-        settlementAsset: String(
-          req.body.settlementAsset || bot.settlementAsset || "USDT",
-        ).toUpperCase(),
-      };
-      void research
-        .run(
-          symbols,
-          from,
-          to,
-          { ...evaluatedPolicy, settlementAsset: options.settlementAsset },
-          req.body.strategy || "AUTO",
-          options,
-        )
-        .catch((error) =>
-          logger.error({ error: error.message }, "backtest failed"),
-        );
-      res
-        .status(202)
-        .json({ success: true, message: "Backtest multi-símbolo iniciado." });
-    }),
-  );
-  app.get(
-    "/api/reports/daily",
-    wrap(async (req, res) => {
-      const bot = await engine.config();
-      const positions = await db.Position.findAll({ where: { ...scope(bot), status: active } });
-      const financial = await engine.financial(bot, positions);
-      res.json(await engine.learning.report(bot.mode, financial));
-    }),
-  );
   app.get(
     "/api/events",
     wrap(async (req, res) =>
@@ -879,6 +691,7 @@ async function main() {
         success: false,
         code: error.code || "SERVER_ERROR",
         ...(error.validationErrors ? { validationErrors: error.validationErrors } : {}),
+        ...(error.details ? {details:error.details} : {}),
         ...(error.riskLockReason ? { riskLockReason: error.riskLockReason } : {}),
         message: error.status
           ? error.message
@@ -896,7 +709,7 @@ async function main() {
     logger.warn({ reason }, "shutdown started");
     operationalNotifications.stop();
     server.close();
-    await Promise.all([engine.shutdown(),fx.shutdown(),research.shutdown()]);
+    await Promise.all([engine.shutdown(),fx.shutdown()]);
     const deadline = Date.now() + 30000;
     while (requests && Date.now() < deadline) await wait(100);
     if (requests) {

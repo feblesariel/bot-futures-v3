@@ -109,7 +109,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   if(!signalFeatures['5m']){outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:'Falta vela 5m cerrada'});continue;}
   const result=rawSignal(engine,symbol,selected,regime,signalFeatures,market,policy,now,previous),op=result.opportunity;
   if(!op){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:result.reason,setupTrace:result.setupTrace,transition:result.transition,armed:result.armed,expired:result.expired,strategyState:result.strategyState});continue;}
-  const ordinary=checks(op,regime,signalFeatures,policy,now),valid=engine.researchRules.proMaintenance?engine.researchRules.proMaintenance(ordinary,op,regime,signalFeatures,policy,now,previous?.raw):ordinary;
+  const valid=checks(op,regime,signalFeatures,policy,now);
   if(!valid.valid||now>=op.validUntil){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:valid.reasons.join('; '),setupTrace:op.setupTrace});continue;}
   const same=previous&&now<previous.raw.validUntil&&previous.raw.direction===op.direction&&previous.raw.breakoutEvidence?.level===op.breakoutEvidence?.level;
   const since=same?previous.since:now,raw={...op,dbId:same?previous.raw.dbId:undefined,id:same?previous.raw.id:op.id,createdAt:same?previous.raw.createdAt:op.createdAt,validUntil:same?previous.raw.validUntil:op.validUntil};
@@ -133,8 +133,8 @@ function entryReasons(op,f,volume){
  if(op.strategy==='BREAKOUT')return ['Compresión y ruptura de rango confirmadas.',`Expansión ATR temporal ${f['5m'].atrExpansionRatio.toFixed(2)}x.`,`Cuerpo ${(f['5m'].bodyToRange*100).toFixed(0)}%; cierre direccional fuerte.`];
  return ['Candidato RSI y trail de recuperación vigentes.','Régimen RANGE confirmado.'];
 }
-function revalidate(op,regime,f,policy,now=Date.now(),researchRules={}){
- const ordinary=checks(op,regime,f,policy,now),result=researchRules.proMaintenance?researchRules.proMaintenance(ordinary,op,regime,f,policy,now):ordinary;
+function revalidate(op,regime,f,policy,now=Date.now()){
+ const result=checks(op,regime,f,policy,now);
  if(op.strategyEngineVersion!=='3.1'||policy.strategyEngineVersion!=='3.1')result.reasons.push('Versión estratégica incompatible');
  if(op.confirmation&&now-op.confirmation.conditionValidSince<op.confirmation.requiredMs&&op.confirmation.mode!=='CANDLE_CLOSE')result.reasons.push('Persistencia incompleta');
  if(op.confirmation?.mode==='CANDLE_CLOSE'&&!(op.confirmation.candleClosedAt<=now))result.reasons.push('La vela de confirmación actual no cerró');

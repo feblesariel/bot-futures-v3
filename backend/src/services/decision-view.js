@@ -75,12 +75,6 @@ function checklist(op, timeline) {
 function detail(op, decisions = [], candidateEvents = []) {
   const data = summary(op, decisions), history = op.decisionHistory || {}, stored = history.lifecycle || [];
   let timeline = stored.map(event => ({ ...event, title: titles[event.type] || event.type }));
-  if (!stored.length) {
-    timeline = (history.items || []).filter((item, index, items) => index === 0 || item.status !== items[index - 1].status).map((item, index) => ({ key: `legacy:${index}`, type: item.status, at: item.at, title: stage({ ...op, status: item.status }), reason: item.reason, evidence: {} }));
-    const c = op.features?.signalConfirmation;
-    if (c?.confirmationAt) timeline.push({ key: 'legacy:confirmed', type: 'CONFIRMATION_CONFIRMED', at: new Date(c.confirmationAt).toISOString(), title: titles.CONFIRMATION_CONFIRMED, evidence: c, checks: ['confirmation'] });
-    if (op.finalizedAt && !timeline.some(event => event.type === op.status)) timeline.push({ key: 'legacy:terminal', type: op.status, at: op.finalizedAt, title: stage(op), reason: terminalReason(op, decisions), evidence: {} });
-  }
   for (const event of candidateEvents) {
     const candidates = [op.features?.meanReversionEvidence, ...stored.map(item => item.evidence?.meanReversion)].filter(Boolean);
     const candidate = candidates.find(item => item.candidateId === event.metadata?.candidateId);
@@ -90,7 +84,7 @@ function detail(op, decisions = [], candidateEvents = []) {
   timeline.sort((a, b) => new Date(a.at) - new Date(b.at));
   const reason = terminalReason(op, decisions);
   const scoreText = data.score == null ? '' : ` El último score fue ${data.score.toLocaleString('es-AR', { maximumFractionDigits: 3 })}${data.scoreMin == null ? ' / 100; mínimo de entonces: No disponible' : ` / ${data.scoreMin}`}.`;
-  data.conclusion = op.status === 'EXECUTED' ? 'La entrada se ejecutó y la oportunidad fue entregada a la gestión de la posición.' : isActiveOpportunity(op) ? 'El motor continúa evaluando esta oportunidad.' : op.status === 'EXPIRED' ? reason || 'La oportunidad expiró. No disponible el motivo histórico de la falta de ejecución.' : op.status === 'REJECTED_EXECUTION' || /UNCERTAIN|FILL_UNKNOWN|POST_FILL/.test(op.status) ? `El motor registró una incidencia de ejecución. ${reason || 'Resultado de la orden: No disponible. Consulte la posición y su reconciliación.'}` : `No se abrió posición: ${(reason || resultNames[op.status] || 'motivo no disponible').replace(/[.\s]+$/, '')}.${scoreText}`;
+  data.conclusion = op.status === 'EXECUTED' ? 'La entrada se ejecutó y la oportunidad fue entregada a la gestión de la posición.' : isActiveOpportunity(op) ? 'Futuros continúa evaluando esta oportunidad.' : op.status === 'EXPIRED' ? reason || 'La oportunidad expiró. No disponible el motivo histórico de la falta de ejecución.' : op.status === 'REJECTED_EXECUTION' || /UNCERTAIN|FILL_UNKNOWN|POST_FILL/.test(op.status) ? `Futuros registró una incidencia de ejecución. ${reason || 'Resultado de la orden: No disponible. Consulte la posición y su reconciliación.'}` : `No se abrió posición: ${(reason || resultNames[op.status] || 'motivo no disponible').replace(/[.\s]+$/, '')}.${scoreText}`;
   const policy = evaluationPolicy(op);
   if (data.active && data.humanReason.startsWith('Score insuficiente')) data.conclusion = `El score actual es ${data.score.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, inferior al mínimo de ${data.scoreMin}. La oportunidad sigue en evaluación y puede volver a evaluarse mientras permanezca vigente.`;
   const evaluatedAllocation = op.portfolio?.plan && (!isActiveOpportunity(op) || !history.activeInstance || stored.some(event => event.instance === history.activeInstance && event.type === 'RISK_APPROVED'));

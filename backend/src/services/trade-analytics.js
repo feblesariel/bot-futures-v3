@@ -43,7 +43,7 @@ function closedVersionAnalysis(positions){
    }
    return {strategyEngineVersion:key,symbol:p.symbol,strategy:p.strategy,regime:p.thesis?.opportunity?.regime,score:p.thesis?.opportunity?.score,opportunity:p.thesis?.opportunity,netPnl:Number(p.netPnl),r:Number(p.realizedR),mfe:p.mfe==null?null:Number(p.mfe),mae:p.mae==null?null:Number(p.mae),excursion,openTime:new Date(p.openedAt).getTime(),exitAt:new Date(p.closedAt).getTime(),reason:p.closeReason,partial:p.partialTaken};
   });
-  result[key]={count:rows.length,eligibleCount:eligible.length,pendingOrIncompleteCount:rows.length-eligible.length,outcomeAnalysis:require('./research-analysis').outcomeAnalysis(trades,0)};
+  result[key]={count:rows.length,eligibleCount:eligible.length,pendingOrIncompleteCount:rows.length-eligible.length,outcomeAnalysis:require('./outcome-analysis').outcomeAnalysis(trades,0)};
  }
  return result;
 }

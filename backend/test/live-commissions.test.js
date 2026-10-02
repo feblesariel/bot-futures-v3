@@ -229,14 +229,14 @@ test('restart initializes reconciliation without entering or duplicating MARKET'
   const f=reconciliationFixture(),engine=f.engine;
   resetModels({ExchangeCredential:{count:async()=>1},Position:{findAll:async({where})=>where.status === 'OPEN_PROTECTED'?[]:[f.p]},Order:{findAll:async()=>f.intents},Fill:{findOrCreate:async({defaults})=>[row(defaults),true]}});
   engine.degrade=async()=>{}; // Production degradation requires RUNNING.
-  Object.assign(engine,{shadow:{load:async()=>{},open:new Map()},restoreCooldowns:async()=>{},market:noNetwork,binance:{...engine.binance,submit:()=>assert.fail('restart must not submit')},stateEpoch:0});
+  Object.assign(engine,{restoreCooldowns:async()=>{},market:noNetwork,binance:{...engine.binance,submit:()=>assert.fail('restart must not submit')},stateEpoch:0});
   await engine.initialize();clearInterval(engine.reconcileTimer);
   assert.equal(f.p.status,'CLOSED');assert.equal(f.p.remainingQuantity,0);assert.equal(f.bot.state,'STOPPED');assert.equal(engine.accountingWarnings[0].exposure,'NONE');
 });
 test('START after missing fill evidence blocks before timers or a new MARKET',async()=>{
   const f=reconciliationFixture(),engine=f.engine;
-  f.bot.state='DEGRADED';f.bot.onboardingCompleted=true;f.bot.policy=mergePolicy({allocatedCapital:100});
-  Object.assign(engine,{validatePolicy:()=>{},livePreflight:async()=>{await engine.reconcileLive();throw Object.assign(Error('missing fills'),{code:'BINANCE_FILL_UNKNOWN'});},market:{stop:()=>{}},shadow:{open:new Map()}});
+  f.bot.state='DEGRADED';f.bot.policy=mergePolicy({allocatedCapital:100});
+  Object.assign(engine,{validatePolicy:()=>{},livePreflight:async()=>{await engine.reconcileLive();throw Object.assign(Error('missing fills'),{code:'BINANCE_FILL_UNKNOWN'});},market:{stop:()=>{}}});
   resetModels({Position:{findAll:async()=>[f.p],count:async()=>0},Order:{findAll:async()=>f.intents},Fill:{findOrCreate:async({defaults})=>[row(defaults),true]}});
   await assert.rejects(engine.start(true),{code:'BINANCE_FILL_UNKNOWN'});
   assert.equal(engine.scanTimer,undefined);assert.equal(f.p.status,'CLOSED');assert.equal(engine.starting,false);assert.equal(f.bot.state,'DEGRADED');

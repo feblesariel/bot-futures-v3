@@ -1,106 +1,53 @@
-const fs = require('node:fs');
-const path = require('node:path');
-const { TextDecoder } = require('node:util');
-
-// Read-only documentation lint: no imports from the application or network calls.
-const root = path.resolve(__dirname, '..');
-const docsRoot = path.join(root, 'docs');
-const decoder = new TextDecoder('utf-8', { fatal: true });
-const errors = [];
-const documents = new Map();
-const groups = new Set(['getting-started', 'operations', 'architecture', 'reference', 'trading', 'research']);
-
-function markdownFiles(directory) {
-  return fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
-    const file = path.join(directory, entry.name);
-    return entry.isDirectory() ? markdownFiles(file) : entry.name.endsWith('.md') ? [file] : [];
-  });
-}
-
-function report(file, message) {
-  errors.push(`${path.relative(root, file).replaceAll('\\', '/')}: ${message}`);
-}
-
-function withoutFences(text) {
-  let marker = null;
-  return text.split('\n').map(line => {
-    const fence = line.match(/^\s*(`{3,}|~{3,})/);
-    if (fence) {
-      if (!marker) marker = { character: fence[1][0], length: fence[1].length };
-      else if (fence[1][0] === marker.character && fence[1].length >= marker.length) marker = null;
-      return '';
-    }
-    return marker ? '' : line;
-  }).join('\n');
-}
-
-function headingIds(text) {
-  const ids = new Set();
-  const counts = new Map();
-  for (const match of text.matchAll(/^#{1,6}\s+(.+)$/gm)) {
-    const base = match[1].replace(/\s+#+\s*$/, '').toLowerCase()
-      .replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '').replace(/\s/g, '-');
-    const count = counts.get(base) || 0;
-    counts.set(base, count + 1);
-    ids.add(count ? `${base}-${count}` : base);
-  }
-  return ids;
-}
-
-for (const file of [path.join(root, 'README.md'), ...markdownFiles(docsRoot)]) {
-  const bytes = fs.readFileSync(file);
-  let text;
-  try { text = decoder.decode(bytes); }
-  catch { report(file, 'invalid UTF-8'); continue; }
-  if (bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))) report(file, 'remove UTF-8 BOM');
-  text = text.replaceAll('\r\n', '\n');
-  const content = withoutFences(text);
-  if (!/^# [^\n]+\n/.test(content)) report(file, 'start with a level-one title');
-  if ([...content.matchAll(/^# /gm)].length !== 1) report(file, 'use exactly one level-one title');
-  if (path.basename(file) !== 'README.md' && !/^[a-z0-9]+(?:-[a-z0-9]+)*\.md$/.test(path.basename(file))) {
-    report(file, 'use lowercase kebab-case filenames');
-  }
-  if (file.startsWith(docsRoot + path.sep) && file !== path.join(docsRoot, 'README.md')) {
-    const parts = path.relative(docsRoot, file).split(path.sep);
-    if (parts.length !== 2 || !groups.has(parts[0])) report(file, 'place documents in an indexed topic directory');
-    if (!content.includes('[Volver al índice](../README.md)')) report(file, 'include navigation back to the documentation index');
-  }
-  if (/\bNOT_TESTED_IN_THIS_ENVIRONMENT\b|reports\/(?:incident|commission)-|LIVE_AUDIT_\d/.test(content)) {
-    report(file, 'remove run-specific report references');
-  }
-  documents.set(file, { content, ids: headingIds(content) });
-}
-
-let localLinks = 0;
-const indexed = new Set();
-for (const [file, document] of documents) {
-  for (const match of document.content.matchAll(/!?\[[^\]\n]*\]\((<[^>\n]+>|[^\s)]+)(?:\s+"[^"\n]*")?\)/g)) {
-    let href = match[1].replace(/^<|>$/g, '');
-    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
-    localLinks++;
-    try { href = decodeURIComponent(href); }
-    catch { report(file, `invalid link encoding: ${href}`); continue; }
-    const [relative, fragment] = href.split('#');
-    const target = relative ? path.resolve(path.dirname(file), relative) : file;
-    if (target !== root && !target.startsWith(root + path.sep)) {
-      report(file, `link leaves project: ${href}`); continue;
-    }
-    if (!fs.existsSync(target)) { report(file, `missing link target: ${href}`); continue; }
-    if (fragment && documents.has(target) && !documents.get(target).ids.has(fragment)) {
-      report(file, `missing heading: ${href}`);
-    }
-    if (file === path.join(docsRoot, 'README.md')) indexed.add(target);
+const fs = require("node:fs"),
+  path = require("node:path"),
+  { TextDecoder } = require("node:util");
+const root = path.resolve(__dirname, ".."),
+  errors = [],
+  documents = [];
+function scan(dir) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if ([".git", "node_modules", "dist"].includes(e.name)) continue;
+    const f = path.join(dir, e.name);
+    if (e.isDirectory()) scan(f);
+    else if (e.name.endsWith(".md")) documents.push(f);
   }
 }
-for (const file of documents.keys()) {
-  if (file.startsWith(docsRoot + path.sep) && file !== path.join(docsRoot, 'README.md') && !indexed.has(file)) {
-    report(file, 'add this document to docs/README.md');
-  }
-}
-
+scan(root);
+if (documents.length !== 1 || documents[0] !== path.join(root, "README.md"))
+  errors.push("README.md debe ser la única documentación canónica.");
+const text = new TextDecoder("utf-8", { fatal: true }).decode(
+  fs.readFileSync(path.join(root, "README.md")),
+);
+for (const title of [
+  "Qué es",
+  "Arquitectura",
+  "Requisitos",
+  "Instalación",
+  "Configuración inicial",
+  "Cómo iniciar",
+  "Futuros",
+  "FX",
+  "Centro de mando",
+  "Portafolio",
+  "Seguridad",
+  "Base de datos",
+  "Recuperación/restart",
+  "Variables de entorno",
+  "Comandos",
+  "Limitaciones",
+])
+  if (!text.includes("## " + title + "\n"))
+    errors.push("Falta sección: " + title);
+if (!text.startsWith("# Trading Bot V3\n"))
+  errors.push("Nombre oficial incorrecto.");
+for (const m of text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g))
+  if (
+    !/^https?:/.test(m[1]) &&
+    !fs.existsSync(path.resolve(root, m[1].split("#")[0]))
+  )
+    errors.push("Enlace local inexistente: " + m[1]);
 if (errors.length) {
-  console.error(errors.join('\n'));
+  console.error(errors.join("\n"));
   process.exitCode = 1;
-} else {
-  console.log(`Documentation OK: ${documents.size} Markdown files, ${localLinks} local links.`);
-}
+} else
+  console.log("Documentation OK: README.md único, 16 secciones canónicas.");

@@ -66,7 +66,7 @@ test('blocked risk never presents normal entry analysis, and protected managemen
 
 function fixture() {
   cfg.databaseLeaseReady = true;
-  const bot = row({ state: 'RUNNING', mode: 'PAPER', settlementAsset: 'USDT', onboardingCompleted: true, policy: {} });
+  const bot = row({ state: 'RUNNING', mode: 'PAPER', settlementAsset: 'USDT', policy: { allocatedCapital:100 } });
   const records = [];
   const engine = Object.create(Engine.prototype);
   Object.assign(engine, {
@@ -169,7 +169,7 @@ test('DEGRADED ticks manage open positions but do not evaluate entries', async (
   let exits = 0;
   Object.assign(engine, {
     pendingTicks: new Map(), tickBusy: new Set(), exits: { onPrice: async () => { exits++; } },
-    shadow: { onPrice: async () => {} }, universe: { get: () => null },
+    universe: { get: () => null },
   });
   engine.market.timeframeFresh = () => false;
   engine.market.books = new Map();
@@ -209,7 +209,7 @@ test('manual START after lease recovery reaches RUNNING without duplicate scan t
   Object.assign(engine, {
     scan: async () => { scans++; }, watchRows: [{ symbol: 'TESTUSDT' }],
     market: { connected: true, fresh: () => true, features: () => ({ '5m': {} }), watch: async () => { watches++; } },
-    telegram: { send: async () => {} }, universe: { rows: [] }, shadow: { open: new Map() },
+    telegram: { send: async () => {} }, universe: { rows: [] },
     snapshot: async () => ({ state: bot.state }),
   });
   engine.scanTimer = setInterval(() => {}, 100000);
@@ -259,7 +259,6 @@ test('restart restores each persisted open PAPER position once and keeps one mai
   const positions = [1, 2, 3].map(id => ({ id, symbol: `P${id}USDT` }));
   db.Position.findAll = async () => positions;
   let watched = [];
-  engine.shadow = { load: async () => {}, open: new Map() };
   engine.restoreCooldowns = async () => {};
   engine.binance = { exchange: async () => ({}) };
   engine.market.watch = async symbols => { watched = symbols; };

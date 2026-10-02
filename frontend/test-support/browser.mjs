@@ -10,12 +10,12 @@ export async function browserBinary() {
   const candidates = [process.env.CHROME_BIN, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].filter(Boolean);
   for (const candidate of candidates) try { await access(candidate); return candidate; } catch { /* Try the next local browser. */ }
 }
-export async function devtools(profile) {
+export async function devtools(profile, pagePath='/__product-test.html') {
   for (let i = 0; i < 100; i++) {
     try {
       const port = Number((await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
       const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      const page = targets.find(target => target.type === 'page' && target.url.includes('/__product-test.html'));
+      const page = targets.find(target => target.type === 'page' && target.url.includes(pagePath));
       if (page) return page;
     } catch { /* Wait for this test's page, ignoring browser extension targets. */ }
     await pause(100);

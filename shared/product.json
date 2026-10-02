@@ -1,4 +1,6 @@
 {
-  "PRODUCT_DISPLAY_NAME": "V3 Trading Bot",
-  "ENGINE_DISPLAY_NAMES": { "3": "Legacy V3 Base", "3.0": "Legacy V3 Base", "V3": "Legacy V3 Base", "3.1": "V3 Pro", "V3.1": "V3 Pro" }
+  "PRODUCT_DISPLAY_NAME": "Trading Bot V3",
+  "ENGINE_DISPLAY_NAMES": {
+    "3.1": "Futuros"
+  }
 }

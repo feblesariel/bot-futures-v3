@@ -41,15 +41,12 @@ async function resetPaper(engine, request) {
       const counts = {};
       // Delete children first; protect LIVE even in the presence of bad links.
       const childScope = { mode: 'PAPER' };
-      for (const name of ['Fill', 'Order', 'Decision', 'Opportunity', 'Position', 'MarketSnapshot', 'BacktestRun', 'FinancialAccount', 'RiskState', 'Event'])
+      for (const name of ['Fill', 'Order', 'Decision', 'Opportunity', 'Position', 'MarketSnapshot', 'FinancialAccount', 'RiskState', 'Event'])
         counts[name] = await db[name].destroy({ where: name === 'Event' ? { mode: 'PAPER' } : childScope, transaction });
       const policies = { ...(bot.environmentPolicies || {}) };
       const policy = mergePolicy({ ...bot.policy, allocatedCapital: capital });
-      // Config versions with PAPER evidence are invalidated, not promoted.
-      const champion = { version: `paper-reset-${Date.now()}`, minScore: policy.minScore, scoringWeights: {}, strategyPolicies: policy.strategyPolicies, mode: 'PAPER' };
-      const challenger = {};
-      policies.PAPER = { policy, settlementAsset: asset, champion, challenger };
-      await bot.update({ policy, settlementAsset: asset, champion, challenger, environmentPolicies: policies, revision: bot.revision + 1 }, { transaction });
+      policies.PAPER = { policy, settlementAsset: asset };
+      await bot.update({ policy, settlementAsset: asset, environmentPolicies: policies, revision: bot.revision + 1 }, { transaction });
       await initializePaper(bot, capital, transaction, true);
       return { ...counts, discardedOpenPositions: open };
     });
@@ -62,7 +59,6 @@ async function resetPaper(engine, request) {
       const remaining = await db.Position.findAll({ where: { mode: 'PAPER', status: active } });
       if (remaining.length) await engine.market.watch([...new Set(remaining.map(p => p.symbol))]);
       await engine.restoreCooldowns();
-      await engine.shadow.load();
     } catch (recoveryError) {
       await engine.events.add('PAPER_RESET_RECOVERY_FAILED', 'No se pudo restaurar el seguimiento PAPER después de cancelar el reset.', 'ERROR', { code: recoveryError.code || 'RECOVERY_FAILED' });
     }

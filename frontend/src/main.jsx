@@ -1,4 +1,4 @@
-import { PRODUCT_DISPLAY_NAME } from './product';
+import { PRODUCT_DISPLAY_NAME } from "./product";
 document.title = PRODUCT_DISPLAY_NAME;
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -23,8 +23,8 @@ class ErrorBoundary extends React.Component {
           <div className="eyebrow">TRADING BOT V3</div>
           <h1>No se pudo mostrar la aplicación</h1>
           <p>
-            Ocurrió un error al preparar la interfaz. El backend y el motor
-            continúan funcionando.
+            Ocurrió un error al preparar la interfaz. Recargá la pantalla para
+            consultar el estado de Futuros y FX.
           </p>
           <div className="button-row">
             <button

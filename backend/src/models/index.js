@@ -49,14 +49,11 @@ const Configuration = sequelize.define("Configuration", {
   mode: { type: DataTypes.ENUM("PAPER", "LIVE"), defaultValue: "PAPER" },
   state: { type: DataTypes.STRING, defaultValue: "STOPPED" },
   settlementAsset: { type: DataTypes.ENUM("USDT", "USDC"), defaultValue: "USDT" },
-  onboardingCompleted: { type: DataTypes.BOOLEAN, defaultValue: false },
   policy: json(),
   paperBalance: { type: DataTypes.DECIMAL(24, 8), defaultValue: 0 },
   paperInitialEquity: DataTypes.DECIMAL(24, 8),
   paperAccountStartedAt: DataTypes.DATE,
   paperGeneration: { type: DataTypes.INTEGER, defaultValue: 0 },
-  champion: json(),
-  challenger: json(),
 });
 const Position = sequelize.define("Position", {
   paperGeneration: { type: DataTypes.INTEGER, defaultValue: 0 },
@@ -217,17 +214,6 @@ const Event = sequelize.define("Event", {
   message: DataTypes.TEXT,
   metadata: json(),
 });
-const BacktestRun = sequelize.define("BacktestRun", {
-  mode: { type: DataTypes.STRING, allowNull: false, defaultValue: "PAPER" },
-  symbol: DataTypes.STRING,
-  settlementAsset: { type: DataTypes.STRING, defaultValue: "USDT" },
-  strategy: DataTypes.STRING,
-  status: DataTypes.STRING,
-  parameters: json(),
-  metrics: json(),
-  trades: json(),
-  error: DataTypes.TEXT,
-});
 const Fill = sequelize.define("Fill", {
   positionId: DataTypes.INTEGER,
   orderId: DataTypes.INTEGER,
@@ -244,20 +230,6 @@ const Fill = sequelize.define("Fill", {
   slippagePct: DataTypes.DECIMAL(16, 8),
   executedAt: DataTypes.DATE,
 });
-const CandleCache = sequelize.define(
-  "CandleCache",
-  {
-    symbol: DataTypes.STRING,
-    interval: DataTypes.STRING,
-    openTime: DataTypes.BIGINT,
-    open: DataTypes.DECIMAL(30, 12),
-    high: DataTypes.DECIMAL(30, 12),
-    low: DataTypes.DECIMAL(30, 12),
-    close: DataTypes.DECIMAL(30, 12),
-    volume: DataTypes.DECIMAL(30, 8),
-  },
-  { indexes: [{ unique: true, fields: ["symbol", "interval", "openTime"] }] },
-);
 const SchemaMigration = sequelize.define(
   "SchemaMigration",
   { name: { type: DataTypes.STRING, primaryKey: true } },
@@ -284,8 +256,6 @@ module.exports = {
   RiskState,
   FinancialAccount,
   Event,
-  BacktestRun,
   Fill,
-  CandleCache,
   SchemaMigration,
 };

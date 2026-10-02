@@ -13,67 +13,134 @@ export const num = (value, max = 2, min = 0) =>
     : "—";
 export const money = (value, asset = settlementAsset) =>
   !missing(value) && Number.isFinite(Number(value))
-    ? `${new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value))} ${asset}`
+    ? asset === "ARS"
+      ? `$ ${num(value, 2, 2)}`
+      : `${num(value, 2, 2)} ${asset}`
     : "—";
-const timeFields = { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' };
-const validDate = value => !missing(value) && Number.isFinite(new Date(value).getTime());
+const timeFields = {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+};
+const validDate = (value) =>
+  !missing(value) && Number.isFinite(new Date(value).getTime());
 // Use the browser's local timezone for every screen; an explicit zone is
 // available for deterministic tests. h23 avoids locale-dependent 12-hour time.
 export const date = (value, timeZone) => {
-  if (!validDate(value)) return '—';
-  const parts = new Intl.DateTimeFormat('es-AR', {
-    day: '2-digit', month: '2-digit', year: 'numeric', ...timeFields,
+  if (!validDate(value)) return "—";
+  const parts = new Intl.DateTimeFormat("es-AR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    ...timeFields,
     ...(timeZone ? { timeZone } : {}),
   }).formatToParts(new Date(value));
-  const fields = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  const fields = Object.fromEntries(
+    parts.map((part) => [part.type, part.value]),
+  );
   return `${fields.day}/${fields.month}/${fields.year} ${fields.hour}:${fields.minute}:${fields.second}`;
 };
-export const timelineTime = (value, timeZone) => validDate(value)
-  ? new Intl.DateTimeFormat('es-AR', { ...timeFields, ...(timeZone ? { timeZone } : {}) }).format(new Date(value))
-  : '—';
-export const compactNumber = value => {
-  if (missing(value) || !Number.isFinite(Number(value))) return '—';
-  const amount = Number(value), absolute = Math.abs(amount);
-  const [divisor,suffix] = absolute >= 1e12 ? [1e12,'T'] : absolute >= 1e9 ? [1e9,'B'] : absolute >= 1e6 ? [1e6,'M'] : absolute >= 1e3 ? [1e3,'K'] : [1,''];
-  return suffix ? `${(amount / divisor).toFixed(2)}${suffix}` : num(amount, 2, 0);
+export const timelineTime = (value, timeZone) =>
+  validDate(value)
+    ? new Intl.DateTimeFormat("es-AR", {
+        ...timeFields,
+        ...(timeZone ? { timeZone } : {}),
+      }).format(new Date(value))
+    : "—";
+export const compactNumber = (value) => {
+  if (missing(value) || !Number.isFinite(Number(value))) return "—";
+  const amount = Number(value),
+    absolute = Math.abs(amount);
+  const [divisor, suffix] =
+    absolute >= 1e12
+      ? [1e12, "T"]
+      : absolute >= 1e9
+        ? [1e9, "B"]
+        : absolute >= 1e6
+          ? [1e6, "M"]
+          : absolute >= 1e3
+            ? [1e3, "K"]
+            : [1, ""];
+  return suffix
+    ? `${(amount / divisor).toFixed(2)}${suffix}`
+    : num(amount, 2, 0);
 };
 const precision = (step, fallback) => {
   if (!(Number(step) > 0)) return fallback;
-  const [coefficient, exponent = '0'] = String(Number(step)).toLowerCase().split('e');
-  return Math.min(12, Math.max(0, (coefficient.split('.')[1] || '').length - Number(exponent)));
+  const [coefficient, exponent = "0"] = String(Number(step))
+    .toLowerCase()
+    .split("e");
+  return Math.min(
+    12,
+    Math.max(0, (coefficient.split(".")[1] || "").length - Number(exponent)),
+  );
 };
 export const signedMoney = (value, asset = settlementAsset) =>
   !missing(value) && Number.isFinite(Number(value))
-    ? `${Number(value) > 0 ? '+' : ''}${money(value, asset)}` : '—';
+    ? `${Number(value) > 0 ? "+" : Number(value) < 0 ? "−" : ""}${money(Math.abs(Number(value)), asset)}`
+    : "—";
 export const price = (value, tickSize) =>
   !missing(value) && Number(value) > 0
     ? num(value, precision(tickSize, Number(value) < 1 ? 6 : 4))
     : "—";
-export const quantity = (value, stepSize) => !missing(value) && Number.isFinite(Number(value)) ? num(value, precision(stepSize, 6)) : '—';
+export const quantity = (value, stepSize) =>
+  !missing(value) && Number.isFinite(Number(value))
+    ? num(value, precision(stepSize, 6))
+    : "—";
 export const formatMoney = money;
-export const nativeFeesText = items => (items || []).map(item => `${String(item.nativeAmount ?? item.amount).replace('.', ',')} ${item.nativeAsset ?? item.asset}`).join(' + ');
-export const commissionValue = (value, asset=settlementAsset) => missing(value) ? 'Valoración pendiente' : `≈ ${num(value,8,4)} ${asset}`;
-export const pnlPresentation = (value, pending=false, fees=[]) => ({
-  value: pending ? 'Pendiente' : signedMoney(value),
-  sub: pending ? `Fee ${[...new Set(fees.map(f=>f.nativeAsset??f.asset))].join('/') || 'nativa'} por valorar` : undefined,
+export const nativeFeesText = (items) =>
+  (items || [])
+    .map(
+      (item) =>
+        `${String(item.nativeAmount ?? item.amount).replace(".", ",")} ${item.nativeAsset ?? item.asset}`,
+    )
+    .join(" + ");
+export const commissionValue = (value, asset = settlementAsset) =>
+  missing(value) ? "Valoración pendiente" : `≈ ${num(value, 8, 4)} ${asset}`;
+export const pnlPresentation = (value, pending = false, fees = []) => ({
+  value: pending ? "Pendiente" : signedMoney(value),
+  sub: pending
+    ? `Fee ${[...new Set(fees.map((f) => f.nativeAsset ?? f.asset))].join("/") || "nativa"} por valorar`
+    : undefined,
 });
 export const formatPrice = price;
 export const formatQuantity = quantity;
-export const formatPercent = value => percent(value);
-export const formatR = value => missing(value) || !Number.isFinite(Number(value)) ? '—' : `${num(value, 2)} R`;
-export const formatScore = value => num(value, 2, 2);
-export const formatConfidence = value => {
+export const formatPercent = (value) => percent(value);
+export const formatR = (value) =>
+  missing(value) || !Number.isFinite(Number(value))
+    ? "—"
+    : `${num(value, 2)} R`;
+export const formatScore = (value) => num(value, 2, 2);
+export const formatConfidence = (value) => {
   const text = num(value, 1, 1);
-  return text === '—' ? text : `${text} / 100`;
+  return text === "—" ? text : `${text} / 100`;
 };
-export const formatRsi = value => num(value, 1);
-export const formatFunding = value => missing(value) ? '—' : `${num(Number(value) * 100, 4)}%`;
-export const formatSpread = value => missing(value) ? '—' : `${num(value, 4)}%`;
-export const formatDuration = seconds => { if (missing(seconds) || !Number.isFinite(Number(seconds))) return '—'; const s = Math.max(0, Math.floor(Number(seconds))), m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? `${d} d ${h % 24} h` : h ? `${h} h ${m % 60} min` : m ? `${m} min ${s % 60} s` : `${s} s`; };
+export const formatRsi = (value) => num(value, 1);
+export const formatFunding = (value) =>
+  missing(value) ? "—" : `${num(Number(value) * 100, 4)}%`;
+export const formatSpread = (value) =>
+  missing(value) ? "—" : `${num(value, 4)}%`;
+export const formatDuration = (seconds) => {
+  if (missing(seconds) || !Number.isFinite(Number(seconds))) return "—";
+  const s = Math.max(0, Math.floor(Number(seconds))),
+    m = Math.floor(s / 60),
+    h = Math.floor(m / 60),
+    d = Math.floor(h / 24);
+  return d
+    ? `${d} d ${h % 24} h`
+    : h
+      ? `${h} h ${m % 60} min`
+      : m
+        ? `${m} min ${s % 60} s`
+        : `${s} s`;
+};
 export const formatDateTime = date;
 export const ratio = (value) => num(value, 2);
 export const percent = (value, max = 2, min = 0) =>
-  !missing(value) && Number.isFinite(Number(value)) ? `${num(value, max, min)}%` : "—";
+  !missing(value) && Number.isFinite(Number(value))
+    ? `${num(value, max, min)} %`
+    : "—";
 const labels = {
   RUNNING: "En marcha",
   STOPPED: "Detenido",
@@ -103,14 +170,14 @@ const labels = {
   EXTERNAL_EXPOSURE: "Bloqueada por exposición externa",
   EXTERNAL_POSITION_CONFLICT: "Posición externa en el mismo contrato",
   INSUFFICIENT_BINANCE_AVAILABLE: "Disponible Binance insuficiente",
-  INSUFFICIENT_CAPITAL: 'Capital operativo insuficiente',
-  DAILY_LOSS: 'Límite de pérdida diaria alcanzado',
-  WEEKLY_LOSS: 'Límite de pérdida semanal alcanzado',
-  MAX_DRAWDOWN: 'Drawdown máximo alcanzado',
-  MAX_POSITIONS: 'Cupos de posiciones agotados',
-  REJECTED_EXCHANGE_FILTER: 'Cantidad o nocional fuera de filtros de Binance',
-  REJECTED_LOW_RR: 'Beneficio/riesgo insuficiente',
-  REJECTED_EXECUTION: 'Fallo o estado incierto de ejecución',
+  INSUFFICIENT_CAPITAL: "Capital operativo insuficiente",
+  DAILY_LOSS: "Límite de pérdida diaria alcanzado",
+  WEEKLY_LOSS: "Límite de pérdida semanal alcanzado",
+  MAX_DRAWDOWN: "Drawdown máximo alcanzado",
+  MAX_POSITIONS: "Cupos de posiciones agotados",
+  REJECTED_EXCHANGE_FILTER: "Cantidad o nocional fuera de filtros de Binance",
+  REJECTED_LOW_RR: "Beneficio/riesgo insuficiente",
+  REJECTED_EXECUTION: "Fallo o estado incierto de ejecución",
   DIRECTIONAL_EXPOSURE: "Límite de exposición direccional",
   CORRELATED_EXTERNAL_EXPOSURE: "Límite de exposición externa correlacionada",
   NORMAL: "Normal",
@@ -143,30 +210,35 @@ const labels = {
   WEAK: "Evidencia débil",
   REJECTED_LOW_SCORE: "Rechazada por score insuficiente",
   REJECTED_RISK: "Rechazada por límite de riesgo",
-  REJECTED_MAX_POSITIONS: 'Sin cupos para otra posición',
-  REJECTED_SYMBOL_CONCENTRATION: 'Ya existe una posición en el contrato',
-  REJECTED_DIRECTIONAL_RISK: 'Presupuesto de dirección agotado',
-  REJECTED_STRATEGY_RISK: 'Presupuesto de estrategia agotado',
-  REJECTED_RISK_BUDGET: 'Presupuesto de riesgo agotado',
-  REJECTED_INSUFFICIENT_CAPITAL: 'Capital utilizable insuficiente',
-  INSUFFICIENT_MEANINGFUL_RISK: 'Riesgo residual demasiado pequeño',
-  REJECTED_INSUFFICIENT_MEANINGFUL_RISK: 'Operación demasiado reducida por los límites de portafolio',
-  REJECTED_LIQUIDATION_SAFETY: 'Distancia de liquidación insuficiente',
-  MAX_RISK_PER_TRADE: 'Riesgo máximo por operación',
-  MAX_TOTAL_OPEN_RISK: 'Riesgo total',
-  MAX_DIRECTIONAL_RISK: 'Riesgo por dirección',
-  MAX_STRATEGY_RISK: 'Riesgo por estrategia',
-  MAX_SYMBOL_RISK: 'Riesgo por símbolo',
-  MAX_CORRELATED_RISK: 'Riesgo correlacionado',
-  AVAILABLE_CAPITAL: 'Margen utilizable',
-  LEVERAGE_BRACKET: 'Tramo de leverage de Binance',
-  EXCHANGE_STEP_SIZE: 'Redondeo de cantidad de Binance',
-  REQUESTED_RISK: 'Riesgo solicitado por la señal',
-  REJECTED_POST_FILL_RISK: "Fill incompatible con los límites o el plan de riesgo",
-  REJECTED_PRE_ORDER_RISK: 'Plan invalidado antes de enviar la orden',
-  REJECTED_ENTRY_GUARD: 'Entrada cancelada porque el motor dejó de estar autorizado',
-  DATABASE_LEASE_LOST: 'Ownership exclusivo de la base de datos perdido',
-  quality: 'Calidad del ranking', historical: 'Learning', drawdown: 'Drawdown',
+  REJECTED_MAX_POSITIONS: "Sin cupos para otra posición",
+  REJECTED_SYMBOL_CONCENTRATION: "Ya existe una posición en el contrato",
+  REJECTED_DIRECTIONAL_RISK: "Presupuesto de dirección agotado",
+  REJECTED_STRATEGY_RISK: "Presupuesto de estrategia agotado",
+  REJECTED_RISK_BUDGET: "Presupuesto de riesgo agotado",
+  REJECTED_INSUFFICIENT_CAPITAL: "Capital utilizable insuficiente",
+  INSUFFICIENT_MEANINGFUL_RISK: "Riesgo residual demasiado pequeño",
+  REJECTED_INSUFFICIENT_MEANINGFUL_RISK:
+    "Operación demasiado reducida por los límites de portafolio",
+  REJECTED_LIQUIDATION_SAFETY: "Distancia de liquidación insuficiente",
+  MAX_RISK_PER_TRADE: "Riesgo máximo por operación",
+  MAX_TOTAL_OPEN_RISK: "Riesgo total",
+  MAX_DIRECTIONAL_RISK: "Riesgo por dirección",
+  MAX_STRATEGY_RISK: "Riesgo por estrategia",
+  MAX_SYMBOL_RISK: "Riesgo por símbolo",
+  MAX_CORRELATED_RISK: "Riesgo correlacionado",
+  AVAILABLE_CAPITAL: "Margen utilizable",
+  LEVERAGE_BRACKET: "Tramo de leverage de Binance",
+  EXCHANGE_STEP_SIZE: "Redondeo de cantidad de Binance",
+  REQUESTED_RISK: "Riesgo solicitado por la señal",
+  REJECTED_POST_FILL_RISK:
+    "Fill incompatible con los límites o el plan de riesgo",
+  REJECTED_PRE_ORDER_RISK: "Plan invalidado antes de enviar la orden",
+  REJECTED_ENTRY_GUARD:
+    "Entrada cancelada porque Futuros dejó de estar autorizado",
+  DATABASE_LEASE_LOST: "Se perdió la conexión segura con la base de datos",
+  quality: "Calidad del ranking",
+  historical: "Learning",
+  drawdown: "Drawdown",
   REJECTED_CORRELATION: "Rechazada por correlación",
   REJECTED_EXPOSURE: "Rechazada por exposición",
   REJECTED_SPREAD: "Rechazada por spread",
@@ -180,18 +252,34 @@ const labels = {
   PAPER_TEST: "Prueba PAPER",
   TAKE_PROFIT: "Take Profit",
   STOP_LOSS: "Stop Loss",
-  SAFETY_FLATTEN_PROTECTION_UNCONFIRMED: 'Cierre de seguridad: no se pudo confirmar la protección SL/TP en Binance.',
-  SAFETY_FLATTEN_POST_FILL_RISK: 'Cierre de seguridad: riesgo fuera de límites tras la entrada.',
-  PROTECTION_FAILED: 'Protección Binance fallida',
+  SAFETY_FLATTEN_PROTECTION_UNCONFIRMED:
+    "Cierre de seguridad: no se pudo confirmar la protección SL/TP en Binance.",
+  SAFETY_FLATTEN_POST_FILL_RISK:
+    "Cierre de seguridad: riesgo fuera de límites tras la entrada.",
+  PROTECTION_FAILED: "Protección Binance fallida",
   BREAK_EVEN: "Break-even",
   TRAILING_STOP: "Trailing Stop",
   PROTECTED_STOP: "Stop de protección",
-  REJECTED_EXTERNAL_POSITION_CONFLICT: "Rechazada por posición externa en el contrato",
+  REJECTED_EXTERNAL_POSITION_CONFLICT:
+    "Rechazada por posición externa en el contrato",
   CAPITAL_ALLOCATION_CHANGE: "Capital asignado actualizado",
   PAPER_SETTLEMENT_CHANGE: "Moneda de la cuenta PAPER actualizada",
   PAPER_ACCOUNT_RESET: "Cuenta PAPER restablecida",
   MANUAL: "Cierre manual",
-  regime: "Régimen", setup: "Calidad del setup", structure: "Estructura", momentum: "Momentum", volume: "Volumen", liquidity: "Liquidez", volatility: "Volatilidad", rewardRisk: "Beneficio/riesgo", spread: "Spread", funding: "Funding", correlation: "Correlación", historicalAdjustment: "Ajuste histórico", base: "Subtotal", finalScore: "Score final",
+  regime: "Régimen",
+  setup: "Calidad del setup",
+  structure: "Estructura",
+  momentum: "Momentum",
+  volume: "Volumen",
+  liquidity: "Liquidez",
+  volatility: "Volatilidad",
+  rewardRisk: "Beneficio/riesgo",
+  spread: "Spread",
+  funding: "Funding",
+  correlation: "Correlación",
+  historicalAdjustment: "Ajuste histórico",
+  base: "Subtotal",
+  finalScore: "Score final",
   MANUAL_CLOSE: "Cierre manual",
   TIME_STOP: "Cierre por tiempo",
   PARTIAL_EXIT: "Parcial",
@@ -205,7 +293,7 @@ const labels = {
   SWING_TRAILING: "Trailing por swing",
   ATR_TRAILING: "Trailing por ATR",
   R_BASED_TRAILING: "Trailing por R",
-  ENGINE_STARTED: "Motor iniciado",
+  ENGINE_STARTED: "Futuros iniciado",
   SCAN_COMPLETED: "Escaneo completado",
   WATCHLIST_CHANGED: "Active Watch actualizada",
   SETTLEMENT_CHANGED: "Moneda de liquidación actualizada",
@@ -215,30 +303,77 @@ export const status = (value) =>
   String(value || "—")
     .replaceAll("_", " ")
     .toLowerCase();
-export const formatEntryReason = value => {
-  if (typeof value !== 'string' || /^(Candidato |Candidate |ID[: ]|REJECTED_|[A-Z_]+:)/.test(value)) return null;
+export const formatEntryReason = (value) => {
+  if (
+    typeof value !== "string" ||
+    /^(Candidato |Candidate |ID[: ]|REJECTED_|[A-Z_]+:)/.test(value)
+  )
+    return null;
   return value
-    .replace('Tendencia 1h/4h alineada.', 'Tendencia alineada en 1 y 4 horas.')
-    .replace(/Pullback 15m a (.+?) ATR de EMA20 preservó estructura\./, 'Precio a $1 ATR de EMA20 (15 min), con estructura compatible.')
-    .replace(/Momentum 5m recuperó (LONG|SHORT)\./, 'Momentum de 5 minutos a favor de $1.')
-    .replace('Ruptura de rango 15m a favor de tendencia.', 'Ruptura del rango de 15 minutos a favor de la tendencia.');
+    .replace("Tendencia 1h/4h alineada.", "Tendencia alineada en 1 y 4 horas.")
+    .replace(
+      /Pullback 15m a (.+?) ATR de EMA20 preservó estructura\./,
+      "Precio a $1 ATR de EMA20 (15 min), con estructura compatible.",
+    )
+    .replace(
+      /Momentum 5m recuperó (LONG|SHORT)\./,
+      "Momentum de 5 minutos a favor de $1.",
+    )
+    .replace(
+      "Ruptura de rango 15m a favor de tendencia.",
+      "Ruptura del rango de 15 minutos a favor de la tendencia.",
+    );
 };
 export function sizingExplanation(sizing, direction) {
-  if (!sizing) return 'El desglose histórico de sizing no está disponible.';
+  if (!sizing) return "El desglose histórico de sizing no está disponible.";
   const reasons = {
-    MAX_DIRECTIONAL_RISK: `V3 redujo esta operación porque el presupuesto ${direction || 'de esa dirección'} disponible era limitado.`,
-    MAX_TOTAL_OPEN_RISK: 'V3 redujo esta operación por el riesgo total ya comprometido.',
-    MAX_STRATEGY_RISK: 'V3 redujo esta operación por el riesgo ya asignado a la misma estrategia.',
-    MAX_SYMBOL_RISK: 'V3 aplicó el límite de riesgo por contrato.',
-    MAX_RISK_PER_TRADE: 'V3 aplicó el techo de riesgo por operación.',
-    MAX_CORRELATED_RISK: 'V3 redujo esta operación por posiciones correlacionadas en la misma dirección.',
-    AVAILABLE_CAPITAL: 'V3 redujo esta operación para que su margen cupiera en el capital utilizable.',
-    LEVERAGE_BRACKET: 'V3 redujo esta operación por el tramo de leverage permitido por Binance.',
-    EXCHANGE_STEP_SIZE: 'La cantidad se redondeó hacia abajo al paso permitido por Binance.',
-    REQUESTED_RISK: 'El portfolio pudo conceder el riesgo solicitado por esta señal.',
-    EXTERNAL_EXPOSURE: 'La exposición externa limitó el riesgo disponible de la cuenta.',
-    DIRECTIONAL_EXPOSURE: 'La exposición externa de esa dirección limitó el riesgo de la cuenta.',
-    CORRELATED_EXTERNAL_EXPOSURE: 'La exposición externa correlacionada limitó el riesgo de la cuenta.',
+    MAX_DIRECTIONAL_RISK: `V3 redujo esta operación porque el presupuesto ${direction || "de esa dirección"} disponible era limitado.`,
+    MAX_TOTAL_OPEN_RISK:
+      "V3 redujo esta operación por el riesgo total ya comprometido.",
+    MAX_STRATEGY_RISK:
+      "V3 redujo esta operación por el riesgo ya asignado a la misma estrategia.",
+    MAX_SYMBOL_RISK: "V3 aplicó el límite de riesgo por contrato.",
+    MAX_RISK_PER_TRADE: "V3 aplicó el techo de riesgo por operación.",
+    MAX_CORRELATED_RISK:
+      "V3 redujo esta operación por posiciones correlacionadas en la misma dirección.",
+    AVAILABLE_CAPITAL:
+      "V3 redujo esta operación para que su margen cupiera en el capital utilizable.",
+    LEVERAGE_BRACKET:
+      "V3 redujo esta operación por el tramo de leverage permitido por Binance.",
+    EXCHANGE_STEP_SIZE:
+      "La cantidad se redondeó hacia abajo al paso permitido por Binance.",
+    REQUESTED_RISK:
+      "El portfolio pudo conceder el riesgo solicitado por esta señal.",
+    EXTERNAL_EXPOSURE:
+      "La exposición externa limitó el riesgo disponible de la cuenta.",
+    DIRECTIONAL_EXPOSURE:
+      "La exposición externa de esa dirección limitó el riesgo de la cuenta.",
+    CORRELATED_EXTERNAL_EXPOSURE:
+      "La exposición externa correlacionada limitó el riesgo de la cuenta.",
   };
-  return reasons[sizing.bindingConstraint] || `El tamaño quedó limitado por ${status(sizing.bindingConstraint)}.`;
+  return (
+    reasons[sizing.bindingConstraint] ||
+    `El tamaño quedó limitado por ${status(sizing.bindingConstraint)}.`
+  );
 }
+
+export const assetAmount = (value, asset) =>
+  asset === "ARS"
+    ? money(value, "ARS")
+    : `${num(value, ["USDT", "USDC"].includes(asset) ? 2 : asset === "BTC" ? 6 : 5, ["USDT", "USDC"].includes(asset) ? 2 : 0)} ${asset}`;
+export const weight = (value) =>
+  percent(value == null ? null : Number(value) * 100, 2, 2);
+export const bps = (value) =>
+  value == null
+    ? "—"
+    : `${num(value, 2)} bps (${num(Number(value) / 100, 2, 2)} %)`;
+export const edge = (value) =>
+  value == null ? "\u2014" : `${num(Number(value) / 100, 2, 2)} %`;
+export const elapsed = (ms) =>
+  ms == null
+    ? "—"
+    : Number(ms) < 1000
+      ? `${num(ms, 0)} ms`
+      : Number(ms) < 60000
+        ? `${num(Number(ms) / 1000, 1)} s`
+        : formatDuration(Number(ms) / 1000);

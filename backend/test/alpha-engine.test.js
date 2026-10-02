@@ -146,7 +146,7 @@ test('Learning queries segregate version before window limit and retain environm
  assert.equal(queries[0].where.paperGeneration,7);assert.equal(queries[0].where.settlementAsset,'USDC');assert.equal(queries[1].where.mode,'LIVE');assert.ok(JSON.stringify(queries[0].where[require('sequelize').Op.and]).includes('3.1'));
 });
 
-test('productive Learning stats and historical Research share an outcome aggregator with version/environment/currency isolation',async()=>{
+test('productive Learning stats use an outcome aggregator with version/environment/currency isolation',async()=>{
  const p=policy('BREAKOUT',{mode:'PAPER',settlementAsset:'USDC'}),l=new Learning(),now=start+20*86400000;
  const items=Array.from({length:12},(_,i)=>row({symbol:'TESTUSDC',strategy:'BREAKOUT',side:'LONG',mode:'PAPER',settlementAsset:'USDC',closedAt:new Date(start+i*86400000),netPnl:1,realizedR:.5,versionSnapshot:{strategyEngineVersion:'3.1'},thesis:{opportunity:{regime:'TREND_UP',score:85,volatility:1}}}));
  const expected=l.statistics(items,5,p,{},now),original=Date.now;
@@ -241,18 +241,6 @@ test('invalid runner policies cannot omit partial, BE, trailing, or safe hard ta
 test('closed PAPER/LIVE analytics separate versions, keep pending outcomes out, and use actual recorded exit for giveback',()=>{
  const {closedVersionAnalysis}=service('trade-analytics'),p={symbol:'TEST',strategy:'BREAKOUT',side:'LONG',openedAt:new Date(start),closedAt:new Date(start+1000),entryPrice:100,stopPrice:98,quantity:10,exitPrice:102,mfe:60,mae:10,netPnl:10,realizedR:.5,thesis:{opportunity:{score:85}},versionSnapshot:{strategyEngineVersion:'3.1'}};
  for(const mode of ['PAPER','LIVE']){const result=closedVersionAnalysis([{...p,mode},{...p,mode,netPnl:null},{...p,mode,versionSnapshot:{strategyEngineVersion:'3'}}]);assert.equal(result['3.1'].count,2);assert.equal(result['3.1'].eligibleCount,1);assert.equal(result['3'].eligibleCount,1);assert.equal(result['3.1'].outcomeAnalysis.excursions.reached[3],1);assert.equal(result['3.1'].outcomeAnalysis.excursions.averageGivebackR,2);assert.equal(result['3.1'].outcomeAnalysis.excursions.timings[0].maeBeforeWinnerR,.5);}
-});
-test('explicit Top50 recall capture has independent version lifecycle, no execution and no operating Top N mutation',async()=>{
- const Collector=service('scanner-recall'),p=policy('BREAKOUT',{mode:'PAPER',settlementAsset:'USDT',topN:20}),f=features();f['5m'].volumeRatio=2;f['5m'].volumeRatioRaw=2;
- let now=start,reads=0;
- const rows=Array.from({length:50},(_,i)=>({...market,symbol:`TEST${i}USDT`,eligible:true,quoteVolume:1e9-i}));
- const universe={rows,refresh:async policy=>{assert.equal(policy.topN,50);assert.equal(p.topN,20);return rows;}},marketSource={hydrate:async()=>{reads++;},features:()=>f};
- const collector=new Collector(noNetwork,{universe,market:marketSource,clock:()=>now});
- let result=await collector.observe(p);assert.equal(reads,50);assert.equal(Object.keys(result.versions).join(','),'3.1');assert.equal(result.operatingTopN,20);
- await collector.observe(p);assert.equal(reads,50);
- now+=30000;result=await collector.observe(p);assert.equal(reads,100);assert.equal(result.versions['3.1'].rows[0].recall,.4);assert.equal(result.versions['3.1'].rows[2].recall,1);
- assert.equal(collector.engines['3'],undefined);assert.equal(p.topN,20);
- now+=30000;result=await collector.observe({...p,mode:'LIVE'});assert.equal(result.versions['3.1'].observations,1);assert.equal(result.panels['3.1'].observations.length,1);
 });
 test('PAPER/LIVE strategic selections restore their own policy without copying or mutating the other environment',()=>{
  const {contextPolicy}=service('policy-context'),paper=mergePolicy({strategyEngineVersion:'3.1'}),live=mergePolicy({strategyEngineVersion:'3',allocatedCapital:200});

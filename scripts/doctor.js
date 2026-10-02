@@ -79,6 +79,16 @@ async function main() {
         const names = new Set(
           tables.map((row) => String(row.TABLE_NAME).toLowerCase()),
         );
+        if (names.has("users")) {
+          const [owners] = await c.query("SELECT COUNT(*) AS total FROM Users");
+          report(
+            "Application user",
+            Number(owners[0].total) > 0,
+            Number(owners[0].total) > 0
+              ? "Access configured"
+              : "Run npm run setup to create the application owner; no existing credentials were replaced",
+          );
+        }
         for (const [key, value] of Object.entries(env))
           process.env[key] = String(value);
         const models = require("../backend/src/models");
@@ -92,7 +102,7 @@ async function main() {
         if (names.has("schemamigrations")) {
           const [applied] = await c.query(
             "SELECT name FROM SchemaMigrations WHERE name = ?",
-            ["016-fx-spot-ledger"],
+            ["001-trading-bot-v3"],
           );
           migrated = applied.length === 1;
         }
@@ -126,11 +136,20 @@ async function main() {
             : missingColumns.length
               ? `Missing columns: ${missingColumns.join(", ")}`
               : migrated
-                ? "001-016 applied"
+                ? "Baseline actual aplicada"
                 : "Run npm run migrate",
         );
-        const paperBalanceColumn = columns.find(row => row.TABLE_NAME.toLowerCase() === 'configurations' && row.COLUMN_NAME.toLowerCase() === 'paperbalance');
-        report('PAPER SQL default', paperBalanceColumn?.COLUMN_DEFAULT != null && Number(paperBalanceColumn.COLUMN_DEFAULT) === 0, 'Zero initial balance; onboarding defines capital');
+        const paperBalanceColumn = columns.find(
+          (row) =>
+            row.TABLE_NAME.toLowerCase() === "configurations" &&
+            row.COLUMN_NAME.toLowerCase() === "paperbalance",
+        );
+        report(
+          "PAPER SQL default",
+          paperBalanceColumn?.COLUMN_DEFAULT != null &&
+            Number(paperBalanceColumn.COLUMN_DEFAULT) === 0,
+          "Zero initial balance; each area defines its capital",
+        );
         await c.end();
       } catch (error) {
         report("Database", false, h.mysqlError(error));

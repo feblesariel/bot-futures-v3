@@ -13,7 +13,7 @@ function explanation(error){
 }
 class TelegramService{
   constructor(events){this.events=events;}
-  async send(text,{strict=false}={}){
+  async send(text,{strict=false}={}){if(process.env.DISABLE_NOTIFICATIONS==='true'){if(strict)throw Object.assign(Error('El envío de notificaciones está deshabilitado en este servidor.'),{status:400,code:'TELEGRAM_DISABLED_BY_SERVER'});return {ok:false,disabled:true};}
     if(typeof text!=='string'||!text.trim())return {ok:false,ignored:true};
     let x;
     try{

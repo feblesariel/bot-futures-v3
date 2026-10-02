@@ -1,87 +1,771 @@
-import React,{useEffect,useState,useRef,useCallback} from 'react';
-import {api} from '../api';
-import {money,signedMoney,num,quantity,date,formatDuration} from '../format';
-import {Card,MetricCard,MetricGrid,Badge,BadgeGroup,Button,ButtonGroup,Modal,Alert,FormField,DataTable,LoadingState,ErrorState,EmptyState} from './ui';
-const usd=value=>money(value,'USDT');
-const bps=value=>value==null?'—':`${num(value,2)} bps`;
-const tone=state=>state==='RUNNING'||state==='COMPLETED'||state==='NORMAL'?'good':['DEGRADED','HARD','RECOVERY_REQUIRED','FAILED_SAFE'].includes(state)?'danger':'warn';
-const stateName=state=>({STOPPED:'Detenido',RUNNING:'En marcha',STARTING:'Preparando inventario',STOPPING:'Completando ejecución',DEGRADED:'Degradado'})[state]||state;
-
-export function FxSettings({data,save,busy}) {
-  const [draft,setDraft]=useState(data.policy),[mode,setMode]=useState(data.mode),[confirmLive,setConfirmLive]=useState(false),[accepted,setAccepted]=useState(false);
-  useEffect(()=>{setDraft(data.policy);setMode(data.mode);},[data.mode,data.revision]);
-  const stopped=data.state==='STOPPED'&&!data.transition,update=(key,value)=>setDraft(old=>({...old,[key]:value}));
-  const submit=()=>save({mode,expectedMode:data.mode,policy:mode===data.mode?draft:undefined,...(mode===data.mode?{revision:data.revision}:{}),confirmLive:accepted});
-  return <Card title="Configuración FX" className="fx-settings">
-    <p className="hint">Capital propio de Binance Spot. Defaults operativos conservadores; no garantizan beneficio.</p>
-    {!stopped&&<Alert>Detenga FX y complete las ejecuciones pendientes para editar su configuración.</Alert>}
-    <fieldset disabled={!stopped||busy}><div className="form-grid">
-      <FormField label="Capital FX (USDT equivalente)" help="La preparación distribuye aproximadamente un tercio en ARS, USDT y USDC."><input aria-label="Capital FX" type="number" min="1" max="1000000" step="1" value={draft.capitalUSDT} onChange={e=>update('capitalUSDT',Number(e.target.value))}/></FormField>
-      <FormField label="Entorno FX"><select aria-label="Entorno FX" value={mode} onChange={e=>setMode(e.target.value)}><option value="PAPER">PAPER</option><option value="LIVE">LIVE</option></select></FormField>
-    </div><details><summary>Opciones avanzadas FX</summary><div className="form-grid">
-      <label className="switch"><input type="checkbox" checked={draft.enabled} onChange={e=>update('enabled',e.target.checked)}/><span>FX habilitado por policy</span></label>
-      <label className="switch"><input type="checkbox" checked={draft.autoDiscoverBridges} onChange={e=>update('autoDiscoverBridges',e.target.checked)}/><span>Descubrir puentes líquidos automáticamente</span></label>
-      {['ARS','USDT','USDC'].map(asset=><FormField key={asset} label={`Target ${asset} (fracción)`}><input type="number" min="0" max="1" step="any" value={draft.inventoryTargets[asset]} onChange={e=>update('inventoryTargets',{...draft.inventoryTargets,[asset]:Number(e.target.value)})}/></FormField>)}
-      {[['minNetEdgeBps','Edge neto mínimo (bps)'],['executionBufferBps','Buffer de ejecución (bps)'],['maxCycleNotional','Máximo por ciclo (USDT)'],['maxCapitalPctPerCycle','Capital máximo por ciclo (%)'],['minimumExpectedProfit','Beneficio esperado mínimo (USDT)'],['maxSlippageBps','Slippage máximo (bps)'],['maxBookAgeMs','Edad máxima del book (ms)'],['maxCycleAgeMs','Edad máxima de ruta (ms)'],['maxLegExecutionMs','Plazo por leg (ms)'],['softBand','Banda blanda (fracción)'],['hardBand','Banda dura (fracción)'],['maxRebalanceCostBps','Costo máximo de rebalanceo (bps)'],['maxRecoveryCostBps','Costo máximo de recuperación (bps)'],['maxRecoveryNotional','Notional máximo de recuperación (USDT)'],['maxDailyLossUSDT','Pérdida diaria máxima (USDT)'],...(mode==='PAPER'?[['paperFeeBps','Fee PAPER (bps)'],['paperLatencyMs','Latencia PAPER (ms)'],['paperAdverseSlippageBps','Slippage adverso PAPER (bps)']]:[])].map(([key,label])=><FormField key={key} label={label}><input type="number" step="any" min="0" value={draft[key]} onChange={e=>update(key,Number(e.target.value))}/></FormField>)}
-      <FormField label="Activos puente permitidos"><input value={draft.allowedBridgeAssets.join(', ')} onChange={e=>update('allowedBridgeAssets',e.target.value.toUpperCase().split(',').map(a=>a.trim()).filter(Boolean))}/></FormField>
-      <FormField label="Legs máximos"><select value={draft.maxRouteLegs} onChange={e=>update('maxRouteLegs',Number(e.target.value))}><option value="3">3</option><option value="4">4</option></select></FormField>
-    </div><p className="hint">Inventario objetivo: ARS / USDT / USDC. Los activos puente tienen exposición transitoria. Concurrencia V1: un ciclo.</p></details>
-    <Button variant="primary" disabled={!stopped||busy} onClick={()=>{if(mode==='LIVE'&&data.mode!=='LIVE')setConfirmLive(true);else void submit().catch(()=>{});}}>Guardar FX</Button></fieldset>
-    {confirmLive&&<Modal title="Seleccionar contexto FX LIVE" close={()=>{setConfirmLive(false);setAccepted(false);}}><Alert tone="danger">FX LIVE opera Binance Spot con dinero real. Seleccionar el contexto no inicia operaciones.</Alert><label className="switch"><input type="checkbox" checked={accepted} onChange={e=>setAccepted(e.target.checked)}/><span>Comprendo el uso de dinero real.</span></label><Button variant="danger" disabled={!accepted||busy} onClick={async()=>{try{await submit();setConfirmLive(false);setAccepted(false);}catch{}}}>Confirmar contexto LIVE</Button></Modal>}
-  </Card>;
+import React, { useState } from "react";
+import { useProduct, useApiResource } from "../product-context";
+import { api } from "../api";
+import {
+  assetAmount,
+  money,
+  signedMoney,
+  weight,
+  bps,
+  edge,
+  num,
+  date,
+  elapsed,
+  status,
+} from "../format";
+import {
+  PageHeader,
+  Card,
+  MetricCard,
+  StatusBadge,
+  Badge,
+  Button,
+  DataTable,
+  ErrorState,
+  LoadingState,
+  Modal,
+  AdvancedSection,
+  ConfirmModal,
+  HealthIndicator,
+  Icon,
+  Pagination,
+} from "./ui";
+import { FxControls } from "./product-controls";
+import { feeAmount } from "./commissions";
+const labels = {
+  DETECTED: "Observada",
+  ELIGIBLE: "Ejecutable",
+  EXECUTION_STARTED: "En ejecución",
+  EXECUTED: "Ejecutada",
+  EXPIRED: "Vencida",
+  REJECTED: "Descartada",
+  INVALIDATED: "Invalidada",
+  COMPLETED: "Completado",
+  RECOVERED: "Recuperado",
+  FAILED_SAFE: "Finalizado sin exposición",
+  RECOVERY_REQUIRED: "Requiere recuperación",
+  RECOVERING: "Recuperando",
+  PLANNED: "Preparado",
+  BOOTSTRAP: "Preparación",
+  REBALANCE: "Rebalanceo",
+  UNWIND: "Desarme",
+  ARBITRAGE: "Arbitraje",
+  FILLED: "Completada",
+  PARTIALLY_FILLED: "Parcial",
+  NEW: "Pendiente",
+  CANCELED: "Cancelada",
+};
+export const fxStatus = (value) => {
+  const key = String(value || "").toUpperCase();
+  return labels[key] || (key.startsWith("LEG_") ? "En ejecución" : status(key));
+};
+export function InventoryTable({ inventory, expanded = false }) {
+  return (
+    <DataTable
+      headers={
+        expanded
+          ? [
+              "Activo",
+              "Cantidad propia",
+              "Valor equivalente",
+              "Distribución",
+              "Disponible",
+              "Reservado",
+              "Objetivo",
+            ]
+          : [
+              "Activo",
+              "Cantidad",
+              "Valor equivalente",
+              "Actual / objetivo",
+              "Estado",
+            ]
+      }
+      rows={(inventory?.items || []).map((i) => (
+        <tr key={i.asset}>
+          <td>
+            <span className="asset-tag">{i.asset.slice(0, 1)}</span>
+            <strong>{i.asset}</strong>
+          </td>
+          <td>{assetAmount(i.owned, i.asset)}</td>
+          <td>{money(i.valueUSDT)}</td>
+          <td>
+            {Number(i.owned) > 0 ? weight(i.pct) : "Sin asignar"}
+            {!expanded && (
+              <small>
+                Objetivo {i.target ? weight(i.target) : "Transitorio"}
+              </small>
+            )}
+          </td>
+          {expanded ? (
+            <>
+              <td>{assetAmount(i.available, i.asset)}</td>
+              <td>{assetAmount(i.reserved, i.asset)}</td>
+              <td>{i.target ? weight(i.target) : "Transitorio"}</td>
+            </>
+          ) : (
+            <td>
+              <Badge
+                tone={
+                  Number(i.owned) === 0
+                    ? "neutral"
+                    : i.band === "NORMAL"
+                      ? "good"
+                      : "warn"
+                }
+              >
+                {Number(i.owned) === 0
+                  ? "Sin inventario"
+                  : i.band === "NORMAL"
+                    ? "En rango"
+                    : i.band === "TRANSIENT"
+                      ? "Transitorio"
+                      : "Necesita ajuste"}
+              </Badge>
+            </td>
+          )}
+        </tr>
+      ))}
+      empty="El inventario se prepara automáticamente al iniciar FX."
+    />
+  );
 }
-export function FxConfirmation({preview,kind='play',confirm,close,busy}) {
-  const [accepted,setAccepted]=useState(false),live=preview.mode==='LIVE';
-  return <Modal title={kind==='play'?'Autorizar PLAY FX':'Desarmar capital FX'} close={close} className="fx-confirmation">
-    <BadgeGroup><Badge tone={live?'danger':'paper'}>{preview.mode}</Badge><Badge>Binance Spot</Badge></BadgeGroup>
-    <p>Capital autorizado: <b>{usd(preview.capitalUSDT)}</b></p><Alert tone={live?'danger':'warn'}>{preview.warning}</Alert>
-    {kind==='play'?<><p>Inventario objetivo estimado</p><DataTable headers={['Activo','USDT equivalente','Cantidad estimada']} rows={preview.target.map(i=><tr key={i.asset}><td>{i.asset}</td><td>{usd(i.valueUSDT)}</td><td>{i.estimatedAmount==null?'Sin precio':quantity(i.estimatedAmount)}</td></tr>)} empty="No disponible"/></>:<><p>Se convertirá sólo el inventario owned de FX a USDT. Costos y filtros pueden dejar dust. STOP conserva el inventario sin convertirlo.</p><DataTable headers={['Activo propio FX','Disponible','Valor USDT']} rows={preview.inventory.items.map(i=><tr key={i.asset}><td>{i.asset}</td><td>{quantity(i.available)}</td><td>{usd(i.valueUSDT)}</td></tr>)} empty="Sin capital propio"/></>}
-    <p>Mercados de preparación estimados: <b>{preview.markets.map(m=>`${m.asset}: ${m.selected?m.selected.join(' → '):m.paths.map(p=>p.join(' → ')).join(' / ')||'No disponible'}`).join(' · ')}</b></p>
-    <div className="preflight-list">{preview.checks.map(check=><div className="preflight-row" key={check.code}><span>{check.message}</span><Badge tone={check.ok?'good':'danger'}>{check.ok?'Correcto':'Bloqueado'}</Badge></div>)}</div>
-    <p className="hint">Después de PLAY, FX prepara su capital y opera de forma autónoma bajo la policy. Las oportunidades posteriores no requieren confirmación individual.</p>
-    <label className="switch"><input aria-label="Autorizar FX" type="checkbox" checked={accepted} onChange={e=>setAccepted(e.target.checked)}/><span>{live?'Autorizo las operaciones Spot reales con este capital FX.':'Autorizo la simulación con fondos ficticios.'}</span></label>
-    <Button variant={live?'danger':'primary'} loading={busy} disabled={!accepted||!preview.ready} onClick={()=>confirm({confirm:true,confirmLive:live,revision:preview.revision,capitalUSDT:preview.capitalUSDT})}>{kind==='play'?'Confirmar PLAY FX':'Confirmar desarme FX'}</Button>
-  </Modal>;
+export function MarketReadiness({ health }) {
+  const h = health || {};
+  return (
+    <div className="market-readiness">
+      <HealthIndicator
+        label="Mercado Spot"
+        healthy={!!h.healthy}
+        text={
+          h.healthy
+            ? "Operativo"
+            : h.symbols
+              ? `${h.fresh}/${h.symbols} actualizados`
+              : "Inicializando"
+        }
+      />
+      {!h.healthy && (
+        <p>
+          Esperando precios actualizados
+          {h.symbols ? ` de ${Math.max(0, h.symbols - h.fresh)} mercados` : ""}.
+          El sistema está confirmando sus libros.
+        </p>
+      )}
+      {h.healthy && h.fresh < h.symbols && (
+        <p>
+          Las rutas disponibles tienen precios actuales. {h.symbols - h.fresh}{" "}
+          mercados secundarios se están actualizando.
+        </p>
+      )}
+    </div>
+  );
 }
-export function FxView({data,compact=false,busy=false,play,stop,configure,unwind,reconcile,detail,capital,setCapital}) {
-  const inventory=data.inventory||{items:[]},stopped=data.state==='STOPPED'&&!data.transition;
-  return <div className={`fx-view ${compact?'fx-compact':''}`}><Card title="FX · Binance Spot Arbitrage" extra={<BadgeGroup><Badge tone={data.mode==='LIVE'?'danger':'paper'}>{data.mode}</Badge><Badge tone={tone(data.state)}>{stateName(data.state)}</Badge></BadgeGroup>}>
-    <div className="inline-stats"><span>Mercado: <b>{data.marketHealth?.state||'Sin comprobar'}</b>{data.marketHealth?.symbols!=null&&<small>{data.marketHealth.fresh} / {data.marketHealth.symbols} books frescos{data.marketHealth.healthy===false?' · Operación bloqueada por frescura':''}</small>}</span><span>API privada: <b>{data.privateHealth==='NOT_REQUIRED'?'No requerida':data.privateHealth||'Sin comprobar'}</b></span><span>Inventario: <b>{data.bootstrapState==='READY'?'Preparado':data.bootstrapState==='UNFUNDED'?'Sin asignar':'Preparación pendiente'}</b></span></div>
-    {data.reason&&<Alert tone={data.state==='DEGRADED'?'danger':'warn'}>{data.reason} · Nuevas operaciones bloqueadas hasta recuperar seguridad.</Alert>}
-    <MetricGrid><MetricCard label="Capital FX autorizado" value={usd(Number(data.authorizedCapital)>0?data.authorizedCapital:data.policy?.capitalUSDT)}/><MetricCard label="Patrimonio FX" value={usd(inventory.equityUSDT)} sub={inventory.valuationComplete===false?'Valoración pendiente':undefined}/><MetricCard label="Disponible FX" value={usd(inventory.availableUSDT)}/>{!compact&&<MetricCard label="Reservado FX" value={usd(inventory.reservedUSDT)}/>}<MetricCard label="Resultado de capital FX" value={signedMoney(data.accounting?.totalCapitalResultUSDT,'USDT')} sub="Incluye inventario a bid/ask y costos de preparación"/>{!compact&&<MetricCard label="PnL de ciclos cerrados" value={signedMoney(data.accounting?.netPnlUSDT,'USDT')} sub={`${data.statistics?.completedArbitrages||0} arbitrajes completados`}/>}</MetricGrid>
-    {!compact&&<FormField label="Capital FX (USDT equivalente)"><input aria-label="Capital para PLAY FX" type="number" min="1" disabled={!stopped||busy} value={capital??data.policy.capitalUSDT} onChange={e=>setCapital?.(Number(e.target.value))}/></FormField>}<ButtonGroup><Button variant="primary" disabled={!stopped||busy} onClick={play}>PLAY FX</Button><Button variant="danger" disabled={data.state==='STOPPED'||data.state==='STOPPING'||busy} onClick={stop}>STOP FX</Button>{compact&&<Button variant="ghost" onClick={configure}>Ver FX</Button>}{!compact&&<Button variant="ghost" disabled={!stopped||busy} onClick={unwind}>Desarmar capital FX</Button>}{(data.state==='DEGRADED'||data.incidents?.some(i=>i.status==='OPEN'))&&<Button variant="ghost" disabled={busy} onClick={reconcile}>Reconciliar FX</Button>}</ButtonGroup>
-    <p className="hint">STOP espera la ejecución activa y conserva ARS / USDT / USDC. Capital y controles independientes de Futures.</p>
-  </Card>{!compact&&<>
-    <Card title="Inventario FX"><DataTable headers={['Activo','Owned / disponible','USDT equivalente','Actual / target','Banda / reservado']} rows={inventory.items.map(i=><tr key={i.asset}><td><b>{i.asset}</b><small>{i.band==='TRANSIENT'?'Puente transitorio':'Núcleo'}</small></td><td>{quantity(i.owned)}<small>Disponible: {quantity(i.available)}</small>{i.external!=null&&<small>Externo (no FX): {quantity(i.external)}</small>}{Number(i.dust)>0&&<small>Dust: {quantity(i.dust)}</small>}</td><td>{usd(i.valueUSDT)}</td><td>{num(i.pct*100,1)}% / {num(i.target*100,1)}%</td><td><Badge tone={tone(i.band)}>{i.band}</Badge><small>Reservado: {quantity(i.reserved)}</small>{i.pending!=null&&<small>En vuelo: {quantity(i.pending)}</small>}</td></tr>)} empty="Capital FX todavía sin preparar."/></Card>
-    <Card title="FX Fair Value"><p className="hint">Cotizaciones bid/ask y sintéticos de diagnóstico; no representan un beneficio realizado.</p><DataTable headers={['Fuente','Venta ARS / USDT','Compra ARS / USDT','Diferencia','Edad']} rows={(data.fairValue||[]).map(i=><tr key={i.asset}><td>{i.asset}<small>{i.symbols.join(' / ')}</small></td><td>{num(i.sellARSPerUSDT,4)}</td><td>{num(i.buyARSPerUSDT,4)}</td><td>{bps(i.differenceBps)}</td><td>{i.age} ms</td></tr>)} empty="Esperando mercados Spot frescos."/></Card>
-    <Card title="Oportunidades FX"><DataTable headers={['Ruta','Gross / costos','Edge neto','Tamaño','PnL esperado','Estado / edad']} rows={(data.opportunities||[]).map(o=><tr key={o.id}><td>{o.evidence?.route?.join(' → ')}</td><td>{bps(o.grossEdgeBps)}<small>Fees {bps(o.evidence?.estimatedFeesBps)} · Slippage {bps(o.evidence?.estimatedSlippageBps)} · Buffer {bps(o.evidence?.executionBufferBps)}</small></td><td>{bps(o.netEdgeBps)}</td><td>{quantity(o.size)} {o.evidence?.route?.[0]}</td><td>{quantity(o.expectedNetPnl)} {o.evidence?.route?.[0]}<small>Estimación</small></td><td><Badge tone={o.status==='ELIGIBLE'?'good':'warn'}>{o.status}</Badge><small title={date(o.lastMaterialAt)}>{Math.max(0,Date.now()-new Date(o.lastMaterialAt).getTime())} ms ? ?ltima evidencia</small></td></tr>)} empty="Sin oportunidades materiales. Esperar también es una decisión válida."/></Card>
-    <Card title="Ciclos FX recientes"><DataTable headers={['Ruta / tipo','Esperado','Realizado / costo','Duración','Estado / detalle']} rows={(data.cycles||[]).map(c=><tr key={c.id}><td>{c.route?.assets?.join(' → ')}<small>{c.kind}</small></td><td>{c.expected?.netPnlUSDT==null?'Conversión':usd(c.expected.netPnlUSDT)}<small>{bps(c.expected?.netEdgeBps)}</small></td><td>{c.actual?.netPnlUSDT==null?'Pendiente':signedMoney(c.actual.netPnlUSDT,'USDT')}<small>Fees {usd(c.actual?.feesUSDT)} · Recovery {usd(c.actual?.recoveryCostUSDT)}</small></td><td>{c.durationMs==null?'En vuelo':formatDuration(c.durationMs)}</td><td><Badge tone={tone(c.status)}>{c.status}</Badge><Button variant="small ghost" onClick={()=>detail(c.id)}>Detalle</Button></td></tr>)} empty="Sin ciclos ejecutados en este contexto FX."/></Card>
-    <Card title="Rebalanceo FX">{data.lastRebalance?<><Badge>{data.lastRebalance.status}</Badge><p>{data.lastRebalance.reason} · {date(data.lastRebalance.createdAt)} · Costo: {usd(data.lastRebalance.costUSDT)}</p><div className="inline-stats">{['ARS','USDT','USDC'].map(a=><span key={a}>{a}: <b>{num((data.lastRebalance.before?.items?.find(i=>i.asset===a)?.pct||0)*100,1)}% → {num((data.lastRebalance.after?.items?.find(i=>i.asset===a)?.pct||0)*100,1)}%</b></span>)}</div></>:<EmptyState>Sin rebalanceos registrados.</EmptyState>}</Card>
-    {!!data.incidents?.some(i=>i.status==='OPEN')&&<Card title="Incidentes FX">{data.incidents.filter(i=>i.status==='OPEN').map(i=><Alert key={i.id} tone={i.severity==='CRITICAL'?'danger':'warn'}>{i.code} · {i.status}</Alert>)}</Card>}
-  </>}</div>;
+export function OpportunitiesTable({ rows = [], details = false }) {
+  const [selected, setSelected] = useState(null);
+  return (
+    <>
+      <DataTable
+        headers={[
+          "Ruta",
+          "Bruto",
+          "Costos",
+          "Neto",
+          "Capital posible",
+          "Ganancia estimada",
+          "Estado",
+          "Edad",
+        ]}
+        rows={rows.map((o) => {
+          const e = o.evidence || {};
+          return (
+            <tr key={o.id}>
+              <td>
+                <button
+                  className="text-button route-label"
+                  onClick={() => setSelected(o)}
+                >
+                  {e.route?.join(" → ") || o.routeKey}
+                </button>
+              </td>
+              <td>{edge(o.grossEdgeBps)}</td>
+              <td>
+                {edge(
+                  Number(e.estimatedFeesBps || 0) +
+                    Number(e.estimatedSlippageBps || 0) +
+                    Number(e.executionBufferBps || 0),
+                )}
+              </td>
+              <td className={Number(o.netEdgeBps) > 0 ? "positive" : ""}>
+                {edge(o.netEdgeBps)}
+              </td>
+              <td>
+                {e.sizeUSDT != null
+                  ? money(e.sizeUSDT)
+                  : assetAmount(o.size, e.route?.[0] || "USDT")}
+              </td>
+              <td>
+                {e.expectedNetPnlUSDT != null
+                  ? money(e.expectedNetPnlUSDT)
+                  : assetAmount(o.expectedNetPnl, e.route?.[0] || "USDT")}
+              </td>
+              <td>
+                <Badge tone={o.status === "ELIGIBLE" ? "good" : "neutral"}>
+                  {fxStatus(o.status)}
+                </Badge>
+              </td>
+              <td>
+                {elapsed(
+                  Date.now() -
+                    new Date(o.lastMaterialAt || o.createdAt).getTime(),
+                )}
+                <small>Último cambio relevante</small>
+              </td>
+            </tr>
+          );
+        })}
+        empty="No hay diferencias de precio elegibles. FX sigue esperando condiciones suficientes después de costos."
+      />
+      {selected && (
+        <Modal title="Oportunidad FX" close={() => setSelected(null)}>
+          <p className="route-heading">
+            {selected.evidence?.route?.join(" → ")}
+          </p>
+          <div className="confirmation-summary">
+            <div>
+              <span>Edge neto esperado</span>
+              <strong>{bps(selected.netEdgeBps)}</strong>
+            </div>
+            <div>
+              <span>Ganancia estimada</span>
+              <strong>
+                {assetAmount(
+                  selected.expectedNetPnl,
+                  selected.evidence?.route?.[0],
+                )}
+              </strong>
+            </div>
+          </div>
+          <p className="hint">
+            Una estimación no es un beneficio realizado. Los libros y el edge se
+            vuelven a comprobar antes de ejecutar.
+          </p>
+          <AdvancedSection title="Costos y evidencia">
+            <dl className="compact-details">
+              {[
+                ["Comisiones", selected.evidence?.estimatedFeesBps],
+                [
+                  "Profundidad y redondeo",
+                  selected.evidence?.estimatedSlippageBps,
+                ],
+                ["Margen de seguridad", selected.evidence?.executionBufferBps],
+              ].map(([label, v]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{bps(v)}</dd>
+                </div>
+              ))}
+            </dl>
+          </AdvancedSection>
+        </Modal>
+      )}
+    </>
+  );
 }
-export function FxCycleDetail({value,close}) {
-  const c=value.cycle;
-  return <Modal title="Detalle de ciclo FX" close={close} className="fx-detail"><p>{c.route.assets.join(' → ')} · {c.mode} · {c.status}</p><MetricGrid><MetricCard label="PnL esperado" value={usd(c.expected.netPnlUSDT)}/><MetricCard label="PnL real" value={usd(c.actual.netPnlUSDT)}/><MetricCard label="Fees reales" value={usd(c.actual.feesUSDT)}/><MetricCard label="Costo recuperación" value={usd(c.actual.recoveryCostUSDT)}/></MetricGrid>
-    <DataTable headers={['Leg','Mercado','Entrada','Salida','Estado']} rows={value.legs.map(l=><tr key={l.id}><td>{l.recovery?'Recovery':l.sequence+1}</td><td>{l.symbol}</td><td>{quantity(l.inputAmount)} {l.fromAsset}</td><td>{quantity(l.outputAmount)} {l.toAsset}</td><td>{l.status}</td></tr>)} empty="Sin legs"/>
-    <details><summary>Órdenes, fills y ledger</summary><DataTable headers={['Orden propia FX','Estado','Cantidad / precio']} rows={value.orders.map(o=><tr key={o.id}><td>{o.clientOrderId}<small>{o.venue} · {o.ownership}</small></td><td>{o.status}</td><td>{o.intent.quantity} / {o.intent.price}</td></tr>)} empty="Sin órdenes"/><DataTable headers={['Fill','Cantidad','Precio','Comisión nativa','Valor USDT']} rows={value.fills.map(f=><tr key={f.id}><td>{f.exchangeTradeId}</td><td>{quantity(f.quantity)}</td><td>{quantity(f.price)}</td><td>{quantity(f.commission)} {f.commissionAsset}</td><td>{usd(f.commissionUSDT)}</td></tr>)} empty="Sin fills"/><DataTable headers={['Evento','Activo','Delta owned','Delta reservado']} rows={value.ledger.map(e=><tr key={e.id}><td>{e.type}</td><td>{e.asset}</td><td>{quantity(e.deltaOwned)}</td><td>{quantity(e.deltaReserved)}</td></tr>)} empty="Sin ledger"/></details>
-  </Modal>;
+export function CycleDetail({ id, close }) {
+  const r = useApiResource("/fx/cycles/" + id);
+  if (!r.data)
+    return (
+      <Modal title="Detalle del ciclo" close={close}>
+        {r.error ? (
+          <ErrorState error={r.error} retry={r.reload} />
+        ) : (
+          <LoadingState />
+        )}
+      </Modal>
+    );
+  const { cycle: c, legs, fills } = r.data;
+  return (
+    <Modal
+      title="Ciclo FX"
+      description={c.route?.assets?.join(" → ")}
+      close={close}
+      className="detail-modal"
+    >
+      <div className="metrics three">
+        <MetricCard
+          label="Resultado esperado"
+          value={money(c.expected?.netPnlUSDT)}
+        />
+        <MetricCard
+          label="Resultado real"
+          value={signedMoney(c.actual?.netPnlUSDT)}
+        />
+        <MetricCard label="Duración" value={elapsed(c.durationMs)} />
+      </div>
+      <dl className="compact-details">
+        <div>
+          <dt>Estado</dt>
+          <dd>{fxStatus(c.status)}</dd>
+        </div>
+        <div>
+          <dt>Capital inicial</dt>
+          <dd>{assetAmount(c.startAmount, c.startAsset)}</dd>
+        </div>
+        <div>
+          <dt>Fees reales</dt>
+          <dd>{money(c.actual?.feesUSDT)}</dd>
+        </div>
+        <div>
+          <dt>Costo de recuperación</dt>
+          <dd>{money(c.actual?.recoveryCostUSDT)}</dd>
+        </div>
+      </dl>
+      <Card title="Conversiones">
+        <DataTable
+          headers={["Mercado", "De", "A", "Resultado"]}
+          rows={legs.map((l) => (
+            <tr key={l.id}>
+              <td>{l.symbol}</td>
+              <td>{assetAmount(l.inputAmount, l.fromAsset)}</td>
+              <td>{assetAmount(l.outputAmount, l.toAsset)}</td>
+              <td>{l.recovery ? "Recuperación" : fxStatus(l.status)}</td>
+            </tr>
+          ))}
+        />
+      </Card>
+      <AdvancedSection title="Fills y comisiones nativas">
+        <DataTable
+          headers={["Mercado", "Cantidad", "Precio", "Comisión"]}
+          rows={fills.map((f) => (
+            <tr key={f.id}>
+              <td>{f.symbol}</td>
+              <td>{num(f.quantity, 6)}</td>
+              <td>{num(f.price, 5)}</td>
+              <td title={String(f.commission) + " " + f.commissionAsset}>
+                {feeAmount(f.commission, f.commissionAsset)}
+              </td>
+            </tr>
+          ))}
+        />
+      </AdvancedSection>
+    </Modal>
+  );
 }
-export default function FxPanel({compact=false,settingsOnly=false,configure}) {
-  const [data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[preview,setPreview]=useState(null),[kind,setKind]=useState('play'),[detail,setDetail]=useState(null),[notice,setNotice]=useState('');
-  const [capital,setCapital]=useState(null),[reconcileConfirm,setReconcileConfirm]=useState(false),[acknowledged,setAcknowledged]=useState(false);
-  useEffect(()=>setCapital(null),[data?.mode,data?.revision]);
-  const flight=useRef(null),mounted=useRef(true),epoch=useRef(0);
-  const load=useCallback(()=>{if(flight.current)return flight.current;const version=epoch.current;const job=api.get('/fx/status').then(value=>{if(mounted.current&&version===epoch.current){setData(value);setError('');}}).catch(e=>{if(mounted.current)setError(e.message);}).finally(()=>{if(flight.current===job)flight.current=null;});flight.current=job;return job;},[]);
-  useEffect(()=>{mounted.current=true;void load();const timer=setInterval(load,4000);return()=>{mounted.current=false;clearInterval(timer);};},[load]);
-  const act=async(task,message)=>{if(busy)return;setBusy(true);setError('');try{const result=await task();epoch.current++;flight.current=null;await load();setNotice(message);return result;}catch(e){setError(e.message);throw e;}finally{setBusy(false);}};
-  const openPreview=type=>{setKind(type);void act(async()=>{if(type==='play'&&capital!=null&&capital!==data.policy.capitalUSDT){await api.put('/fx/config',{expectedMode:data.mode,revision:data.revision,policy:{capitalUSDT:capital}});}return api.get(type==='play'?'/fx/preview':'/fx/unwind-preview',{params:{fxMode:data.mode}});},'').then(setPreview).catch(()=>{});};
-  if(!data)return error?<Card title="FX Engine"><ErrorState message={error} retry={load}/></Card>:<Card title="FX Engine"><LoadingState text="Recuperando estado FX…"/></Card>;
-  return <><div className="fx-panel">{error&&<Alert tone="danger">{error}</Alert>}{notice&&<Alert tone="good">{notice}</Alert>}
-    {!settingsOnly&&<FxView data={data} compact={compact} busy={busy} capital={capital} setCapital={setCapital} configure={configure} play={()=>openPreview('play')} stop={()=>void act(()=>api.post('/fx/stop',{expectedMode:data.mode}),'FX detenido; inventario conservado.').catch(()=>{})} unwind={()=>openPreview('unwind')} reconcile={()=>setReconcileConfirm(true)} detail={id=>void act(()=>api.get('/fx/cycles/'+id,{params:{fxMode:data.mode}}),'').then(setDetail).catch(()=>{})}/>}
-    {(!compact||settingsOnly)&&<FxSettings data={data} busy={busy} save={body=>act(()=>api.put('/fx/config',body),'Configuración FX guardada.')}/>}</div>
-    {preview&&<FxConfirmation preview={preview} kind={kind} busy={busy} close={()=>setPreview(null)} confirm={body=>void act(()=>api.post(kind==='play'?'/fx/start':'/fx/unwind',{...body,expectedMode:preview.mode,...(kind==='unwind'?{confirmation:'UNWIND FX',requestId:crypto.randomUUID()}:{} )}),kind==='play'?'FX iniciado.':'Capital FX convertido a USDT.').then(()=>setPreview(null)).catch(()=>{})}/>}
-    {reconcileConfirm&&<Modal title="Reconciliar FX" close={()=>{setReconcileConfirm(false);setAcknowledged(false);}}><Alert>Se consultarán órdenes propias y balances. Si hubo movimientos externos, se registrará su reconocimiento sin reducir owned ni ocultar faltantes.</Alert><label className="switch"><input checked={acknowledged} onChange={e=>setAcknowledged(e.target.checked)}/><span>Revisé los movimientos externos de mi cuenta Spot.</span></label><Button disabled={!acknowledged||busy} onClick={()=>void act(()=>api.post('/fx/reconcile',{expectedMode:data.mode,confirmation:'RECONCILE FX'}),'FX reconciliado; requiere PLAY para operar.').then(()=>{setReconcileConfirm(false);setAcknowledged(false);}).catch(()=>{})}>Confirmar conciliación FX</Button></Modal>}
-    {detail&&<FxCycleDetail value={detail} close={()=>setDetail(null)}/>}
-  </>;
+function CyclesTable({ cycles }) {
+  const [selected, setSelected] = useState(null);
+  return (
+    <>
+      <DataTable
+        headers={[
+          "Ruta / tipo",
+          "Capital",
+          "Esperado",
+          "Real",
+          "Fees",
+          "Resultado",
+          "Duración",
+        ]}
+        rows={cycles.map((c) => (
+          <tr key={c.id}>
+            <td>
+              <button
+                className="text-button route-label"
+                onClick={() => setSelected(c.id)}
+              >
+                {c.route?.assets?.join(" → ")}
+              </button>
+              <small>{fxStatus(c.kind)}</small>
+            </td>
+            <td>{assetAmount(c.startAmount, c.startAsset)}</td>
+            <td>{money(c.expected?.netPnlUSDT)}</td>
+            <td
+              className={
+                Number(c.actual?.netPnlUSDT) >= 0 ? "positive" : "negative"
+              }
+            >
+              {signedMoney(c.actual?.netPnlUSDT)}
+            </td>
+            <td>{money(c.actual?.feesUSDT)}</td>
+            <td>{fxStatus(c.status)}</td>
+            <td>{elapsed(c.durationMs)}</td>
+          </tr>
+        ))}
+        empty="Todavía no hay ciclos. La preparación inicial aparecerá aquí cuando se ejecute."
+      />
+      {selected && (
+        <CycleDetail id={selected} close={() => setSelected(null)} />
+      )}
+    </>
+  );
+}
+export function FxPanel({ navigate }) {
+  const { data, refresh } = useProduct(),
+    f = data.fx,
+    v = data.consolidation.areas.fx,
+    [unwind, setUnwind] = useState(null),
+    [acknowledge, setAcknowledge] = useState(false),
+    [accepted, setAccepted] = useState(false),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(null);
+  async function doReconcile(ack) {
+    setBusy(true);
+    try {
+      await api.post("/fx/reconcile", {
+        expectedMode: f.mode,
+        ...(ack ? { confirmation: "RECONCILE FX" } : {}),
+      });
+      setAcknowledge(false);
+      setError(null);
+      await refresh();
+    } catch (e) {
+      if (e.code === "FX_MISMATCH_ACK_REQUIRED") {
+        setAcknowledge(true);
+        setError(null);
+      } else setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function previewUnwind() {
+    setBusy(true);
+    try {
+      setUnwind(await api.get("/fx/unwind-preview"));
+      setAccepted(false);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function doUnwind() {
+    setBusy(true);
+    try {
+      await api.post("/fx/unwind", {
+        expectedMode: f.mode,
+        confirmation: "UNWIND FX",
+        requestId: crypto.randomUUID(),
+        revision: unwind.revision,
+        confirmLive: f.mode === "LIVE" && accepted,
+      });
+      setUnwind(null);
+      await refresh();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <PageHeader
+        title="FX"
+        eyebrow="Binance Spot"
+        description="Arbitraje relativo entre ARS, USDT y USDC. Inventario propio y capital separado."
+      >
+        <StatusBadge state={f.state} configured={f.configured} />
+        <Badge tone={f.mode === "LIVE" ? "live" : "paper"}>{f.mode}</Badge>
+        <FxControls navigate={navigate} />
+      </PageHeader>
+      <div className="metrics five">
+        <MetricCard
+          label="Capital asignado"
+          value={money(f.authorizedCapital)}
+        />
+        <MetricCard label="Patrimonio" value={money(v.equity)} />
+        <MetricCard label="Disponible" value={money(v.available)} />
+        <MetricCard
+          label="PnL hoy"
+          value={signedMoney(v.pnlToday)}
+          sub="Resultado registrado · UTC"
+        />
+        <MetricCard
+          label="PnL acumulado"
+          value={signedMoney(v.pnlTotal)}
+          sub="Patrimonio menos capital · incluye revalorización"
+        />
+      </div>
+      <div className="fx-status-row">
+        <MarketReadiness health={f.marketHealth} />
+        <div className="fx-update">
+          <span>Última actualización</span>
+          <strong>{date(data.at)}</strong>
+          {f.mode === "LIVE" && (
+            <small>
+              Cuenta Spot:{" "}
+              {f.privateHealth === "CONNECTED"
+                ? "Accesible"
+                : "Pendiente de verificar"}
+            </small>
+          )}
+        </div>
+      </div>
+      {f.state === "DEGRADED" && (
+        <ErrorState error={{ code: f.reason || "FX_PREFLIGHT_BLOCKED" }} />
+      )}
+      {error && <ErrorState error={error} />}
+      <Card
+        title="Inventario"
+        description="Los activos puente se utilizan de forma transitoria; no son un objetivo de inversión."
+        extra={
+          <Button variant="ghost small" onClick={() => navigate("fxSettings")}>
+            Configurar
+            <Icon name="arrow" />
+          </Button>
+        }
+      >
+        <InventoryTable inventory={f.inventory} />
+      </Card>
+      <Card
+        title="Oportunidades recientes"
+        extra={
+          <Button
+            variant="ghost small"
+            onClick={() => navigate("fxOpportunities")}
+          >
+            Ver todas
+            <Icon name="arrow" />
+          </Button>
+        }
+      >
+        <OpportunitiesTable rows={(f.opportunities || []).slice(0, 5)} />
+      </Card>
+      <Card title="Ciclos recientes">
+        <CyclesTable cycles={(f.cycles || []).slice(0, 10)} />
+      </Card>
+      <div className="bottom-grid fx-bottom-grid">
+        <Card
+          title="USD/ARS sintético"
+          description="Referencias relativas de precio."
+        >
+          {
+            <div className="fair-values">
+              {[
+                ...["USDT", "USDC"].map(
+                  (asset) =>
+                    f.fairValue?.find((r) => r.asset === asset) || { asset },
+                ),
+                ...(f.fairValue || []).filter(
+                  (r) => !["USDT", "USDC"].includes(r.asset),
+                ),
+              ].map((r) => (
+                <div key={r.asset}>
+                  <div>
+                    <strong>
+                      {r.asset === "USDT" ? "USDT/ARS" : r.asset + " sintético"}
+                    </strong>
+                    <small>
+                      {r.sellARSPerUSDT == null
+                        ? "Esperando precios actualizados"
+                        : "Venta / compra estimada"}
+                    </small>
+                  </div>
+                  <span>
+                    <strong>
+                      {r.sellARSPerUSDT == null
+                        ? "—"
+                        : "$ " + num(r.sellARSPerUSDT, 2, 2)}
+                    </strong>
+                    {r.sellARSPerUSDT != null && (
+                      <small>
+                        $ {num(r.buyARSPerUSDT, 2, 2)} ·{" "}
+                        {num(r.differenceBps, 1)} bps
+                      </small>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          }
+          <p className="info-caption">
+            Estas referencias no representan una oportunidad ejecutable por sí
+            solas. Cada ciclo se evalúa con profundidad y costos.
+          </p>
+        </Card>
+        <div className="stack">
+          {f.lastRebalance && (
+            <Card title="Último ajuste de inventario">
+              <dl className="compact-details">
+                <div>
+                  <dt>Motivo</dt>
+                  <dd>{fxStatus(f.lastRebalance.kind)}</dd>
+                </div>
+                <div>
+                  <dt>Resultado</dt>
+                  <dd>{fxStatus(f.lastRebalance.status)}</dd>
+                </div>
+                <div>
+                  <dt>Costo</dt>
+                  <dd>{money(f.lastRebalance.costUSDT)}</dd>
+                </div>
+                <div>
+                  <dt>Fecha</dt>
+                  <dd>{date(f.lastRebalance.createdAt)}</dd>
+                </div>
+              </dl>
+              <AdvancedSection title="Distribución antes y después">
+                <DataTable
+                  headers={["Activo", "Antes", "Después"]}
+                  rows={(f.lastRebalance.after?.items || []).map((i) => (
+                    <tr key={i.asset}>
+                      <td>{i.asset}</td>
+                      <td>
+                        {assetAmount(
+                          f.lastRebalance.before?.items?.find(
+                            (b) => b.asset === i.asset,
+                          )?.owned,
+                          i.asset,
+                        )}
+                      </td>
+                      <td>{assetAmount(i.owned, i.asset)}</td>
+                    </tr>
+                  ))}
+                />
+              </AdvancedSection>
+            </Card>
+          )}
+          {Number(f.authorizedCapital) > 0 && f.state === "STOPPED" && (
+            <Card title="Administrar capital">
+              <p className="hint">
+                STOP conserva el inventario. El desarme convierte únicamente los
+                activos propios a USDT y registra su costo.
+              </p>
+              <Button variant="ghost" loading={busy} onClick={previewUnwind}>
+                Desarmar capital FX
+              </Button>
+            </Card>
+          )}
+          {f.incidents?.some((i) => i.status === "OPEN") && (
+            <Card title="Incidentes pendientes">
+              <p>
+                FX necesita revisar su ejecución o sus fondos antes de iniciar
+                nuevas operaciones.
+              </p>
+              <Button
+                variant="ghost"
+                loading={busy}
+                onClick={() => doReconcile(false)}
+              >
+                Conciliar operaciones
+              </Button>
+            </Card>
+          )}
+        </div>
+      </div>
+      {acknowledge && (
+        <ConfirmModal
+          title="Reconocer movimientos externos"
+          close={() => setAcknowledge(false)}
+          onConfirm={() => doReconcile(true)}
+          confirmLabel="Reconocer y conciliar"
+          loading={busy}
+        >
+          <p>
+            Binance muestra cambios en activos externos. Se mantendra
+            exactamente el inventario propio de FX; solo se registrara una nueva
+            referencia de los fondos personales. Si falta respaldo propio, la
+            conciliacion seguira bloqueada.
+          </p>
+          {error && <ErrorState error={error} />}
+        </ConfirmModal>
+      )}
+      {unwind && (
+        <ConfirmModal
+          title="Desarmar capital FX"
+          close={() => setUnwind(null)}
+          onConfirm={doUnwind}
+          loading={busy}
+          confirmLabel="Convertir inventario propio a USDT"
+          disabled={!unwind.ready || (f.mode === "LIVE" && !accepted)}
+        >
+          <p>
+            Se convertirá el inventario propio que cumpla filtros y límites. Los
+            fondos externos no se utilizan.
+          </p>
+          <InventoryTable inventory={unwind.inventory} />
+          <p className="hint">
+            Costo estimado: {money(unwind.estimatedCostUSDT)}
+          </p>
+          {!unwind.ready && (
+            <ErrorState
+              error={{
+                code:
+                  unwind.checks.find((c) => !c.ok)?.details?.reasonCode ||
+                  "FX_PREFLIGHT_BLOCKED",
+              }}
+            />
+          )}
+          {f.mode === "LIVE" && (
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={accepted}
+                onChange={(e) => setAccepted(e.target.checked)}
+              />
+              Entiendo que se realizarán conversiones Spot reales.
+            </label>
+          )}
+          {error && <ErrorState error={error} />}
+        </ConfirmModal>
+      )}
+    </>
+  );
+}
+export function FxOpportunities() {
+  const { data } = useProduct(),
+    [filter, setFilter] = useState("ALL"),
+    [page, setPage] = useState(1),
+    resource = useApiResource(
+      `/fx/opportunities?fxMode=${data.fx.mode}&filter=${filter}&page=${page}`,
+    );
+  return (
+    <>
+      <PageHeader
+        title="Oportunidades FX"
+        description="Diferencias relativas de precio evaluadas con profundidad, fees y límites."
+      />
+      <Card
+        title="Rutas observadas"
+        extra={
+          <div className="segmented compact">
+            {[
+              ["ALL", "Todas"],
+              ["ELIGIBLE", "Ejecutables"],
+              ["TERMINAL", "Finalizadas"],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                className={filter === key ? "active" : ""}
+                onClick={() => {
+                  setFilter(key);
+                  setPage(1);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        }
+      >
+        {resource.error ? (
+          <ErrorState error={resource.error} retry={resource.reload} />
+        ) : resource.loading ? (
+          <LoadingState />
+        ) : (
+          <>
+            <OpportunitiesTable rows={resource.data?.rows || []} />
+            <Pagination
+              page={page}
+              pages={Math.ceil((resource.data?.total || 0) / 20)}
+              setPage={setPage}
+            />
+          </>
+        )}
+      </Card>
+      <p className="info-caption">
+        Se conservan cambios relevantes, no cada tick de mercado. La ganancia
+        estimada no equivale a un resultado realizado.
+      </p>
+    </>
+  );
 }

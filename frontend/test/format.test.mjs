@@ -5,11 +5,19 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../src/format.js', import.meta.url), 'utf8');
 const format = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
+test('financial product formatting distinguishes loss, native capital, percentages, basis points and latency',()=>{
+ assert.equal(format.money(1623.4,'ARS'),'$ 1.623,40');assert.equal(format.money(100,'USDT'),'100,00 USDT');
+ assert.equal(format.signedMoney(-.85,'USDT'),'−0,85 USDT');assert.equal(format.signedMoney(1.24,'USDT'),'+1,24 USDT');
+ assert.equal(format.assetAmount(.001245,'BTC'),'0,001245 BTC');assert.equal(format.weight(1/3),'33,33 %');
+ assert.equal(format.bps(20),'20 bps (0,20 %)');assert.equal(format.elapsed(230),'230 ms');assert.equal(format.elapsed(1800),'1,8 s');
+ assert.equal(format.money(null),'—');assert.equal(format.bps(null),'—');
+});
+
 test('mobile formatters preserve money and quantity units at exchange precision', () => {
   assert.match(format.money(603.539, 'USDT'), /603,54 USDT$/);
   assert.equal(format.quantity(39.27, '0.01'), '39,27');
   assert.equal(format.price(5.071757, '0.001'), '5,072');
-  assert.equal(format.percent(32.8), '32,8%');
+  assert.equal(format.percent(32.8), '32,8 %');
   assert.equal(format.compactNumber(50300000), '50.30M');
   assert.equal(format.compactNumber(1250000000), '1.25B');
 });
