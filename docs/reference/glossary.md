@@ -19,7 +19,7 @@ La interfaz incluye este glosario desde **Ayuda**. Estas definiciones describen 
 - **Régimen**: tendencia alcista/bajista, lateral o sin dirección clara. Su confianza no es probabilidad de ganar.
 - **Opportunity Score**: ranking explicable para comparar tesis; no es probabilidad de éxito.
 - **RSI** mide momentum; **EMA** describe promedio/tendencia; **ATR** aproxima movimiento típico o volatilidad.
-- **Reversión a la media** busca retorno desde un extremo en mercado compatible. **Retroceso en tendencia** es el nombre de familia: el baseline admite cercanía EMA y recovery sin exigir un retroceso previo real. Ese requisito sólo se investiga en Research. **Ruptura/Momentum** busca salida confirmada de una estructura.
+- **Reversión a la media** busca retorno desde un extremo en un rango. **Retroceso en tendencia** Pro exige corrección previa real, estructura autorizada, recovery y confirmación. **Ruptura/Momentum** exige rango, compresión, expansión ATR y calidad de vela.
 - **Funding** es un pago periódico entre participantes; **spread** es la diferencia bid/ask; **slippage** es la diferencia entre precio esperado y fill.
 
 ## Performance y research
@@ -63,7 +63,9 @@ La interfaz incluye este glosario desde **Ayuda**. Estas definiciones describen 
 
 | Término | Significado |
 | --- | --- |
-| V3 Base / V3 Pro | Baseline / Alpha Engine productivos de un único core, seleccionados por entorno |
+| V3 Pro | Único motor Futures productivo, PAPER/LIVE |
+| Legacy V3 Base | Etiqueta de registros históricos; no es ejecutable |
+| FX Engine | Arbitraje relativo Spot con capital/ledger independiente |
 | Real pullback | Corrección previamente observada con profundidad/duración suficientes, antes del recovery |
 | DETECTED / CONFIRMED / EXECUTABLE | Detectado / confirmación completa / tesis revalidada para admisión |
 | Volume pace | Volumen relativo normalizado por tiempo de vela, desconocido antes del mínimo fiable |

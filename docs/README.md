@@ -1,4 +1,4 @@
-# Documentación de Binance Futures Trading Bot V3
+# Documentación de V3 Trading Bot
 
 Guías de uso y referencias técnicas. La documentación canónica conserva comportamiento y procedimientos; los resultados puntuales se comunican en la entrega, sin añadir informes de incidentes al repositorio.
 
@@ -19,6 +19,7 @@ Para una instalación nueva, lea Instalación y Manual de uso. Para una cuenta o
 | --- | --- |
 | [Configuración](operations/configuration.md) | Políticas, variables y clasificación por modo |
 | [PAPER](operations/paper-mode.md) | Simulación de fills, costos y capital |
+| [FX Engine](operations/fx-engine.md) | Capital Spot, PLAY/STOP, seguridad y rebalanceo |
 | [LIVE](operations/live-mode.md) | Preflight, ownership y ejecución real |
 | [Diagnóstico](operations/troubleshooting.md) | Síntomas, evidencia y recuperación |
 | [Mantenimiento](operations/repository-maintenance.md) | Archivos, pruebas, actualizaciones y retención |
@@ -28,6 +29,7 @@ Para una instalación nueva, lea Instalación y Manual de uso. Para una cuenta o
 | Documento | Contenido |
 | --- | --- |
 | [Visión general](architecture/overview.md) | Componentes y fuentes de verdad |
+| [Arquitectura FX](architecture/fx-engine.md) | Graph, books, ownership, ejecución y contabilidad Spot |
 | [Motor autónomo](architecture/autonomous-engine.md) | Decisiones, estados y recuperación |
 
 ## Referencias técnicas y financieras

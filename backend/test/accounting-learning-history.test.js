@@ -34,6 +34,6 @@ test('Learning reports raw count, weight sum and Kish ESS separately',()=>{
   const result=Learning.summarize('test',items,50,90);assert.equal(result.count,2);assert.ok(result.effectiveSampleSize<=2);assert.ok(result.effectiveSampleSize>result.weightSum);assert.equal(result.eligibleForAdjustment,false);
 });
 test('overlapping Learning groups do not triple the sample or expand hard risk',()=>{
-  const op={strategy:'TREND_PULLBACK',regime:'TREND_UP',direction:'LONG'},stats=['strategy:TREND_PULLBACK','strategy_regime:TREND_PULLBACK:TREND_UP','strategy_regime_direction:TREND_PULLBACK:TREND_UP:LONG'].map(key=>({key,count:50,eligibleForAdjustment:true,weightedExpectancyR:100}));
+  const op={strategyEngineVersion:'3.1',strategy:'TREND_PULLBACK',regime:'TREND_UP',direction:'LONG'},stats=['strategy:TREND_PULLBACK','strategy_regime:TREND_PULLBACK:TREND_UP','strategy_regime_direction:TREND_PULLBACK:TREND_UP:LONG'].map(key=>({strategyEngineVersion:'3.1',confidenceAware:false,key,count:50,eligibleForAdjustment:true,weightedExpectancyR:100}));
   const a=new Learning().adjustment(stats,op);assert.equal(a.sample,50);assert.equal(a.overlappingContextCount,3);assert.equal(a.points,5);assert.equal(a.multiplier,1.05);assert.equal(a.independentSamples,false);
 });

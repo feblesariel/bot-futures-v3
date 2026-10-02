@@ -49,7 +49,7 @@ test('responsive layout keeps uniform performance boxes, unbroken time and share
 });
 
 test('performance renders four compact cards and consistent pending/valued results',async()=>{
- const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true},appType:'custom'});
+ const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
  try {
   const {default:Cards}=await server.ssrLoadModule('/src/components/performance-cards.jsx');
   const fees=[{asset:'BNB',amount:'0.00004498'}],pending={netPnl:-.07,valuationPending:1,pendingFees:fees};
@@ -117,10 +117,10 @@ test('performance renders four compact cards and consistent pending/valued resul
   }
   assert.equal(renderToStaticMarkup(React.createElement(Activity,{activity:{type:'DEGRADED',message:'Funcionamiento degradado'}})),'');
   const stale=renderToStaticMarkup(React.createElement(Activity,{activity:{type:'EVALUATING_OPPORTUNITY',message:'Evaluando oportunidad en BTCUSDT',validUntil:new Date(0).toISOString()}}));assert.match(stale,/Actividad sin actualizar/);assert.doesNotMatch(stale,/BTCUSDT/);
-  const {StrategyVersionField}=await server.ssrLoadModule('/src/App.jsx');
+  const {FuturesEngineInfo}=await server.ssrLoadModule('/src/App.jsx');
   for(const version of ['3','3.1']){
-   const field=renderToStaticMarkup(React.createElement(StrategyVersionField,{policy:{strategyEngineVersion:version},setPolicy:()=>assert.fail('render cannot change configuration')}));
-   assert.match(field,new RegExp(`value="${version.replace('.','\\.')}" selected=""`));assert.match(field,/no inicia operaciones/);
+   const field=renderToStaticMarkup(React.createElement(FuturesEngineInfo,{policy:{strategyEngineVersion:version},setPolicy:()=>assert.fail('render cannot change configuration')}));
+   assert.match(field,/V3 Pro/);assert.doesNotMatch(field,/<select|<option|V3 Base/);
   }
   const {pages,redirectResearch}=await server.ssrLoadModule('/src/navigation.js');
   assert.ok(!pages.some(([key,label])=>/research/i.test(key+label)));assert.equal(pages[0][0],'center');
@@ -147,6 +147,6 @@ test('performance renders four compact cards and consistent pending/valued resul
   for(const concept of ['RSI / extremos','Recovery / trail','Validez / cooldown','Pullback','Estructura','Recovery / confirmation','Volumen','Rango / compression','Calidad de vela','Extensión / confirmation','Salidas'])assert.ok(strategyHtml.includes(concept),concept);
   const {default:Research}=await server.ssrLoadModule('/src/components/research.jsx');
   const research=renderToStaticMarkup(React.createElement(Research,{config:{mode:'LIVE',settlementAsset:'USDC',policy:{strategyEngineVersion:'3.1'}}}));
-  assert.match(research,/BTCUSDC/);assert.match(research,/Comparar V3 Base \/ V3 Pro/);assert.match(research,/Capturar observación Top20 \/ 30 \/ 50/);assert.match(research,/no selecciona ni activa/);
+  assert.match(research,/BTCUSDC/);assert.match(research,/Evaluar V3 Pro/);assert.match(research,/Capturar observación Top20 \/ 30 \/ 50/);assert.match(research,/no selecciona ni activa/);
  } finally {await server.close();}
 });

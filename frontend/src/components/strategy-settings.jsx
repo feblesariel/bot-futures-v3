@@ -53,7 +53,7 @@ function Toggle({label, help, checked, change}) {
 }
 
 export default function StrategySettings({policy, setPolicy}) {
-  const alpha = policy.strategyEngineVersion === '3.1';
+  const alpha = true;
   const update = (name, key, value) => setPolicy(old=>({...old,strategyPolicies:{...old.strategyPolicies,[name]:{...old.strategyPolicies?.[name],[key]:value}}}));
   return <Card title="Estrategias" className="strategy-settings">
     {strategies.map(([name,title,description])=>{
@@ -62,7 +62,7 @@ export default function StrategySettings({policy, setPolicy}) {
         const [label,help,fallback] = fields[key];
         return <label className="strategy-field" key={key}><span className="strategy-field-title">{label}</span><input type="number" step="any" value={value[key]??fallback??''} onChange={e=>update(name,key,Number(e.target.value))}/>{help&&<small>{help}</small>}</label>;
       });
-      const confirmation = alpha&&<>
+      const confirmation = <>
         <label className="strategy-field"><span className="strategy-field-title">Confirmación</span><select value={value.confirmationMode||'PERSISTENCE'} onChange={e=>update(name,'confirmationMode',e.target.value)}><option value="PERSISTENCE">Persistencia intrabar</option><option value="CANDLE_CLOSE">Cierre de vela 5m</option>{name==='TREND_PULLBACK'&&<option value="STRUCTURAL">Estructura y persistencia</option>}</select></label>
         {numbers(['confirmationSeconds'])}
       </>;
@@ -78,21 +78,21 @@ export default function StrategySettings({policy, setPolicy}) {
             <Group title="Validez / cooldown">{numbers(['extremeValidityMinutes','cooldownMinutes'])}</Group>
           </>}
           {name==='TREND_PULLBACK'&&<>
-            <Group title="Pullback">{numbers(['pullbackAtr',...(alpha?['minPullbackDepthAtr','minPullbackDurationSeconds']:[])])}</Group>
-            {alpha&&<Group title="Estructura">
+            <Group title="Pullback">{numbers(['pullbackAtr',...(['minPullbackDepthAtr','minPullbackDurationSeconds'])])}</Group>
+            {<Group title="Estructura">
               <Toggle label="Exigir Higher Low / Lower High" help="Exige un swing estructural confirmado." checked={value.requireStructuralSwing!==false} change={checked=>update(name,'requireStructuralSwing',checked)}/>
               <Toggle label="Permitir fallback EMA50" help="Usa EMA50 como estructura secundaria sólo si no se exige swing." checked={value.allowEma50StructureFallback===true} change={checked=>update(name,'allowEma50StructureFallback',checked)}/>
             </Group>}
             <Group title="Recovery / confirmation">{numbers(['recoveryRsiLong','recoveryRsiShort'])}{confirmation}</Group>
           </>}
           {name==='BREAKOUT'&&<>
-            <Group title="Rango / compression">{numbers(['maxCompression',...(alpha?['minAtrExpansionRatio']:[])])}</Group>
-            {alpha&&<Group title="Calidad de vela">{numbers(['minBodyToRange','minCloseLocation'])}</Group>}
+            <Group title="Rango / compression">{numbers(['maxCompression',...(['minAtrExpansionRatio'])])}</Group>
+            {<Group title="Calidad de vela">{numbers(['minBodyToRange','minCloseLocation'])}</Group>}
             <Group title="Extensión / confirmation">{numbers(['maxExtensionAtr'])}{confirmation}</Group>
           </>}
-          {alpha||name!=='MEAN_REVERSION'?<Group title="Volumen">{numbers([...(name!=='MEAN_REVERSION'?['minVolumeRatio']:[]),...(alpha?['minVolumePaceElapsedSeconds']:[])])}</Group>:null}
+          <Group title="Volumen">{numbers([...(name!=='MEAN_REVERSION'?['minVolumeRatio']:[]),'minVolumePaceElapsedSeconds'])}</Group>
           <Group title="Salidas">
-            {alpha&&name!=='MEAN_REVERSION'&&<>
+            {name!=='MEAN_REVERSION'&&<>
               <label className="strategy-field"><span className="strategy-field-title">Salida final</span><select value={value.exitMode||'HARD_TARGET'} onChange={e=>update(name,'exitMode',e.target.value)}><option value="HARD_TARGET">Target tradicional</option><option value="PARTIAL_RUNNER">Parcial + runner</option></select><small>Runner: Stop obligatorio y protección tras parcial antes del trailing.</small></label>
               {value.exitMode==='PARTIAL_RUNNER'&&numbers(['safetyTargetR'])}
             </>}

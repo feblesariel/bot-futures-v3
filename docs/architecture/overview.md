@@ -1,8 +1,8 @@
 # Arquitectura
 
-V3 integra Node.js/Express, Sequelize/MySQL y React/Vite. Express sirve frontend y API. Binance USD-M Futures proporciona mercado y estado financiero LIVE; Spot público proporciona precios históricos para valorar comisiones en otros activos.
+V3 integra Node.js/Express, Sequelize/MySQL y React/Vite. Express sirve frontend y API. Futures V3 Pro utiliza Binance USD-M; FX Engine utiliza Binance Spot con capital, inventario, jobs y health propios. Spot público también proporciona precios para valorar comisiones Futures. [Arquitectura FX](fx-engine.md).
 
-## Pipeline
+## Pipeline Futures
 
 ```text
 Universe → Market → Features → Regime → Strategies → Scoring
@@ -21,6 +21,10 @@ Universe → Market → Features → Regime → Strategies → Scoring
 | Learning / Research | Aprendizaje e investigación separados de ejecución |
 
 [Reglas de decisión](../reference/decision-engine.md) y [estados del motor](autonomous-engine.md).
+
+## FX Engine
+
+FX usa Spot público, books por update IDs, ledger propio, execution legs y recuperación. Tiene estado y capital separados de Futures; puede operar simultáneamente. El observador público inicia sin asignar fondos ni PLAY. [Arquitectura FX](fx-engine.md) y [operación](../operations/fx-engine.md).
 
 ## Fuentes de verdad
 
@@ -62,7 +66,7 @@ Tests permanentes usan modelos y transporte aislados, sin credenciales ni DB ope
 
 ## Motor estratégico V3 Pro
 
-StrategyEngine comparte detectores V3 Base y V3 Pro Alpha (alpha.js) con ambos entornos. No existen inteligencias Paper/Live separadas. policy.strategyEngineVersion selecciona 3/3.1 por environmentPolicies; snapshots/versionSnapshot y JSON de Opportunities/Decisions conservan la versión, sin migración ni reconstrucción de historia. La revalidación stateless precede PortfolioRisk/Execution en ambos modos y se repite tras lecturas asíncronas.
+StrategyEngine ejecuta exclusivamente V3 Pro (alpha.js) en PAPER/LIVE. mergePolicy normaliza selecciones heredadas a 3.1; las versiones históricas permanecen crudas para presentación y estadísticas. No existe algoritmo ni factory productivo Base. La revalidación precede PortfolioRisk/Execution y se repite tras lecturas asíncronas.
 
 FeatureEngine añade pace, ATR relativo por observación, separación EMA/ATR, eficiencia direccional y calidad de vela sin sustituir features V3. ExitManager utiliza exclusivamente snapshot de cada posición; PARTIAL_RUNNER conserva SL obligatorio y TP distante confirmado mediante las rutas LIVE existentes. trade-analytics.js proyecta hitos/extremos y beta/residuales descriptivos, sin modificar presupuestos de riesgo. Research usa el mismo core y mantiene ejecución histórica fuera del proceso operativo.
 

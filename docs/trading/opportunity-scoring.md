@@ -12,13 +12,13 @@ Funding (máximo 4): signedCost=rate*(LONG:+1,SHORT:-1)*holdingHours/intervalHou
 
 Correlación resta hasta 4 puntos cuando abs(coeficiente)>=0,7. Correlación desconocida de la misma dirección recibe supuesto conservador, no coeficiente cero. Portfolio aplica además reducción de sizing: ranking y riesgo son mecanismos separados y auditados, no un descuento oculto duplicado. Se eliminó la antigua opción correlationScorePenalty que no controlaba esta fórmula. Detalles completos: [auditoría actual](../reference/decision-engine.md).
 
-En V3 Base scoreBreakdown.componentSources explicita constantes de familia (setup/structure, BO momentum/volatility) frente a ROC/RSI, volume ratio, liquidez, RR y categorías ATR dinámicas. Decimales sirven para reproducir la fórmula; no significan precisión predictiva. Spread del score mantiene escala fija0,12% y correlación de ranking umbral0,7; los filtros/caps configurables son controles separados. Los tres mecanismos de correlación (ranking, multiplier y cap agregado) están documentados en [riesgo](../reference/portfolio-risk.md).
+scoreBreakdown.componentSources identifica las calidades dinámicas Pro. Decimales reproducen la fórmula y no son precisión predictiva. Spread conserva escala 0,12% y correlación de ranking umbral 0,7; los caps configurables son controles separados.
 
 Research agrega calibración descriptiva por buckets 70–74/75–79/80–84/85–89/90+: count, frecuencia de wins, expectancy R/neta, PF, DD de cierres y MAE/MFE. Hay sesgo por minScore/admisión y censura de posiciones abiertas; no se usa para cambiar minScore ni convertir score en probabilidad. Ranking empata por score, RR, liquidez, spread y absFunding, finalmente por símbolo/estrategia. batchSelection guarda alternativas/rango; el riesgo se actualiza después de cada fill sin rerank global. Los resultados empíricos requieren una muestra documentada.
 
 ## Score dinámico V3 Pro
 
-Se mantienen pesos, escala0–100, minScore y ajuste Learning±5. V3 conserva qualities/fórmula compatibles. V3 Pro calcula setupQuality, structureQuality, momentumQuality, volumeQuality y volatilitySuitability continuas: TP usa profundidad/duración/distancia EMA, recovery, HL/LH/fallback, separación/régimen, ROC/RSI/eficiencia/persistencia y pace; BO usa compresión/penetración/extensión, estabilidad de rango, cuerpo/cierre/ROC, volumen y ATR expansion; MR usa extremo RSI, distancia a media, espacio dentro de rango, volatilidad y recovery.
+Se mantienen pesos, escala0–100, minScore y ajuste Learning±5. V3 Pro calcula setupQuality, structureQuality, momentumQuality, volumeQuality y volatilitySuitability continuas: TP usa profundidad/duración/distancia EMA, recovery, HL/LH/fallback, separación/régimen, ROC/RSI/eficiencia/persistencia y pace; BO usa compresión/penetración/extensión, estabilidad de rango, cuerpo/cierre/ROC, volumen y ATR expansion; MR usa extremo RSI, distancia a media, espacio dentro de rango, volatilidad y recovery.
 
 componentSources identifica métricas dinámicas y la oportunidad conserva breakdown, evidencia y versión. El score sigue siendo calidad interna, no probabilidad de ganar. Runner puntúa y valida RR al target tradicional de referencia, no usa8R de seguridad para fabricar calidad. La revalidación actualiza features/qualities y vuelve a puntuar antes del último plan sin mutar lifecycle del detector. dynamicScoreEnabled permite aislamiento en Research, sin activar cambios globales.
 
@@ -28,7 +28,7 @@ Buckets por versión añaden count, win rate, expectancy net R, PF, MFE/MAE, gan
 
 ## Lectura del score en Oportunidades
 
-En V3 Pro, cada cálculo conserva `scoreSnapshot`: inputs y features copiados, pesos, ajuste Learning, correlación, desglose y hash SHA256. `SCORE_CALCULATED` / `SCORE_RECALCULATED` apuntan a ese snapshot; la revalidación identifica sus propias features y vuelve a puntuar cuando las actualiza. Nunca se atribuyen features posteriores al score anterior. La calidad de régimen conserva su precisión en evidencia JSON, aunque las columnas históricas INTEGER sigan existiendo por compatibilidad.
+En V3 Pro, cada observación material conserva `scoreSnapshot`: inputs y features escalares copiados, pesos, ajuste Learning, correlación, desglose y hash SHA256. `SCORE_CALCULATED` / `SCORE_RECALCULATED` apuntan a ese snapshot; la revalidación identifica sus propias features y vuelve a puntuar cuando las actualiza. Nunca se atribuyen features posteriores al score anterior. La calidad de régimen conserva su precisión en evidencia JSON, aunque las columnas históricas INTEGER sigan existiendo por compatibilidad.
 
 Un score inferior al mínimo mientras el mismo UUID continúa en `alphaPending` y dentro del TTL se registra como `SCORE_BELOW_THRESHOLD`, con estado WATCHING. Es una evaluación intermedia, no un descarte definitivo: el score puede mejorar. La UI dice «Score insuficiente · continúa en evaluación». Expiry, invalidación u otro terminal real concluyen la oportunidad una sola vez. Los inputs exactos están disponibles dentro de Información técnica, cerrada inicialmente.
 
@@ -39,3 +39,5 @@ El mínimo proviene del policy snapshot guardado al iniciar la evaluación final
 ---
 
 [Volver al índice](../README.md)
+
+Los snapshots nuevos excluyen series returns y arrays que no consume score(). La historia de score se muestrea a cambios ≥1 punto o 30 segundos, hasta 12 observaciones por oportunidad; la revalidación financiera final conserva su evidencia. Decisions intermedias se deduplican con firma persistida. No se purga ni reescribe historia previa.

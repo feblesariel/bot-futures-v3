@@ -66,8 +66,9 @@ class LearningEngine {
     return [...groups].map(([key, items]) => ({...summarize(key,items,minimumSampleSize,n(policy.learningHalfLifeDays||90),asOf),...require('./learning-confidence').confidence(items,n(policy.learningHalfLifeDays||90),asOf),strategyEngineVersion:policy.strategyEngineVersion||'3',environment:policy.mode||filters.environment||'PAPER',settlementAsset:policy.settlementAsset,confidenceAware:policy.learningConfidenceAware!==false}));
   }
   adjustment(stats, op) {
+    if(op.strategyEngineVersion!=='3.1')return {points:0,multiplier:1,sample:0,contexts:[],method:'HISTORICAL_DISPLAY_ONLY'};
     stats=stats.filter(item=>(item.strategyEngineVersion||'3')===(op.strategyEngineVersion||'3'));
-    if(op.strategyEngineVersion==='3.1'&&stats.some(item=>item.confidenceAware!==false)){
+    if(stats.some(item=>item.confidenceAware!==false)){
       const keys=[`strategy_regime_direction:${op.strategy}:${op.regime}:${op.direction}`,`strategy_regime:${op.strategy}:${op.regime}`,`strategy:${op.strategy}`];
       const evidence=keys.map(key=>stats.find(x=>x.key===key&&x.eligibleForAdjustment&&x.clusterCount>=10&&x.effectiveSampleSize>=20&&x.confidenceInterval)).find(Boolean);
       const interval=evidence?.confidenceInterval,robust=interval&&(interval[0]>0||interval[1]<0),expectancy=robust?evidence.weightedExpectancyR:0;

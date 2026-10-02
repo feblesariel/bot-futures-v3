@@ -16,7 +16,7 @@ function* simulationSteps(datasets, rawPolicy, selection, evaluationFrom, helper
   const score = helpers.score || productionScore;
   const { normalize, fold, applyExit, metrics } = helpers, policy = mergePolicy(rawPolicy), strategies = new StrategyEngine({researchRules: rawPolicy.researchRules || {}}), risk = new PortfolioRiskEngine(),learning=new (require('./learning'))();
   let learningCache={count:-1,stats:[]};
-  const adjustment=(op,at)=>{if(policy.strategyEngineVersion!=='3.1')return {points:0,multiplier:1};if(learningCache.count!==trades.length){const rows=trades.slice(-policy.learningWindowTrades).map(t=>({symbol:t.symbol,strategy:t.strategy,side:t.side,settlementAsset:policy.settlementAsset,closedAt:new Date(t.exitAt),netPnl:t.netPnl,realizedR:t.r,versionSnapshot:{strategyEngineVersion:policy.strategyEngineVersion},thesis:{opportunity:t.opportunity}}));learningCache={count:trades.length,stats:learning.statistics(rows,policy.minimumSampleSize,{...policy,mode:rawPolicy.mode||'PAPER'},{},at)};}return learning.adjustment(learningCache.stats,op);};
+  const adjustment=(op,at)=>{if(learningCache.count!==trades.length){const rows=trades.slice(-policy.learningWindowTrades).map(t=>({symbol:t.symbol,strategy:t.strategy,side:t.side,settlementAsset:policy.settlementAsset,closedAt:new Date(t.exitAt),netPnl:t.netPnl,realizedR:t.r,versionSnapshot:{strategyEngineVersion:policy.strategyEngineVersion},thesis:{opportunity:t.opportunity}}));learningCache={count:trades.length,stats:learning.statistics(rows,policy.minimumSampleSize,{...policy,mode:rawPolicy.mode||'PAPER'},{},at)};}return learning.adjustment(learningCache.stats,op);};
   const initial = n(policy.allocatedCapital), fee = n(policy.paperFeePct)/100;
   let balance=initial, peak=initial, maxEquityDrawdownPct=0, lastEquity=initial, dailyBase=initial, weeklyBase=initial, keys=null, dailyLocked=false, weeklyLocked=false;
   const frames=new Map(), partial=new Map(), featureMap=new Map(), prices=new Map(), open=[], trades=[], decisions=[], timeline=helpers.timeline || new Map(), cooldown=new Map();
@@ -69,7 +69,7 @@ function* simulationSteps(datasets, rawPolicy, selection, evaluationFrom, helper
       const buildFeatures=()=>{
         const compute = (rows, options) => helpers.calculate ? helpers.calculate(symbol, rows, options) : calculate(rows, options);
         const result=Object.fromEntries(Object.keys(periods).map(key=>[key,compute(['5m','15m'].includes(key) || building[key].openTime+periods[key]<=observedAt ? [...book[key],building[key]] : book[key],{now:observedAt,durationMs:periods[key]})]));
-        if(policy.strategyEngineVersion==='3.1'){const closed=building['5m'].openTime+periods['5m']<=observedAt?[...book['5m'],building['5m']]:book['5m'];if(closed.length>=60)result['5mClosed']=compute(closed,{now:observedAt,durationMs:periods['5m']});}
+        {const closed=building['5m'].openTime+periods['5m']<=observedAt?[...book['5m'],building['5m']]:book['5m'];if(closed.length>=60)result['5mClosed']=compute(closed,{now:observedAt,durationMs:periods['5m']});}
         return result;
       };
       const features=helpers.features ? helpers.features(symbol,observedAt,policy.strategyEngineVersion,buildFeatures) : buildFeatures();
@@ -91,7 +91,7 @@ function* simulationSteps(datasets, rawPolicy, selection, evaluationFrom, helper
     const ranked=candidates.map(({op,market})=>({op:score({...op,historicalMultiplier:adjustment(op,observedAt).multiplier},{weights:policy.scoringWeights || {},historicalAdjustment:adjustment(op,observedAt).points,correlation:risk.exposure(op,policy,portfolioAt(observedAt),positionViews(),featureMap).maxCorrelation}),market})).sort((a,b)=>b.op.score-a.op.score||b.op.expectedRR-a.op.expectedRR||b.op.liquidity-a.op.liquidity||a.op.spreadPct-b.op.spreadPct||Math.abs(a.op.funding)-Math.abs(b.op.funding)||a.op.symbol.localeCompare(b.op.symbol)||a.op.strategy.localeCompare(b.op.strategy));
     for(const item of ranked){
       let {op}=item;const {market}=item;
-      if(policy.strategyEngineVersion==='3.1'){const checked=strategies.revalidateOpportunity(op,classify(featureMap.get(op.symbol),policy),featureMap.get(op.symbol),policy,observedAt);if(!checked.valid){decisions.push({time:observedAt,symbol:op.symbol,status:checked.status,reason:checked.reason});continue;}op=score({...checked.opportunity,historicalMultiplier:adjustment(checked.opportunity,observedAt).multiplier},{weights:policy.scoringWeights||{},historicalAdjustment:adjustment(checked.opportunity,observedAt).points,correlation:risk.exposure(op,policy,portfolioAt(observedAt),positionViews(),featureMap).maxCorrelation});}
+      {const checked=strategies.revalidateOpportunity(op,classify(featureMap.get(op.symbol),policy),featureMap.get(op.symbol),policy,observedAt);if(!checked.valid){decisions.push({time:observedAt,symbol:op.symbol,status:checked.status,reason:checked.reason});continue;}op=score({...checked.opportunity,historicalMultiplier:adjustment(checked.opportunity,observedAt).multiplier},{weights:policy.scoringWeights||{},historicalAdjustment:adjustment(checked.opportunity,observedAt).points,correlation:risk.exposure(op,policy,portfolioAt(observedAt),positionViews(),featureMap).maxCorrelation});}
       const portfolio=portfolioAt(observedAt), positions=positionViews();
       let status=op.score<policy.minScore?'REJECTED_LOW_SCORE':observedAt<(cooldown.get(op.symbol)||0)?'COOLDOWN':null;
       let plan=status?null:risk.plan(op,policy,portfolio,positions,featureMap,market,observedAt);
@@ -100,7 +100,7 @@ function* simulationSteps(datasets, rawPolicy, selection, evaluationFrom, helper
       if(!status&&!plan.accepted)status=plan.reason;
       if(status){
         const pending = strategies.alphaPending?.get(op.symbol+':'+op.strategy)?.raw;
-        const observationStatus = policy.strategyEngineVersion==='3.1' && status==='REJECTED_LOW_SCORE' && pending?.id===op.id && pending.validUntil>observedAt ? 'SCORE_BELOW_THRESHOLD' : status;
+        const observationStatus = status==='REJECTED_LOW_SCORE' && pending?.id===op.id && pending.validUntil>observedAt ? 'SCORE_BELOW_THRESHOLD' : status;
         decisions.push({time:observedAt,symbol:op.symbol,status:observationStatus,reason:plan?.detail,score:op.score,plan});continue;
       }
       const entry=ExecutionService.prototype.paperFill(costContext,policy).entry, entryFee=entry*plan.quantity*fee, post=risk.validatePostFill({op,fillPrice:entry,entryCommission:entryFee,quantity:plan.quantity,leverage:plan.leverage,policy,portfolio,positions,featureMap,exchange:market,plan});

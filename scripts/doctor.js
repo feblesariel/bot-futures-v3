@@ -92,7 +92,7 @@ async function main() {
         if (names.has("schemamigrations")) {
           const [applied] = await c.query(
             "SELECT name FROM SchemaMigrations WHERE name = ?",
-            ["015-v3-simple-reinvestment"],
+            ["016-fx-spot-ledger"],
           );
           migrated = applied.length === 1;
         }
@@ -126,7 +126,7 @@ async function main() {
             : missingColumns.length
               ? `Missing columns: ${missingColumns.join(", ")}`
               : migrated
-                ? "001-015 applied"
+                ? "001-016 applied"
                 : "Run npm run migrate",
         );
         const paperBalanceColumn = columns.find(row => row.TABLE_NAME.toLowerCase() === 'configurations' && row.COLUMN_NAME.toLowerCase() === 'paperbalance');

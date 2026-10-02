@@ -182,7 +182,7 @@ class PortfolioRiskEngine {
     if (!Number.isFinite(Number(opportunity.validUntil)) || opportunity.validUntil <= now) return reject('EXPIRED', 'La oportunidad venció o no tiene vencimiento válido.');
     if (opportunity.spreadPct > n(policy.maxSpreadPct)) return reject('REJECTED_SPREAD', 'Spread superior al permitido.');
     if (Math.abs(opportunity.funding) > n(policy.maxFundingAbs ?? 0.002)) return reject('REJECTED_FUNDING', 'Funding extremo.');
-    if ((opportunity.strategyEngineVersion==='3.1'?(opportunity.scoreExpectedRR??opportunity.expectedRR):opportunity.expectedRR) < 1.5) return reject('REJECTED_LOW_RR', 'Relación beneficio/riesgo insuficiente.');
+    if ((opportunity.scoreExpectedRR??opportunity.expectedRR) < 1.5) return reject('REJECTED_LOW_RR', 'Relación beneficio/riesgo insuficiente.');
     const stopPct = Math.abs(opportunity.entryReference - opportunity.invalidationPrice) / opportunity.entryReference;
     if (![opportunity.entryReference, opportunity.invalidationPrice, portfolio.riskBasis, policy.maxLeverage].every(v => Number.isFinite(Number(v)) && Number(v) > 0) || !Number.isInteger(Number(policy.maxLeverage)) || !Number.isFinite(Number(opportunity.expectedRR))) return reject('REJECTED_RISK', 'Entradas de sizing inválidas.');
     if (![portfolio.freeCapital, portfolio.capital].every(v => v != null && Number.isFinite(Number(v)) && Number(v) >= 0)) return reject('REJECTED_RISK', 'Capital de sizing ausente o inválido.');
@@ -325,7 +325,7 @@ class PortfolioRiskEngine {
     const actualRisk = Math.abs(n(fillPrice) - n(candidate.stopPrice || candidate.invalidationPrice)) * n(quantity);
     const actualStopPct = Math.abs(n(fillPrice) - n(candidate.stopPrice || candidate.invalidationPrice)) / n(fillPrice);
     const margin = actualNotional / n(leverage);
-    const target = n(candidate.strategyEngineVersion==='3.1'?(candidate.referenceTarget??candidate.targetCandidates?.[0]):candidate.targetCandidates?.[0]);
+    const target = n(candidate.referenceTarget??candidate.targetCandidates?.[0]);
     const actualRR = Math.abs(target - n(fillPrice)) / Math.abs(n(fillPrice) - n(candidate.stopPrice || candidate.invalidationPrice));
     // Commission and an adverse fill-to-reference mark consume equity at once.
     // Recheck the existing limits against the net budget; never expand them.

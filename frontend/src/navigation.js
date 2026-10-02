@@ -1,5 +1,6 @@
 export const pages = [
   ['center', 'Centro de mando'],
+  ['fx', 'FX Engine'],
   ['scanner', 'Mercados'],
   ['decisions', 'Oportunidades'],
   ['portfolio', 'Portafolio'],

@@ -13,12 +13,14 @@
     "bcryptjs": "2.4.3",
     "binance-api-node": "0.13.10",
     "cors": "2.8.5",
+    "decimal.js": "10.6.0",
     "dotenv": "17.2.3",
     "express": "4.22.3",
     "jsonwebtoken": "9.0.2",
     "mysql2": "3.24.4",
     "pino": "9.5.0",
     "sequelize": "6.37.8",
-    "technicalindicators": "3.1.0"
+    "technicalindicators": "3.1.0",
+    "ws": "8.22.0"
   }
 }

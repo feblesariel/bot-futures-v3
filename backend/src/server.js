@@ -55,7 +55,8 @@ async function main() {
   await db.sequelize.authenticate();
   if (!(await db.SchemaMigration.findByPk("015-v3-simple-reinvestment")))
     throw Error("Run npm run migrate before starting V3.");
-  let engine, leaseReady = false, leaseChangePromise = Promise.resolve();
+  if(!(await db.SchemaMigration.findByPk(require('./services/fx/migration').NAME)))throw Error('Run node backend/scripts/migrate-fx.js before starting V3 Trading Bot.');
+  let engine, fx, leaseReady = false, leaseChangePromise = Promise.resolve();
   cfg.databaseLeaseReady = false;
   const lock = new (require('./services/database-lease'))({ host: cfg.db.host, port: cfg.db.port, user: cfg.db.username, password: cfg.db.password, database: cfg.db.database }, `trading_v3_${cfg.db.database}`.slice(0, 64), (ready, code) => {
     leaseReady = ready; cfg.databaseLeaseReady = ready;
@@ -65,6 +66,7 @@ async function main() {
       .catch(error => logger.error({ code: error.code }, 'lease transition failed'));
     if (!ready) {
       logger.error({ code }, 'database lease lost; entries blocked');
+      if(fx)void fx.degrade('FX_DATABASE_LEASE_LOST').catch(()=>{});
     }
   });
   await lock.start();
@@ -74,9 +76,11 @@ async function main() {
     telegram = new Telegram(events),
     research = new ResearchService(binance);
   engine = new Engine(binance, events, telegram);
+  fx = new (require('./services/fx/engine'))(db,secrets,{liveEnabled:cfg.fxLiveEnabled,leaseReady:()=>leaseReady,notify:async(type,data)=>{const text=require('./services/fx/notifications').format(type,data);if(text)await telegram.send(text);}});
   try {
     await db.BacktestRun.update({status:'ERROR',error:'Research interrumpido por un reinicio del servidor; vuelva a ejecutarlo.'},{where:{status:'RUNNING'}});
     await engine.initialize();
+    await fx.initialize();
   } catch (error) { await lock.stop(); throw error; }
   const operationalNotifications = new (require('./services/operational-notifications'))(engine, telegram);
   engine.operationalNotifications = operationalNotifications;
@@ -114,12 +118,14 @@ async function main() {
   app.use('/api', wrap(async (req, res, next) => {
     if (req.path === '/login') return next();
     if (!leaseReady) throw fault('MySQL se está recuperando. Se conserva la sesión; las nuevas entradas están bloqueadas.', 'DATABASE_UNAVAILABLE', 503);
+    if(req.path.startsWith('/fx'))return next();
     const bot = await engine.config();
     if (req.query.mode && req.query.mode !== bot.mode || req.query.environment && req.query.environment !== bot.mode)
       throw fault('El entorno cambió. Recargue esta vista.', 'ENVIRONMENT_MISMATCH', 409);
     if (engine.contextBusy && req.method !== 'GET') throw fault('Espere a que termine el cambio de entorno.', 'CONTEXT_BUSY', 409);
     next();
   }));
+  app.use('/api/fx',require('./services/fx/routes')(fx));
   app.post(
     "/api/login",
     wrap(async (req, res) => {
@@ -163,6 +169,7 @@ async function main() {
           engineState: snapshot.engineState,
           lease: lock.snapshot(),
           market,
+          fx: { state:(await fx.store.get('EngineState',fx.mode)).state,mode:fx.mode,market:fx.market.snapshot(fx.p),private:fx.mode==='LIVE'?fx.adapter.health.private:'NOT_REQUIRED' },
           lastScan: engine.lastScan,
           lastReconciliation: engine.lastReconciliation,
           uptimeSeconds: Math.round(process.uptime()),
@@ -281,8 +288,6 @@ async function main() {
         policy.allocatedCapital=Number(bot.paperInitialEquity);
       }
       engine.validatePolicy(policy, { allowUnallocatedCapital: nextMode === 'LIVE' });
-      const engineVersionChanged=policy.strategyEngineVersion!==(modeChanged?saved?.policy?.strategyEngineVersion||'3':bot.policy?.strategyEngineVersion||'3');
-      if(engineVersionChanged&&await db.Position.count({where:{mode:nextMode,managedByBot:true,status:active}}))throw fault('Cierre las posiciones propias antes de cambiar el motor estratégico.','OPEN_POSITIONS_BLOCK_ENGINE_CHANGE',409);
       const nextSettlement = requestedSettlement;
       if (!["USDT", "USDC"].includes(nextSettlement))
         throw fault(
@@ -351,7 +356,6 @@ async function main() {
       });
       if (modeChanged) await engine.changeMode();
       else if (settlementChanged) await engine.changeSettlement(nextSettlement);
-      else if(engineVersionChanged){engine.observePendingReset('ENGINE_VERSION_CHANGED','Cambió la versión del motor.');engine.strategies.reset();engine.opportunities.clear();engine.features.clear();engine.regimes.clear();engine.cachedLearning=null;await engine.restoreCooldowns();await engine.invalidateOpportunities({mode:nextMode,settlementAsset:nextSettlement},'ENGINE_VERSION_CHANGED','Cambió la versión del motor.');}
       res.json({
         success: true,
         policy,
@@ -411,6 +415,7 @@ async function main() {
           "ENGINE_MUST_STOP",
           409,
         );
+      if((await fx.store.get('EngineState',fx.mode)).state!=='STOPPED'||fx.busy||fx.transition||fx.executor.busy||(await fx.incomplete()).length)throw fault('Detenga FX y resuelva ejecuciones pendientes antes de cambiar credenciales.','FX_MUST_STOP',409);
       if (typeof req.body.apiKey !== 'string' || !req.body.apiKey.trim() || typeof req.body.apiSecret !== 'string' || !req.body.apiSecret.trim())
         throw fault("Ingrese API Key y API Secret.");
       await secrets.saveBinance(req.body.apiKey, req.body.apiSecret);
@@ -798,14 +803,13 @@ async function main() {
       if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to || to > Date.now()) throw fault('Período Research inválido.', 'INVALID_RESEARCH_PERIOD', 400);
       if (req.body.useChallenger && !bot.challenger?.version) throw fault('No existe Challenger para evaluar.', 'CHALLENGER_REQUIRED', 400);
       const version = req.body.useChallenger ? bot.challenger : bot.champion;
-      const evaluatedPolicy = mergePolicy({ ...bot.policy, ...(req.body.useChallenger ? { minScore: version.minScore, strategyPolicies: version.strategyPolicies } : {}), scoringWeights: version?.scoringWeights || {},strategyEngineVersion:req.body.strategyEngineVersion??bot.policy?.strategyEngineVersion??'3',settlementAsset:bot.settlementAsset });
+      const evaluatedPolicy = mergePolicy({ ...bot.policy, ...(req.body.useChallenger ? { minScore: version.minScore, strategyPolicies: version.strategyPolicies } : {}), scoringWeights: version?.scoringWeights || {},strategyEngineVersion:'3.1',settlementAsset:bot.settlementAsset });
       engine.validatePolicy(evaluatedPolicy);
       const researchFamilies = req.body.researchFamilies || ['TREND_PULLBACK'];
       if (!Array.isArray(researchFamilies) || researchFamilies.some(x => !['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT','COSTS','EXITS','TP_REAL_PULLBACK','TP_STRUCTURE','TP_CONFIRMATION','TP_VOLUME','BREAKOUT_COMPRESSION','BREAKOUT_EXPANSION','BREAKOUT_VOLUME','BREAKOUT_CANDLE','REGIME_STRENGTH','RELATIVE_ATR','DYNAMIC_SCORE','RUNNER','TIME_STOP','LEARNING_CONFIDENCE'].includes(x))) throw fault('Familias de sensibilidad inválidas.', 'INVALID_RESEARCH_OPTIONS', 400);
       const options = {
         mode: bot.mode,
         sensitivity: Boolean(req.body.sensitivity),
-        compareVersions:Boolean(req.body.compareVersions),
         walkForward: Boolean(req.body.walkForward),
         trainDays: n(req.body.trainDays || 30),
         testDays: n(req.body.testDays || 10),
@@ -892,7 +896,7 @@ async function main() {
     logger.warn({ reason }, "shutdown started");
     operationalNotifications.stop();
     server.close();
-    await Promise.all([engine.shutdown(),research.shutdown()]);
+    await Promise.all([engine.shutdown(),fx.shutdown(),research.shutdown()]);
     const deadline = Date.now() + 30000;
     while (requests && Date.now() < deadline) await wait(100);
     if (requests) {
@@ -918,7 +922,7 @@ async function main() {
     );
     void shutdown("uncaughtException");
   });
-  return { server, engine, databaseLease: lock, shutdown };
+  return { server, engine, fx, databaseLease: lock, shutdown };
 }
 const n = (value) => Number(value || 0),
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

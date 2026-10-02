@@ -142,7 +142,7 @@ function applyExit(position, bar, policy, fundingRows, currentFeatures = null) {
     events.push(event);
     (position.exitEvents ||= []).push(event);
   };
-  const observe=price=>{if((position.policySnapshot||policy).strategyEngineVersion==='3.1')position.excursion=require('./trade-analytics').observeExcursion(position.excursion,{price,entry:position.entry,stop:position.initialStop,openedAt:position.openTime,at:bar.openTime+60000,partial:position.partial,target:position.target});};
+  const observe=price=>{position.excursion=require('./trade-analytics').observeExcursion(position.excursion,{price,entry:position.entry,stop:position.initialStop,openedAt:position.openTime,at:bar.openTime+60000,partial:position.partial,target:position.target});};
   if (stopHit || targetHit) {
     // A gap through the stop cannot be executed at the better stop price.
     const raw = stopHit ? (long ? Math.min(bar.open, position.currentStop) : Math.max(bar.open, position.currentStop)) : position.target;
@@ -343,8 +343,7 @@ function researchSensitivity(datasets, rawPolicy, strategy, from, to, families) 
     for(const value of [1.5,2])add('BO:VOLUME='+value,strategyPatch('BREAKOUT',{minVolumeRatio:value}));
     for(const value of [policy.strategyPolicies.BREAKOUT.maxExtensionAtr*.85,policy.strategyPolicies.BREAKOUT.maxExtensionAtr*1.15])add('BO:MAX_EXTENSION='+value,strategyPatch('BREAKOUT',{maxExtensionAtr:value}));
   }
-  const alpha=policy.strategyEngineVersion==='3.1';
-  if(alpha){
+  {
     const factors={
       TP_REAL_PULLBACK:['TREND_PULLBACK',{minPullbackDepthAtr:.5}],
       TP_STRUCTURE:['TREND_PULLBACK',{requireStructuralSwing:false,allowEma50StructureFallback:true}],
@@ -375,18 +374,6 @@ function researchSensitivity(datasets, rawPolicy, strategy, from, to, families) 
       const outside=simulatePortfolio(datasets.map(d=>({...d,rows:d.rows.filter(r=>r.openTime>=split-10*86400000&&r.openTime<to)})),candidate,strategy,split);
       return {name:v.name,parameters:v.patch,configurationFingerprint:configurationFingerprint(candidate),inSample:inside.metrics,outOfSample:outside.metrics,outOfSampleAnalysis:outcomeAnalysis(outside.trades,policy.allocatedCapital),openAtEnd:outside.openAtEnd,confidence:outside.metrics.trades<30?'INSUFFICIENT_DATA':'DESCRIPTIVE_ONLY'};
     })};
-}
-function compareVersions(datasets,rawPolicy,strategy,from,to,options={}){
-  const {configurationFingerprint,outcomeAnalysis}=require('./research-analysis'),{createHash}=require('node:crypto');
-  const dataFingerprint=createHash('sha256').update(JSON.stringify(datasets)).digest('hex');
-  const rows=[];
-  for(const strategyEngineVersion of ['3','3.1'])for(const costMultiplier of [1,1.5,2]){
-    const policy=mergePolicy({...rawPolicy,strategyEngineVersion,paperFeePct:rawPolicy.paperFeePct*costMultiplier,researchCostMultiplier:costMultiplier});
-    const result=simulatePortfolio(datasets,policy,strategy,from);
-    const oos=options.walkForward?walkForwardPortfolio(datasets,policy,strategy,options):null;
-    rows.push({strategyEngineVersion,costMultiplier,configurationFingerprint:configurationFingerprint(policy),metrics:result.metrics,outcomeAnalysis:outcomeAnalysis(result.trades,policy.allocatedCapital),openAtEnd:result.openAtEnd,walkForward:oos,warnings:[...(oos?.warnings||[]),...(result.metrics.trades<30?['Muestra insuficiente.']:[]),...(costMultiplier>1&&(result.metrics.expectancyR<=0||result.metrics.profitFactor==null||result.metrics.profitFactor<1)?['No demuestra robustez bajo costos adversos.']:[]) ]});
-  }
-  return {method:'PAIRED_SHARED_DATA_PORTFOLIO',dataFingerprint,from,to,capital:rawPolicy.allocatedCapital,settlementAsset:rawPolicy.settlementAsset,automaticWinner:false,automaticActivation:false,rows,caveats:['Mismo dataset, capital, límites y costos por cada nivel de stress.','Funding histórico preservado; stress escala fees y slippage adverso.','La comparación no demuestra rentabilidad futura ni autoriza LIVE.']};
 }
 class ResearchService {
   constructor(binance) {
@@ -576,5 +563,4 @@ module.exports = {
   portfolioize,
   applyExit,
   computeResearch,
-  compareVersions,
 };

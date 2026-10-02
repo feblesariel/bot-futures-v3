@@ -12,13 +12,13 @@ El primer terminal publicado queda inmutable (status, motivo, fecha y vínculo a
 
 Durante el handoff ya iniciado hacia ejecución, resets/expiry no publican un terminal prematuro: conservan evidencia y esperan el resultado real del pipeline. El marcador transitorio sólo protege trazabilidad; no altera órdenes, stops, reconciliation ni permisos financieros. Tanto terminales concurrentes como resultados posteriores mantienen una única causa principal. Las observaciones auxiliares posteriores no modifican el checklist principal.
 
-Score bajo con señal todavía viva es `SCORE_BELOW_THRESHOLD`, no terminal. Los scores conservan snapshots exactos y hashes propios; revalidar no modifica snapshots anteriores. Decisions Pro equivalentes se deduplican por UUID, estado, reason, score, snapshot y posición, con firma persistida para restart. V3 Base conserva su identidad y comportamiento anteriores. No se migran balances, historia ni configuración financiera.
+Score bajo con señal todavía viva es `SCORE_BELOW_THRESHOLD`, no terminal. Los scores conservan snapshots exactos y hashes propios; revalidar no modifica snapshots anteriores. Decisions Pro equivalentes se deduplican por UUID, estado, score material y posición, con firma persistida para restart. Legacy V3 Base se conserva exclusivamente como historia legible. No se migran balances, historia ni configuración financiera.
 
 ## 1. Universo y datos
 
 `UniverseService.refresh` (`backend/src/services/universe.js`) cruza ExchangeInfo, ticker 24 h, bookTicker y premiumIndex públicos. Requiere `contractType=PERPETUAL`, `status=TRADING`, `quoteAsset=marginAsset=settlementAsset`. La selección USDC/USDT utiliza metadata, no solamente el sufijo.
 
-Requisitos adicionales: whitelist opcional, no blacklist, precio positivo, volumen cotizado >= `minQuoteVolume` (default 10 millones) y spread <= `maxSpreadPct` (default 0,12%). Spread = `100*(ask-bid)/((ask+bid)/2)`. Bid inválido o ask <= bid produce Infinity y descarta el mercado. Volumen bajo, blacklist y spread tienen razones explícitas. El listado inicial ordena elegibles primero y volumen descendente; **solamente los Top N por volumen reciben análisis profundo** (default 20, máximo 50). No se analiza continuamente todo contrato descubierto.
+Requisitos adicionales: whitelist opcional, no blacklist, precio positivo, volumen cotizado >= `minQuoteVolume` (default 10 millones) y spread <= `maxSpreadPct` (default 0,12%). Spread = `100*(ask-bid)/((ask+bid)/2)`. Bid inválido o ask <= bid produce Infinity y descarta el mercado. Volumen bajo, blacklist y spread tienen razones explícitas. El listado inicial ordena elegibles primero y volumen descendente; **solamente los Top N por volumen reciben análisis profundo** (default 30, máximo 50). No se analiza continuamente todo contrato descubierto.
 
 `liquidityProxy=quoteVolume/max(0.0001,spreadPct)`. `topBookNotional=bid*bidQty+ask*askQty` sólo representa el mejor nivel, no profundidad completa. También se guardan trades 24 h, funding vigente, próximo timestamp de funding, precio y cambios 24 h.
 
@@ -70,22 +70,13 @@ Active Watch default 8, máximo 10. Orden: priority descendente, después volume
 | HH/HL/LH/LL | compara esas 5 con las 5 previas; no pivots confirmados con velas futuras |
 | Compresión | media high-low de últimas 5 / media de primeras 15 del rango previo20 |
 | Returns | últimos 60 log(close/previousClose) con timestamp de candle, usados para correlación |
-| ATR expansion ratio | ATR actual / media de los 20 ATR anteriores del mismo timeframe; diagnóstico y variante Research, sin decisión productiva nueva |
+| ATR expansion ratio | ATR actual / media de los 20 ATR anteriores, excluyendo el actual; guard productivo Breakout |
 
 No hay ADX, MACD ni nuevos indicadores. Distancia EMA/ATR y extensión breakout se calculan en las estrategias/preview. Bid/ask/funding/spread viven en metadata del mercado y oportunidad, no en el cálculo OHLC.
 
 ## 4. Régimen y confidence
 
-`classify` (`regime.js`):
-
-- TREND_UP: EMA20>EMA50 en 1h **y** 4h; ambas pendientes EMA20 positivas.
-- TREND_DOWN: desigualdades y pendientes inversas.
-- Si no existe esa alineación, RANGE si abs(slope1h)<0,25, abs(slope4h)<0,5 y percentil ATR1h<85.
-- Resto UNCERTAIN; faltan contextos: confidence0, otro incierto:40.
-- Confidence tendencia = `min(95,60+round(abs(slope1h)*15+abs(slope4h)*10))`; RANGE=65.
-- HIGH_VOLATILITY: percentil ATR1h>=85 **o** ATR%1h>=5. LOW: percentil<=20 si no HIGH. Resto NORMAL.
-
-94/100 significa pendientes alineadas de magnitud que satisfacen esa fórmula. **No significa 94% de probabilidad de ganar**, ni contiene calibración estadística de aciertos.
+Pro exige alineación EMA20/50 y pendientes en 1h/4h. Usa separation=promedio(abs(EMA20−EMA50)/ATR) y efficiency=promedio de eficiencia direccional. quality=50×separation/(1+separation)+50×efficiency. Si separación<0,2ATR o eficiencia<0,2, una tendencia pasa a UNCERTAIN. Sin features válidas confidence=0. HIGH usa percentil ATR relativo≥85 o ATR%1h≥5; LOW≤20. Confidence y quality son heurísticas 0–100, no probabilidades. [Régimen Pro](../trading/regime-classification.md).
 
 ## 5. Selector explícito
 
@@ -113,26 +104,11 @@ Stop LONG=`min(recentLow15m-0.35*ATR15m,entry-ATR15m)`, SHORT=`max(recentHigh+bu
 
 ## 7. Trend Pullback: lo que realmente verifica
 
-Tendencia 1h/4h alineada significa exactamente las EMA/slope de §4; no requiere todos los HH/HL de todos los timeframes.
-
-LONG:
-
-1. `close15m>recentLow15m && (higherLow || close15m>EMA50_15m)`.
-2. `abs(close15m-EMA20_15m)/ATR15m <= pullbackAtr` (default1,1).
-3. `close5m>EMA20_5m && ROC5>0 && RSI5m>=48`.
-4. `volumeRatio5m>=0,35`.
-
-SHORT: `close15m<recentHigh && (lowerHigh || close15m<EMA50)`, misma distancia, close5m<EMA20, ROC5<0, RSI<=52, mismo volumen.
-
-“Pullback a 0,60 ATR” significa **distancia absoluta**, no profundidad de retroceso desde un máximo. No se comprueba que anteriormente hubo una corrección ni un nuevo cruce de EMA; se comprueba ubicación más momentum vigente. “Structure preserved” puede pasar por close>EMA50 aunque higherLow sea false. Volume0,35 no significa una explosión de volumen. Estas precisiones son importantes para investigar recuperaciones débiles; una muestra pequeña de pérdidas no demuestra por sí sola entradas tempranas.
-
-Stop LONG=`min(recentLow15m-0.45*ATR15m,entry-ATR15m)`; SHORT inverso con max. Target2,2R. Setup quality85, structure88; momentum=`75+min(20,abs(ROC5)*10)`.
+Pro requiere una corrección observada de al menos 0,35ATR y 30 segundos, recovery posterior, cercanía EMA20 15m dentro de 1,1ATR, HL/LH confirmado por defecto y persistencia inicial 15s. El fallback EMA50 es opt-in. Momentum 5m exige dirección de precio/EMA, ROC y RSI48/52; volumen usa pace fiable desde 60s. Stop estructural usa buffer0,45ATR; referencia target2,2R. Calidades continuas, confirmación y revalidación: [estrategias](../trading/strategies.md).
 
 ## 8. Breakout/Momentum
 
-Solamente dirección del régimen. LONG close5m>rangeHigh15m, SHORT close5m<rangeLow15m. Rango excluye vela actual, últimas20 velas15m. Requiere compression15m<=1; volumeRatio5m>=1,25; ATR%5m>=ATR%1h*0,45; distancia de ruptura/ATR5m<=1,8. Esa expansión compara ATR de dos timeframes, no exige que ATR esté creciendo respecto de la muestra anterior.
-
-Stop LONG=rangeHigh15m-0,6ATR15m; SHORT=rangeLow+0,6ATR. Target2,3R. Setup88, structure90, momentum80, volatility suitability85 constantes. No agrega estrategias.
+Pro verifica ruptura vigente del rango 15m, compresión≤0,85 para nuevas políticas, extensión positiva≤1,8ATR, expansión ATR temporal≥1,05, pace de volumen≥1,25, cuerpo/rango≥0,50 y cierre direccional≥0,70. Persistencia15s por defecto. Stop usa buffer0,6ATR; referencia target2,3R. Policies explícitas previas conservan sus parámetros. [Estrategias Pro](../trading/strategies.md).
 
 ## 9. Oportunidad, score y ranking
 
@@ -146,10 +122,10 @@ Objeto: UUID, símbolo/settlement, estrategia, dirección, régimen/confidence, 
 | Setup |12| setupQuality/100 *12 |
 | Structure |12| structureQuality/100 *12 |
 | Momentum |10| momentumQuality/100 *10 |
-| Volume |8| min(volumeRatio5m/1,5,1)*8 |
+| Volume |8| volumeQuality/100×8, derivada de pace fiable |
 | Liquidity |9| quality/100*9; quality=clamp((log10(max(1,quoteVolume))-6)/3*70 + min(20,log10(max(1,topBookNotional))*4) + min(10,log10(max(1,activity))*2),0,100) |
 | Volatility |8| volatilitySuitability/100 *8 |
-| Reward/risk |12| min(expectedRR/3,1)*12 |
+| Reward/risk |12| min((scoreExpectedRR ?? expectedRR)/3,1)×12 |
 | Spread |7| (1-min(spreadPct/0,12,1))*7 |
 | Funding |4| (1-min(max(0,signedCost)*500,1))*4; signedCost=fundingRate*(LONG:+1,SHORT:-1)*holdingHours/fundingIntervalHours |
 | Correlation |0 a -4| si abs(corr)>=0,7: -min(4,abs(corr)*4) |
@@ -157,7 +133,7 @@ Objeto: UUID, símbolo/settlement, estrategia, dirección, régimen/confidence, 
 
 Positivos suman96; no se añade 4 por ausencia de correlación. `base=sum positivos`; `finalScore=clamp(round((base+correlation+history)*100)/100,0,100)`. Componentes se redondean a3decimales. Funding puntúa la tasa firmada por dirección y horizonte previsto (Time Stop de la estrategia). LONG positivo paga; SHORT positivo recibe y conserva como máximo los 4 puntos, sin bonificación extra. Intervalo de funding usa metadata pública fundingInfo cuando está disponible; fallback 8h queda etiquetado como estimación. Se conservan scores históricos. Liquidity ahora usa volumen, mejor nivel del book y actividad, sin spread; spread tiene un componente independiente. Se retiró correlationScorePenalty, que no gobernaba ningún cálculo; pesos Champion siguen pudiendo sustituir DEFAULT_WEIGHTS.
 
-Volatility suitability MR/TP =85 cuando ATR%5m>0,08 y<3, restante55; Breakout85. Muchas calidades son constantes de familia, no estimaciones de éxito aprendidas.
+Volatility suitability Pro usa ATR relativo y expansión temporal según estrategia. Las calidades dinámicas se documentan en [score](../trading/opportunity-scoring.md).
 
 Minimum score default70, configurable. Ranking se agrupa en ventana3s (`engine.onTick`); compara **score**, RR, liquidez, menor spread, menor abs(funding), símbolo y estrategia, en ese orden. No hay banda de empate ±X puntos: RR interviene sólo si score exactamente igual. Candidatos de una misma tesis se deduplican; batchSelection persiste alternativas/rangos/criterios. No hay desempate histórico extra. Score se prepara contra portfolio inicial del batch; después de cada apertura se recalcula el presupuesto para la siguiente, no se reordena todo el batch desde cero. Se revalida elegibilidad actual/régimen/frescura/precio y RR antes de cada plan; signalEntryReference conserva la referencia de detección.
 
@@ -232,9 +208,7 @@ Una penalización de correlación y un rechazo REJECTED_CORRELATION son resultad
 
 ## 14. Instrumentación Trend Pullback, sin tuning productivo
 
-`PullbackTrace.observe` v2 registra trendDetectedAt, pullbackStartedAt, extremo previo, máxima profundidad adversa, distancia EMA20, EMA touch/cross, higherLow/lowerHigh, ROC5/RSI/volume ratio/volumen medio, recoveryEventAt y confirmationAt. Conserva hasta 48 slots de vela (actualizaciones de la misma vela reemplazan el slot), no un array infinito por tick. Reinicia ante gap>5min, pullback con edad>=48×5min, pérdida de elegibilidad, cierre o reset de contexto. Se persiste en features.setupTrace del candidato y en decisiones NO_SETUP deduplicadas por símbolo/vela 5m.
-
-En V3 Base TREND_OBSERVED, NEAR_EMA, REAL_PULLBACK_OCCURRED y RECOVERY_CONFIRMED son diagnóstico. La corrección observada es movimiento adverso de precio, no una certificación de swing estructural. En V3 Base el requisito de pullback previo o higherLow estricto se aplica a variantes Research; V3 Pro productivo lo exige según policy. Esto conserva los thresholds del baseline V3 (1,1 ATR, RSI48/52, volumen0,35, buffer0,45 ATR). setupTrace conserva tiempos, profundidad, volumen candidato al primer acercamiento a EMA, volumen de recuperación y volumen trigger sólo cuando pasan todos los filtros del setup; se consulta mediante API/journal. Una recuperación inferida por trayectoria no prueba que el trade ganará.
+setupTrace conserva los hitos de tendencia, acercamiento EMA, corrección real y recovery posterior. En Pro son evidencia de admisión, con profundidad, duración, swing/fallback, volumen y confirmación; no equivalen a una predicción de resultado. Los snapshots escalares y observaciones materiales evitan duplicar series por tick. No se reescribe historia anterior.
 
 ## 15. Separación de entornos y reset
 
@@ -258,13 +232,13 @@ Las reglas deterministas se verifican con la suite permanente. Transacciones, We
 
 ## V3 Pro productivo
 
-Las ecuaciones baseline V3 anteriores permanecen disponibles. V3 Pro no es un Challenger obligatorio: policy.strategyEngineVersion selecciona una implementación compartida por PAPER/LIVE. Véanse [estrategias](../trading/strategies.md) y [score](../trading/opportunity-scoring.md) para reglas nuevas. Las nuevas Opportunities/Decisions incluyen versión en JSON; claves de tesis incluyen versión para evitar sobrescribir historia de otro motor.
+Futures ejecuta únicamente V3 Pro. mergePolicy normaliza configuraciones heredadas a 3.1; no existen selector ni algoritmo Base. Registros antiguos conservan su versión cruda y la etiqueta Legacy V3 Base. Véanse [estrategias](../trading/strategies.md) y [score](../trading/opportunity-scoring.md).
 
 Pullback real, recovery y confirmación reemplazan NEAR_EMA como admisión TP. BO añade expansión ATR temporal/cuerpo/cierre y pace. Regime utiliza separación/eficiencia/ATR relativo correcto. RevalidateOpportunity es stateless y vuelve a comprobar la tesis, no sólo TTL/elegibilidad. Score se actualiza con la evidencia vigente antes de ejecutar en ambos modos. Los cambios no relajan PortfolioRisk ni el flujo LIVE seguro.
 
 Runner opcional TP/BO conserva parciales defaults y hard SL+TP de seguridad confirmado. Los snapshots guardan versión, exitPolicy, partialTaken, BE, trailing, Stop, time stop y excursiones. Hitos0,25/0,5/1/1,5/2/3/4R conservan primer timestamp observado; timeToPartial sólo se registra tras parcial confirmado. MFE/MAE se normalizan contra distancia inicial y cantidad original. MAE before winner significa máxima excursión adversa antes del cierre neto positivo; giveback usa precio de salida registrado (ponderado cuando la contabilidad así lo informa). Ticks/OHLC no prueban un camino continuo; históricos sin cruces no reciben timestamps inventados.
 
-Learning V3 Pro utiliza bootstrap symbol-day/confianza; Research lo alimenta con cierres previos y reloj histórico. V3 conserva fórmula de Learning y Research base. Comparaciones y factor isolation no activan políticas ni declaran ganador.
+Learning V3 Pro utiliza bootstrap symbol-day/confianza; Research lo alimenta con cierres previos y reloj histórico. Los datos históricos se presentan por versión. Evaluaciones Pro y factor isolation no activan políticas ni declaran ganador.
 
 ## Oportunidades: lifecycle explicable
 

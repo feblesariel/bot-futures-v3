@@ -2,7 +2,6 @@ const {mergePolicy}=require('./policy');
 const {opportunity}=require('./strategies');
 const clamp=x=>Math.max(0,Math.min(100,Number(x)||0));
 const saturation=x=>clamp(100*Math.max(0,x)/(1+Math.max(0,x)));
-const isAlpha=policy=>policy?.strategyEngineVersion==='3.1';
 function volumeEvidence(m,c,now){
  const fraction=Math.max(0,Math.min(1,(now-m.openTime)/300000)),raw=Number(m.volumeRatioRaw??m.volumeRatio);
  const reliable=fraction>=1||(now-m.openTime)/1000>=Number(c.minVolumePaceElapsedSeconds??60);
@@ -158,4 +157,4 @@ function preview(engine,symbol,regime,f,policy){
  }
  return {selections,proximity};
 }
-module.exports={detect,revalidate,isAlpha,volumeEvidence,exitPolicy,qualities,preview};
+module.exports={detect,revalidate,volumeEvidence,exitPolicy,qualities,preview};

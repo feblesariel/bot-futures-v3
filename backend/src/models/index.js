@@ -270,6 +270,7 @@ Fill.belongsTo(Position, { foreignKey: "positionId" });
 Opportunity.hasMany(Decision, { foreignKey: "opportunityId" });
 Decision.belongsTo(Opportunity, { foreignKey: "opportunityId" });
 module.exports = {
+  ...require('./fx')(sequelize, DataTypes),
   sequelize,
   User,
   ExchangeCredential,

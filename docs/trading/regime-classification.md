@@ -8,7 +8,7 @@ El scanner y el detalle muestran evidencia legible (`regime.evidence`). Un cambi
 
 emaSeparationAtr=abs(EMA20-EMA50)/ATR. directionalEfficiency=abs(closeActual-close20)/sum(abs(deltaClose)) en los últimos20 intervalos, rango0–1. La calidad continua combina separación saturada y eficiencia promedio de 1h/4h; una tendencia alineada pero débil (default separación0,2ATR o eficiencia0,2) pasa a UNCERTAIN, sin convertir un threshold en tendencia perfecta.
 
-relativeATR=ATR/close utiliza el close de cada observación histórica; relativeAtrPercentile compara los últimos60 valores correctamente normalizados. V3 conserva atrPercentile compatible, que no se reinterpreta retroactivamente. V3 Pro usa el nuevo percentil para régimen/volatilidad; useRelativeAtr permite aislamiento explícito en Research. ATR expansion referencia los20 ATR previos excluyendo el actual. Se usa reloj observado, HTF cerradas y ninguna vela futura; una vela5m abierta no inventa su volumen final ni su cierre.
+relativeATR=ATR/close utiliza el close de cada observación histórica; relativeAtrPercentile compara los últimos60 valores correctamente normalizados. atrPercentile absoluto sigue como métrica auxiliar para las variantes Research explícitas; no se reinterpretan registros históricos. V3 Pro usa el nuevo percentil para régimen/volatilidad; useRelativeAtr permite aislamiento explícito en Research. ATR expansion referencia los20 ATR previos excluyendo el actual. Se usa reloj observado, HTF cerradas y ninguna vela futura; una vela5m abierta no inventa su volumen final ni su cierre.
 
 ---
 

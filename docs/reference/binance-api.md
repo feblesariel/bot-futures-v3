@@ -1,5 +1,7 @@
 # Integración con Binance
 
+Esta referencia describe Futures V3 Pro. El transporte Binance Spot y sus endpoints, filters, depth, comisiones y estados pertenecen al [FX Engine](../architecture/fx-engine.md), con preparación [operativa independiente](../operations/fx-engine.md).
+
 Pipeline LIVE y fuentes utilizadas por `backend/src/services/binance.js`. El cliente Futures es `binance-api-node@0.13.10`. Las protecciones utilizan la API algo USD-M; la conversión de comisiones utiliza Spot público.
 
 ## Pipeline LIVE

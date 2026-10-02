@@ -57,7 +57,7 @@ Una externa se consulta en LIVE y no recibe gestión V3. Un conflicto en el mism
 
 ## Errores de infraestructura
 
-Out of sort memory no es lease perdido. Historial y Decisions paginan IDs antes de cargar detalle; diagnostique query/plan real antes de aumentar sort_buffer_size.
+Out of sort memory no es lease perdido. Historial, Decisions y listas de Opportunities paginan/ordenan IDs antes de cargar detalle, para evitar filesort de JSON históricos de varios MB. La segunda lectura conserva los documentos completos y restaura el orden en memoria; no necesita reescribir ni borrar historia. Diagnostique query/plan real antes de aumentar sort_buffer_size.
 
 ERR_INTERNAL_ASSERTION en internalConnectMultipleTimeout indica TCP/DNS interno de Node, sin identificar por sí solo Binance, MySQL o Telegram. Preserve stack, versión, hora y recentConnections sanitizadas. Una excepción desconocida requiere shutdown seguro, sin retry ciego de órdenes.
 

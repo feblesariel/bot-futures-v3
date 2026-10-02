@@ -33,6 +33,7 @@ import {CommissionDetail,commissionSummary} from './components/commissions';
 import ActiveWatch from './components/active-watch';
 import { PRODUCT_DISPLAY_NAME, engineDisplayName } from './product';
 import Decisions, { EvaluationMetric, DecisionPosition } from './components/decisions';
+import FxPanel from './components/fx';
 
 const limits = [
   ['maxSymbolRiskPct', 'Riesgo por contrato (%)', 'Tope de concentración por símbolo; nunca supera el riesgo máximo por operación.'],
@@ -231,7 +232,7 @@ export function Login({ onLogin }) {
   return (
     <div className="login-screen">
       <form className="login card" onSubmit={submit}>
-        <div className="eyebrow">BINANCE USD-M FUTURES</div>
+        <div className="eyebrow">FUTURES + BINANCE SPOT</div>
         <h1>{PRODUCT_DISPLAY_NAME}</h1>
         <p>Motor autónomo, explicable y limitado por riesgo.</p>
         <label>
@@ -715,7 +716,7 @@ function App() {
           <span className="brand-mark">V3</span>
           <span>
             <strong>{PRODUCT_DISPLAY_NAME}</strong>
-            <small>Futures · PAPER / LIVE</small>
+            <small>Futures + FX · PAPER / LIVE</small>
           </span>
         </div>
         <nav>
@@ -752,7 +753,7 @@ function App() {
               {d.mode || "PAPER"}
             </Badge>
             <Badge>{d.settlementAsset || c.settlementAsset || "USDT"}</Badge>
-            <Badge>{engineDisplayName(p.strategyEngineVersion || '3')}</Badge>
+            <Badge>{'V3 Pro'}</Badge>
             <Badge tone={d.state === "RUNNING" ? "good" : "warn"}>
               {busy || d.engineTransition ? `Motor: ${status(engineControls(d, busy).displayState)}` : d.engineBlockReason ? "Motor bloqueado" : d.state === "DEGRADED" ? "Motor degradado" : `Motor: ${status(d.engineState || d.state)}`}
             </Badge>
@@ -834,8 +835,9 @@ function App() {
                 />
               ))}
             {page === "settings" && (
-              <Settings key={c.mode} config={c} action={action} busy={busy} />
+              <><Settings key={c.mode} config={c} action={action} busy={busy} /><FxPanel settingsOnly /></>
             )}
+            {page === 'fx' && <FxPanel />}
             {page === "help" && <Glossary />}
           </>
         )}
@@ -937,7 +939,7 @@ export function CommandCenter({
       </div>
       <div className="command-overview">
         <Card
-          title="Motor autónomo"
+          title="Futures · V3 Pro"
           className="command-engine"
           extra={
             <Badge tone={d.state === "RUNNING" ? "good" : "warn"}>
@@ -1009,6 +1011,7 @@ export function CommandCenter({
             </button>
           </div>
         </Card>
+        <FxPanel compact configure={()=>setPage('fx')} />
         <Card title="Rendimiento V3" className="command-performance">
           <PerformanceCards performance={performance} account={account} risk={risk} mode={d.mode} settlementAsset={d.settlementAsset}/>
           <details className="performance-detail"><summary>Detalle del rendimiento</summary>
@@ -1254,11 +1257,7 @@ function History() {
   </>;
 }
 
-export function StrategyVersionField({policy,setPolicy}) {
-  return <label>Motor estratégico<select value={policy.strategyEngineVersion||"3"} onChange={event=>setPolicy(old=>({...old,strategyEngineVersion:event.target.value}))}>
-    <option value="3">V3 Base</option><option value="3.1">V3 Pro</option>
-  </select><small>Selección independiente por entorno. Misma lógica estratégica en PAPER y LIVE; no inicia operaciones.</small></label>;
-}
+export function FuturesEngineInfo() { return <div className="form-field"><span>Motor Futures</span><strong>V3 Pro</strong><small>Único motor productivo Futures.</small></div>; }
 
 function NumberField({ label, value, help, set, disabled = false, bounds }) {
   return (
@@ -1281,8 +1280,8 @@ function NumberField({ label, value, help, set, disabled = false, bounds }) {
 
 const glossaryGroups = [
   ['Uso cotidiano', [
-    ['Binance Futures Trading Bot V3', 'Seleccione PAPER o LIVE, stablecoin, capital autorizado, perfil de riesgo y V3 Base o V3 Pro. Iniciar requiere cumplir todas las protecciones del motor.'],
-    ['V3 Base / V3 Pro', 'Nombres visibles de los motores 3 y 3.1. El nombre no migra políticas existentes ni reescribe snapshots históricos.'],
+    ['V3 Trading Bot', 'Futures utiliza V3 Pro. FX opera Binance Spot con capital propio. Cada motor tiene PAPER/LIVE y controles independientes. Iniciar requiere cumplir todas las protecciones del motor.'],
+    ['Motores', 'Futures ejecuta V3 Pro; FX ejecuta arbitraje Spot. Sus estados, capitales y contextos son independientes.'],
     ['Oportunidades', 'Seguimiento de oportunidades detectadas y evaluadas por el motor: confirmación, score y motivo final.'],
     ['Portafolio', 'Muestra posiciones abiertas y su gestión. Historial contiene los resultados de posiciones cerradas.'],
     ['Telegram operativo', 'Informa inicio, pausa, detención, incidentes, recuperación automática, aperturas confirmadas, parciales, break-even, trailing, cierres y bloqueos de riesgo. Los candidatos y descartes se consultan en Oportunidades.'],
@@ -1550,7 +1549,7 @@ export function Glossary() {
 function ResetPaperModal({ config, action, busy, close }) {
   const [capital,setCapital]=useState(Number(config.paperInitialEquity)||1000), [asset,setAsset]=useState(config.settlementAsset), [confirmation,setConfirmation]=useState(''), [discard,setDiscard]=useState(false), [preview,setPreview]=useState(null), [error,setError]=useState('');
   useEffect(()=>{let current=true;api.get('/paper/reset-preview').then(x=>current&&setPreview(x)).catch(e=>current&&setError(e.message));return()=>{current=false;};},[]);
-  return <Modal title="Reiniciar PAPER · eliminación definitiva" close={close}>
+  return <Modal title="Reiniciar PAPER Futures · eliminación definitiva" close={close}>
     <Alert tone="danger">Se eliminarán definitivamente todas las operaciones, posiciones, historial y aprendizaje de esta simulación. LIVE no será afectado.</Alert>
     {error&&<Alert tone="danger">{error}</Alert>}
     {!preview?<SectionLoading text="Preparando confirmación…"/>:<p className="hint">El motor debe estar detenido. El usuario y las conexiones se conservan.</p>}
@@ -1679,7 +1678,7 @@ export function Settings({ config, action, busy }) {
             </select>
             <small>Aplica todos los límites del preset. Los cambios manuales se muestran como Personalizado.</small>
           </label>
-          <StrategyVersionField policy={policy} setPolicy={setPolicy}/>
+          <FuturesEngineInfo/>
           {limits
             .filter(([key]) => basicLimitKeys.has(key) && applicable(key))
             .map(([key, label, help]) => (
@@ -1938,7 +1937,7 @@ export function Settings({ config, action, busy }) {
         <Button variant="secondary" disabled={Boolean(busy)||!editable||Boolean(access.managedOpenPositions)||dirty} onClick={()=>setRestoreModal(true)}>Restaurar configuración predeterminada</Button>
         {dirty && <p className="hint">Guarde o descarte los cambios pendientes antes de restaurar.</p>}
       </Card>
-      {config.mode === 'PAPER' && <Card title="Cuenta PAPER"><Metric label="Saldo del portafolio" value={money(config.paperBalance,config.settlementAsset)} help="Saldo simulado sin PnL no realizado; cambia por ejecuciones y funding."/><p className="hint">Borra toda la simulación PAPER y comienza una nueva cuenta simulada.</p><Button variant="danger" disabled={Boolean(busy)||config.state!=='STOPPED'} onClick={()=>setResetModal(true)}>Reiniciar PAPER</Button></Card>}
+      {config.mode === 'PAPER' && <Card title="Cuenta PAPER"><Metric label="Saldo del portafolio" value={money(config.paperBalance,config.settlementAsset)} help="Saldo simulado sin PnL no realizado; cambia por ejecuciones y funding."/><p className="hint">Borra la simulación PAPER Futures y comienza una nueva cuenta simulada.</p><Button variant="danger" disabled={Boolean(busy)||config.state!=='STOPPED'} onClick={()=>setResetModal(true)}>Reiniciar PAPER Futures</Button></Card>}
       {restoreModal && <Modal title="Restaurar configuración predeterminada" close={()=>setRestoreModal(false)}>
         <p>Se restaurará la configuración {config.mode} a sus valores predeterminados. No se borrarán balances, historial, credenciales ni resultados.</p>
         <p className="hint">Se conserva el capital operativo. El motor debe estar detenido, sin posiciones propias abiertas ni trabajos incompatibles.</p>

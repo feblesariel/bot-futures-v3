@@ -1,5 +1,7 @@
 # Motor autónomo
 
+Este pipeline pertenece a Futures V3 Pro. [FX Engine](fx-engine.md) tiene graph Spot, ejecución por legs, inventario, jobs y estado independientes; no utiliza estas velas ni el score Futures.
+
 ## Ciclo de decisión
 
 Cada ciclo descubre el universo, escanea `topN`, actualiza régimen y espera setups. Las actualizaciones WS actualizan el cierre abierto 5m y generan oportunidades. El motor agrupa candidatos durante tres segundos, vuelve a validar frescura/régimen/estructura/spread/funding y ordena por score, R:R, liquidez, spread y funding. Así no ejecuta el primer tick recibido si existe una alternativa mejor dentro del batch.
@@ -54,9 +56,9 @@ La reconciliación reintenta valoración con backoff persistido de 30 s hasta 15
 
 ## V3 Pro compartido y recuperación
 
-La versión seleccionada por contexto se lee al detectar y revalidar; PAPER y LIVE utilizan StrategyEngine/Regime/score/PortfolioRisk/ExitManager compartidos. La confirmación DETECTED/CONFIRMED utiliza timestamps de eventos, sin sleeps ni un motor paralelo. EXECUTABLE requiere revalidación completa justo antes de plan/ejecución, además de salud/frescura/caps existentes.
+Futures utiliza exclusivamente V3 Pro; PAPER y LIVE comparten StrategyEngine/Regime/score/PortfolioRisk/ExitManager. La confirmación DETECTED/CONFIRMED utiliza timestamps de eventos, sin sleeps ni un motor paralelo. EXECUTABLE requiere revalidación completa justo antes de plan/ejecución, además de salud/frescura/caps existentes.
 
-Una posición conserva strategyEngineVersion en versionSnapshot, policySnapshot, targetPolicy, partialTaken, stopUpdates, stop vigente y excursion. Al recuperar no se convierte a la política global actual. Runner sólo permite trailing tras parcial y Stop al menos en BE, y continúa dependiendo de confirmación/reconciliación LIVE. Instalar esta versión requiere restart del backend; reiniciar no selecciona V3 Pro ni inicia LIVE automáticamente.
+Una posición conserva strategyEngineVersion en versionSnapshot, policySnapshot, targetPolicy, partialTaken, stopUpdates, stop vigente y excursion. Al recuperar no se convierte a la política global actual. Runner sólo permite trailing tras parcial y Stop al menos en BE, y continúa dependiendo de confirmación/reconciliación LIVE. Instalar esta versión requiere restart del backend; reiniciar no inicia Futures ni FX automáticamente. Futures siempre utiliza V3 Pro para nuevas operaciones.
 
 ## Observabilidad de oportunidades
 

@@ -14,10 +14,10 @@ export default function Research({config}) {
     setRuns(history);setStats(learning.stats||[]);
   };
   useEffect(()=>{let active=true;Promise.all([api.get('/backtests'),api.get('/learning')]).then(([history,learning])=>{if(active){setRuns(history);setStats(learning.stats||[]);}}).catch(e=>{if(active)setError(e.message);});return ()=>{active=false;};},[config.mode,config.settlementAsset]);
-  const run=async()=>{setBusy(true);setError('');try{await api.post('/backtests',{symbols:symbol.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean),days,strategyEngineVersion:'3.1',compareVersions:true,walkForward});await refresh();}catch(e){setError(e.message);}finally{setBusy(false);}};
+  const run=async()=>{setBusy(true);setError('');try{await api.post('/backtests',{symbols:symbol.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean),days,strategyEngineVersion:'3.1',walkForward});await refresh();}catch(e){setError(e.message);}finally{setBusy(false);}};
   const capture=async()=>{setBusy(true);setError('');try{await api.post('/research/scanner-recall',{});await refresh();}catch(e){setError(e.message);}finally{setBusy(false);}};
   return <>
-    <Card title="Research · V3 Base / V3 Pro">
+    <Card title="Research · V3 Pro">
       <p className="hint">Mismo dataset, capital, límites y costos. Comparación descriptiva; no selecciona ni activa un motor operativo.</p>
       {error&&<Alert tone="danger">{error}</Alert>}
       <div className="form-grid">
@@ -25,8 +25,8 @@ export default function Research({config}) {
         <label>Días<input type="number" min="1" max="365" value={days} onChange={e=>setDays(Number(e.target.value))}/></label>
         <label className="switch"><input type="checkbox" checked={walkForward} onChange={e=>setWalkForward(e.target.checked)}/><span>Walk-forward OOS · 30 / 10 días, sin solapamiento</span></label>
       </div>
-      <div className="button-group"><Button disabled={busy||runs.some(r=>r.status==='RUNNING')||!symbol.trim()||!(days>0)} onClick={run}>Comparar V3 Base / V3 Pro</Button><Button variant="ghost" disabled={busy} onClick={()=>refresh().catch(e=>setError(e.message))}>Actualizar resultados</Button></div>
-      <details><summary>Medición de recall del scanner</summary><p className="hint">Captura pública Top50 con lifecycle independiente V3 Base / V3 Pro. No cambia el scanner operativo. Repita capturas para observar corrección y confirmación; no equivale a recall intratick.</p><Button variant="ghost" disabled={busy||runs.some(r=>r.status==='RUNNING')} onClick={capture}>Capturar observación Top20 / 30 / 50</Button></details>
+      <div className="button-group"><Button disabled={busy||runs.some(r=>r.status==='RUNNING')||!symbol.trim()||!(days>0)} onClick={run}>Evaluar V3 Pro</Button><Button variant="ghost" disabled={busy} onClick={()=>refresh().catch(e=>setError(e.message))}>Actualizar resultados</Button></div>
+      <details><summary>Medición de recall del scanner</summary><p className="hint">Captura pública Top50 con lifecycle independiente V3 Pro. No cambia el scanner operativo. Repita capturas para observar corrección y confirmación; no equivale a recall intratick.</p><Button variant="ghost" disabled={busy||runs.some(r=>r.status==='RUNNING')} onClick={capture}>Capturar observación Top20 / 30 / 50</Button></details>
       <p className="hint">Incluye costos ×1, ×1,5 y ×2. Requiere warm-up y muestra OOS suficiente; no declara un ganador.</p>
     </Card>
     {runs.map(run=><Card key={run.id} title={`${run.symbol} · ${date(run.createdAt)} · ${run.status}`}>

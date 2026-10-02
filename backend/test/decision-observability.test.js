@@ -10,6 +10,11 @@ const lifecycle = service('opportunity-lifecycle');
 const observation = service('decision-observability');
 const view = service('decision-view');
 const at = Date.UTC(2026, 9, 1, 7, 30);
+test('historical opportunity pagination sorts only IDs and preserves large raw history',async()=>{
+ const history={policySnapshot:{strategyEngineVersion:'3',minScore:70},lifecycle:[{type:'OPPORTUNITY_CREATED',evidence:{raw:'x'.repeat(9000000)}}]},original=JSON.stringify(history),records=[row({id:4,status:'INVALIDATED',symbol:'BTCUSDT',decisionHistory:history}),row({id:7,status:'EXPIRED',symbol:'ETHUSDT',decisionHistory:{}})],queries=[];
+ resetModels({Opportunity:{count:async()=>2,findAll:async q=>{queries.push(q);if(q.order){assert.deepEqual(q.attributes,['id']);assert.equal(q.raw,true);return [{id:7},{id:4}];}assert.deepEqual(q.where.id,[7,4]);return records;}}});
+ const page=await view.opportunitiesPage({mode:'LIVE',settlementAsset:'USDT'},{status:'notExecuted'});assert.deepEqual(page.rows.map(r=>r.id),[7,4]);assert.equal(queries.length,2);assert.equal(queries[1].order,undefined);assert.equal(JSON.stringify(history),original);
+});
 const market = { eligible: true, settlementAsset: 'USDT', quoteVolume: 1e9, spreadPct: .01, funding: 0 };
 const range = { name: 'RANGE', confidence: 25, volatility: 'NORMAL' }, trend = { name: 'TREND_UP', confidence: 80, volatility: 'NORMAL' };
 function policy(strategy = 'MEAN_REVERSION') {
@@ -47,7 +52,7 @@ test('dashboard dataset and paginated active decisions use the same lifecycle pr
   resetModels({ Opportunity: { findAll: async query => { queries.push(query.where); return select(query.where); }, count: async ({ where }) => select(where).length } });
   const bot = { mode: 'LIVE', settlementAsset: 'USDT' }, dashboard = await view.activeDecisions(bot), page = await view.opportunitiesPage(bot);
   assert.equal(dashboard.total, 3); assert.equal(page.total, dashboard.total); assert.deepEqual(page.rows.map(item => item.id), dashboard.rows.map(item => item.id));
-  assert.deepEqual(queries[0], queries[1]); assert.equal(queries[0].validUntil, undefined);
+  assert.deepEqual(queries[0], queries[2]); assert.equal(queries[0].validUntil, undefined);
 });
 test('MR recovery creates persisted confirmation start and exact lost-condition evidence, then auditable expiry', async () => {
   const x = persistence(), detected = mrDetected(x.engine.strategies, x.p);
@@ -164,16 +169,6 @@ test('RSI dynamic trail changes and signal are observed only at significant tran
   const signal = x.events.find(([type]) => type === 'RSI_SIGNAL_TRIGGERED')[3];
   assert.equal(signal.extremeRsi, 14); assert.equal(signal.currentRsi, 24); assert.equal(signal.requiredTrail, 10); assert.equal(signal.recovery, 10);
 });
-test('V3 baseline gains RSI evidence without modifying stop, target or setup quality', () => {
-  const p = mergePolicy({ strategyEngineVersion: '3' }), x = persistence(p), f = features(30); f['15m'].rangeHigh = 110;
-  for (const [rsi, offset] of [[30, 0], [24.9, 1000], [24.46, 2000]]) { f['5m'].rsi = rsi; x.engine.strategies.detectDetailed('TESTUSDT', range, f, market, p, at + offset); }
-  const before = observation.capture(x.engine.strategies, 'TESTUSDT'); f['5m'].rsi = 31.82;
-  const result = x.engine.strategies.detectDetailed('TESTUSDT', range, f, market, p, at + 3000), op = result.opportunities.find(item => item.strategy === 'MEAN_REVERSION');
-  const financial = { entry: op.entryReference, stop: op.stopPrice, target: op.targetCandidates, quality: op.setupQuality, momentum: op.momentumQuality };
-  x.engine.observeDetection(before, result, 'TESTUSDT', f, p, at + 3000);
-  assert.deepEqual({ entry: op.entryReference, stop: op.stopPrice, target: op.targetCandidates, quality: op.setupQuality, momentum: op.momentumQuality }, financial);
-  assert.equal(op.featuresSnapshot.meanReversionEvidence.extremeRsi, 24.46); assert.equal(x.events.filter(([type]) => type === 'RSI_SIGNAL_TRIGGERED').length, 1);
-});
 test('context invalidation records a terminal explanation without overwriting executed records', async () => {
   const x = persistence(), candidate = mrDetected(x.engine.strategies, x.p);
   await x.engine.persistOpportunity(candidate.op, 'DETECTED');
@@ -193,18 +188,6 @@ test('new instance of a deduplicated thesis does not inherit old checklist appro
   const data = { status: 'DETECTED', score: 80, portfolio: { plan: { accepted: false } }, decisionHistory: { activeInstance: 'new', lifecycle: [old] } };
   assert.equal(view.checklist(data, [old]).find(item => item.key === 'score').state, 'NOT_EVALUATED');
   const result = view.detail(data); assert.equal(result.score, null); assert.equal(result.allocation, null); assert.equal(result.checklist.find(item => item.key === 'risk').state, 'NOT_EVALUATED');
-});
-test('baseline repeated raw signals keep one creation and one initial score per thesis', () => {
-  let history = {};
-  for (let i = 0; i < 20; i++) history = lifecycle.appendLifecycle(history, observation.initialEvents({ id: String(i), strategyEngineVersion: '3', timestamp: at + i, score: 80 }, at + i));
-  assert.equal(history.lifecycle.filter(item => item.type === 'OPPORTUNITY_CREATED').length, 1);
-  assert.equal(history.lifecycle.filter(item => item.type === 'SCORE_CALCULATED').length, 1);
-});
-test('baseline varying recovery ticks do not create repeated trace milestones', () => {
-  let history = {};
-  for (let i = 0; i < 20; i++) history = lifecycle.appendLifecycle(history, observation.initialEvents({ id: String(i), strategyEngineVersion: '3', timestamp: at + i, setupTrace: { trendDetectedAt: at, candidateAt: at + 1, pullbackStartedAt: at + 2, priceRecoveryEvent: { at: at + i + 3 } } }, at + i));
-  assert.equal(history.lifecycle.filter(item => item.type === 'MOMENTUM_RECOVERED').length, 1);
-  assert.equal(history.lifecycle.length, 5);
 });
 test('only evaluated allocation plans are exposed, not an earlier global portfolio snapshot', () => {
   assert.equal(view.detail({ status: 'DETECTED', portfolio: { portfolio: { freeCapital: 100 } } }).allocation, null);

@@ -119,11 +119,11 @@ Si falla la carga inicial, use Reintentar y consulte detalles técnicos. Una bas
 
 ## Elegir motor y validar V3 Pro
 
-En Configuración, Motor estratégico permite V3 Base / V3 Pro. Cada entorno conserva su selección; seleccionar PAPER no modifica LIVE. Guarde con motor detenido y sin posiciones propias abiertas si cambia versión. Instalar una actualización no activa V3 Pro ni START. Parámetros avanzados de estrategia incluyen confirmación, estructura y runner opcional; caps y parciales defaults se conservan.
+En Configuración, Motor Futures muestra V3 Pro como información. PAPER/LIVE mantienen policy independiente. FX Engine dispone de capital y controles propios; configure capital, confirme PLAY y espere la preparación. Ambos motores pueden estar en marcha. [Operación FX](../operations/fx-engine.md).
 
-El detalle de posición muestra un badge V3 Base / V3 Pro y motivos reales: pullback confirmado, HL/LH o fallback autorizado, recovery y volumen. Sigue siendo simple, con resumen/gestión/timeline/motivos, sin paneles técnicos nuevos.
+El detalle de posición muestra V3 Pro o Legacy V3 Base si pertenece a historia anterior. Conserva resumen, gestión, timeline y motivos; no vuelve a ejecutar algoritmos históricos.
 
-La infraestructura Research conserva comparación V3 Base / V3 Pro sobre mismos datos, costos ×1/1,5/2, walk-forward OOS, buckets y confianza de Learning. No está expuesta en la navegación normal. La API autenticada conserva capturas públicas Top20/30/50 sin modificar scanner ni enviar órdenes.
+La infraestructura Research evalúa exclusivamente V3 Pro con costos ×1/1,5/2, walk-forward OOS, buckets y confianza de Learning. Permanece fuera de navegación normal. Capturas públicas Top20/30/50 no modifican scanner ni envían órdenes.
 
 ## Oportunidades
 

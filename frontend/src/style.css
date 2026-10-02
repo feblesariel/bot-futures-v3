@@ -18,6 +18,17 @@
   background: #09111c;
   font-synthesis: none;
 }
+.fx-panel, .fx-view { min-width: 0; }
+.fx-panel .card { margin-bottom: var(--space-4); }
+.fx-view .metrics { grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); }
+.fx-compact .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fx-settings fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.fx-settings details { margin: var(--space-4) 0; }
+.fx-confirmation .preflight-row { justify-content: space-between; }
+.fx-detail { max-width: 1080px; }
+.fx-detail td, .fx-view td { overflow-wrap: anywhere; }
+.fx-view .inline-stats { flex-wrap: wrap; }
+.form-field strong, .form-field small { display: block; }
 * {
   box-sizing: border-box;
 }

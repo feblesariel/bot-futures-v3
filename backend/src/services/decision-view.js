@@ -120,8 +120,15 @@ async function opportunitiesCounts(bot) {
   }
   return { ...counts, mode: bot.mode, settlementAsset: bot.settlementAsset, capturedAt: new Date().toISOString() };
 }
+async function orderedOpportunities(where,pagination={}) {
+  // MySQL filesort must never carry historical JSON documents of several MB.
+  const ids=await db.Opportunity.findAll({attributes:['id'],where,order:[['detectedAt','DESC'],['id','DESC']],raw:true,...pagination});
+  if(!ids.length)return [];
+  const records=await db.Opportunity.findAll({where:{...where,id:ids.map(r=>r.id)}}),byId=new Map(records.map(r=>[String(r.id),r]));
+  return ids.map(r=>byId.get(String(r.id))).filter(Boolean);
+}
 async function activeDecisions(bot, query = {}) {
-  const records = await db.Opportunity.findAll({ where: queryWhere(bot, { ...query, status: 'active' }), order: [['detectedAt', 'DESC'], ['id', 'DESC']] });
+  const records = await orderedOpportunities(queryWhere(bot, { ...query, status: 'active' }));
   const rows = records.map(item => summary(item.toJSON ? item.toJSON() : item));
   return { rows, total: rows.length, status: 'active', capturedAt: new Date().toISOString() };
 }
@@ -132,7 +139,7 @@ async function opportunitiesPage(bot, query = {}) {
     return { ...active, rows: active.rows.slice((page - 1) * pageSize, page * pageSize), page, pageSize, pages: Math.max(1, Math.ceil(active.total / pageSize)), mode: bot.mode, settlementAsset: bot.settlementAsset };
   }
   const total = await db.Opportunity.count({ where });
-  const records = await db.Opportunity.findAll({ where, order: [['detectedAt', 'DESC'], ['id', 'DESC']], limit: pageSize, offset: (page - 1) * pageSize });
+  const records = await orderedOpportunities(where,{limit:pageSize,offset:(page-1)*pageSize});
   return { rows: records.map(item => summary(item.toJSON ? item.toJSON() : item)), total, page, pageSize, pages: Math.max(1, Math.ceil(total / pageSize)), status: query.status || 'active', mode: bot.mode, settlementAsset: bot.settlementAsset };
 }
 async function opportunityDetail(bot, id) {

@@ -1,5 +1,7 @@
 # Modo PAPER
 
+Esta guía describe PAPER Futures V3 Pro. FX PAPER tiene capital, ledger e inventario propios y utiliza books Spot, sin velas ni score; consulte [Operación FX](fx-engine.md).
+
 PAPER usa mercado Binance público real: universo, candles REST, WS 5m, RSI intravela, features, régimen, estrategias, score, portafolio y límites. Sólo fills/órdenes/balance/TP/SL son simulados y persistidos en MySQL. Cada entrada descuenta comisión; cada salida agrega comisión y slippage adverso. Se crean ENTRY/SL/TP simulados y una posición `OPEN_PROTECTED` con cantidad, nocional, margen, Stop y Target.
 
 El wallet PAPER mantiene un único balance en la stablecoin configurada. Si se selecciona USDC, sólo se consideran contratos PERPETUAL cotizados y marginados en USDC, y todo capital/PnL se muestra en USDC. No se puede cambiar la moneda mientras el motor está activo o existen posiciones abiertas.
@@ -20,7 +22,7 @@ La herramienta **Prueba técnica PAPER** genera un LONG/SHORT con precio WS real
 
 PAPER y LIVE son contextos independientes. En PAPER no se consulta ni se muestra la cuenta Binance privada, sus posiciones ni sus métricas financieras. Una posición LIVE externa no bloquea la simulación. Para consultar Binance se cambia explícitamente a LIVE con el motor detenido y sin posiciones propias abiertas.
 
-Configuración → Reiniciar PAPER elimina definitivamente toda la simulación: posiciones, órdenes, fills, history, decisiones, oportunidades, reportes Research PAPER, snapshots, balances, locks, cooldowns, estadísticas y shadow PAPER. Requiere escribir `RESET PAPER`; si hay posiciones simuladas abiertas exige además aceptar su descarte. El nuevo capital inicializa saldo y presupuesto con el mismo importe y PnL/DD/costos en cero. No cancela ni modifica nada en Binance y no borra LIVE, usuario ni secretos.
+Configuración → Reiniciar PAPER Futures elimina definitivamente la simulación Futures: posiciones, órdenes, fills, history, decisiones, oportunidades, reportes Research PAPER, snapshots, balances, locks, cooldowns, estadísticas y shadow PAPER. Requiere escribir `RESET PAPER`; si hay posiciones simuladas abiertas exige además aceptar su descarte. El nuevo capital inicializa saldo y presupuesto con el mismo importe y PnL/DD/costos en cero. No cancela ni modifica nada en Binance y no borra FX, LIVE, usuario ni secretos.
 
 ## Posiciones abiertas durante DEGRADED
 
@@ -38,7 +40,7 @@ Las comisiones PAPER ya están en la stablecoin simulada: Comisiones hoy muestra
 
 ## V3 Pro productivo en PAPER
 
-Puede seleccionarse V3 Pro y ejecutarse normalmente con el motor autónomo sobre mercado público, no sólo en backtest. Señal/score/revalidación/riesgo/salidas son los mismos que LIVE; fills, fees, slippage, funding y balance permanecen simulados. La selección es independiente de LIVE y no resetea la simulación.
+Futures PAPER ejecuta exclusivamente V3 Pro sobre mercado público, con señal/score/revalidación/riesgo/salidas iguales a LIVE. Fills, fees, slippage, funding y balance permanecen simulados. Cambiar de contexto no resetea la simulación.
 
 PARTIAL_RUNNER utiliza ExitManager productivo: parcial una vez, BE y trailing hacia un TP distante de seguridad. Los milestones/excursiones se guardan en exitState; la recuperación usa el snapshot original. Costos o fill adverso pueden rechazar un setup idéntico que un fill diferente permitiría: esa diferencia pertenece a ejecución/post-fill.
 

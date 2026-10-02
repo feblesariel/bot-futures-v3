@@ -1,0 +1,59 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {spawn} from 'node:child_process';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+import os from 'node:os';
+import {createServer} from 'vite';
+import {browserBinary,devtools,protocol,pause,availablePort} from '../test-support/browser.mjs';
+const require=createRequire(import.meta.url),WebSocket=require('../../backend/node_modules/ws');
+
+test('FX browser: populated responsive views, independent PLAY/STOP, LIVE confirmations, mode isolation and error recovery',{timeout:90000},async context=>{
+  const binary=await browserBinary();if(!binary){context.skip('Chromium/Edge local requerido.');return;}
+  const profile=await mkdtemp(path.join(os.tmpdir(),'v3-product-test-fx-')),screenshots=path.join(os.tmpdir(),'bot-v3-ux-review');await mkdir(screenshots,{recursive:true});
+  const p=require('../../backend/src/services/fx/policy').policy();
+  const item=asset=>({asset,owned:asset==='ARS'?54000:33,reserved:0,available:asset==='ARS'?54000:33,valueUSDT:33,pct:1/3,target:1/3,band:'NORMAL',dust:0});
+  const inventory={items:['ARS','USDT','USDC'].map(item),equityUSDT:99,availableUSDT:99,reservedUSDT:0,valuationComplete:true};
+  const cycle={id:'fixture-cycle',mode:'LIVE',status:'COMPLETED',kind:'ARBITRAGE',route:{assets:['ARS','BTC','USDC','ARS']},expected:{netPnlUSDT:.09,netEdgeBps:45},actual:{netPnlUSDT:.07,feesUSDT:.03,recoveryCostUSDT:0},durationMs:1800};
+  let status={mode:'LIVE',revision:0,policy:p,state:'STOPPED',bootstrapState:'READY',authorizedCapital:100,marketHealth:{state:'CONNECTED'},privateHealth:'CONNECTED',inventory,opportunities:[{id:'fixture-op',status:'ELIGIBLE',grossEdgeBps:90,netEdgeBps:45,size:20000,expectedNetPnl:90,lastMaterialAt:new Date().toISOString(),evidence:{route:['ARS','BTC','USDC','ARS'],estimatedFeesBps:30,estimatedSlippageBps:0,executionBufferBps:15}}],cycles:[cycle],fairValue:[{asset:'USDT',symbols:['USDTARS'],sellARSPerUSDT:1622.1,buyARSPerUSDT:1622.2,differenceBps:0,age:50}],incidents:[],statistics:{completedArbitrages:1},accounting:{netPnlUSDT:.07,totalCapitalResultUSDT:-1}};
+  const requests=[],errors=[];let failRead=false;
+  const script=`import React from 'react';import {createRoot} from 'react-dom/client';import FxPanel from '/src/components/fx.jsx';import {Card,Badge} from '/src/components/ui.jsx';import {api} from '/src/api.js';import '/src/style.css';api.mode='PAPER';sessionStorage.setItem('v3_token','test-only');function Fixture(){const [epoch,setEpoch]=React.useState(0);window.reloadFixture=()=>setEpoch(x=>x+1);return React.createElement('main',{className:'content'},React.createElement(Card,{title:'Futures · V3 Pro'},React.createElement(Badge,null,'RUNNING')),React.createElement(FxPanel,{key:epoch}));}createRoot(document.getElementById('root')).render(React.createElement(Fixture));`;
+  const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),configFile:false,cacheDir:path.join(profile,'vite-cache'),plugins:[{name:'fx-only-test-server',configureServer(vite){vite.middlewares.use(async(req,res,next)=>{
+    const url=new URL(req.url,'http://127.0.0.1');
+    if(url.pathname.startsWith('/api/')){
+      let raw='';for await(const chunk of req)raw+=chunk;const body=raw?JSON.parse(raw):null;requests.push({path:url.pathname,method:req.method,query:Object.fromEntries(url.searchParams),body});res.setHeader('Content-Type','application/json');
+      if(failRead&&req.method==='GET'){res.statusCode=503;res.end(JSON.stringify({message:'Fixture: mercado no disponible.'}));return;}
+      let result=status;
+      if(url.pathname==='/api/fx/preview')result={mode:status.mode,revision:status.revision,capitalUSDT:status.policy.capitalUSDT,ready:true,target:['ARS','USDT','USDC'].map(asset=>({asset,valueUSDT:status.policy.capitalUSDT/3,estimatedAmount:33})),inventory,markets:[{asset:'ARS',paths:[['USDTARS']]},{asset:'USDC',paths:[['USDCUSDT']]}],warning:status.mode==='LIVE'?'La preparación ejecutará operaciones Spot reales.':'Fondos ficticios.',checks:[{code:'MARKET',ok:true,message:'Libros frescos'}]};
+      else if(req.method==='POST'&&url.pathname==='/api/fx/start'){assert.equal(body.confirm,true);assert.equal(body.expectedMode,status.mode);assert.equal(body.confirmLive,status.mode==='LIVE');assert.equal(body.capitalUSDT,status.policy.capitalUSDT);status={...status,state:'RUNNING'};result=status;}
+      else if(req.method==='POST'&&url.pathname==='/api/fx/stop'){assert.equal(body.expectedMode,status.mode);status={...status,state:'STOPPED'};result=status;}
+      else if(req.method==='PUT'&&url.pathname==='/api/fx/config'){if(body.mode&&body.mode!==status.mode){assert.equal(body.policy,undefined);status={...status,mode:body.mode,policy:{...p,capitalUSDT:body.mode==='PAPER'?25:100},revision:status.revision+1};}else status={...status,policy:{...status.policy,...body.policy},revision:status.revision+1};result=status;}
+      else if(url.pathname==='/api/fx/cycles/fixture-cycle')result={cycle,legs:[],orders:[{id:'test-order',clientOrderId:'fx_1234567890123456789012345678',venue:'BINANCE_SPOT',ownership:'FX',status:'FILLED',intent:{quantity:1,price:1622}}],fills:[{id:'test-fill',exchangeTradeId:1,quantity:1,price:1622,commission:.001,commissionAsset:'USDT',commissionUSDT:.001}],ledger:[]};
+      else assert.equal(url.pathname,'/api/fx/status');
+      res.end(JSON.stringify(result));return;
+    }
+    if(url.pathname==='/__product-test.html'&&!url.searchParams.has('html-proxy')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(url.pathname,`<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div><script type="module">${script}</script></html>`));return;}next();
+  });}}],server:{host:'127.0.0.1',port:await availablePort(),hmr:false,ws:false},optimizeDeps:{include:['react','react-dom/client','axios']},appType:'custom'});
+  let browser,socket,call;
+  try{
+    await server.listen();browser=spawn(binary,['--headless=new','--disable-gpu','--disable-background-networking','--no-first-run','--remote-debugging-port=0',`--user-data-dir=${profile}`,`http://127.0.0.1:${server.httpServer.address().port}/__product-test.html`],{windowsHide:true,stdio:'ignore'});
+    socket=new WebSocket((await devtools(profile)).webSocketDebuggerUrl);await new Promise(r=>socket.once('open',r));call=protocol(socket);socket.on('message',buffer=>{const m=JSON.parse(buffer);if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);});await call('Runtime.enable');await call('Page.enable');
+    const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
+    const until=async expression=>{for(let i=0;i<200;i++){if(await evaluate(expression))return;await pause(50);}throw Error('UI pendiente: '+expression);};
+    const click=text=>evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent===${JSON.stringify(text)}).click()`);
+    await until('!!document.querySelector(".fx-view")');
+    for(const width of [1366,768,360]){await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width===360});assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'),false,'FX populated overflow '+width);const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(path.join(screenshots,'fx-populated-'+width+'.png'),Buffer.from(shot.data,'base64'));}
+    await evaluate(`(()=>{const field=document.querySelector('[aria-label="Capital para PLAY FX"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'125');field.dispatchEvent(new Event('input',{bubbles:true}));})()`);await pause(50);
+    await click('PLAY FX');await until('!!document.querySelector("[role=dialog]")');assert.match(await evaluate('document.querySelector("[role=dialog]").textContent'),/Spot reales/);assert.equal(await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Confirmar PLAY FX").disabled'),true);assert.equal(requests.filter(r=>r.path.endsWith('/start')).length,0);
+    await evaluate(`document.querySelector('[aria-label="Autorizar FX"]').click()`);await click('Confirmar PLAY FX');await until('!document.querySelector("[role=dialog]")&&[...document.querySelectorAll("button")].find(b=>b.textContent==="PLAY FX").disabled');assert.equal(status.state,'RUNNING');assert.equal(status.policy.capitalUSDT,125);assert.ok(await evaluate('document.querySelector("main > .card").textContent.includes("RUNNING")'));
+    await click('STOP FX');await until('![...document.querySelectorAll("button")].find(b=>b.textContent==="PLAY FX").disabled');assert.equal(status.state,'STOPPED');assert.deepEqual(status.inventory,inventory);
+    await click('Detalle');await until('!!document.querySelector(".fx-detail")');await evaluate('document.querySelector(".fx-detail summary").click()');assert.ok(await evaluate('document.querySelector(".fx-detail").textContent.includes("0,001")'));assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'),false);await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await until('!document.querySelector("[role=dialog]")');
+    await evaluate(`(()=>{const select=document.querySelector('[aria-label="Entorno FX"]');select.value='PAPER';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);await click('Guardar FX');await until(`document.querySelector('[aria-label="Capital FX"]').value==='25'`);assert.equal(status.mode,'PAPER');
+    await evaluate(`(()=>{const select=document.querySelector('[aria-label="Entorno FX"]');select.value='LIVE';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);await click('Guardar FX');await until('!!document.querySelector("[role=dialog]")');assert.equal(await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Confirmar contexto LIVE").disabled'),true);await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").click()');await click('Confirmar contexto LIVE');await until(`!document.querySelector('[role=dialog]')&&document.querySelector('[aria-label="Capital FX"]').value==='100'`);
+    status={...status,state:'DEGRADED',reason:'FX_LEDGER_MISMATCH',incidents:[{id:'incident',status:'OPEN',severity:'CRITICAL',code:'FX_LEDGER_MISMATCH'}]};await evaluate('window.reloadFixture()');await until('!![...document.querySelectorAll("button")].find(b=>b.textContent==="Reconciliar FX")');assert.equal(await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="PLAY FX").disabled'),true);
+    failRead=true;await evaluate('window.reloadFixture()');await until('document.body.textContent.includes("Fixture: mercado no disponible.")');failRead=false;await evaluate('window.reloadFixture()');await until('!!document.querySelector(".fx-view")');
+    assert.deepEqual(errors,[]);assert.ok(requests.every(r=>r.path.startsWith('/api/fx/')&&r.query.mode===undefined));assert.equal(requests.filter(r=>r.path.endsWith('/start')).length,1);assert.equal(requests.filter(r=>r.path.endsWith('/stop')).length,1);
+  }finally{if(call)await call('Browser.close').catch(()=>{});socket?.close();await server.close();if(browser&&browser.exitCode==null)await Promise.race([new Promise(r=>browser.once('exit',r)),pause(3000)]);const target=path.resolve(profile);assert.equal(path.dirname(target),path.resolve(os.tmpdir()));assert.ok(path.basename(target).startsWith('v3-product-test-'));await rm(target,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+});

@@ -228,7 +228,8 @@ const { defaults, mergePolicy } = require("../src/services/policy");
       await db.SchemaMigration.create({ name: '015-v3-simple-reinvestment' }, { transaction });
     });
   }
-  console.log("V3 migrations 001-015 applied; existing financial data preserved.");
+  await require('../src/services/fx/migration').migrate(db);
+  console.log("V3 migrations 001-016 applied; existing financial data preserved.");
 })()
   .catch((error) => {
     console.error("Migration failed:", error.message);

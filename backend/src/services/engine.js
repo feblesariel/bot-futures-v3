@@ -888,7 +888,7 @@ class AutonomousEngine {
               outcome: {
                 status: "BROAD_SCAN",
                 setupProximity: preview.proximity,
-                ...(policy.strategyEngineVersion === '3.1' ? { regimeEvidence: { name: regime.name, quality: regime.regimeQuality ?? regime.confidence, confidence: regime.confidence, scale: '0_100_HEURISTIC', formula: 'SEPARATION_EFFICIENCY_V3_PRO' } } : {}),
+                ...({ regimeEvidence: { name: regime.name, quality: regime.regimeQuality ?? regime.confidence, confidence: regime.confidence, scale: '0_100_HEURISTIC', formula: 'SEPARATION_EFFICIENCY_V3_PRO' } }),
               },
               // OHLC/MTF payload has no consumer here. Executed setups retain
               // their full entry context in Opportunity, Decision and Position.
@@ -1058,7 +1058,7 @@ class AutonomousEngine {
             );
           this.opportunities.set(op.id, op);
           await this.persistOpportunity(op, "WATCHING");
-          if (op.strategyEngineVersion === '3.1' && op.lifecycleTerminal) { this.opportunities.delete(op.id); continue; }
+          if (op.lifecycleTerminal) { this.opportunities.delete(op.id); continue; }
           await this.journal(
             symbol,
             op,
@@ -1138,7 +1138,7 @@ class AutonomousEngine {
         reason:
           "El precio atravesó la invalidación estructural antes de ejecutar.",
       };
-    if(policy.strategyEngineVersion==='3.1'&&op.strategy!=='PAPER_TEST'){
+    if(op.strategy!=='PAPER_TEST'){
       // A batch can retain a confirmed proposal after intervening ticks reset
       // its persistence. Verify its current certificate without advancing it.
       const current=this.strategies.alphaPending?.get(`${op.symbol}:${op.strategy}`)?.raw;
@@ -1255,14 +1255,14 @@ class AutonomousEngine {
           stopPrice: candidate.stopPrice || candidate.invalidationPrice,
           ...candidate,
         };
-        if (raw.strategyEngineVersion === '3.1' && (raw.lifecycleTerminal || raw.dbId && opportunityLifecycle.isTerminal(await db.Opportunity.findByPk(raw.dbId)))) continue;
+        if (raw.lifecycleTerminal || raw.dbId && opportunityLifecycle.isTerminal(await db.Opportunity.findByPk(raw.dbId))) continue;
         const valid = this.validateOpportunity(raw, policy);
         this.observeOpportunity(raw, { key: `evaluation:${bot.revision || 0}`, type: 'EVALUATION_STARTED', at: new Date().toISOString(), evidence: { policySnapshot: opportunityLifecycle.policyEvidence(policy, raw.strategy) } });
         if (!valid.valid) {
           await this.rejectOpportunity(raw, valid.status, valid.reason);
           continue;
         }
-        this.observeOpportunity(raw, { key: 'revalidation:initial', type: 'REVALIDATION_APPROVED', at: new Date().toISOString(), checks: ['revalidation', 'freshness', 'regime', 'spread', 'funding'], evidence: { phase: 'INITIAL', ...(raw.strategyEngineVersion === '3.1' ? { featureSnapshotId: require('./score-snapshot').fingerprint(raw.featuresSnapshot) } : {}) } });
+        this.observeOpportunity(raw, { key: 'revalidation:initial', type: 'REVALIDATION_APPROVED', at: new Date().toISOString(), checks: ['revalidation', 'freshness', 'regime', 'spread', 'funding'], evidence: { phase: 'INITIAL', ...({ featureSnapshotId: require('./score-snapshot').fingerprint(raw.featuresSnapshot) }) } });
         const exposure = this.portfolio.exposure(
           raw,
           policy,
@@ -1282,7 +1282,7 @@ class AutonomousEngine {
             weights: bot.champion?.scoringWeights || {},
           },
         );
-        if (op.strategyEngineVersion === '3.1') this.observeOpportunity(op, require('./score-snapshot').event(op, new Date().toISOString()));
+        this.observeOpportunity(op, require('./score-snapshot').event(op, new Date().toISOString()));
         prepared.push({ op, exposure });
       }
 
@@ -1302,10 +1302,10 @@ class AutonomousEngine {
       for (const { op } of prepared) {
         if(this.evaluatingOpportunity?.symbol!==op.symbol)this.evaluatingOpportunity={symbol:op.symbol,since:Date.now()};
         if ((await this.config()).state !== "RUNNING") break;
-        if (op.strategyEngineVersion === '3.1' && op.dbId && opportunityLifecycle.isTerminal(await db.Opportunity.findByPk(op.dbId))) continue;
+        if (op.dbId && opportunityLifecycle.isTerminal(await db.Opportunity.findByPk(op.dbId))) continue;
         const finalValidity = this.validateOpportunity(op, policy);
         if (!finalValidity.valid) { await this.rejectOpportunity(op, finalValidity.status, finalValidity.reason, { portfolio }); continue; }
-        if (policy.strategyEngineVersion === '3.1') this.rescoreProOpportunity(op, bot, portfolio, positions, 'FINAL_REVALIDATION');
+        this.rescoreProOpportunity(op, bot, portfolio, positions, 'FINAL_REVALIDATION');
         if (op.score < n(policy.minScore)) {
           await this.rejectOpportunity(
             op,
@@ -1380,7 +1380,7 @@ class AutonomousEngine {
             plan = this.portfolio.plan(op, policy, portfolio, positions, this.features, exchange);
             if (!plan.accepted) { await this.rejectOpportunity(op, plan.reason, plan.detail, { portfolio, plan }); continue; }
           }
-          if(policy.strategyEngineVersion==='3.1'){
+          {
             const fresh=this.validateOpportunity(op,policy);
             if(!fresh.valid){await this.rejectOpportunity(op,fresh.status,fresh.reason);continue;}
             this.observeOpportunity(op, { key: 'revalidation:execution', type: 'REVALIDATION_APPROVED', at: new Date().toISOString(), checks: ['revalidation', 'freshness', 'regime', 'spread', 'funding'], evidence: { phase: 'BEFORE_EXECUTION' } });
@@ -1397,7 +1397,7 @@ class AutonomousEngine {
             if(bot.mode==='PAPER')plan=this.portfolio.preparePaperPlan(op,plan,policy,portfolio,positions,this.features,exchange);
             if(!plan.accepted){await this.rejectOpportunity(op,plan.reason,plan.detail,{portfolio,plan});continue;}
           }
-          if (op.strategyEngineVersion === '3.1') { this.opportunityHandoffs ||= new Set(); this.opportunityHandoffs.add(op.id); }
+          { this.opportunityHandoffs ||= new Set(); this.opportunityHandoffs.add(op.id); }
           const position = await this.execution.open(
             op,
             plan,
@@ -1428,7 +1428,7 @@ class AutonomousEngine {
             position.id,
           );
           this.strategies.context(op.symbol).holdPosition();
-          if(policy.strategyEngineVersion==='3.1'){this.strategies.alphaPending?.delete(op.symbol+':'+op.strategy);this.strategies.pullbackTrace.states.delete(op.symbol);}
+          {this.strategies.alphaPending?.delete(op.symbol+':'+op.strategy);this.strategies.pullbackTrace.states.delete(op.symbol);}
           positions.push(position);
           if (position.thesis?.commissionAccounting?.status && position.thesis.commissionAccounting.status !== 'VALUED') {
             this.accountingWarnings = [{positionId:position.id,symbol:position.symbol,exposure:'PROTECTED',valuationStatus:position.thesis.commissionAccounting.status,commissions:position.thesis.commissionAccounting.commissions.filter(item=>item.status === 'PENDING')}];
@@ -1477,15 +1477,14 @@ class AutonomousEngine {
     const bot = await this.config(), mode = bot.mode;
     const at = new Date().toISOString();
     const policySnapshot = opportunityLifecycle.policyEvidence(this.policy(bot), op.strategy);
-    const pro = op.strategyEngineVersion === '3.1';
     const thesisKey = opportunityLifecycle.identity(bot, op, this.cycleId);
-    const persistedStatus = pro && !opportunityLifecycle.isActiveOpportunity({ status }) ? 'DETECTED' : status;
+    const persistedStatus = !opportunityLifecycle.isActiveOpportunity({ status }) ? 'DETECTED' : status;
     const values = {
       mode,
       opportunityKey: thesisKey,
       cycleId: this.cycleId,
       symbol: op.symbol,
-      settlementAsset: op.settlementAsset || (pro ? bot.settlementAsset : null) || "USDT",
+      settlementAsset: op.settlementAsset || (bot.settlementAsset) || "USDT",
       strategy: op.strategy,
       direction: op.direction,
       regime: op.regime,
@@ -1503,39 +1502,33 @@ class AutonomousEngine {
       funding: op.funding,
       nextFundingTime: op.nextFundingTime ? new Date(op.nextFundingTime) : null,
       validUntil: new Date(op.validUntil),
-      detectedAt: new Date(pro && op.createdAt ? op.createdAt : op.timestamp),
+      detectedAt: new Date(op.createdAt ? op.createdAt : op.timestamp),
       reasons: { items: op.reasons },
       risks: { items: op.risks },
       warnings: { items: op.warnings },
-      features: pro ? { ...(op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot), strategyEngineVersion: '3.1', regimeEvidence: { name: op.regime, quality: op.scoreSnapshot?.input.regimeConfidence ?? op.regimeConfidence, scale: '0_100_HEURISTIC' } } : op.featuresSnapshot,
+      features: { ...(op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot), strategyEngineVersion: '3.1', regimeEvidence: { name: op.regime, quality: op.scoreSnapshot?.input.regimeConfidence ?? op.regimeConfidence, scale: '0_100_HEURISTIC' } },
       scoreBreakdown: op.scoreBreakdown,
-      decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ policySnapshot, activeInstance: pro ? op.id : 'baseline' }, persistedStatus, at), decisionObservation.initialEvents(op, at)),
+      decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ policySnapshot, activeInstance: op.id }, persistedStatus, at), decisionObservation.initialEvents(op, at)),
     };
     // Reuse a pre-upgrade record of this exact UUID without rewriting its key
     // or merging historical duplicates. New signals use the canonical key.
-    const canonical = pro ? await db.Opportunity.findOne({ where: { opportunityKey: thesisKey } }) : null;
-    const legacy = pro ? canonical || await db.Opportunity.findOne({ where: { mode, settlementAsset: values.settlementAsset, symbol: op.symbol, strategy: op.strategy, direction: op.direction, [Op.or]: [{ opportunityKey: thesisKey }, where(json('decisionHistory.activeInstance'), op.id)] }, order: [['id', 'ASC']] }) : null;
+    const canonical = await db.Opportunity.findOne({ where: { opportunityKey: thesisKey } });
+    const legacy = canonical || await db.Opportunity.findOne({ where: { mode, settlementAsset: values.settlementAsset, symbol: op.symbol, strategy: op.strategy, direction: op.direction, [Op.or]: [{ opportunityKey: thesisKey }, where(json('decisionHistory.activeInstance'), op.id)] }, order: [['id', 'ASC']] });
     let [record, created] = legacy ? [legacy, false] : await db.Opportunity.findOrCreate({
       where: { opportunityKey: thesisKey },
       defaults: values,
     });
-    // A repeated setup in the same scan must not overwrite the thesis that
-    // already belongs to a trade. Continue a new, deduplicated lifecycle.
-    while (!pro && (record.positionId != null || record.status === 'EXECUTED')) {
-      const nextKey = `${thesisKey}:after:${record.id}`;
-      [record, created] = await db.Opportunity.findOrCreate({ where: { opportunityKey: nextKey }, defaults: { ...values, opportunityKey: nextKey } });
-    }
     if (!created) {
       await this.updateOpportunityRecord(record, current => {
-        if (pro && opportunityLifecycle.isTerminal(current)) return null;
-        const initial = decisionObservation.initialEvents(op, at).map(event => pro && event.type === 'SCORE_CALCULATED' && current.decisionHistory?.lifecycle?.some(item => ['SCORE_CALCULATED', 'SCORE_RECALCULATED'].includes(item.type)) ? { ...event, type: 'SCORE_RECALCULATED' } : event);
+        if (opportunityLifecycle.isTerminal(current)) return null;
+        const initial = decisionObservation.initialEvents(op, at).map(event => event.type === 'SCORE_CALCULATED' && current.decisionHistory?.lifecycle?.some(item => ['SCORE_CALCULATED', 'SCORE_RECALCULATED'].includes(item.type)) ? { ...event, type: 'SCORE_RECALCULATED' } : event);
         return { ...values, opportunityKey: current.opportunityKey,
-          ...(pro ? { detectedAt: current.detectedAt } : {}),
-          decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ ...current.decisionHistory, policySnapshot: current.decisionHistory?.policySnapshot || policySnapshot, activeInstance: pro ? op.id : 'baseline', ...(opportunityLifecycle.isActiveOpportunity({ status }) ? { terminal: null } : {}) }, persistedStatus, at), initial) };
+          ...({ detectedAt: current.detectedAt }),
+          decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ ...current.decisionHistory, policySnapshot: current.decisionHistory?.policySnapshot || policySnapshot, activeInstance: op.id, ...(opportunityLifecycle.isActiveOpportunity({ status }) ? { terminal: null } : {}) }, persistedStatus, at), initial) };
       });
     }
     op.dbId = record.id;
-    if (pro) op.lifecycleTerminal = opportunityLifecycle.isTerminal(record);
+    op.lifecycleTerminal = opportunityLifecycle.isTerminal(record);
     return record;
   }
   async finalizeOpportunity(op, status, portfolio = {}, positionId = null, reason = null, observation = {}) {
@@ -1546,7 +1539,7 @@ class AutonomousEngine {
     // Several batch candidates may refer to one deduplicated thesis. A later
     // rejection cannot erase the successful execution or its ownership link.
     if (record.positionId != null || record.status === 'EXECUTED' || opportunityLifecycle.isPro(record) && opportunityLifecycle.isTerminal(record)) {
-      if (op.strategyEngineVersion === '3.1') {
+      {
         op.lifecycleTerminal = true;
         this.observeOpportunity(op, { key: `auxiliary:${status}:${reason || ''}`, type: 'POST_TERMINAL_EVIDENCE', at, code: status, reason, evidence: { authoritative: false, terminalCode: record.decisionHistory?.terminal?.code || record.status } });
       }
@@ -1567,13 +1560,13 @@ class AutonomousEngine {
       const evidence = { previousStatus: current.status, positionId, ...(status === 'EXPIRED' ? { expiredAt: at, validUntil: current.validUntil, lastKnownStage: current.decisionHistory?.lifecycle?.at(-1)?.type || current.status, ...(current.decisionHistory?.policySnapshot?.opportunityTtlMinutes != null ? { thresholdMinutes: current.decisionHistory.policySnapshot.opportunityTtlMinutes } : {}) } : {}) };
       const history = opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus(current.decisionHistory, status, at, { reason }), [{ key: `terminal:${current.decisionHistory?.activeInstance || 'legacy'}:${status}`, instance: current.decisionHistory?.activeInstance, type, at, code: status, reason, evidence }]);
       return { status, portfolio, positionId, finalizedAt: new Date(), score: op.score ?? current.score, scoreBreakdown: op.scoreBreakdown || current.scoreBreakdown,
-        ...(op.strategyEngineVersion === '3.1' && op.scoreSnapshot ? { features: { ...op.scoreSnapshot.input.featuresSnapshot, strategyEngineVersion: '3.1', regimeEvidence: { name: op.regime, quality: op.scoreSnapshot.input.regimeConfidence, scale: '0_100_HEURISTIC' } } } : {}), decisionHistory: { ...history, terminal } };
+        ...(op.scoreSnapshot ? { features: { ...op.scoreSnapshot.input.featuresSnapshot, strategyEngineVersion: '3.1', regimeEvidence: { name: op.regime, quality: op.scoreSnapshot.input.regimeConfidence, scale: '0_100_HEURISTIC' } } } : {}), decisionHistory: { ...history, terminal } };
     });
-    if (op.strategyEngineVersion === '3.1') { op.lifecycleTerminal = opportunityLifecycle.isTerminal(record); if (op.lifecycleTerminal) this.opportunities?.delete(op.id); }
+    { op.lifecycleTerminal = opportunityLifecycle.isTerminal(record); if (op.lifecycleTerminal) this.opportunities?.delete(op.id); }
     return record;
   }
   async rejectOpportunity(op, status, reason, portfolio = {}) {
-    if (op.strategyEngineVersion === '3.1' && status === 'REJECTED_LOW_SCORE') {
+    if (status === 'REJECTED_LOW_SCORE') {
       const current = this.strategies.alphaPending?.get(`${op.symbol}:${op.strategy}`)?.raw;
       if (current?.id === op.id && current.validUntil > Date.now()) {
         const record = op.dbId ? await db.Opportunity.findByPk(op.dbId) : await this.persistOpportunity(op, 'WATCHING');
@@ -1588,7 +1581,7 @@ class AutonomousEngine {
       }
     }
     const record = await this.finalizeOpportunity(op, status, portfolio, null, reason);
-    await this.journal(op.symbol, op, op.strategyEngineVersion === '3.1' && record.status !== status ? 'POST_TERMINAL_EVIDENCE' : status, [reason], null, null, portfolio);
+    await this.journal(op.symbol, op, record.status !== status ? 'POST_TERMINAL_EVIDENCE' : status, [reason], null, null, portfolio);
   }
   updateOpportunityRecord(record, transform) {
     // Serialize all JSON history writes in this engine; fresh reload preserves
@@ -1606,7 +1599,7 @@ class AutonomousEngine {
     return task;
   }
   observeOpportunity(op, event) {
-    const instance = op.strategyEngineVersion === '3.1' ? op.id : 'baseline';
+    const instance = op.id;
     event = { ...event, instance, key: `${instance}:${event.key}` };
     // Failures in added telemetry must never call fail(), change health, or
     // grant/revoke trading permission. Writes run downstream of detection.
@@ -1629,7 +1622,7 @@ class AutonomousEngine {
   observeDetection(before, result, symbol, features, policy, now, context = {}) {
     for (const { opportunity, event } of decisionObservation.confirmationChanges(before, this.strategies, result, symbol, features, policy, now)) {
       this.observeOpportunity(opportunity, event);
-      if (opportunity.strategyEngineVersion === '3.1') {
+      {
         // The detector already removed/reset this UUID. Close its observation
         // once; this does not relax or tighten any detector condition.
         this.observationJobs ||= new Set();
@@ -1644,8 +1637,6 @@ class AutonomousEngine {
       const state = this.strategies.contexts.get(symbol);
       if (state.status === 'SIGNAL_TRIGGERED') {
         const evidence = op?.meanReversionEvidence || { at: before.candidate.enteredAt, extremeRsi: before.candidate.extremeValue, trail: before.candidate.currentRequiredTrail, candidateId: before.candidate.candidateId };
-        // Baseline V3 gains JSON evidence only; no numeric feature or trading
-        // criterion changes. Alpha already supplies this exact evidence.
         if (op && !op.meanReversionEvidence) { op.meanReversionEvidence = evidence; op.featuresSnapshot = { ...op.featuresSnapshot, meanReversionEvidence: evidence }; }
         void this.events.add('RSI_SIGNAL_TRIGGERED', `${symbol}: recuperación RSI completada.`, 'INFO', { mode: context.mode, symbol, candidateId: evidence.candidateId, direction: before.candidate.direction, extremeRsi: evidence.extremeRsi, requiredTrail: evidence.trail, currentRsi: features['5m'].rsi, recovery: Math.abs(features['5m'].rsi - evidence.extremeRsi), at: new Date(now).toISOString(), ...(op ? {} : { proposalReason: result.outcomes.find(item => item.strategy === 'MEAN_REVERSION')?.reason }) });
       } else if (!result.outcomes.some(item => item.expired?.candidateId === before.candidate.candidateId)) {
@@ -1686,11 +1677,11 @@ class AutonomousEngine {
     portfolio = null,
     positionId = null,
   ) {
-    const pro = op?.strategyEngineVersion === '3.1';
+    const hasSignal = !!op;
     const routine = status === 'NO_SETUP' || status === 'WATCHING';
     const bot = await this.config();
     let routineKey = null, routineSlot = null;
-    if (routine && !pro) {
+    if (routine && !hasSignal) {
       const slot = Math.floor(Date.now() / 300000);
       const key = `${bot.mode}:${bot.settlementAsset}:${symbol}:${op?.strategy || 'SCAN'}:${status}`;
       for (const [old, at] of this.journalSlots) if (at !== slot) this.journalSlots.delete(old);
@@ -1704,32 +1695,34 @@ class AutonomousEngine {
       opportunityId: op?.dbId || null,
       symbol,
       settlementAsset:
-        op?.settlementAsset || (pro ? bot.settlementAsset : null) || this.universe.get(symbol)?.settlementAsset || "USDT",
+        op?.settlementAsset || (hasSignal ? bot.settlementAsset : null) || this.universe.get(symbol)?.settlementAsset || "USDT",
       strategy: op?.strategy,
       direction: op?.direction,
       regime: op?.regime || regime?.name,
       status,
       score: op?.score,
       reasons: { items: reasons },
-      features: {strategyEngineVersion:op?.strategyEngineVersion||bot.policy?.strategyEngineVersion||'3',...(pro ? op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot || features || {} : routine ? (features?.setupTrace ? { setupTrace: features.setupTrace } : {}) : features || op?.featuresSnapshot || {})},
+      features: {strategyEngineVersion:'3.1',...(hasSignal ? op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot || features || {} : routine ? (features?.setupTrace ? { setupTrace: features.setupTrace } : {}) : features || op?.featuresSnapshot || {})},
       scoreBreakdown: op?.scoreBreakdown || {},
       // Intermediate Pro observations retain exact score inputs without
       // repeating the full proposal (already available in Opportunity).
       // EXECUTED/rejections keep their complete execution proposal.
-      proposal: pro && (routine || status === 'SCORE_BELOW_THRESHOLD') ? { id: op.id, strategyEngineVersion: op.strategyEngineVersion, scoreSnapshot: op.scoreSnapshot } : routine ? {} : op || {},
+      proposal: hasSignal && (routine || status === 'SCORE_BELOW_THRESHOLD') ? { id: op.id, strategyEngineVersion: op.strategyEngineVersion, scoreSnapshot: op.scoreSnapshot } : routine ? {} : op || {},
       portfolio: portfolio || {},
       positionId,
       validUntil: op?.validUntil ? new Date(op.validUntil) : null,
     };
-    if (pro && op.dbId) {
+    if (hasSignal && op.dbId) {
       this.proDecisionWrites ||= new Map();
       this.proDecisionSignatures ||= new Map();
       const key = `${bot.mode}:${bot.settlementAsset}:${op.dbId}:${status}`;
-      const signature = require('./score-snapshot').fingerprint({ instance: op.id, status, reasons, score: op.score, snapshotId: op.scoreSnapshot?.id || null, positionId });
+      const sampled = routine || status === 'SCORE_BELOW_THRESHOLD';
+      const signature = require('./score-snapshot').fingerprint(sampled ? {instance:op.id,status,scoreBucket:Math.floor(op.score),positionId} : { instance: op.id, status, reasons, score: op.score, snapshotId: op.scoreSnapshot?.id || null, positionId });
+      this.proDecisionCounts ||= new Map();
       const remember = value => {
         this.proDecisionSignatures.delete(key); this.proDecisionSignatures.set(key, value);
         // Persisted signatures remain authoritative after cache eviction.
-        if (this.proDecisionSignatures.size > 4096) this.proDecisionSignatures.delete(this.proDecisionSignatures.keys().next().value);
+        if (this.proDecisionSignatures.size > 4096) { const evicted=this.proDecisionSignatures.keys().next().value;this.proDecisionSignatures.delete(evicted);this.proDecisionCounts.delete(evicted); }
       };
       const previous = this.proDecisionWrites.get(key) || Promise.resolve();
       const task = previous.catch(() => {}).then(async () => {
@@ -1737,9 +1730,10 @@ class AutonomousEngine {
           const stored = await db.Decision.findOne({ where: { mode: bot.mode, settlementAsset: bot.settlementAsset, opportunityId: op.dbId, status }, order: [['id', 'DESC']], attributes: ['proposal'] });
           remember(stored?.proposal?.observationSignature || null);
         }
-        if (this.proDecisionSignatures.get(key) === signature) return null;
+        if (this.proDecisionSignatures.get(key) === signature || sampled && (this.proDecisionCounts.get(key)||0)>=12) return null;
         const item = await db.Decision.create({ ...values, proposal: { ...values.proposal, observationSignature: signature } });
         remember(signature);
+        if(sampled)this.proDecisionCounts.set(key,(this.proDecisionCounts.get(key)||0)+1);
         return item;
       });
       this.proDecisionWrites.set(key, task);

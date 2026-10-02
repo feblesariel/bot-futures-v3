@@ -1,5 +1,7 @@
 # Configuración
 
+Futures utiliza exclusivamente V3 Pro. Esta guía describe sus controles; FX tiene capital, contexto y policy independientes en [Operación FX](fx-engine.md). Reset PAPER Futures nunca purga FX.
+
 V3 separa los límites del usuario de las decisiones autónomas. El usuario fija
 cuánto capital y riesgo autoriza; el motor elige mercado, estrategia, dirección,
 stop, tamaño y leverage dentro de esos límites. PAPER es el modo inicial.
@@ -131,9 +133,9 @@ GET /api/config publica policyFields con categoría, fuente y editabilidad. PUT 
 
 Las policies guardadas son independientes por modo. Cambiar contexto restaura la del destino sin trasladar controles de simulación. Fuente, importe real y evidencia no son parámetros editables. [Endpoints](../reference/binance-api.md) y [Comisiones](../reference/live-commissions.md).
 
-## Selección V3 Base / V3 Pro
+## Motor Futures
 
-Motor estratégico muestra V3 Base / V3 Pro. PAPER y LIVE conservan selección independiente; PAPER→V3 Pro no activa LIVE. Guardar requiere STOPPED; cambiar versión exige cero posiciones propias activas del entorno objetivo. Configuración no reinicia Node, inicia trading, resetea PAPER ni modifica posiciones históricas. Las posiciones abiertas gestionan su snapshot; oportunidades activas se invalidan al cambiar versión.
+Motor Futures informa V3 Pro sin dropdown. La versión productiva es siempre 3.1; API/config heredada Base se normaliza. Guardar no inicia motores ni modifica posiciones históricas. FX tiene configuración y contexto separados: capital normal, policy avanzada colapsada y PLAY con preview. [Configuración FX](fx-engine.md).
 
 Los defaults estratégicos nuevos se completan al guardar V3 Pro. Los parámetros comunes explícitos se preservan: no se cambian caps, leverage, cupos ni Top N. En Parámetros avanzados aparecen confirmación/persistencia, mínimo de tiempo para pace, estructura/fallback TP y calidad BO. TP/BO permiten HARD_TARGET o PARTIAL_RUNNER con parcial/BE/trailing y TP de seguridad. MR conserva salida tradicional. Runner inválido, sin parcial/protección/trailing o target seguro, se rechaza.
 
@@ -151,7 +153,7 @@ Para reemplazar credenciales se completa el par entero. Binance rechaza campos v
 
 La acción administrativa POST /api/config/restore-defaults requiere confirmación RESTORE DEFAULTS, contexto y revisión vigentes, motor STOPPED, cero posiciones propias abiertas o en reconciliación, sin transición, ejecución ni Research incompatible. La UI presenta un modal explícito PAPER o LIVE.
 
-Restaura exclusivamente la policy activa: preset factory Moderado con sus 11 límites exactos, V3 Base (ID 3), reinversión AUTOMATIC, scanner y políticas de estrategias de la definición canónica factoryPolicy del backend. Primera ejecución y restauración usan esa misma definición. Top N = 30 y Active Watch = 8. No reemplaza políticas persistidas al arrancar: una configuración 50/10 conserva esos valores.
+Restaura exclusivamente la policy activa: preset factory Moderado con sus 11 límites exactos, V3 Pro (ID 3.1), reinversión AUTOMATIC, scanner y políticas de estrategias de la definición canónica factoryPolicy del backend. Primera ejecución y restauración usan esa misma definición. Top N = 30 y Active Watch = 8. No reemplaza políticas persistidas al arrancar: una configuración 50/10 conserva esos valores.
 
 Conserva allocatedCapital operativo, modo, stablecoin, saldos, Bot Equity, FinancialAccount, Positions, Orders, Fills, Decisions, Opportunities, historia, Learning, generación PAPER, Champion/Challenger, credenciales Binance y Telegram. No llama a resetPaper ni a reconciliación. Conserva los costos del otro modo embebidos en la policy y no modifica environmentPolicies. Sólo escribe policy, revision y un evento administrativo en una transacción.
 

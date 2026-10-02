@@ -50,7 +50,7 @@ function dataset(symbol,from,count){return {symbol,rows:Array.from({length:count
 test('shared timeline is invariant to dataset order and future prices cannot size an earlier trade',()=>{
   const start=Date.UTC(2020,0,1),entryAt=start+(10*1440+10)*60000,count=10*1440+40;
   const data=[dataset('AAAUSDT',start,count),dataset('BBBUSDT',start,count)];
-  const original=StrategyEngine.prototype.detect;
+  const original=StrategyEngine.prototype.detect,originalRevalidate=StrategyEngine.prototype.revalidateOpportunity; StrategyEngine.prototype.revalidateOpportunity=function(op){return {valid:true,opportunity:op};};
   StrategyEngine.prototype.detect=function(symbol,regime,f,market,policy,now){return now===entryAt?[{symbol,strategy:'TREND_PULLBACK',direction:'LONG',entryReference:100,stopPrice:98,invalidationPrice:98,targetCandidates:[104.4],expectedRR:2.2,featuresSnapshot:f,score:90,regimeConfidence:95,setupQuality:100,structureQuality:100,momentumQuality:100,volatilitySuitability:100,liquidity:1e9,liquidityQuality:100,spreadPct:0.02,funding:0,volatility:1,validUntil:now+300000}]:[];};
   try{
     const policy=mergePolicy({allocatedCapital:10000,maxOpenPositions:1}),first=simulatePortfolio(data,policy,'AUTO',entryAt);
@@ -61,7 +61,7 @@ test('shared timeline is invariant to dataset order and future prices cannot siz
     const changed=simulatePortfolio(future,policy,'AUTO',entryAt);
     assert.equal(executed(first)[0].plan.quantity,executed(changed)[0].plan.quantity);
     assert.equal(executed(first)[0].plan.sizing.riskBasis,10000);
-  }finally{StrategyEngine.prototype.detect=original;}
+  }finally{StrategyEngine.prototype.detect=original;StrategyEngine.prototype.revalidateOpportunity=originalRevalidate;}
 });
 test('score buckets and missing scanner panel cannot manufacture recall',()=>{
   assert.deepEqual([70,74,75,79,80,85,90].map(scoreBucket),['70–74','70–74','75–79','75–79','80–84','85–89','90+']);
@@ -82,14 +82,6 @@ test('promotion requires matching evaluated config and OOS, never IS count/versi
   const run={...isOnly,id:1,parameters:{configurationFingerprint:configurationFingerprint(evaluated),options:{configVersion:'c1',evaluationKind:'CHALLENGER'}},metrics:{sharedWalkForward:{aggregateOos:{trades:60},windows:[{},{},{}],warnings:[]}}};
   assert.equal(promotionEvidence([run],challenger,policy,'PAPER','USDT').eligible,true);
   assert.equal(promotionEvidence([run],{...challenger,minScore:75},policy,'PAPER','USDT').eligible,false);
-});
-test('paired V3/V3.1 comparison uses shared inputs, explicit stress and no automatic winner or activation',()=>{
- const {compareVersions}=service('research'),p=mergePolicy({settlementAsset:'USDC'}),data=[dataset('TESTUSDC',Date.UTC(2025,0,1),100)];
- const original=structuredClone({p,data}),r=compareVersions(data,p,'AUTO',data[0].rows[0].openTime,data[0].rows.at(-1).openTime);
- assert.deepEqual(r.rows.map(x=>[x.strategyEngineVersion,x.costMultiplier]),[['3',1],['3',1.5],['3',2],['3.1',1],['3.1',1.5],['3.1',2]]);
- assert.equal(r.automaticWinner,false);assert.equal(r.automaticActivation,false);assert.equal(r.capital,p.allocatedCapital);assert.equal(r.settlementAsset,'USDC');
- assert.ok(r.rows.every(x=>x.warnings.includes('Muestra insuficiente.')));assert.deepEqual({p,data},original);
- assert.equal(r.dataFingerprint,compareVersions(data,p,'AUTO',r.from,r.to).dataFingerprint);
 });
 test('V3.1 factor isolation changes only its named factor, never production or risk limits',()=>{
  const {researchSensitivity}=service('research'),p=mergePolicy({strategyEngineVersion:'3.1'}),data=[dataset('TESTUSDT',Date.UTC(2025,0,1),100)];

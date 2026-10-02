@@ -18,7 +18,7 @@ test('No ejecutadas groups every non-executed terminal without altering reasons 
   data.push({ ...data[5], id: 90, mode: 'PAPER' }, { ...data[5], id: 91, settlementAsset: 'USDC' });
   resetModels({ Opportunity: {
     count: async ({ where }) => select(data, where).length,
-    findAll: async query => { queries.push(query); return select(data, query.where).sort((a, b) => b.detectedAt - a.detectedAt || b.id - a.id).slice(query.offset, query.offset + query.limit).map(row); },
+    findAll: async query => { queries.push(query); const selected=select(data,query.where).filter(item=>!query.where.id||query.where.id.includes(item.id));if(query.order)selected.sort((a,b)=>b.detectedAt-a.detectedAt||b.id-a.id);return selected.slice(query.offset||0,(query.offset||0)+(query.limit??selected.length)).map(row); },
   } });
   const page = await view.opportunitiesPage(bot, { status: 'notExecuted', page: 1, pageSize: 20 });
   assert.deepEqual(page.rows.map(item => item.status), ['COOLDOWN', 'EXPIRED', 'INVALIDATED', 'REJECTED_LOW_SCORE', 'REJECTED']);

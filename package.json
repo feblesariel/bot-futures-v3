@@ -10,6 +10,7 @@
     "docs:check": "node scripts/check-docs.js",
     "start": "node backend/src/server.js",
     "dev": "node backend/src/server.js",
-    "build": "npm --prefix frontend run build"
+    "build": "npm --prefix frontend run build",
+    "fx:doctor": "node backend/scripts/fx-doctor.js"
   }
 }

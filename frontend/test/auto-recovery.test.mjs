@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 test('automatic recovery disables START, explains the block, and clears the notice on RUNNING', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
-    optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true }, appType: 'custom' });
+    optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, ws: false }, appType: 'custom' });
   try {
     const { engineControls, DegradedNotice } = await server.ssrLoadModule('/src/App.jsx');
     for (const mode of ['LIVE', 'PAPER']) {

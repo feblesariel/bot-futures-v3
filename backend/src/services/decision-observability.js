@@ -55,7 +55,7 @@ function confirmationChanges(before, strategies, result, symbol, features, polic
   return events;
 }
 function initialEvents(op, at) {
-  const instance = op.strategyEngineVersion === '3.1' ? op.id : 'baseline';
+  const instance = op.id;
   const events = [{ key: `created:${instance}`, type: 'OPPORTUNITY_CREATED', at: new Date(op.timestamp || at).toISOString(), evidence: { strategy: op.strategy, regime: op.regime, regimeConfidence: op.regimeConfidence, depthAtr: op.setupTrace?.depthAtr, durationMs: op.setupTrace?.pullbackDurationMs, meanReversion: op.meanReversionEvidence } }];
   if (op.confirmation) {
     events.push({ key: `started:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_STARTED', at: new Date(op.confirmation.conditionValidSince).toISOString(), evidence: { mode: op.confirmation.mode, requiredMs: op.confirmation.requiredMs }, checks: ['regime', 'setup', 'recovery', ...(op.strategy === 'TREND_PULLBACK' ? ['momentum', 'volume', 'structure'] : op.strategy === 'BREAKOUT' ? ['volume', 'candleMomentum'] : [])] });

@@ -1,5 +1,7 @@
 # Modo LIVE
 
+Esta guía describe Futures V3 Pro. FX LIVE utiliza Binance Spot, ownership propio y su habilitación independiente `FX_LIVE_ENABLED`; consulte [Operación FX](fx-engine.md).
+
 LIVE usa dinero real. Por defecto `LIVE_AUTONOMOUS_ENABLED=false`. Seleccionar el contexto LIVE exige confirmación y sólo consulta Binance; no habilita órdenes. START LIVE tiene sus propios gates y confirmación de dinero real. Antes de permitir entradas, V3 verifica credenciales, Futures account, posición mode, REST y reconciliación. El modo de órdenes autónomas actual requiere ONE-WAY, SINGLE-ASSET e ISOLATED. HEDGE se bloquea para ejecución automática.
 
 Las posiciones externas se importan como `managedByBot=false`: se muestran en lectura, junto con SL/TP detectados por símbolo, lado, `positionSide`, tipo y condición `reduceOnly`/`closePosition`. Una cantidad similar no basta para confirmar protección. No se cancelan, modifican ni cierran. Una externa en el contrato propuesto bloquea esa entrada; las demás se evalúan por exposición de cuenta, dirección, correlación y disponibilidad Binance. Una externa sin TP/SL no bloquea simplemente por existir: se utiliza una estimación conservadora de exposición, claramente identificada. Sólo posiciones **propias V3** sin reconciliar/protección bloquean el requisito de protección del preflight. PAPER es un contexto independiente: para consultarlo debe cambiar explícitamente de modo. No se muestran datos de ambos modos juntos.
@@ -49,7 +51,7 @@ El proveedor público Spot valora cada fill con la vela UTC completa de 1m y con
 
 ## Compatibilidad V3 Pro y runner LIVE
 
-V3 Pro se puede seleccionar explícitamente con motor detenido y sin posiciones propias activas; instalar código no cambia la versión LIVE ni autoriza START. Signal/Regime/features/score/ranking/confirmación/revalidación/riesgo/ExitManager son compartidos con PAPER. Binance sigue siendo fuente de fills, fees multi-activo, funding, balance, filtros y exposición.
+Futures utiliza exclusivamente V3 Pro, sin selector. Instalar código no autoriza START. Signal/Regime/features/score/ranking/confirmación/revalidación/riesgo/ExitManager son compartidos con PAPER. Binance sigue siendo fuente de fills, fees multi-activo, funding, balance, filtros y exposición.
 
 Runner es opcional y policy-versioned. Conserva Hard Stop obligatorio y añade TP distante de seguridad (default8R) mediante Algo Orders existentes. OPEN_PROTECTED continúa exigiendo SL+TP confirmados; no se introdujo ausencia de protección ni se relajó safety flatten. Parcial usa MARKET reduce-only existente, Stop replacement confirma antes de limpiar protección anterior, y reconciliación debe confirmar remanente antes de continuar. Client IDs, ownership, close-all, lease, accounting pending y BNB valuation mantienen sus controles. Las pruebas LIVE son mocks, no validación financiera del exchange real.
 

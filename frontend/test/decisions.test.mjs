@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 let server, components, helpers, ActiveWatch, presentation, format;
 before(async () => {
-  server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false }, appType: 'custom' });
+  server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
   components = await server.ssrLoadModule('/src/components/decisions.jsx');
   helpers = await server.ssrLoadModule('/src/decision-help.js');
   presentation = await server.ssrLoadModule('/src/decision-presentation.js');

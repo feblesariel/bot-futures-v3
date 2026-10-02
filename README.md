@@ -1,12 +1,12 @@
-# Binance Futures Trading Bot V3
+# V3 Trading Bot
 
-Aplicación para investigar y operar contratos perpetuos de Binance USD-M Futures. Integra datos de mercado, selección de oportunidades, límites de portafolio, ejecución, gestión de posiciones y trazabilidad en MySQL. Express sirve la API y el frontend React en un solo puerto.
+Aplicación con dos motores financieros: Futures V3 Pro para contratos perpetuos USD-M y FX Engine para arbitraje relativo Binance Spot. Integra datos de mercado, selección de oportunidades, límites de portafolio, ejecución, gestión de posiciones y trazabilidad en MySQL. Express sirve la API y el frontend React en un solo puerto.
 
-El modo inicial es **PAPER**. **LIVE utiliza dinero real** y está deshabilitado por defecto mediante `LIVE_AUTONOMOUS_ENABLED=false`. V3 utiliza una base independiente de V2 y conserva contextos separados para PAPER y LIVE.
+El modo inicial es **PAPER**. **LIVE utiliza dinero real**. Futures y FX tienen habilitaciones independientes, desactivadas por defecto: `LIVE_AUTONOMOUS_ENABLED=false` y `FX_LIVE_ENABLED=false`. V3 utiliza una base independiente de V2 y conserva contextos separados para PAPER y LIVE.
 
-## V3 Base y V3 Pro
+## Futures V3 Pro y FX Engine
 
-V3 Base y V3 Pro son versiones productivas de un único motor estratégico determinista, disponibles en PAPER y LIVE con selección independiente por contexto. El código nuevo no activa V3 Pro ni cambia la selección LIVE. Configuración exige motor detenido y sin posiciones propias abiertas para cambiar versión; cada posición conserva su policy/version snapshot. PAPER simula ejecución/costos; LIVE confirma Binance. [Estrategias](docs/trading/strategies.md), [configuración](docs/operations/configuration.md) y [comparación Research](docs/research/backtesting.md).
+Futures ejecuta exclusivamente V3 Pro. Configuraciones antiguas se normalizan a 3.1 sin reescribir historia; Legacy V3 Base es sólo una etiqueta histórica. FX tiene PAPER/LIVE, capital e inventario independientes y bootstrap autónomo tras PLAY confirmado. Ambos pueden estar RUNNING simultáneamente. [Arquitectura FX](docs/architecture/fx-engine.md) y [operación FX](docs/operations/fx-engine.md).
 
 ## Instalación
 
@@ -47,6 +47,7 @@ El [índice de documentación](docs/README.md) reúne las guías por tema:
 | `npm run build` | Compilar el frontend |
 | `npm run doctor` | Inspeccionar configuración, MySQL, esquema y build |
 | `npm run docs:check` | Comprobar estructura y enlaces locales de documentación |
+| `npm run fx:doctor -- --private` | Validar mercados, API FX, permisos y fees por lectura, sin operar |
 | `npm run migrate` | Aplicar migraciones en una ventana operativa preparada |
 
 Un build no carga cambios en el backend que ya está ejecutándose. Tests y consultas de lectura tampoco certifican ejecución LIVE segura; las órdenes reales requieren un procedimiento autorizado y supervisado.

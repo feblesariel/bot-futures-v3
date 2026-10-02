@@ -2,17 +2,13 @@
 
 ## Versiones productivas
 
-V3 Base es el baseline compatible. V3 Pro es una versión productiva del mismo StrategyEngine, seleccionable independientemente en PAPER y LIVE. No necesita promoción desde Research. La selección inicial sigue siendo V3 Base; actualizar código no activa V3 Pro. Se conserva toda tesis histórica y cada posición nueva guarda strategyEngineVersion, policySnapshot y versionSnapshot.
+Futures tiene únicamente V3 Pro, ID productivo 3.1, con las mismas reglas en PAPER y LIVE. No hay selector de motor. Configuraciones heredadas se normalizan sin alterar registros históricos; cada posición conserva policySnapshot y versionSnapshot.
 
 Ningún detector llama a Binance ni depende del entorno. PAPER y LIVE comparten señal, features, régimen, score, ranking, confirmación, revalidación, riesgo, Stop y gestión. Sólo ejecución y contabilidad usan realidades diferentes. Los umbrales son hipótesis iniciales versionadas, no parámetros optimizados ni prueba de rentabilidad.
 
-## Baseline V3
+## Mean Reversion V3 Pro
 
-- MEAN_REVERSION conserva LegacyRsi: RANGE, RSI 75/25, trails dinámicos, candidateId, expiry, WAITING_RESET y salida/reentrada fresca tras cooldown.
-- TREND_PULLBACK admite proximidad EMA20 15m (1,1 ATR), estructura HL/LH o fallback EMA50 y recovery 5m (RSI 48/52, ROC y volumen 0,35). PullbackTrace v2 es diagnóstico; un pullback previo no es obligatorio.
-- BREAKOUT usa rango 15m, compresión <=1, volumen 1,25 y proxy ATR%5m >=0,45 × ATR%1h, con extensión máxima 1,8 ATR.
-
-No se modifican fórmulas de señales o scores históricos V3. StrategySelector deshabilita familias incompatibles y no habilita estrategias en UNCERTAIN.
+MEAN_REVERSION conserva el componente LegacyRsi compartido: RANGE, RSI 75/25, trails dinámicos, candidateId, expiry, WAITING_RESET y salida/reentrada fresca tras cooldown. Ese nombre identifica el componente RSI utilizado por Pro; no implementa un motor Base alternativo. StrategySelector deshabilita familias incompatibles y no habilita estrategias en UNCERTAIN.
 
 ## Trend Pullback V3 Pro
 
@@ -24,7 +20,7 @@ requireStructuralSwing=true exige Higher Low LONG / Lower High SHORT. allowEma50
 
 ## Breakout V3 Pro
 
-Se exige ruptura vigente del rango 15m, extensión positiva dentro de maxExtensionAtr, compresión continua, volumen fiable y calidad direccional de vela. ATR temporal = ATR5m actual / media de los 20 ATR anteriores, excluyendo el actual; mínimo inicial 1,05. Defaults nuevos: bodyToRange >=0,50 y closeLocation direccional >=0,70. Una policy nueva usa maxCompression=0,85; parámetros comunes guardados explícitamente se conservan y deben revisarse al seleccionar versión.
+Se exige ruptura vigente del rango 15m, extensión positiva dentro de maxExtensionAtr, compresión continua, volumen fiable y calidad direccional de vela. ATR temporal = ATR5m actual / media de los 20 ATR anteriores, excluyendo el actual; mínimo inicial 1,05. Defaults nuevos: bodyToRange >=0,50 y closeLocation direccional >=0,70. Una policy nueva usa maxCompression=0,85; parámetros comunes guardados explícitamente se conservan y conservan su valor operativo explícito.
 
 El score diferencia compresión, penetración, extensión, cuerpo, ubicación de cierre, volumen y expansión. Una mecha sola no confirma ruptura. Stop permanece detrás del nivel roto más buffer ATR.
 
@@ -42,7 +38,7 @@ La revalidación stateless comprueba otra vez tesis, régimen, dirección, estru
 
 ## Evidencia de lifecycle en Oportunidades
 
-La observabilidad no cambia las reglas V3 Base / V3 Pro. Mean Reversion registra el armado RSI con candidateId, dirección, RSI inicial, trail y política; cambios de trail dinámico y señal completada guardan extremo, RSI vigente y recovery. No se persiste cada variación del RSI. El mínimo/máximo relevante queda en la evidencia de señal; no se presenta como una serie completa de ticks.
+La observabilidad no cambia las reglas financieras V3 Pro. Mean Reversion registra el armado RSI con candidateId, dirección, RSI inicial, trail y política; cambios de trail dinámico y señal completada guardan extremo, RSI vigente y recovery. No se persiste cada variación del RSI. El mínimo/máximo relevante queda en la evidencia de señal; no se presenta como una serie completa de ticks.
 
 V3 Pro registra inicio, confirmación y pérdida del certificado. El reset conserva el motivo real del detector, por ejemplo pérdida del trail RSI con RSI anterior/actual y nivel requerido. La validez del candidato RSI y el TTL de Opportunity se presentan por separado.
 

@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const {service,resetModels,row,noNetwork}=require('./helpers');
 const {StrategyEngine}=service('strategies');
 const {mergePolicy}=service('policy');
-const {calculate,calculateBaseline}=service('features');
+const {calculate,calculateStructure}=service('features');
 const {classify}=service('regime');
 const {score}=service('scoring');
 const {volumeEvidence}=service('alpha');
@@ -35,9 +35,20 @@ function breakout(p=policy('BREAKOUT'),f=features()){
  const engine=new StrategyEngine();engine.detect('TESTUSDT',trend,f,market,p,start);
  return {engine,p,f,op:engine.detect('TESTUSDT',trend,f,market,p,start+15000)[0],now:start+15000};
 }
-test('V3 remains baseline; EMA proximity alone never qualifies as an Alpha pullback',()=>{
+test('Pro numerical golden fixtures preserve entry, stop, target and score after Base removal',()=>{
+ for(const [side,entry,stop,target]of [['LONG',101.2,98.1,108.02000000000002],['SHORT',98.8,101.9,91.97999999999998]]){
+  const x=tp(undefined,undefined,side),s=score(x.op);assert.equal(x.op.entryReference,entry);assert.equal(x.op.stopPrice,stop);assert.equal(x.op.targetCandidates[0],target);assert.equal(s.score,76.35);assert.equal(s.scoreBreakdown.base,76.353);
+ }
+ const b=breakout();assert.equal(b.op.entryReference,101.2);assert.equal(b.op.stopPrice,99.8);assert.equal(b.op.targetCandidates[0],104.42000000000002);assert.equal(score(b.op).score,74.01);
+});
+test('legacy engine policy or opportunity cannot reach Futures execution or persistence',async()=>{
+ const Execution=service('execution'),execution=new Execution(noNetwork,noNetwork,noNetwork);resetModels();
+ for(const mode of ['PAPER','LIVE'])for(const [op,p]of [[{strategyEngineVersion:'3'},policy()],[{}, {...policy(),strategyEngineVersion:'3'}]])await assert.rejects(execution.open(op,{},p,mode,noNetwork),{code:'REJECTED_ENGINE_VERSION'});
+ assert.equal(execution.lock,false);
+});
+test('V3 Pro is the only engine; legacy config cannot skip real pullback confirmation',()=>{
  const baseline=new StrategyEngine().detect('TESTUSDT',trend,features(),market,mergePolicy(),start);
- assert.ok(baseline.some(op=>op.strategy==='TREND_PULLBACK'&&op.strategyEngineVersion==='3'));
+ assert.equal(baseline.length,0); assert.equal(mergePolicy({strategyEngineVersion:'3'}).strategyEngineVersion,'3.1');
  assert.equal(new StrategyEngine().detect('TESTUSDT',trend,features(),market,policy(),start).length,0);
  const a=mergePolicy({strategyEngineVersion:'3.1'}),b=mergePolicy();
  for(const key of ['maxRiskPerTradePct','maxTotalOpenRiskPct','maxDirectionalRiskPct','maxStrategyRiskPct','maxCorrelatedRiskPct','maxSymbolRiskPct','maxDailyLossPct','maxWeeklyLossPct','maxDrawdownPct','maxLeverage','maxOpenPositions','minimumEffectiveRiskFraction','liquidationSafetyMultiple'])assert.equal(a[key],b[key],key);
@@ -93,7 +104,7 @@ test('runner safety target cannot conceal deteriorated reference reward/risk',()
 });
 test('relative ATR uses each historical close; baseline feature and future invariance are retained',()=>{
  const rows=Array.from({length:90},(_,i)=>({openTime:start+i*300000,open:100+i,high:102+i,low:99+i,close:101+i,volume:100}));
- const now=rows.at(-1).openTime+300000,f=calculate(rows,{now}),old=calculateBaseline(rows);
+ const now=rows.at(-1).openTime+300000,f=calculate(rows,{now}),old=calculateStructure(rows);
  assert.equal(f.atrPercentile,old.atrPercentile);assert.notEqual(f.relativeAtrPercentile,f.atrPercentile);assert.equal(f.relativeATR,f.atr/f.close);
  assert.deepEqual(calculate([...rows,{...rows.at(-1),openTime:now+300000,close:99999,high:99999}],{now}),f);
  assert.ok(f.directionalEfficiency>=0&&f.directionalEfficiency<=1);assert.equal(f.directionalEfficiency,1);assert.equal(f.bodyToRange,1/3);
@@ -237,16 +248,16 @@ test('explicit Top50 recall capture has independent version lifecycle, no execut
  const rows=Array.from({length:50},(_,i)=>({...market,symbol:`TEST${i}USDT`,eligible:true,quoteVolume:1e9-i}));
  const universe={rows,refresh:async policy=>{assert.equal(policy.topN,50);assert.equal(p.topN,20);return rows;}},marketSource={hydrate:async()=>{reads++;},features:()=>f};
  const collector=new Collector(noNetwork,{universe,market:marketSource,clock:()=>now});
- let result=await collector.observe(p);assert.equal(reads,50);assert.equal(result.versions['3'].status,'DESCRIPTIVE_ONLY');assert.equal(result.operatingTopN,20);
+ let result=await collector.observe(p);assert.equal(reads,50);assert.equal(Object.keys(result.versions).join(','),'3.1');assert.equal(result.operatingTopN,20);
  await collector.observe(p);assert.equal(reads,50);
  now+=30000;result=await collector.observe(p);assert.equal(reads,100);assert.equal(result.versions['3.1'].rows[0].recall,.4);assert.equal(result.versions['3.1'].rows[2].recall,1);
- assert.notEqual(collector.engines['3'],collector.engines['3.1']);assert.equal(p.topN,20);
- now+=30000;result=await collector.observe({...p,mode:'LIVE'});assert.equal(result.versions['3'].observations,1);assert.equal(result.panels['3.1'].observations.length,1);
+ assert.equal(collector.engines['3'],undefined);assert.equal(p.topN,20);
+ now+=30000;result=await collector.observe({...p,mode:'LIVE'});assert.equal(result.versions['3.1'].observations,1);assert.equal(result.panels['3.1'].observations.length,1);
 });
 test('PAPER/LIVE strategic selections restore their own policy without copying or mutating the other environment',()=>{
  const {contextPolicy}=service('policy-context'),paper=mergePolicy({strategyEngineVersion:'3.1'}),live=mergePolicy({strategyEngineVersion:'3',allocatedCapital:200});
  const bot={mode:'PAPER',policy:paper,environmentPolicies:{PAPER:{policy:paper},LIVE:{policy:live}}},original=structuredClone(bot);
- assert.equal(contextPolicy(bot,'LIVE').strategyEngineVersion,'3');assert.equal(contextPolicy(bot,'PAPER').strategyEngineVersion,'3.1');
+ assert.equal(contextPolicy(bot,'LIVE').strategyEngineVersion,'3.1');assert.equal(contextPolicy(bot,'PAPER').strategyEngineVersion,'3.1');
  assert.equal(contextPolicy(bot,'LIVE',{strategyEngineVersion:'3.1'}).allocatedCapital,200);assert.deepEqual(bot,original);
  assert.equal(contextPolicy({...bot,mode:'LIVE',policy:live},'PAPER').strategyEngineVersion,'3.1');
 });

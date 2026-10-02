@@ -40,7 +40,7 @@ test('canonical identity and restart dedup never mix PAPER/LIVE or USDT/USDC',as
  x.bot.settlementAsset='USDC';const usdc=signal();delete usdc.settlementAsset;await x.engine.persistOpportunity(usdc,'WATCHING');
  x.bot.mode='LIVE';await x.engine.persistOpportunity({...usdc,dbId:undefined},'WATCHING');
  assert.equal(x.records.length,3);assert.deepEqual(x.records.map(r=>[r.mode,r.settlementAsset]),[['PAPER','USDT'],['PAPER','USDC'],['LIVE','USDC']]);
- assert.equal(lifecycle.identity({mode:'PAPER',settlementAsset:'USDC'},{...usdc,strategyEngineVersion:'3'},'old'),'PAPER:USDT:STXUSDT:TREND_PULLBACK:LONG:V3:old');
+ assert.equal(lifecycle.identity({mode:'PAPER',settlementAsset:'USDC'},{...usdc,strategyEngineVersion:'3'},'old'),'PAPER:USDC:STXUSDT:TREND_PULLBACK:LONG:V3.1:signal:uuid-stx-3');
 });
 for (const status of ['REJECTED', 'INVALIDATED', 'EXPIRED', 'EXECUTED']) test(`Pro ${status} is immutable, with later evidence retained separately`, async () => {
   const x = fixture(), op = signal(); await x.engine.persistOpportunity(op, 'WATCHING');
@@ -132,9 +132,10 @@ test('persisted and downstream score observations share one exact snapshot event
   x.engine.observeOpportunity(updated, require('../src/services/score-snapshot').event(updated, new Date().toISOString())); await flush(x.engine);
   assert.equal(x.records[0].decisionHistory.lifecycle.filter(e => ['SCORE_CALCULATED', 'SCORE_RECALCULATED'].includes(e.type)).length, 2);
 });
-test('V3 Base retains its cycle identity, score math and result shape', () => {
-  const base = { ...signal(), strategyEngineVersion: '3' }; delete base.scoreSnapshot;
-  const a = scoring.score(base), b = scoring.score(base, { captureSnapshot: false });
-  assert.deepEqual(a, b); assert.equal(a.scoreSnapshot, undefined);
-  assert.notEqual(lifecycle.identity({ mode: 'PAPER' }, base, 'a'), lifecycle.identity({ mode: 'PAPER' }, base, 'b'));
+test('new score snapshots exclude repeated return arrays; material score history and Decisions stay bounded',async()=>{
+ const x=fixture(),raw=signal();raw.featuresSnapshot['5m'].returns=Array.from({length:2000},(_,i)=>({time:i,value:.01}));
+ const op=scoring.score(raw);assert.equal(op.score,raw.score);assert.equal(op.scoreSnapshot.input.featuresSnapshot['5m'].returns,undefined);assert.ok(Buffer.byteLength(JSON.stringify(op.scoreSnapshot))<4000);
+ await x.engine.persistOpportunity(op,'WATCHING');for(let i=0;i<200;i++)await x.engine.journal(op.symbol,{...op,score:50+i/10},'WATCHING',['Tick']);assert.equal(x.decisions.length,12);
+ let history={};for(let i=0;i<200;i++)history=lifecycle.appendLifecycle(history,[{key:'score:'+i,instance:'bounded',type:'SCORE_RECALCULATED',at:new Date(i*30001).toISOString(),evidence:{score:i,snapshot:op.scoreSnapshot}}]);assert.equal(history.lifecycle.length,12);assert.ok(Buffer.byteLength(JSON.stringify(history))<50000);
+ history=lifecycle.appendLifecycle(history,[{key:'final',instance:'bounded',type:'SCORE_RECALCULATED',at:new Date().toISOString(),evidence:{score:80,phase:'FINAL_REVALIDATION'}}]);assert.equal(history.lifecycle.length,13);
 });

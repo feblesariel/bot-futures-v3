@@ -117,6 +117,7 @@ class ExecutionService {
     return { entry: cost.price, slippagePct: cost.slippagePct, cost };
   }
   async open(op, plan, policy, mode, exchange, riskContext = {}) {
+    if(policy.strategyEngineVersion&&policy.strategyEngineVersion!=='3.1'||op.strategyEngineVersion&&op.strategyEngineVersion!=='3.1')throw Object.assign(Error('Futures ejecuta exclusivamente V3 Pro.'),{code:'REJECTED_ENGINE_VERSION'});
     return this.exclusive(async () => {
       if(this.entriesPausedByCloseAll)throw Object.assign(Error('Entradas pausadas por cierre conjunto.'),{code:'REJECTED_ENTRY_GUARD'});
       // Serialized with all entry paths. The engine's portfolio may have been
@@ -178,13 +179,13 @@ class ExecutionService {
         thesis: { opportunity: op, allocation: plan, ...(mode==='LIVE'?{orderNamespace:randomUUID()}: {}) },
         policySnapshot: policy,
         versionSnapshot: {
-          strategyEngineVersion:policy.strategyEngineVersion||'3',
+          strategyEngineVersion:'3.1',
           app: "3.5.0",
-          strategy:policy.strategyEngineVersion==='3.1'?'3.1':"2.1",
+          strategy:'3.1',
           risk: "2.2",
-          scoring:policy.strategyEngineVersion==='3.1'?'3.1':"2.2",
-          exit:policy.strategyEngineVersion==='3.1'?'3.1':"2.2",
-          regime:policy.strategyEngineVersion==='3.1'?'3.1':"1.1",
+          scoring:'3.1',
+          exit:'3.1',
+          regime:'3.1',
         },
         exitState: { partialTaken: false, stopUpdates: [], targetPolicy:op.exitPolicy||{mode:'HARD_TARGET',hardStopRequired:true,hardTargetRole:'FINAL'} },
         fundingState: {

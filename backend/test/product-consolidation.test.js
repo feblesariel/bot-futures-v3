@@ -40,8 +40,8 @@ for(const [name,preset] of Object.entries(presets))test(`${name}: exact preset, 
   for(const key of ['maxDirectionalRiskPct','maxStrategyRiskPct','maxCorrelatedRiskPct'])assert.ok(preset[key]<=preset.maxTotalOpenRiskPct);
   assert.ok(preset.maxSymbolRiskPct<=preset.maxRiskPerTradePct);assert.ok(preset.maxDailyLossPct<=preset.maxWeeklyLossPct);assert.ok(preset.maxWeeklyLossPct<=preset.maxDrawdownPct);
 });
-test('factory 30/8, Base and Moderado are canonical; existing policies remain 50/10 and Pro',async()=>{
-  const policy=factoryPolicy();assert.equal(policy.topN,30);assert.equal(policy.watchN,8);assert.equal(policy.strategyEngineVersion,'3');assert.equal(profileName(policy),'BALANCED');
+test('factory 30/8, Pro and Moderado are canonical; existing policies remain 50/10 and Pro',async()=>{
+  const policy=factoryPolicy();assert.equal(policy.topN,30);assert.equal(policy.watchN,8);assert.equal(policy.strategyEngineVersion,'3.1');assert.equal(profileName(policy),'BALANCED');
   const existing=mergePolicy({topN:50,watchN:10,strategyEngineVersion:'3.1'});assert.equal(existing.topN,50);assert.equal(existing.watchN,10);assert.equal(existing.strategyEngineVersion,'3.1');
   const Engine=service('engine');let defaults;
   resetModels({Configuration:{findOrCreate:async args=>{defaults=args.defaults;return [row(args.defaults)];}}});
@@ -72,7 +72,7 @@ for(const mode of ['LIVE','PAPER'])test(`restore ${mode}: only active policy, no
   const f=restoration(mode);await restoreDefaults(f.engine,{running:false},f.request);
   for(const [key,value] of Object.entries(f.before))assert.deepEqual(f.bot[key],value);
   assert.equal(f.bot.revision,13);assert.equal(f.bot.policy.allocatedCapital,120);assert.equal(f.bot.policy.topN,30);assert.equal(f.bot.policy.watchN,8);
-  assert.equal(f.bot.policy.strategyEngineVersion,'3');assert.equal(profileName(f.bot.policy),'BALANCED');
+  assert.equal(f.bot.policy.strategyEngineVersion,'3.1');assert.equal(profileName(f.bot.policy),'BALANCED');
   assert.deepEqual(f.bot.policy.strategyPolicies,factoryPolicy().strategyPolicies);assert.equal(f.engine.contextBusy,false);
   assert.equal(f.queries[0].mode,mode);assert.equal(f.queries[0].managedByBot,true);assert.equal(f.events.length,1);assert.equal(f.events[0].metadata.financialReset,false);
   assert.equal(mode==='LIVE'?f.bot.policy.paperFeePct:f.bot.policy.liveFeeEstimatePct,mode==='LIVE'?.1:.2);
@@ -160,7 +160,7 @@ test('restore clears transient setups while preserving cooldowns and persisted d
   assert.deepEqual(f.bot.environmentPolicies,f.before.environmentPolicies);
 });
 test('visible engine aliases preserve historical internal IDs and do not rewrite snapshots',()=>{
-  const {engineDisplayName}=service('product');for(const [id,label] of [['3','V3 Base'],['3.1','V3 Pro'],['V3','V3 Base'],['V3.1','V3 Pro']]){
+  const {engineDisplayName}=service('product');for(const [id,label] of [['3','Legacy V3 Base'],['3.1','V3 Pro'],['V3','Legacy V3 Base'],['V3.1','V3 Pro']]){
     const snapshot={versionSnapshot:{strategyEngineVersion:id}};const before=JSON.stringify(snapshot);assert.equal(engineDisplayName(id),label);assert.equal(JSON.stringify(snapshot),before);
   }
 });
