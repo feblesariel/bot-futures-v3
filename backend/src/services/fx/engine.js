@@ -8,6 +8,7 @@ const Spot = require("./spot"),
   math = require("./math");
 const { FxExecutor, CLOSED } = require("./execution");
 const { Opportunities, evidence } = require("./opportunities");
+const { operationalState } = require("./state");
 class FxEngine {
   constructor(
     db,
@@ -74,7 +75,7 @@ class FxEngine {
         state: "DEGRADED",
         reason: "FX_RESTART_RECOVERY_REQUIRED",
       });
-    }
+    } else if (this.mode === "PAPER") await this.resolveSettledPaperRecovery();
   }
   async config() {
     const row = await this.store.get("Configuration", this.mode);
@@ -322,6 +323,7 @@ class FxEngine {
       !(await this.incomplete()).length,
       "Ninguna ejecución pendiente",
     );
+    check("FX_NO_RESERVATIONS", inventory.items.every(i => Number(i.reserved) === 0), "Sin reservas pendientes");
     check(
       "FX_NO_INCIDENTS",
       !(
@@ -368,6 +370,8 @@ class FxEngine {
     }
     await this.ensureCoreMarket();
     inventory = await this.inventory(p);
+    checks.find(c => c.code === "FX_MARKETS").ok =
+      !!this.market.graph && CORE.every(a => inventory.rates[a] > 0);
     const target = CORE.map((asset) => ({
         asset,
         target: p.inventoryTargets[asset],
@@ -377,7 +381,7 @@ class FxEngine {
           : null,
       })),
       paths = [];
-    if (!unwind && state.bootstrapState === "UNFUNDED") {
+    if (!unwind && state.bootstrapState !== "READY") {
       const virtual = {
           rates: inventory.rates,
           ...Inventory.view(
@@ -391,8 +395,11 @@ class FxEngine {
           owned: i.owned,
           reserved: 0,
         }));
-      let projected = virtual;
-      for (let attempt = 0; attempt < 6; attempt++) {
+      let projected = state.bootstrapState === "UNFUNDED" ? virtual : inventory;
+      if (state.bootstrapState !== "UNFUNDED") {
+        rows.splice(0, rows.length, ...inventory.items.map(i => ({ asset: i.asset, owned: i.owned, reserved: i.reserved })));
+      }
+      for (let attempt = 0; attempt < 6 && !Inventory.bootstrapReady(projected, p); attempt++) {
         const plan = Inventory.rebalancePlan(projected, p, { bootstrap: true });
         if (!plan || projected.items.every((i) => Math.abs(i.deviation) < 0.02))
           break;
@@ -539,12 +546,34 @@ class FxEngine {
         )[0];
         if (path) symbols.push(...path.map((e) => e.symbol));
       }
-    await this.market.ensureFresh(symbols);
+    // Confirm dependencies together; a nearly expired book can expire while
+    // another REST snapshot is in flight. No age limit is relaxed.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await this.market.ensureFresh(symbols);
+      const rates = math.rates(this.market.graph, this.market.views(), this.p, this.now());
+      if (CORE.every(a => rates[a] > 0)) return;
+    }
   }
   async start(body) {
+    const config = await this.config();
+    if (body.confirm !== true || (this.mode === "LIVE" && body.confirmLive !== true))
+      throw fault("FX_PLAY_CONFIRMATION_REQUIRED");
+    if (body.revision !== config.revision || Number(body.capitalUSDT) !== config.policy.capitalUSDT)
+      throw fault("FX_PREVIEW_CHANGED");
+    if (this.startPromise) return this.startPromise;
+    const state = await this.store.get("EngineState", this.mode);
+    if (state.state === "RUNNING") return this.snapshot();
+    // Set the promise before the first awaited operation in startConfirmed.
+    if (this.startPromise) return this.startPromise;
+    this.startPromise = this.startConfirmed(body);
+    try { return await this.startPromise; }
+    finally { this.startPromise = null; }
+  }
+  async startConfirmed(body) {
     if (this.transition || this.busy || this.executor.busy)
       throw fault("FX_BUSY");
     this.transition = true;
+    let entered = false;
     try {
       const preview = await this.preview({ starting: true });
       if (
@@ -572,6 +601,7 @@ class FxEngine {
         reason: null,
         startedAt: new Date(),
       });
+      entered = true;
       const state = await this.store.get("EngineState", this.mode);
       if (state.bootstrapState === "UNFUNDED") {
         const baseline =
@@ -608,7 +638,8 @@ class FxEngine {
       this.schedule();
       return this.snapshot();
     } catch (error) {
-      await this.degrade(error.code || "FX_START_FAILED");
+      // A rejected preview did not start an engine or create an incident.
+      if (entered) await this.degrade(error.code || "FX_START_FAILED");
       throw error;
     } finally {
       this.transition = false;
@@ -617,8 +648,15 @@ class FxEngine {
   async bootstrap() {
     const state = await this.store.get("EngineState", this.mode);
     if (state.bootstrapState === "READY") return;
+    await this.ensureCoreMarket();
+    if (Inventory.bootstrapReady(await this.inventory(), this.p)) {
+      await this.store.patch("EngineState", this.mode, { bootstrapState: "READY" });
+      return;
+    }
     const rebalance = await this.rebalance(true);
+    await this.ensureCoreMarket();
     const inventory = await this.inventory();
+    if (!inventory.valuationComplete) throw fault("FX_INVENTORY_UNVALUED");
     if (
       inventory.items
         .filter((i) => CORE.includes(i.asset))
@@ -752,6 +790,7 @@ class FxEngine {
         .sort((a, b) => a.length - b.length)[0]
         ?.map((e) => e.symbol) || [];
     await this.market.ensureFresh?.(pathSymbols);
+    await this.ensureCoreMarket();
     const inventory = await this.inventory(),
       best = this.quoteConversion(plan, inventory, this.p, {
         bootstrap: kind === "BOOTSTRAP",
@@ -777,8 +816,13 @@ class FxEngine {
     )
       return null;
     this.lastRebalance = this.now();
+    await this.ensureCoreMarket();
     let inventory = await this.inventory(),
       plan = Inventory.rebalancePlan(inventory, this.p, { bootstrap });
+    if (!inventory.valuationComplete) {
+      if (bootstrap) throw fault("FX_INVENTORY_UNVALUED");
+      return null;
+    }
     if (!plan) return null;
     const rebalance = await this.store.create("Rebalance", {
       id: randomUUID(),
@@ -802,7 +846,11 @@ class FxEngine {
         cost = cost.sub(cycle.actual?.netPnlUSDT || 0);
         if (!CLOSED.has(cycle.status))
           throw fault("FX_REBALANCE_RECOVERY_REQUIRED");
+        if (cycle.status !== "COMPLETED")
+          throw fault(cycle.actual?.reason || "FX_BOOTSTRAP_INCOMPLETE");
+        await this.ensureCoreMarket();
         inventory = await this.inventory();
+        if (!inventory.valuationComplete) throw fault("FX_INVENTORY_UNVALUED");
         plan = Inventory.rebalancePlan(inventory, this.p, { bootstrap });
         if (
           bootstrap &&
@@ -812,6 +860,9 @@ class FxEngine {
         )
           break;
       }
+      if (bootstrap && inventory.items.filter(i => CORE.includes(i.asset))
+        .some(i => Number(i.owned) <= 0 || Math.abs(i.deviation) > this.p.softBand))
+        throw fault("FX_BOOTSTRAP_INCOMPLETE");
       await rebalance.update({
         status: "COMPLETED",
         after: inventory,
@@ -864,17 +915,19 @@ class FxEngine {
       !this.leaseReady()
     )
       return;
+    const state = await this.store.get("EngineState", this.mode);
+    if (state.state !== "RUNNING" || this.closed || this.busy || this.transition ||
+      this.executor.busy || this.stopRequested || !this.leaseReady()) return;
     this.busy = true;
     try {
-      const state = await this.store.get("EngineState", this.mode);
-      if (state.state !== "RUNNING") return;
       this.lastEvaluation = this.now();
       await this.guard(this.mode, this.p, { kind: "ARBITRAGE" });
       const stats = await this.store.statistics(this.mode, this.now());
       if (Number(stats.dailyCapitalResultUSDT) <= -this.p.maxDailyLossUSDT)
         throw fault("FX_DAILY_LOSS_GUARD");
       const inventory = await this.inventory();
-      if (!inventory.valuationComplete) throw fault("FX_INVENTORY_UNVALUED");
+      // Temporary missing valuation waits for fresh books without a permanent incident.
+      if (!inventory.valuationComplete) return;
       const fees = this.executor.fees(this.mode, this.p),
         candidates = [],
         books = this.market.views();
@@ -1020,7 +1073,7 @@ class FxEngine {
         code,
         { component: "FX" },
         null,
-        ["FX_BOOK_STALE", "FX_MARKET_UNAVAILABLE"].includes(code)
+        ["FX_BOOK_STALE", "FX_MARKET_UNAVAILABLE", "FX_INVENTORY_UNVALUED"].includes(code)
           ? "WARNING"
           : "CRITICAL",
       );
@@ -1038,13 +1091,14 @@ class FxEngine {
         !this.busy &&
         !this.transition &&
         !this.executor.busy &&
-        this.market.snapshot(this.p).healthy
+        (this.mode === "PAPER" || this.market.snapshot(this.p).healthy)
       ) {
         this.busy = true;
         try {
           if (this.mode === "LIVE")
             await this.refreshPrivate(this.p, { force: true });
           await this.executor.restart(this.mode);
+          if (this.mode === "PAPER") await this.resolveSettledPaperRecovery();
         } catch (e) {
           await this.degrade(e.code || "FX_RECONCILIATION_FAILED");
         } finally {
@@ -1053,6 +1107,19 @@ class FxEngine {
       }
     }
     this.schedule();
+  }
+  async resolveSettledPaperRecovery() {
+    if ((await this.incomplete()).length) return;
+    const inventory = await this.store.rows("Inventory", { mode: "PAPER" }, { limit: 40 });
+    if (inventory.some(i => d(i.reserved).gt(0))) return;
+    const orders = await this.store.rows("Order", { mode: "PAPER", accounted: false }, { limit: 1000 });
+    if (orders.some(o => o.status !== "REJECTED")) return;
+    const resolvable = ["FX_ORDER_UNCERTAIN", "FX_FEE_VALUATION_PENDING", "FX_REBALANCE_RECOVERY_REQUIRED", "FX_RESTART_RECOVERY_REQUIRED"];
+    for (const incident of await this.store.rows("Incident", { mode: "PAPER", status: "OPEN" }, { limit: 1000 }))
+      if (resolvable.includes(incident.code)) await incident.update({ status: "RESOLVED", resolvedAt: new Date() });
+    const state = await this.store.get("EngineState", "PAPER");
+    if (state.state === "DEGRADED" && resolvable.includes(state.reason))
+      await state.update({ state: "STOPPED", reason: null });
   }
   async reconcile(body) {
     if (this.busy || this.transition || this.executor.busy)
@@ -1209,9 +1276,18 @@ class FxEngine {
         this.store.rows(name, { mode: this.mode }, { limit: 30 }),
       ),
     );
+    const movementCycles = await this.store.rows("Cycle", {
+      mode: this.mode, id: rebalances.flatMap(r => r.cycles?.ids || []),
+    }, { limit: 1000 });
+    const pendingCount = (await this.incomplete()).length;
     return {
       ...config,
       state: state.state,
+      control: operationalState(state, {
+        pending: pendingCount, orphanReserve: !pendingCount && inventory.items.some(i => Number(i.reserved) > 0), incidents,
+        transition: this.transition || this.executor.busy,
+        market: this.market.snapshot(config.policy),
+      }),
       reason: state.reason,
       bootstrapState: state.bootstrapState,
       authorizedCapital: state.authorizedCapital,
@@ -1228,10 +1304,11 @@ class FxEngine {
           )
         : [],
       opportunities: opportunities.map(plain),
-      cycles: cycles.map(plain),
+      cycles: (await this.store.rows("Cycle", { mode: this.mode, kind: "ARBITRAGE" }, { limit: 30 })).map(plain),
+      inventoryMovements: rebalances.map(r => ({ ...plain(r), operations: movementCycles.filter(c => r.cycles?.ids?.includes(c.id)).map(plain) })),
       lastRebalance: plain(rebalances[0]) || null,
       incidents: incidents.map(plain),
-      pendingCycles: (await this.incomplete()).length,
+      pendingCycles: pendingCount,
       graph: this.market.graph?.view() || null,
       transition: this.transition || this.executor.busy || this.busy,
       statistics,

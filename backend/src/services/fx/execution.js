@@ -199,9 +199,7 @@ class FxExecutor {
       order = await this.store.get("Order", orderId);
     if (order) {
       if (!order.accounted) {
-        if (cycle.mode === "PAPER" && order.status === "INTENT")
-          await this.paper(order, leg, cycle);
-        else await this.reconcile(order, leg, cycle);
+        await this.reconcile(order, leg, cycle);
       }
       order = await this.store.get("Order", orderId);
       if (!order.accounted) throw fault("FX_ORDER_UNCERTAIN");
@@ -214,6 +212,7 @@ class FxExecutor {
       throw fault("FX_RECOVERY_ATTEMPT_LIMIT");
     const symbol = this.market.graph.symbols.get(edge.symbol);
     if (!symbol) throw fault("FX_SYMBOL_UNAVAILABLE");
+    await this.market.ensureFresh?.([edge.symbol]);
     let plan = math.planLeg(
       edge,
       input,
@@ -425,6 +424,7 @@ class FxExecutor {
   }
   async paper(order, leg, cycle) {
     await this.sleep(cycle.policy.paperLatencyMs);
+    await this.market.ensureFresh?.([leg.symbol]);
     const book = this.market.views().get(leg.symbol);
     if (!math.fresh(book, cycle.policy, this.now())) {
       await order.update({
@@ -519,6 +519,12 @@ class FxExecutor {
     if (cycle.mode !== "LIVE") {
       if (order.result?.executedQty != null)
         return this.settle(order, leg, cycle, order.result);
+      if (["INTENT", "SUBMITTING"].includes(order.status)) {
+        // No simulated result was persisted; there can be no exchange order.
+        await order.update({ status: "REJECTED", result: { reason: "PROCESS_RESTART_BEFORE_SIMULATION" } });
+        await leg.update({ status: "NO_FILL", outputAmount: "0" });
+        return;
+      }
       throw fault("FX_PAPER_INTENT_UNRESOLVED");
     }
     let remote;
@@ -548,9 +554,11 @@ class FxExecutor {
       this.now(),
     );
     const valuations = (remote.fills || []).map((f) => ({
-      rate: d(f.commission).isZero() ? 0 : currentRates[f.commissionAsset],
+      rate: d(f.commission).isZero() ? 0 : cycle.mode === "PAPER"
+        ? cycle.valuation[f.commissionAsset] ?? currentRates[f.commissionAsset]
+        : currentRates[f.commissionAsset],
       at: this.now(),
-      source: "SPOT_EXECUTABLE_BID_ASK",
+      source: cycle.mode === "PAPER" ? "PAPER_CYCLE_START_EXECUTABLE_RATES" : "SPOT_EXECUTABLE_BID_ASK",
     }));
     await this.store.applyOrder(order, leg, remote, valuations);
   }

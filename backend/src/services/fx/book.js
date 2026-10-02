@@ -13,6 +13,7 @@ class LocalBook {
     this.id = null;
     this.at = 0;
     this.eventAt = 0;
+    this.exchangeEventAt = 0;
   }
   update(event, now = Date.now()) {
     if (!this.ready) {
@@ -35,6 +36,7 @@ class LocalBook {
     this.ready = true;
     this.at = now;
     this.eventAt = now;
+    this.exchangeEventAt = 0;
     for (const x of pending) this.apply(x.event, x.now);
     return true;
   }
@@ -63,6 +65,7 @@ class LocalBook {
     this.id = e.u;
     this.at = now;
     this.eventAt = Number(e.E || now);
+    this.exchangeEventAt = Number(e.exchangeEventAt || e.E || now);
     return true;
   }
   view(limit = 100) {
@@ -72,6 +75,7 @@ class LocalBook {
       ready: this.ready,
       at: this.at,
       eventAt: this.eventAt,
+      exchangeEventAt: this.exchangeEventAt,
       bids: [...this.bids]
         .sort((a, b) => Number(b[0]) - Number(a[0]))
         .slice(0, limit),

@@ -66,10 +66,10 @@ function initialEvents(op, at) {
     const t = op.setupTrace;
     for (const [type, value] of [['TREND_DETECTED', t.trendDetectedAt], ['EMA_APPROACH', t.candidateAt], ['PULLBACK_OBSERVED', t.pullbackStartedAt], ['MOMENTUM_RECOVERED', t.recoveryEventAt || t.priceRecoveryEvent?.at]]) if (value) {
       const evidence = type === 'TREND_DETECTED' ? { direction: op.direction } : type === 'EMA_APPROACH' ? { candidateVolumeRatio: t.candidateVolumeRatio } : type === 'PULLBACK_OBSERVED' ? { localHighLowBeforePullback: t.localHighLowBeforePullback } : { recoveryConditions: t.recoveryConditions, recoveryVolumeRatio: t.recoveryVolumeRatio };
-      events.push({ key: `${type}:${instance}`, type, at: new Date(value).toISOString(), evidence });
+      events.push({ key: `${type}:${new Date(value).toISOString()}`, type, at: new Date(value).toISOString(), evidence });
     }
   }
   if (op.strategy === 'BREAKOUT') events.push({ key: `breakout:detected:${instance}`, type: 'BREAKOUT_DETECTED', at: new Date(op.timestamp || at).toISOString(), evidence: { ...(op.breakoutEvidence || { rangeHigh: op.featuresSnapshot?.['15m']?.rangeHigh, rangeLow: op.featuresSnapshot?.['15m']?.rangeLow, compression: op.featuresSnapshot?.['15m']?.compression }), volumePace: op.featuresSnapshot?.['5m']?.volumePaceNormalized, volumeRatio: op.featuresSnapshot?.['5m']?.volumeRatio, bodyToRange: op.featuresSnapshot?.['5m']?.bodyToRange, closeLocation: op.featuresSnapshot?.['5m']?.closeLocation } });
   return events.map(event => ({ ...event, instance }));
 }
-module.exports = { capture, confirmationChanges, failureEvidence, initialEvents };
+module.exports = { capture, confirmationChanges, failureEvidence, initialEvents, reasonCodes };

@@ -54,6 +54,12 @@ const labels = {
   PARTIALLY_FILLED: "Parcial",
   NEW: "Pendiente",
   CANCELED: "Cancelada",
+  BLOCKED: "Pendiente",
+  AUTOMATIC: "Ajuste automático",
+  RUNNING: "En curso",
+  NO_FILL: "Sin ejecución",
+  INTENT: "Preparada",
+  SUBMITTING: "Enviando",
 };
 export const fxStatus = (value) => {
   const key = String(value || "").toUpperCase();
@@ -90,7 +96,7 @@ export function InventoryTable({ inventory, expanded = false }) {
           <td>{assetAmount(i.owned, i.asset)}</td>
           <td>{money(i.valueUSDT)}</td>
           <td>
-            {Number(i.owned) > 0 ? weight(i.pct) : "Sin asignar"}
+            {Number(i.owned) > 0 ? inventory.valuationComplete === false ? "Valoración pendiente" : weight(i.pct) : "Sin asignar"}
             {!expanded && (
               <small>
                 Objetivo {i.target ? weight(i.target) : "Transitorio"}
@@ -116,7 +122,9 @@ export function InventoryTable({ inventory, expanded = false }) {
               >
                 {Number(i.owned) === 0
                   ? "Sin inventario"
-                  : i.band === "NORMAL"
+                  : inventory.valuationComplete === false
+                    ? "Esperando precios"
+                    : i.band === "NORMAL"
                     ? "En rango"
                     : i.band === "TRANSIENT"
                       ? "Transitorio"
@@ -145,6 +153,7 @@ export function MarketReadiness({ health }) {
               : "Inicializando"
         }
       />
+      <p>Mercados monitoreados: {h.symbols ?? 0} · Actualizados: {h.fresh ?? 0} · Rutas operables: {h.readyRoutes ?? 0}</p>
       {!h.healthy && (
         <p>
           Esperando precios actualizados
@@ -233,7 +242,7 @@ export function OpportunitiesTable({ rows = [], details = false }) {
           </p>
           <div className="confirmation-summary">
             <div>
-              <span>Edge neto esperado</span>
+              <span>Ventaja neta esperada</span>
               <strong>{bps(selected.netEdgeBps)}</strong>
             </div>
             <div>
@@ -247,7 +256,7 @@ export function OpportunitiesTable({ rows = [], details = false }) {
             </div>
           </div>
           <p className="hint">
-            Una estimación no es un beneficio realizado. Los libros y el edge se
+            Una estimación no es un beneficio realizado. Los libros y la ventaja se
             vuelven a comprobar antes de ejecutar.
           </p>
           <AdvancedSection title="Costos y evidencia">
@@ -313,7 +322,7 @@ export function CycleDetail({ id, close }) {
           <dd>{assetAmount(c.startAmount, c.startAsset)}</dd>
         </div>
         <div>
-          <dt>Fees reales</dt>
+          <dt>Comisiones reales</dt>
           <dd>{money(c.actual?.feesUSDT)}</dd>
         </div>
         <div>
@@ -334,7 +343,7 @@ export function CycleDetail({ id, close }) {
           ))}
         />
       </Card>
-      <AdvancedSection title="Fills y comisiones nativas">
+      <AdvancedSection title="Ejecuciones y comisiones nativas">
         <DataTable
           headers={["Mercado", "Cantidad", "Precio", "Comisión"]}
           rows={fills.map((f) => (
@@ -362,7 +371,7 @@ function CyclesTable({ cycles }) {
           "Capital",
           "Esperado",
           "Real",
-          "Fees",
+          "Comisiones",
           "Resultado",
           "Duración",
         ]}
@@ -391,7 +400,7 @@ function CyclesTable({ cycles }) {
             <td>{elapsed(c.durationMs)}</td>
           </tr>
         ))}
-        empty="Todavía no hay ciclos. La preparación inicial aparecerá aquí cuando se ejecute."
+        empty="Todavía no hay arbitrajes. Las preparaciones se muestran en Movimientos de inventario."
       />
       {selected && (
         <CycleDetail id={selected} close={() => setSelected(null)} />
@@ -463,7 +472,7 @@ export function FxPanel({ navigate }) {
         eyebrow="Binance Spot"
         description="Arbitraje relativo entre ARS, USDT y USDC. Inventario propio y capital separado."
       >
-        <StatusBadge state={f.state} configured={f.configured} />
+        <StatusBadge state={f.control?.state || f.state} configured={f.configured} />
         <Badge tone={f.mode === "LIVE" ? "live" : "paper"}>{f.mode}</Badge>
         <FxControls navigate={navigate} />
       </PageHeader>
@@ -533,10 +542,18 @@ export function FxPanel({ navigate }) {
       <Card title="Ciclos recientes">
         <CyclesTable cycles={(f.cycles || []).slice(0, 10)} />
       </Card>
+      <AdvancedSection title="Movimientos de inventario">
+        {(f.inventoryMovements || []).map(m => <div key={m.id}>
+          <h3>{m.kind === "BOOTSTRAP" ? "Preparación inicial de capital" : fxStatus(m.kind)}</h3>
+          <p>{date(m.createdAt)} · {fxStatus(m.status)} · Costo: {money(m.costUSDT)}</p>
+          <CyclesTable cycles={m.operations || []} />
+        </div>)}
+        {!f.inventoryMovements?.length && <p className="hint">Todavía no hay movimientos de inventario.</p>}
+      </AdvancedSection>
       <div className="bottom-grid fx-bottom-grid">
         <Card
-          title="USD/ARS sintético"
-          description="Referencias relativas de precio."
+          title="Referencia USD/ARS"
+          description="Estimación obtenida comparando mercados relacionados. Es una referencia teórica y no implica que exista una oportunidad ejecutable."
         >
           {
             <div className="fair-values">
@@ -552,12 +569,12 @@ export function FxPanel({ navigate }) {
                 <div key={r.asset}>
                   <div>
                     <strong>
-                      {r.asset === "USDT" ? "USDT/ARS" : r.asset + " sintético"}
+                      {r.asset === "USDT" ? "USDT/ARS directo" : r.asset === "USDC" ? "USDC/ARS ajustado" : r.asset + " implícito"}
                     </strong>
                     <small>
                       {r.sellARSPerUSDT == null
                         ? "Esperando precios actualizados"
-                        : "Venta / compra estimada"}
+                        : `Fuente: ${(r.symbols || []).join(" · ")} · Actualización: ${num(r.age / 1000, 1)} s`}
                     </small>
                   </div>
                   <span>
@@ -569,7 +586,7 @@ export function FxPanel({ navigate }) {
                     {r.sellARSPerUSDT != null && (
                       <small>
                         $ {num(r.buyARSPerUSDT, 2, 2)} ·{" "}
-                        {num(r.differenceBps, 1)} bps
+                        Diferencia: {bps(r.differenceBps)}
                       </small>
                     )}
                   </span>
@@ -722,7 +739,7 @@ export function FxOpportunities() {
     <>
       <PageHeader
         title="Oportunidades FX"
-        description="Diferencias relativas de precio evaluadas con profundidad, fees y límites."
+        description="Diferencias relativas de precio evaluadas con profundidad, comisiones y límites."
       />
       <Card
         title="Rutas observadas"
@@ -741,7 +758,7 @@ export function FxOpportunities() {
                   setPage(1);
                 }}
               >
-                {label}
+                {label} ({resource.data?.counts?.[key] ?? "—"})
               </button>
             ))}
           </div>

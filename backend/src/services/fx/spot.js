@@ -11,7 +11,7 @@ class BinanceSpotAdapter {
     this.clockAt = 0;
     this.health = { public: "UNKNOWN", private: "NOT_CHECKED" };
   }
-  async request(method, path, params = {}, signed = false, weight = 1) {
+  async request(method, path, params = {}, signed = false, weight = 1, timed = false) {
     if (signed && this.now() - this.clockAt > 30000) {
       const t = await this.request("GET", "/api/v3/time");
       this.clockOffset = t.serverTime - this.now();
@@ -58,7 +58,7 @@ class BinanceSpotAdapter {
         this.health[signed ? "private" : "public"] = "CONNECTED";
         if (Number(response.headers?.["x-mbx-used-weight-1m"] || 0) > 5000)
           this.blockedUntil = this.now() + 60000;
-        return response.data;
+        return timed ? { ...response.data, requestedAt: now, receivedAt: this.now() } : response.data;
       } catch (error) {
         const status = error.response?.status,
           code = error.response?.data?.code;
@@ -92,6 +92,19 @@ class BinanceSpotAdapter {
   exchangeInfo() {
     return this.request("GET", "/api/v3/exchangeInfo", {}, false, 20);
   }
+  async synchronizeMarketClock() {
+    const samples = [];
+    for (let i = 0; i < 2; i++) {
+      const sent = this.now();
+      const result = await this.request("GET", "/api/v3/time");
+      const received = this.now(), server = Number(result.serverTime);
+      if (!Number.isFinite(server) || received < sent) throw fault("FX_MARKET_CLOCK_UNAVAILABLE");
+      samples.push({ offsetMs: server - (sent + received) / 2,
+        uncertaintyMs: (received - sent) / 2, at: received });
+    }
+    this.marketClock = samples.sort((a, b) => a.uncertaintyMs - b.uncertaintyMs)[0];
+    return this.marketClock;
+  }
   tickers() {
     return this.request(
       "GET",
@@ -108,6 +121,7 @@ class BinanceSpotAdapter {
       { symbol, limit: 100 },
       false,
       5,
+      true,
     );
   }
   averagePrice(symbol) {

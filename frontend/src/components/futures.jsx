@@ -7,6 +7,8 @@ import {
   num,
   price,
   percent,
+  compactMoney,
+  opportunityScore,
   date,
   status,
 } from "../format";
@@ -394,9 +396,13 @@ export function FuturesPanel({ navigate }) {
               <dd>{date(f.scan?.last)}</dd>
             </div>
             <div>
-              <dt>Mercados elegibles</dt>
-              <dd>{f.scan?.eligible || 0}</dd>
+              <dt>Mercados del universo</dt>
+              <dd>{f.scan?.counters?.universe ?? "—"}</dd>
             </div>
+            <div><dt>Elegibles</dt><dd>{f.scan?.counters?.eligible ?? "—"}</dd></div>
+            <div><dt>Analizados en el último escaneo</dt><dd>{f.scan?.counters?.analyzed ?? "—"}</dd></div>
+            <div><dt>Seguimiento activo</dt><dd>{f.scan?.counters?.activeWatch ?? "—"}</dd></div>
+            <div><dt>Oportunidades en evaluación</dt><dd>{f.scan?.counters?.opportunitiesInEvaluation ?? "—"}</dd></div>
             <div>
               <dt>Aprendizaje</dt>
               <dd>
@@ -470,33 +476,27 @@ export function Markets() {
       <PageHeader
         title="Mercados"
         eyebrow="Futuros"
-        description="Universo de contratos y condiciones observadas por el scanner."
+        description="Universo de contratos y condiciones observadas en el último escaneo."
       >
         <Button variant="ghost" loading={busy} onClick={scan}>
           Actualizar mercados
         </Button>
       </PageHeader>
-      <div className="metrics three">
+      <div className="metrics four">
         <MetricCard
-          label="Contratos observados"
-          value={r.data?.rows?.length || 0}
+          label="Mercados del universo"
+          value={r.data?.counters?.universe ?? "—"}
         />
         <MetricCard
           label="Elegibles"
-          value={r.data?.rows?.filter((i) => i.eligible).length || 0}
+          value={r.data?.counters?.eligible ?? "—"}
         />
         <MetricCard
-          label="Último escaneo"
-          value={
-            r.data?.last
-              ? new Date(r.data.last).toLocaleTimeString("es-AR", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  hour12: false,
-                })
-              : "Sin escanear"
-          }
+          label="Analizados en el último escaneo"
+          value={r.data?.counters?.analyzed ?? "—"}
+          sub={date(r.data?.last)}
         />
+        <MetricCard label="Seguimiento activo" value={r.data?.counters?.activeWatch ?? "—"} />
       </div>
       <Card
         title="Contratos"
@@ -513,25 +513,28 @@ export function Markets() {
           />
         }
       >
-        <DataTable
-          headers={["Contrato", "Volumen 24 h", "Spread", "Funding", "Estado"]}
+        <div className="markets-table"><DataTable
+          headers={["Contrato", "Volumen", "Régimen", "Confianza", "Puntaje", "Estado"]}
           loading={r.loading}
           error={scanError || r.error}
           rows={rows.map((row) => (
             <tr key={row.symbol}>
-              <td className="table-primary">{row.symbol}</td>
-              <td>
-                {money(
+              <td><a className="table-primary" href={`https://www.binance.com/es-AR/futures/${encodeURIComponent(row.symbol)}`}
+                target="_blank" rel="noopener noreferrer">{row.symbol} <span aria-hidden="true">↗</span></a></td>
+              <td title={money(row.quoteVolume, row.settlementAsset || data.futures.settlementAsset)}>
+                {compactMoney(
                   row.quoteVolume,
                   row.settlementAsset || data.futures.settlementAsset,
                 )}
               </td>
-              <td>{percent(row.spreadPct, 3)}</td>
-              <td>{percent(Number(row.funding || 0) * 100, 4)}</td>
+              <td>{r.data?.regimes?.[row.symbol]?.name ? status(r.data.regimes[row.symbol].name) : "—"}</td>
+              <td>{row.confidence == null ? "—" : `${num(row.confidence, 2, 2)} / 100`}</td>
+              <td>{row.score == null ? "—" : `${num(row.score, 2, 2)} / 100`}</td>
               <td>
                 <Badge tone={row.eligible ? "good" : "neutral"}>
                   {row.eligible ? "Elegible" : "Fuera de filtros"}
                 </Badge>
+                {row.activeWatch && <> <Badge>En seguimiento</Badge></>}
               </td>
             </tr>
           ))}
@@ -540,7 +543,7 @@ export function Markets() {
               ? "No hay contratos que coincidan con la búsqueda."
               : "Todavía no se consultaron los mercados. Actualizá el scanner para observar datos públicos; esta acción no inicia Futuros."
           }
-        />
+        /></div>
         <Pagination
           page={page}
           pages={Math.ceil(matchedRows.length / 20)}
@@ -556,6 +559,7 @@ export function FuturesOpportunities() {
     [page, setPage] = useState(1),
     [detail, setDetail] = useState(null),
     [detailError, setDetailError] = useState(null),
+    counts = useApiResource("/decision-opportunities/counts"),
     r = useApiResource(
       "/decision-opportunities?status=" +
         filter +
@@ -571,10 +575,7 @@ export function FuturesOpportunities() {
       setDetailError(e);
     }
   }
-  const rows =
-    filter === "active"
-      ? data.futures.activeDecisions?.rows || r.data?.rows || []
-      : r.data?.rows || [];
+  const rows = r.data?.rows || [];
   return (
     <>
       <PageHeader
@@ -599,7 +600,7 @@ export function FuturesOpportunities() {
                   setPage(1);
                 }}
               >
-                {label}
+                {label} ({counts.data?.[key] ?? "—"})
               </button>
             ))}
           </div>
@@ -628,9 +629,9 @@ export function FuturesOpportunities() {
                 </Badge>
               </td>
               <td>
-                {o.score == null ? "En evaluación" : num(o.score, 2) + " / 100"}
+                {opportunityScore(o)}
               </td>
-              <td>{status(o.status)}</td>
+              <td>{o.statusLabel || status(o.status)}</td>
               <td>{date(o.detectedAt)}</td>
               <td>
                 <Button variant="ghost small" onClick={() => open(o.id)}>
@@ -660,7 +661,7 @@ export function FuturesOpportunities() {
             </div>
             <div>
               <span>Estado</span>
-              <strong>{status(detail.status || detail.summary?.status)}</strong>
+              <strong>{detail.statusLabel || status(detail.status || detail.summary?.status)}</strong>
             </div>
           </div>
           <p>
@@ -669,15 +670,13 @@ export function FuturesOpportunities() {
               detail.summary?.reason ||
               "La operación depende de confirmación, calidad de la señal y límites de riesgo."}
           </p>
+          {!!detail.reasonItems?.length && <><p>Motivos</p><ul>{detail.reasonItems.map(reason => <li key={reason}>{reason}</li>)}</ul></>}
+          <p>{detail.active ? "Puntuación" : "Puntuación final"}: {opportunityScore(detail, detail.scoreMin)}</p>
           <details className="technical">
             <summary>Evidencia de evaluación</summary>
-            <pre>
-              {JSON.stringify(
-                detail.checklist || detail.summary?.checklist || {},
-                null,
-                2,
-              )}
-            </pre>
+            <dl className="compact-details">{(detail.checklist || []).map(item =>
+              <div key={item.key}><dt>{item.label}</dt><dd>{item.state === "PASS" ? "Aprobada" : item.state === "FAIL" ? "No cumplida" : "Sin evaluar"}</dd></div>)}</dl>
+            <details><summary>Evidencia técnica</summary><pre>{JSON.stringify(detail.technical, null, 2)}</pre></details>
           </details>
         </Modal>
       )}

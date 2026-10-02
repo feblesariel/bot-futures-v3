@@ -97,6 +97,11 @@ test(
         },
       ],
     };
+    Object.defineProperty(fx, 'control', { enumerable: true, get() {
+      return require('../../backend/src/services/fx/state').operationalState(fx, {
+        pending: fx.pendingCycles || 0, incidents: fx.incidents || [], market: fx.marketHealth || {},
+      });
+    }});
     const overview = {
       at: new Date(),
       futures: f,
@@ -207,6 +212,7 @@ test(
                   value = {
                     rows: fx.opportunities,
                     total: fx.opportunities.length,
+                    counts: { ALL: 84, ELIGIBLE: 25, TERMINAL: 52 },
                     page: 1,
                   };
                 if (url.pathname === "/api/fx/config") {
@@ -290,10 +296,17 @@ test(
                         quoteVolume: 100000000,
                         spreadPct: 0.02,
                         funding: 0.0001,
+                        score: 65.5,
+                        confidence: 45.6539281,
+                        activeWatch: true,
                       },
+                      { symbol: "ETHUSDT", eligible: true, quoteVolume: 50000000, score: null, confidence: null },
                     ],
                     last: new Date(),
+                    regimes: { BTCUSDT: { name: 'TREND_UP' } },
                   };
+                if (url.pathname === "/api/decision-opportunities/counts")
+                  value = { active: 2, executed: 14, notExecuted: 38 };
                 res.setHeader("Content-Type", "application/json");
                 res.end(JSON.stringify(value));
                 return;
@@ -361,6 +374,10 @@ test(
       });
       await call("Runtime.enable");
       await call("Page.enable");
+      // The startup target can advertise its URL while its document is still
+      // about:blank on Windows. Navigate after attaching instead of relying on it.
+      const navigation = await call("Page.navigate", { url: origin + "/__product-test.html" });
+      assert.equal(navigation.errorText, undefined, navigation.errorText);
       const evaluate = async (expression) => {
         const r = await call("Runtime.evaluate", {
           expression,
@@ -378,12 +395,15 @@ test(
           if (await evaluate(expression)) return;
           await pause(50);
         }
-        throw Error("UI pending: " + expression + " " + errors.join("|"));
+        const visible = await evaluate('({url:location.href,ready:document.readyState,body:document.body.innerText.slice(0,1000)})');
+        throw Error("UI pending: " + expression + " " + errors.join("|") + " " + JSON.stringify(visible));
       };
-      const click = (text) =>
-        evaluate(
+      const click = async (text) => {
+        await until(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()===${JSON.stringify(text)}&&!b.disabled)`);
+        return evaluate(
           `[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}).click()`,
         );
+      };
       await until('!!document.querySelector(".sidebar nav")');
       for (const route of [
         "/",
@@ -402,6 +422,19 @@ test(
         await until(
           '!!document.querySelector(".page-header h1")&&!document.querySelector(".loading-state")',
         );
+        if (route === "/futures/opportunities")
+          await until(`['Activas (2)','Ejecutadas (14)','No ejecutadas (38)'].every(t=>[...document.querySelectorAll('.segmented button')].some(b=>b.textContent.trim()===t))`);
+        if (route === "/fx/opportunities")
+          await until(`['Todas (84)','Ejecutables (25)','Finalizadas (52)'].every(t=>[...document.querySelectorAll('.segmented button')].some(b=>b.textContent.trim()===t))`);
+        if (route === "/futures/markets") {
+          assert.equal(await evaluate(`document.querySelector('.markets-table a').href`),'https://www.binance.com/es-AR/futures/BTCUSDT');
+          assert.equal(await evaluate(`['65,50 / 100','45,65 / 100','En seguimiento'].every(t=>document.querySelector('.markets-table').textContent.includes(t))`),true);
+          assert.deepEqual(await evaluate(`[...document.querySelectorAll('.markets-table th')].map(h=>h.textContent)`),['Contrato','Volumen','Régimen','Confianza','Puntaje','Estado']);
+          assert.equal(await evaluate(`document.querySelector('.markets-table').textContent.includes('Tendencia alcista')`),true);
+          assert.equal(await evaluate(`[...document.querySelectorAll('.card h2')].some(h=>h.textContent==='Seguimiento activo')`),false);
+        }
+        if (route.endsWith('/configuration'))
+          assert.equal(await evaluate(`document.querySelector('main').textContent.includes('Referencia del campo')`),false);
         for (const width of [1920, 1440, 1280, 1024, 768, 390, 360]) {
           await call("Emulation.setDeviceMetricsOverride", {
             width,
@@ -410,6 +443,10 @@ test(
             mobile: width < 600,
           });
           await pause(180);
+          if (route === "/futures/markets" && width === 1920)
+            assert.equal(await evaluate(`getComputedStyle(document.querySelector('.markets-table td')).display==='table-cell'&&getComputedStyle(document.querySelector('.markets-table tbody tr:first-child')).borderBottomWidth==='1px'`),true);
+          if (route === "/futures/markets" && width >= 768)
+            assert.equal(await evaluate(`(()=>{const widths=[...document.querySelectorAll('.markets-table th')].map(h=>h.getBoundingClientRect().width);return Math.max(...widths)-Math.min(...widths)<2;})()`),true);
           assert.equal(
             await evaluate("document.documentElement.scrollWidth>innerWidth"),
             false,
@@ -732,14 +769,14 @@ test(
       if (browser?.exitCode == null)
         await Promise.race([
           new Promise((r) => browser.once("exit", r)),
-          pause(2000),
+          pause(10000),
         ]);
       assert.equal(path.dirname(path.resolve(dir)), path.resolve(os.tmpdir()));
       await rm(dir, {
         recursive: true,
         force: true,
-        maxRetries: 5,
-        retryDelay: 200,
+        maxRetries: 10,
+        retryDelay: 500,
       });
     }
   },

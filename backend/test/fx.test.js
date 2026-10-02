@@ -3,6 +3,181 @@ const {memory,symbol,fixture,liveAdapter}=require('./fx-fixture');
 const {FxStore}=require('../src/services/fx/store'),{FxExecutor}=require('../src/services/fx/execution');
 const math=require('../src/services/fx/math'),Inventory=require('../src/services/fx/inventory'),Graph=require('../src/services/fx/graph'),Book=require('../src/services/fx/book');
 const {policy}=require('../src/services/fx/policy'),{Opportunities}=require('../src/services/fx/opportunities');
+const { operationalState } = require('../src/services/fx/state');
+
+test('exchange clock normalization preserves book age limits including transport uncertainty', () => {
+  const SpotMarket=require('../src/services/fx/market'),f=fixture(),now=100000;
+  const adapter={synchronizeMarketClock(){},marketClock:{offsetMs:-1800,uncertaintyMs:170,at:now}};
+  const market=new SpotMarket(adapter,{now:()=>now});market.p=f.p;
+  const book={...f.books.get('USDTARS'),at:now,eventAt:market.eventTime(now-2000)};
+  assert.equal(book.eventAt,now-370);assert.equal(math.fresh(book,f.p,now),true);
+  book.eventAt=market.eventTime(now-5000);assert.equal(math.fresh(book,f.p,now),false);
+  adapter.marketClock.at=now-60001;book.eventAt=market.eventTime(now-2000);
+  assert.equal(math.fresh(book,f.p,now),false);
+  book.eventAt=now+2000;assert.equal(math.fresh(book,f.p,now),false);
+  market.stop();
+});
+test('public market clock selects the least uncertain measured sample', async () => {
+  const Spot=require('../src/services/fx/spot');let now=100000,calls=0;
+  const adapter=new Spot(null,{now:()=>now,transport:{request:async()=>{
+    const sent=now,rtt=++calls===1?1000:200;now+=rtt;
+    return {data:{serverTime:sent+rtt/2-1800},headers:{}};
+  }}});
+  const clock=await adapter.synchronizeMarketClock();
+  assert.equal(clock.offsetMs,-1800);assert.equal(clock.uncertaintyMs,100);
+  assert.equal(adapter.calls.length,2);assert.equal(adapter.health.private,'NOT_CHECKED');
+});
+test('queued REST snapshots age from actual request dispatch, never from queue admission', async () => {
+  const Spot=require('../src/services/fx/spot'),SpotMarket=require('../src/services/fx/market');
+  let now=100000;
+  const snapshot={lastUpdateId:10,bids:[['100','10']],asks:[['101','10']]};
+  const adapter=new Spot(null,{now:()=>now,transport:{request:async()=>{now+=100;return {data:snapshot,headers:{}};}}});
+  adapter.tail=Promise.resolve().then(()=>{now+=5000;});
+  const market=new SpotMarket(adapter,{now:()=>now});market.closed=false;market.p=policy();
+  market.books.set('USDTARS',new Book('USDTARS'));
+  await market.resync('USDTARS');
+  assert.equal(market.views().get('USDTARS').at,105000);
+  assert.equal(math.fresh(market.views().get('USDTARS'),market.p,now),true);
+  market.stop();
+});
+
+test('canonical FX controls never offer PLAY during recovery, running or transitions', () => {
+  const row = { state:'STOPPED', bootstrapState:'READY' };
+  assert.equal(operationalState(row).state, 'READY');
+  assert.equal(operationalState(row).canStart, true);
+  for (const options of [{pending:1}, {orphanReserve:true}, {incidents:[{status:'OPEN',severity:'CRITICAL'}]}, {transition:true}])
+    assert.equal(operationalState(row,options).canStart,false);
+  assert.equal(operationalState(row,{pending:1}).state,'RECOVERY_REQUIRED');
+  assert.equal(operationalState({...row,state:'RUNNING'}).canStop,true);
+  assert.equal(operationalState({...row,state:'RUNNING'}).canStart,false);
+  for (const state of ['STARTING','STOPPING','DEGRADED']) assert.equal(operationalState({...row,state}).canStart,false);
+});
+
+test('settled PAPER recovery clears only proven historical incidents; orphan reservations remain blocked', async () => {
+  const f=fixture(),mem=memory();await mem.seed();
+  const Engine=require('../src/services/fx/engine'),e=new Engine(mem.db,null,{market:f.market,adapter:{health:{private:'NOT_REQUIRED'}}});e.p=f.p;
+  await e.store.patch('EngineState','PAPER',{state:'DEGRADED',reason:'FX_REBALANCE_RECOVERY_REQUIRED'});
+  const incident=await e.store.incident('PAPER','FX_REBALANCE_RECOVERY_REQUIRED');
+  await e.store.incident('LIVE','FX_ORDER_UNCERTAIN');
+  await e.store.ledger('PAPER','USDT',10,1,{type:'ORPHAN'});
+  await e.resolveSettledPaperRecovery();assert.equal(incident.status,'OPEN');
+  await e.store.ledger('PAPER','USDT',0,-1,{type:'TEST_RECONCILIATION'});
+  await e.resolveSettledPaperRecovery();assert.equal(incident.status,'RESOLVED');
+  assert.equal((await e.store.get('EngineState','PAPER')).state,'STOPPED');
+  assert.equal([...mem.tables.Incident.values()].find(i=>i.mode==='LIVE').status,'OPEN');
+  await e.shutdown();
+});
+
+test('a stopped observer tick never locks PLAY or configuration while reading engine state', async () => {
+  const f=fixture(),mem=memory();await mem.seed();
+  const Engine=require('../src/services/fx/engine'),e=new Engine(mem.db,null,{market:f.market,adapter:{health:{private:'NOT_REQUIRED'}}});e.p=f.p;
+  const get=e.store.get.bind(e.store);let release;
+  e.store.get=async(name,id)=>{if(name==='EngineState')await new Promise(r=>{release=r;});return get(name,id);};
+  const tick=e.tick();assert.equal(e.busy,false);release();await tick;assert.equal(e.busy,false);
+  e.store.get=get;await e.shutdown();
+});
+
+test('quiet core books expiring between fills cannot trigger repeated ARS allocation', async () => {
+  const f=fixture(),mem=memory();await mem.seed();
+  const Engine=require('../src/services/fx/engine'),e=new Engine(mem.db,null,{market:f.market,adapter:{health:{private:'NOT_REQUIRED'}}});
+  e.p=f.p;e.executor.sleep=async()=>{};e.schedule=()=>{};
+  f.market.ensureFresh=async symbols=>{for(const symbol of symbols){const b=f.books.get(symbol);b.at=b.eventAt=Date.now();}return true;};
+  await e.store.patch('Configuration','PAPER',{policy:f.p});
+  const execute=e.executor.execute.bind(e.executor);
+  e.executor.execute=async args=>{const cycle=await execute(args);for(const b of f.books.values())b.at=b.eventAt=Date.now()-10000;return cycle;};
+  await e.start({confirm:true,revision:0,capitalUSDT:100});await e.stop();
+  assert.equal(mem.tables.Cycle.size,2);
+  assert.equal([...mem.tables.Cycle.values()].filter(c=>c.route.assets.at(-1)==='ARS').length,1);
+  const unvalued=Inventory.view([...mem.tables.Inventory.values()],{USDT:1},f.p);
+  assert.equal(unvalued.valuationComplete,false);
+  assert.equal(Inventory.rebalancePlan(unvalued,f.p,{bootstrap:true}),null);
+  await e.shutdown();
+});
+
+test('REST refresh keeps the confirmed book visible until its buffered replacement is ready', async () => {
+  const SpotMarket=require('../src/services/fx/market'),f=fixture();
+  let resolveSnapshot;
+  const market=new SpotMarket({depth:()=>new Promise(r=>{resolveSnapshot=r;})});
+  market.closed=false;market.p=f.p;
+  const old=new Book('USDTARS');old.snapshot({lastUpdateId:10,bids:[['100','10']],asks:[['101','10']]},Date.now());
+  market.books.set('USDTARS',old);
+  const pending=market.resync('USDTARS');
+  assert.equal(market.views().get('USDTARS').ready,true);
+  market.syncBooks.get('USDTARS').update({U:11,u:11,b:[['100.5','10']],a:[],E:Date.now()},Date.now());
+  resolveSnapshot({lastUpdateId:10,bids:[['100','10']],asks:[['101','10']]});
+  await pending;
+  assert.equal(market.views().get('USDTARS').bids[0][0],'100.5');
+  assert.equal(market.resyncs.size,0);assert.equal(market.syncBooks.size,0);
+  market.stop();
+});
+
+test('concurrent PLAY and retry after success allocate and bootstrap once; restart preserves inventory', async () => {
+  const f=fixture(),mem=memory();await mem.seed();
+  const Engine=require('../src/services/fx/engine'),e=new Engine(mem.db,null,{market:f.market,adapter:{health:{private:'NOT_REQUIRED'}}});
+  e.p=f.p;e.executor.sleep=async()=>{};e.schedule=()=>{};
+  await e.store.patch('Configuration','PAPER',{policy:f.p});
+  const request={confirm:true,revision:0,capitalUSDT:100};
+  await Promise.all([e.start(request),e.start(request),e.start(request)]);
+  await e.start(request);
+  assert.equal(mem.tables.Rebalance.size,1);
+  assert.equal([...mem.tables.LedgerEvent.values()].filter(r=>r.type==='CAPITAL_AUTHORIZED').length,1);
+  await e.stop();const ledger=mem.tables.LedgerEvent.size;
+  const inventory=JSON.stringify([...mem.tables.Inventory.values()].map(r=>[r.asset,r.owned,r.reserved]));
+  await e.initialize();
+  for (const book of f.books.values()) book.at=book.eventAt=Date.now();
+  await e.start(request);await e.stop();
+  assert.equal(mem.tables.LedgerEvent.size,ledger);
+  assert.equal(JSON.stringify([...mem.tables.Inventory.values()].map(r=>[r.asset,r.owned,r.reserved])),inventory);
+  assert.equal((await e.snapshot()).control.state,'READY');
+  await e.shutdown();
+});
+
+test('PAPER persisted fills reconcile from cycle valuation even when commission market is stale; LIVE remains blocked', async () => {
+  for (const mode of ['PAPER','LIVE']) {
+    const f=await setup(mode,{policy:{maxRecoveryNotional:100}});
+    const original=f.store.applyOrder.bind(f.store);
+    let blocked=true;
+    f.store.applyOrder=async(...args)=>{if(blocked)throw Object.assign(Error('persist failure'),{code:'FX_FEE_VALUATION_PENDING'});return original(...args);};
+    const cycle=await f.execute();assert.equal(cycle.status,'RECOVERY_REQUIRED');
+    blocked=false;
+    for (const book of f.books.values()) book.at=book.eventAt=Date.now()-10000;
+    await f.executor.restart(mode,{recover:false});
+    if(mode==='PAPER') {
+      assert.equal(f.tables.Fill.size,1);
+      assert.ok([...f.tables.Order.values()].every(o=>o.accounted||o.status==='REJECTED'));
+      for (const book of f.books.values()) book.at=book.eventAt=Date.now();
+      await f.executor.restart(mode);
+      assert.ok(cycle.completedAt);assert.equal(cycle.status,'RECOVERED');
+      assert.ok([...f.tables.Order.values()].every(o=>o.accounted||o.status==='REJECTED'));
+      assert.ok([...f.tables.Inventory.values()].every(i=>Number(i.reserved)===0));
+      const ledger=f.tables.LedgerEvent.size;await f.executor.restart(mode);assert.equal(f.tables.LedgerEvent.size,ledger);
+    } else {assert.equal(cycle.status,'RECOVERY_REQUIRED');assert.equal(f.tables.Fill.size,0);}
+  }
+});
+
+test('PAPER unsimulated submission after restart is released without a new simulation or private request', async () => {
+  const f=await setup();
+  f.executor.paper=async()=>{throw Object.assign(Error('process stopped'),{code:'STOPPED_BEFORE_SIMULATION'});};
+  const cycle=await f.execute();assert.equal(cycle.status,'RECOVERY_REQUIRED');
+  await f.executor.restart('PAPER');
+  assert.equal(cycle.status,'FAILED_SAFE');assert.ok(cycle.completedAt);
+  assert.equal(f.tables.Fill.size,0);assert.equal(f.adapter.calls.length,0);
+  assert.ok([...f.tables.Inventory.values()].every(i=>Number(i.reserved)===0));
+});
+
+test('aborted bootstrap stops after its first no-fill cycle and does not report completed preparation', async () => {
+  const f=fixture(),mem=memory();await mem.seed();
+  const Engine=require('../src/services/fx/engine'),e=new Engine(mem.db,null,{market:f.market,adapter:{health:{private:'NOT_REQUIRED'}}});
+  e.p=f.p;e.executor.sleep=async()=>{};e.schedule=()=>{};
+  await e.store.patch('Configuration','PAPER',{policy:f.p});
+  e.executor.paper=async(order)=>{await order.update({status:'REJECTED'});throw Object.assign(Error('stale'),{code:'FX_BOOK_STALE'});};
+  await assert.rejects(e.start({confirm:true,revision:0,capitalUSDT:100}),{code:'FX_BOOK_STALE'});
+  assert.equal(mem.tables.Cycle.size,1);
+  assert.equal([...mem.tables.Rebalance.values()][0].status,'BLOCKED');
+  assert.equal((await e.store.get('EngineState','PAPER')).bootstrapState,'PREPARING');
+  assert.ok([...mem.tables.Inventory.values()].every(i=>Number(i.reserved)===0));
+  await e.shutdown();
+});
 async function setup(mode='PAPER',options={}){const fx=fixture(options.policy),mem=memory();await mem.seed();const store=new FxStore(mem.db);await store.fund(mode,100);await store.ledger(mode,'ARS',10000,0,{type:'TEST_SEED'});const adapter=liveAdapter(fx,options),executor=new FxExecutor(store,adapter,fx.market,{sleep:async()=>{},...options.executor});executor.feeCache=fx.fees;executor.permissions=['SPOT'];return {...fx,...mem,store,adapter,executor,mode,execute:(requestKey='test')=>executor.execute({mode,route:fx.route,input:'1000',policy:fx.p,valuation:{ARS:.01,USDT:1,USDC:1,BTC:2},requestKey})};}
 test('graph discovers both directions, cycles and excludes non-TRADING / unavailable symbols',()=>{const f=fixture();assert.equal(f.route.legs[0].side,'BUY');assert.equal(f.route.legs[1].side,'SELL');assert.ok(f.graph.routes.some(r=>r.assets.join(',')==='ARS,USDT,USDC,ARS'));const g=new Graph({symbols:f.info.symbols.filter(s=>s.symbol!=='USDCUSDT').concat(symbol('ETH','ARS',{status:'BREAK'}))},f.p,{});assert.ok(!g.symbols.has('ETHARS'));assert.ok(!g.routes.some(r=>r.assets.join(',')==='ARS,USDC,USDT,ARS'));assert.ok(f.graph.routes.every(r=>new Set(r.assets.slice(0,-1)).size===r.legs.length));});
 test('edge uses asks for buys, bids for sells, depth, fees, buffer and zero commissions',()=>{const f=fixture(),op=math.evaluate(f.route,1000,f.graph,f.books,f.p,f.fees,f.now);assert.ok(op.eligible);assert.ok(Math.abs(op.grossEdgeBps-(100/99.01-1)*10000)<1e-8);assert.equal(op.estimatedFeesBps,30);const zero=math.evaluate(f.route,1000,f.graph,f.books,f.p,Object.fromEntries([...f.graph.symbols.keys()].map(s=>[s,{BUY:0,SELL:0}])),f.now);assert.equal(zero.estimatedFeesBps,0);assert.ok(zero.netEdgeBps>op.netEdgeBps);assert.equal(math.feeRate({standardCommission:{taker:'0.001',buyer:'0.0001'},taxCommission:{taker:'0.0002'}},'BUY'),.0013);});

@@ -66,7 +66,7 @@ export default function Connections({ close }) {
           onClick={() =>
             run(
               () => api.post("/binance/test"),
-              "Conexión Futures verificada en lectura.",
+              "Conexión de Futuros verificada en lectura.",
             )
           }
         >

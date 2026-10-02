@@ -10,6 +10,7 @@ function fresh(book, p, now = Date.now()) {
     now - book.at <= p.maxBookAgeMs &&
     now - (book.eventAt || book.at) <= p.maxBookAgeMs &&
     book.at <= now + 1000 &&
+    (book.eventAt || book.at) <= now + 1000 &&
     Number(book.bids[0][0]) < Number(book.asks[0][0])
   );
 }

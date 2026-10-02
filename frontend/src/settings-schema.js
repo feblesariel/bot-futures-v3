@@ -187,10 +187,10 @@ export const futuresFields = {
   ),
   liveFeeEstimatePct: field(
     "Reserva estimada para comisiones",
-    "Estimación preventiva para sizing LIVE; la contabilidad utiliza fees reales confirmadas.",
+    "Estimación preventiva del tamaño LIVE; la contabilidad utiliza comisiones reales confirmadas.",
     "%",
     "Mayor que 0 y hasta 1",
-    "Aumentarlo reserva más capital antes de conocer los fills.",
+    "Aumentarlo reserva más capital antes de conocer las ejecuciones.",
   ),
   correlationThreshold: field(
     "Umbral de correlación",
@@ -383,7 +383,7 @@ export function strategyField(key, value) {
 export const fxFields = {
   minNetEdgeBps: field(
     "Edge neto mínimo",
-    "Ganancia mínima estimada después de fees, profundidad, redondeo y margen de seguridad para considerar una ruta.",
+    "Ganancia mínima estimada después de comisiones, profundidad, redondeo y margen de seguridad para considerar una ruta.",
     "bps",
     "0 a 1.000",
     "Aumentarlo exige una diferencia económica mayor antes de operar.",
@@ -487,7 +487,7 @@ export const fxFields = {
   ),
   paperFeeBps: field(
     "Comisión simulada",
-    "Comisión aplicada a cada conversión PAPER. LIVE utiliza comisiones de la cuenta y fills reales.",
+    "Comisión aplicada a cada conversión PAPER. LIVE utiliza comisiones de la cuenta y ejecuciones reales.",
     "bps",
     "0 a 100",
     "Aumentarlo eleva el costo simulado.",
@@ -502,10 +502,10 @@ export const fxFields = {
   ),
   paperAdverseSlippageBps: field(
     "Cambio adverso simulado",
-    "Movimiento adverso de precio aplicado al fill PAPER dentro del límite protegido.",
+    "Movimiento adverso de precio aplicado a la ejecución PAPER dentro del límite protegido.",
     "bps",
     "0 hasta el deslizamiento máximo",
-    "Aumentarlo hace más exigentes los fills simulados.",
+    "Aumentarlo hace más exigentes las ejecuciones simuladas.",
   ),
   maxRecoveryCostBps: field(
     "Costo máximo de recuperación",

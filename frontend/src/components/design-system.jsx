@@ -229,28 +229,10 @@ export function NumericInput({
     />
   );
 }
-export function FieldHelp({ description, unit, defaultValue, range, effect }) {
+export function FieldHelp({ description }) {
   return (
     <div className="field-help">
       {description && <p>{description}</p>}
-      <details>
-        <summary>Referencia del campo</summary>
-        <dl>
-          <div>
-            <dt>Unidad</dt>
-            <dd>{unit || "Sin unidad"}</dd>
-          </div>
-          <div>
-            <dt>Default operativo</dt>
-            <dd>{defaultValue ?? "—"}</dd>
-          </div>
-          <div>
-            <dt>Rango aceptado</dt>
-            <dd>{range || "Validado al guardar"}</dd>
-          </div>
-        </dl>
-        {effect && <p>{effect}</p>}
-      </details>
     </div>
   );
 }
@@ -327,10 +309,6 @@ export function ErrorState({ error, message, retry }) {
           Reintentar
         </Button>
       )}
-      <details className="technical">
-        <summary>Detalle técnico</summary>
-        <code>{e.code}</code>
-      </details>
     </div>
   );
 }

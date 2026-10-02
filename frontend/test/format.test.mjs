@@ -5,6 +5,14 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../src/format.js', import.meta.url), 'utf8');
 const format = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
+test('opportunity score distinguishes pending active evaluation from finalized unscored signals', () => {
+  assert.equal(format.opportunityScore({ active: true, score: null }), 'En evaluación');
+  assert.equal(format.opportunityScore({ active: false, score: null }), 'No calculada');
+  assert.equal(format.opportunityScore({ active: false, score: undefined }), 'No calculada');
+  assert.equal(format.opportunityScore({ active: false, score: 62.13 }, 70), '62,13 / 70');
+  assert.equal(format.opportunityScore({ active: true, score: 0 }), '0,00 / 100');
+});
+
 test('financial product formatting distinguishes loss, native capital, percentages, basis points and latency',()=>{
  assert.equal(format.money(1623.4,'ARS'),'$ 1.623,40');assert.equal(format.money(100,'USDT'),'100,00 USDT');
  assert.equal(format.signedMoney(-.85,'USDT'),'−0,85 USDT');assert.equal(format.signedMoney(1.24,'USDT'),'+1,24 USDT');
@@ -18,8 +26,21 @@ test('mobile formatters preserve money and quantity units at exchange precision'
   assert.equal(format.quantity(39.27, '0.01'), '39,27');
   assert.equal(format.price(5.071757, '0.001'), '5,072');
   assert.equal(format.percent(32.8), '32,8 %');
-  assert.equal(format.compactNumber(50300000), '50.30M');
-  assert.equal(format.compactNumber(1250000000), '1.25B');
+  assert.equal(format.compactNumber(50300000), '50,30 M');
+  assert.equal(format.compactNumber(1250000000), '1,25 B');
+});
+
+test('market rates keep four decimals and financial scales use Spanish locale', () => {
+  assert.equal(format.compactMoney(15204451999.88, 'USDT'), '15,20 B USDT');
+  assert.equal(format.compactMoney(971352677, 'USDT'), '971,35 M USDT');
+  assert.equal(format.compactNumber(16200000), '16,20 M');
+  assert.equal(format.compactNumber(1200), '1,20 K');
+  assert.equal(format.compactNumber(1e12), '1,00 T');
+  for (const [value, text] of [[0,'0,0000 %'], [.008,'0,0080 %'], [.001,'0,0010 %'], [.071,'0,0710 %'], [.0087,'0,0087 %'], [.01,'0,0100 %']])
+    assert.equal(format.marketPercent(value), text);
+  assert.equal(format.marketPercent(null), '—');
+  assert.equal(format.status('REJECTED_SETUP_NO_LONGER_VALID'), 'Confirmación perdida');
+  assert.equal(format.status('INTERNAL_NEW_CODE'), 'Estado no disponible');
 });
 
 test('native multi-asset commissions retain tiny amounts and label historical equivalents explicitly',()=>{

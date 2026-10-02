@@ -855,6 +855,16 @@ td:first-child {
   display: block;
   font-weight: 600;
 }
+@media (min-width: 541px) {
+  .markets-table table { table-layout: fixed; width: 100%; }
+  .markets-table th { width: calc(100% / 6); }
+  .markets-table tbody td { border-bottom: 0; white-space: normal; overflow-wrap: anywhere; }
+  .markets-table tbody tr:not(:last-child) { border-bottom: 1px solid #25324690; }
+}
+.strategy-list .form-grid > .form-field:has(input[type="checkbox"]) { grid-column: 1 / -1; }
+@media (min-width: 1025px) {
+  .markets-table th, .markets-table td { padding-left: 16px; padding-right: 16px; }
+}
 .asset-tag {
   display: inline-grid;
   place-items: center;

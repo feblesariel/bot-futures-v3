@@ -4,11 +4,36 @@ const { activeOpportunityWhere, isActiveOpportunity, ACTIVE_OPPORTUNITY_STATUSES
 const number = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 const strategyNames = { MEAN_REVERSION: 'Reversión a la media', TREND_PULLBACK: 'Pullback de tendencia', BREAKOUT: 'Ruptura', PAPER_TEST: 'Prueba PAPER' };
 const titles = { OPPORTUNITY_CREATED: 'Oportunidad creada', CONFIRMATION_STARTED: 'Confirmación iniciada', CONFIRMATION_CONFIRMED: 'Confirmación conseguida', CONFIRMATION_RESET: 'Confirmación perdida', SCORE_CALCULATED: 'Score calculado', SCORE_APPROVED: 'Score aprobado', RISK_APPROVED: 'Riesgo de cartera aprobado', REVALIDATION_APPROVED: 'Revalidación aprobada', OPPORTUNITY_EXPIRED: 'Oportunidad expirada', OPPORTUNITY_INVALIDATED: 'Oportunidad invalidada', OPPORTUNITY_REJECTED: 'Oportunidad descartada', OPPORTUNITY_EXECUTED: 'Entrada ejecutada', RSI_EXTREME_ARMED: 'Candidato RSI detectado', RSI_TRAIL_CHANGED: 'Trail RSI actualizado', RSI_SIGNAL_TRIGGERED: 'Recuperación RSI completada', RSI_EXTREME_EXPIRED: 'Candidato RSI expirado' };
-const resultNames = { REJECTED_LOW_SCORE: 'Score insuficiente', REJECTED_SETUP_NO_LONGER_VALID: 'Confirmación o setup ya no vigente', INVALIDATED: 'Setup invalidado', REJECTED_SPREAD: 'Spread fuera de límite', REJECTED_FUNDING: 'Funding fuera de límite', COOLDOWN: 'Contrato en cooldown', REJECTED_STALE: 'Datos de mercado desactualizados', REJECTED_REGIME: 'Régimen incompatible', REJECTED_CAPITAL: 'Capital insuficiente', REJECTED_CORRELATION: 'Correlación fuera de límite', REJECTED_MAX_POSITIONS: 'Máximo de posiciones', REJECTED_EXECUTION: 'Rechazo durante la ejecución', EXECUTED: 'Entrada ejecutada', EXPIRED: 'Oportunidad vencida' };
+const resultNames = { REJECTED_LOW_SCORE: 'Puntuación insuficiente', REJECTED_SETUP_NO_LONGER_VALID: 'Confirmación perdida', INVALIDATED: 'Señal invalidada', REJECTED_SPREAD: 'Diferencia de compra y venta fuera de límite', REJECTED_FUNDING: 'Tasa de financiación fuera de límite', COOLDOWN: 'Contrato en período de espera', REJECTED_STALE: 'Datos de mercado desactualizados', REJECTED_REGIME: 'Régimen incompatible', REJECTED_CAPITAL: 'Capital insuficiente', REJECTED_CORRELATION: 'Correlación fuera de límite', REJECTED_MAX_POSITIONS: 'Máximo de posiciones', REJECTED_EXECUTION: 'Incidencia durante la ejecución', EXECUTED: 'Ejecutada', EXPIRED: 'Expirada', DETECTED: 'En evaluación', CONFIRMING: 'Confirmando', READY: 'Lista', WATCHING: 'En seguimiento', SCORE_BELOW_THRESHOLD: 'En evaluación' };
+function presentationText(value) {
+  return String(value || '').replace(/[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+/g, code => resultNames[code] || 'condición de seguridad')
+    .replace(/Volume pace/gi, 'El ritmo de volumen era')
+    .replace(/volume pace/gi, 'ritmo de volumen').replace(/\bRecovery\b/gi, 'Recuperación')
+    .replace(/\bMomentum\b/gi, 'impulso').replace(/\bSetup\b/gi, 'señal')
+    .replace(/\bCooldown\b/gi, 'período de espera').replace(/\bPullback\b/gi, 'retroceso')
+    .replace(/\bHigher Low\b/gi, 'mínimo ascendente').replace(/\bLower High\b/gi, 'máximo descendente')
+    .replace(/\bFallback\b/gi, 'alternativa').replace(/\bpolicy\b/gi, 'configuración')
+    .replace(/\bScore\b/gi, 'puntuación').replace(/\btrail\b/gi, 'umbral de retroceso');
+}
+function reasonItems(value) {
+  return [...new Set(String(value || '').split(';').map(item => presentationText(item)
+    .replace(/^Confirmación perdida:\s*/i, '')
+    .replace(/Recuperación (?:del? |de )?impulso no vigente/gi, 'La recuperación del impulso dejó de ser válida')
+    .replace(/El ritmo de volumen era insuficiente o todavía no (?:era )?fiable/gi, 'El ritmo de volumen fue insuficiente o todavía no era fiable')
+    .trim().replace(/[.\s]+$/, '')).filter(Boolean))].map(item => item.charAt(0).toUpperCase() + item.slice(1) + '.');
+}
 Object.assign(titles, { TREND_DETECTED: 'Tendencia detectada', EMA_APPROACH: 'Acercamiento a EMA', PULLBACK_OBSERVED: 'Corrección observada', MOMENTUM_RECOVERED: 'Recovery de momentum', BREAKOUT_DETECTED: 'Ruptura detectada', RSI_CANDIDATE_RESET: 'Candidato RSI reseteado' });
 titles.EVALUATION_STARTED = 'Evaluación final iniciada';
 Object.assign(titles, { SCORE_RECALCULATED: 'Score recalculado', SCORE_BELOW_THRESHOLD: 'Score insuficiente: continúa en evaluación', POST_TERMINAL_EVIDENCE: 'Evidencia posterior al resultado' });
 Object.assign(resultNames, { REJECTED_INSUFFICIENT_CAPITAL: 'Capital insuficiente', REJECTED_RISK: 'Riesgo bloqueado', REJECTED_RISK_BUDGET: 'Presupuesto de riesgo insuficiente', REJECTED_DIRECTIONAL_RISK: 'Límite de riesgo por dirección', REJECTED_STRATEGY_RISK: 'Límite de riesgo por estrategia', REJECTED_SYMBOL_CONCENTRATION: 'Concentración por contrato', REJECTED_INSUFFICIENT_MEANINGFUL_RISK: 'Riesgo autorizado insuficiente', REJECTED_LOW_RR: 'R:R insuficiente', REJECTED_LIQUIDATION_SAFETY: 'Margen de seguridad de liquidación insuficiente', REJECTED_EXTERNAL_POSITION_CONFLICT: 'Conflicto con posición externa', REJECTED_EXCHANGE_FILTER: 'Restricción del contrato', REJECTED_POST_FILL_RISK: 'Incidencia de riesgo después del fill' });
+Object.assign(resultNames, {
+  REJECTED_ENGINE_VERSION: 'Versión de estrategia incompatible',
+  REJECTED_ENTRY_GUARD: 'Entrada no autorizada',
+  REJECTED_ENTRY_NO_FILL: 'Orden sin ejecución',
+  REJECTED_PRE_ORDER_RISK: 'Plan de riesgo invalidado',
+  REJECTED_EXPOSURE: 'Límite de exposición',
+  REJECTED_POST_FILL_RISK: 'Incidencia de riesgo después de la ejecución',
+});
 function stage(op) {
   if (op.status === 'EXECUTED') return 'ORDEN ENVIADA';
   if (op.status === 'EXPIRED') return 'EXPIRADA';
@@ -39,7 +64,7 @@ function summary(op, decisions = []) {
   const below = isActiveOpportunity(op) && op.decisionHistory?.lastEvaluation?.code === 'SCORE_BELOW_THRESHOLD' && observedScore(op) != null && number(evaluationPolicy(op)?.minScore) != null && observedScore(op) < number(evaluationPolicy(op)?.minScore);
   return { id: op.id, opportunityId: op.id, decisionId: decisions.at(-1)?.id || null, symbol: op.symbol, strategy: op.strategy, strategyName: strategyNames[op.strategy] || op.strategy, direction: op.direction,
     strategyEngineVersion: evaluationPolicy(op)?.strategyEngineVersion || op.features?.strategyEngineVersion || null,
-    status: op.status, stage: stage(op), active: isActiveOpportunity(op), detectedAt: op.detectedAt, finalizedAt: isActiveOpportunity(op) ? null : op.finalizedAt, validUntil: op.validUntil, positionId: op.positionId,
+    status: op.status, statusLabel: below ? 'En evaluación' : resultNames[op.status] || (isActiveOpportunity(op) ? 'En evaluación' : 'Descartada'), stage: stage(op), active: isActiveOpportunity(op), detectedAt: op.detectedAt, finalizedAt: isActiveOpportunity(op) ? null : op.finalizedAt, validUntil: op.validUntil, positionId: op.positionId,
     score: observedScore(op), scoreMin: number(evaluationPolicy(op)?.minScore),
     humanReason: isActiveOpportunity(op) ? below ? 'Score insuficiente · continúa en evaluación' : 'En evaluación' : confirmationLost ? 'Confirmación perdida' : op.status === 'EXPIRED' && reason?.includes('no consiguió confirmación') ? 'No confirmó a tiempo' : resultNames[op.status] || reason || 'No disponible',
   };
@@ -83,12 +108,22 @@ function detail(op, decisions = [], candidateEvents = []) {
   }
   timeline.sort((a, b) => new Date(a.at) - new Date(b.at));
   const reason = terminalReason(op, decisions);
-  const scoreText = data.score == null ? '' : ` El último score fue ${data.score.toLocaleString('es-AR', { maximumFractionDigits: 3 })}${data.scoreMin == null ? ' / 100; mínimo de entonces: No disponible' : ` / ${data.scoreMin}`}.`;
-  data.conclusion = op.status === 'EXECUTED' ? 'La entrada se ejecutó y la oportunidad fue entregada a la gestión de la posición.' : isActiveOpportunity(op) ? 'Futuros continúa evaluando esta oportunidad.' : op.status === 'EXPIRED' ? reason || 'La oportunidad expiró. No disponible el motivo histórico de la falta de ejecución.' : op.status === 'REJECTED_EXECUTION' || /UNCERTAIN|FILL_UNKNOWN|POST_FILL/.test(op.status) ? `Futuros registró una incidencia de ejecución. ${reason || 'Resultado de la orden: No disponible. Consulte la posición y su reconciliación.'}` : `No se abrió posición: ${(reason || resultNames[op.status] || 'motivo no disponible').replace(/[.\s]+$/, '')}.${scoreText}`;
+  data.conclusion = op.status === 'EXECUTED' ? 'La entrada se ejecutó y la oportunidad fue entregada a la gestión de la posición.'
+    : data.active ? 'Futuros continúa evaluando esta oportunidad.'
+    : op.status === 'EXPIRED' ? 'La oportunidad expiró sin abrir una posición.'
+    : op.status === 'REJECTED_EXECUTION' || /UNCERTAIN|FILL_UNKNOWN|POST_FILL/.test(op.status)
+      ? 'Se registró una incidencia durante la ejecución. Revisá la evidencia técnica antes de continuar.'
+      : 'No se abrió una posición porque la señal no cumplió todos los controles de entrada.';
   const policy = evaluationPolicy(op);
-  if (data.active && data.humanReason.startsWith('Score insuficiente')) data.conclusion = `El score actual es ${data.score.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, inferior al mínimo de ${data.scoreMin}. La oportunidad sigue en evaluación y puede volver a evaluarse mientras permanezca vigente.`;
   const evaluatedAllocation = op.portfolio?.plan && (!isActiveOpportunity(op) || !history.activeInstance || stored.some(event => event.instance === history.activeInstance && event.type === 'RISK_APPROVED'));
-  return { ...data, timeline, checklist: checklist(op, timeline), scoreBreakdown: data.score == null ? {} : op.scoreBreakdown || {}, policyValues: policy,
+  if (op.status === 'REJECTED_SETUP_NO_LONGER_VALID') data.conclusion = 'No se abrió una posición porque la señal dejó de cumplir sus condiciones de confirmación.';
+  data.conclusion = presentationText(data.conclusion);
+  data.reasonItems = reasonItems(reason || (data.active ? data.humanReason.startsWith('Score insuficiente')
+    ? 'La puntuación no alcanzó el mínimo requerido' : '' : resultNames[op.status]));
+  data.reasonDetail = data.reasonItems.join(' ');
+  return { ...data, humanReason: presentationText(data.humanReason), strategyName: presentationText(data.strategyName),
+    timeline: timeline.map(event => ({ ...event, title: presentationText(event.title), reason: presentationText(event.reason) })),
+    checklist: checklist(op, timeline).map(item => ({ ...item, label: presentationText(item.label), reason: presentationText(item.reason) })), scoreBreakdown: data.score == null ? {} : op.scoreBreakdown || {}, policyValues: policy,
     regime: { name: op.regime || null, confidence: number(op.features?.regimeEvidence?.quality ?? op.regimeConfidence), heuristic: data.strategyEngineVersion === '3.1' }, allocation: evaluatedAllocation ? op.portfolio : null,
     technical: { code: history.terminal?.code || op.status, opportunityKey: op.opportunityKey, decisionIds: decisions.map(item => item.id), reasons: reason, candidateId: op.features?.meanReversionEvidence?.candidateId || null },
     missingEvidence: stored.length ? [] : ['El historial anterior no registra todos los motivos de reset ni cada transición. No disponible la evidencia que no se persistió.'] };
@@ -145,4 +180,4 @@ async function opportunityDetail(bot, id) {
   const events = ids.size ? await db.Event.findAll({ where: { mode: bot.mode, [Op.or]: [...ids].map(id => sqlWhere(json('metadata.candidateId'), id)) }, order: [['id', 'ASC']], limit: 1000 }) : [];
   return detail(op, decisions, events.map(item => item.toJSON ? item.toJSON() : item));
 }
-module.exports = { summary, detail, stage, checklist, queryWhere, activeDecisions, opportunitiesCounts, opportunitiesPage, opportunityDetail };
+module.exports = { summary, detail, stage, checklist, queryWhere, activeDecisions, opportunitiesCounts, opportunitiesPage, opportunityDetail, presentationText, resultNames, reasonItems };

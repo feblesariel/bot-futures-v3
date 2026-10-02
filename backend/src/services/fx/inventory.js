@@ -129,6 +129,8 @@ function preference(inventory, op) {
   );
 }
 function rebalancePlan(inventory, p, { bootstrap = false } = {}) {
+  // Missing prices are not zero-valued holdings and must never authorize a transfer.
+  if (inventory.valuationComplete === false) return null;
   if (
     !bootstrap &&
     !inventory.items.some((i) => i.band === "SOFT" || i.band === "HARD")
@@ -160,4 +162,10 @@ function rebalancePlan(inventory, p, { bootstrap = false } = {}) {
         : "SOFT_BAND",
   };
 }
-module.exports = { view, mismatch, allowsCycle, preference, rebalancePlan };
+function bootstrapReady(inventory, p) {
+  return inventory.valuationComplete !== false && CORE.every(asset => {
+    const item = inventory.items.find(i => i.asset === asset);
+    return item && Number(item.owned) > 0 && Math.abs(item.deviation) <= p.softBand;
+  });
+}
+module.exports = { view, mismatch, allowsCycle, preference, rebalancePlan, bootstrapReady };

@@ -53,7 +53,7 @@ function EntryExplanation({ position }) {
         {status(position.strategy)}
         {entry?.score != null && (
           <span>
-            Score <b>{num(entry.score)} / 100</b>
+            Puntuación <b>{num(entry.score)} / 100</b>
           </span>
         )}
       </p>
@@ -93,7 +93,7 @@ export function ManagementBadges({ management }) {
       )}
       {management.trailing?.state === "ACTIVE" && (
         <Badge size="sm" tone="paper">
-          TRAILING ACTIVO
+          PROTECCIÓN DINÁMICA ACTIVA
         </Badge>
       )}
     </BadgeGroup>
@@ -124,10 +124,10 @@ function AutomaticManagement({ position }) {
       <dl className="management-strip">
         {[
           ["Parcial", state(m.partial?.state, m.partial?.triggerR)],
-          ["Break-even", state(m.breakEven?.state, m.breakEven?.triggerR)],
-          ["Trailing", state(m.trailing?.state, m.trailing?.triggerR)],
+          ["Punto de equilibrio", state(m.breakEven?.state, m.breakEven?.triggerR)],
+          ["Protección dinámica", state(m.trailing?.state, m.trailing?.triggerR)],
           [
-            "Time stop",
+            "Cierre por tiempo",
             `${state(m.timeStop?.state)}${m.timeStop?.hours != null ? ` · ${num(m.timeStop.hours)} h` : ""}`,
           ],
         ].map(([label, value]) => (
@@ -139,12 +139,12 @@ function AutomaticManagement({ position }) {
       </dl>
       {position.exitPolicy?.mode === "PARTIAL_RUNNER" && (
         <p className="hint">
-          Runner · trailing tras parcial y protección. El TP es un límite de
+          Protección dinámica tras la salida parcial. El TP es un límite de
           seguridad.
         </p>
       )}
       {m.timeStop?.state === "NOT_TRIGGERED" && (
-        <p className="hint">Posición cerrada antes de activar el time stop.</p>
+        <p className="hint">Posición cerrada antes de activar el cierre por tiempo.</p>
       )}
     </section>
   );
@@ -152,15 +152,15 @@ function AutomaticManagement({ position }) {
 const titles = {
   POSITION_OPENED: "Abrió",
   PARTIAL_EXIT: "Cerró un parcial",
-  BREAK_EVEN_ACTIVATED: "Movió Stop a break-even",
-  TRAILING_ACTIVATED: "Trailing activado",
+  BREAK_EVEN_ACTIVATED: "Movió la protección al punto de equilibrio",
+  TRAILING_ACTIVATED: "Protección dinámica activada",
   STOP_MOVED: "Stop actualizado",
   FUNDING_APPLIED: "Funding aplicado",
   TIME_STOP_TRIGGERED: "Cierre por tiempo",
-  TAKE_PROFIT: "Take Profit",
-  STOP_LOSS: "Stop Loss",
-  TRAILING_STOP: "Trailing Stop",
-  BREAK_EVEN_CLOSE: "Cierre en break-even",
+  TAKE_PROFIT: "Objetivo de beneficio",
+  STOP_LOSS: "Límite de pérdida",
+  TRAILING_STOP: "Protección dinámica",
+  BREAK_EVEN_CLOSE: "Cierre en el punto de equilibrio",
   MANUAL_CLOSE: "Cierre manual",
   POSITION_CLOSED: "Posición cerrada",
   RECOVERY_RECONCILIATION: "Estado recuperado y verificado",
@@ -177,7 +177,7 @@ function PositionTimeline({ position, pending }) {
     if (event.type === "POSITION_OPENED")
       return `Entrada ${level(d.entryPrice)}`;
     if (event.type === "PARTIAL_EXIT")
-      return `${d.percentage == null ? "Parcial" : percent(d.percentage)}${d.triggerR != null ? ` al alcanzar ${formatR(d.triggerR)}` : ""} · ${d.netPnl == null ? `PnL por precio ${cash(d.grossPnl)} · fee por valorar` : `${cash(d.netPnl)} realizados`}`;
+      return `${d.percentage == null ? "Parcial" : percent(d.percentage)}${d.triggerR != null ? ` al alcanzar ${formatR(d.triggerR)}` : ""} · ${d.netPnl == null ? `PnL por precio ${cash(d.grossPnl)} · comisión por valorar` : `${cash(d.netPnl)} realizados`}`;
     if (
       ["BREAK_EVEN_ACTIVATED", "TRAILING_ACTIVATED", "STOP_MOVED"].includes(
         event.type,

@@ -453,6 +453,7 @@ export function FuturesSettings({ connections }) {
               <div className="form-grid">
                 {Object.entries(policy)
                   .filter(([key]) => !managementKeys.has(key))
+                  .sort(([, a], [, b]) => Number(typeof b === "boolean") - Number(typeof a === "boolean"))
                   .map(([key, value]) => (
                     <PolicyField
                       key={key}
@@ -489,7 +490,7 @@ export function FuturesSettings({ connections }) {
       </Card>
       <Card
         title="Gestión de posiciones"
-        description="Stops, objetivos y administración de cada estrategia."
+        description="Límites de pérdida, objetivos y administración de cada estrategia."
       >
         <div className="strategy-list">
           {Object.entries(draft.strategyPolicies).map(([name, policy]) => (
@@ -497,6 +498,7 @@ export function FuturesSettings({ connections }) {
               <div className="form-grid">
                 {Object.entries(policy)
                   .filter(([key]) => managementKeys.has(key))
+                  .sort(([, a], [, b]) => Number(typeof b === "boolean") - Number(typeof a === "boolean"))
                   .map(([key, value]) => (
                     <PolicyField
                       key={key}
@@ -550,7 +552,7 @@ export function FuturesSettings({ connections }) {
         description={
           c.mode === "PAPER"
             ? "Costos de ejecución ficticios"
-            : "Permisos y fees reales"
+            : "Permisos y comisiones reales"
         }
       >
         {c.mode === "PAPER" ? (
@@ -744,7 +746,7 @@ export function FxSettings({ connections }) {
     return <ErrorState error={r.error} retry={r.reload} />;
   if (!draft) return null;
   const c = r.data,
-    disabled = data.fx.state !== "STOPPED" || data.fx.pendingCycles > 0,
+    disabled = !data.fx.control?.canConfigure,
     set = (key, v) => {
       setDraft((p) => ({ ...p, [key]: v }));
       setSaved(false);
@@ -830,7 +832,7 @@ export function FxSettings({ connections }) {
             description="Cantidad de la moneda inicial autorizada a FX. Se convierte internamente a equivalente USDT."
             unit="moneda seleccionada"
             defaultValue="100 USDT"
-            range="Positivo y hasta 1.000.000 USDT-equivalent"
+            range="Positivo y hasta el equivalente de 1.000.000 USDT"
             effect="Aumentarlo amplía la autorización inicial; no incorpora automáticamente fondos personales."
           >
             <input

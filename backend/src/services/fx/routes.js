@@ -1,6 +1,17 @@
 const express = require("express");
+const { fn, col } = require('sequelize');
 const { fault } = require("./policy");
 const { plain } = require("./store");
+function opportunityCounts(groups) {
+  const counts = { ALL: 0, ELIGIBLE: 0, TERMINAL: 0 };
+  for (const row of groups) {
+    const total = Number(row.total);
+    counts.ALL += total;
+    if (row.status === 'ELIGIBLE') counts.ELIGIBLE += total;
+    if (['EXECUTED', 'EXPIRED', 'REJECTED', 'INVALIDATED'].includes(row.status)) counts.TERMINAL += total;
+  }
+  return counts;
+}
 function router(fx) {
   const app = express.Router(),
     wrap = (fn) => (req, res, next) =>
@@ -65,7 +76,7 @@ function router(fx) {
     wrap(async (req, res) => {
       const page = Math.max(1, Math.min(10000, Number(req.query.page) || 1)),
         pageSize = 20,
-        where = { mode: fx.mode };
+        where = { mode: fx.mode, kind: "ARBITRAGE" };
       res.json({
         page,
         pageSize,
@@ -113,14 +124,16 @@ function router(fx) {
       if (req.query.filter === "ELIGIBLE") where.status = "ELIGIBLE";
       if (req.query.filter === "TERMINAL")
         where.status = ["EXECUTED", "EXPIRED", "REJECTED", "INVALIDATED"];
-      const [total, rows] = await Promise.all([
-        fx.db.FxOpportunity.count({ where }),
+      const [groups, rows] = await Promise.all([
+        fx.db.FxOpportunity.findAll({ attributes: ['status', [fn('COUNT', col('id')), 'total']],
+          where: { mode: fx.mode }, group: ['status'], raw: true }),
         fx.store.rows("Opportunity", where, {
           limit: pageSize,
           offset: (page - 1) * pageSize,
         }),
       ]);
-      res.json({ page, pageSize, total, rows: rows.map(plain) });
+      const counts = opportunityCounts(groups);
+      res.json({ page, pageSize, total: counts[req.query.filter] ?? counts.ALL, counts, rows: rows.map(plain) });
     }),
   );
   app.get(
@@ -139,3 +152,4 @@ function router(fx) {
   return app;
 }
 module.exports = router;
+module.exports.opportunityCounts = opportunityCounts;

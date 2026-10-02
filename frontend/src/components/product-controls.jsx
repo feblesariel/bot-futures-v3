@@ -96,7 +96,7 @@ export function FuturesControls({ navigate, compact = false }) {
                   checked={accepted}
                   onChange={(e) => setAccepted(e.target.checked)}
                 />
-                Entiendo que se realizarán operaciones Futures reales.
+                Entiendo que se realizarán operaciones de Futuros reales.
               </label>
             </>
           )}
@@ -150,13 +150,12 @@ function PreflightIssue({ check }) {
       )}
       <details className="technical">
         <summary>Detalle técnico</summary>
-        <code>{d?.reasonCode || check.code}</code>
         {d?.alternatives && (
           <ul>
             {d.alternatives.map((a, i) => (
               <li key={i}>
                 {a.route?.join(" → ")} ·{" "}
-                {a.costBps != null ? bps(a.costBps) : a.reasonCode}
+                {a.costBps != null ? bps(a.costBps) : checkPresentation({code:a.reasonCode}).title}
               </li>
             ))}
           </ul>
@@ -178,10 +177,11 @@ export function FxControls({ navigate, compact = false }) {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(null);
   async function prepare() {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await api.put("/fx/config", {
+      if (fx.bootstrapState === "UNFUNDED" || mode !== fx.mode) await api.put("/fx/config", {
         expectedMode: fx.mode,
         mode,
         confirmLive: mode === "LIVE",
@@ -198,6 +198,7 @@ export function FxControls({ navigate, compact = false }) {
     }
   }
   async function start() {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -212,6 +213,7 @@ export function FxControls({ navigate, compact = false }) {
       await refresh();
     } catch (e) {
       setError(e);
+      await refresh();
     } finally {
       setBusy(false);
     }
@@ -252,12 +254,12 @@ export function FxControls({ navigate, compact = false }) {
   return (
     <>
       <div className="button-group">
-        {fx.state === "RUNNING" ? (
+        {fx.control?.canStop ? (
           <Button variant="stop" loading={busy} onClick={stop}>
             <Icon name="stop" />
             STOP
           </Button>
-        ) : (
+        ) : fx.control?.canStart ? (
           <Button
             variant="primary"
             disabled={busy || ["STARTING", "STOPPING"].includes(fx.state)}
@@ -265,6 +267,11 @@ export function FxControls({ navigate, compact = false }) {
           >
             <Icon name="play" />
             PLAY{!compact ? " FX" : ""}
+          </Button>
+        ) : (
+          <Button variant="ghost" disabled={!fx.control?.canReconcile || busy}
+            onClick={() => navigate("fx")}>
+            {fx.control?.recoveryRequired ? "Conciliación pendiente" : fx.state === "STARTING" ? "Preparando inventario…" : fx.state === "STOPPING" ? "Deteniendo…" : "Revisar FX"}
           </Button>
         )}
       </div>
@@ -301,6 +308,7 @@ export function FxControls({ navigate, compact = false }) {
               <div className="capital-input-row">
                 <FormField label="Capital inicial">
                   <NumericInput
+                    disabled={fx.bootstrapState !== "UNFUNDED" && mode === fx.mode}
                     min="0.01"
                     value={amount}
                     onValueChange={setAmount}
@@ -308,6 +316,7 @@ export function FxControls({ navigate, compact = false }) {
                 </FormField>
                 <FormField label="Moneda">
                   <select
+                    disabled={fx.bootstrapState !== "UNFUNDED" && mode === fx.mode}
                     value={asset}
                     onChange={(e) => setAsset(e.target.value)}
                   >
@@ -318,8 +327,11 @@ export function FxControls({ navigate, compact = false }) {
                 </FormField>
               </div>
               <div className="info-note">
+                {fx.bootstrapState !== "UNFUNDED" && mode === fx.mode ? "Se utilizará el inventario existente. El capital ya fue acreditado y no se volverá a asignar." :
+                <>
                 FX prepara automáticamente un inventario aproximado de un tercio
                 en ARS, USDT y USDC. No necesitás distribuirlo manualmente.
+                </>}
               </div>
             </>
           ) : (

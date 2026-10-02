@@ -77,7 +77,7 @@ export function ProductCard({ area, navigate }) {
           </div>
         </div>
         <div className="product-state">
-          <StatusBadge state={item.state} configured={item.configured} />
+          <StatusBadge state={fut ? item.state : item.control?.state || item.state} configured={item.configured} />
           <Badge tone={item.mode === "LIVE" ? "live" : "paper"}>
             {item.mode}
           </Badge>

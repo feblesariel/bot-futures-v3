@@ -1,4 +1,10 @@
 const messages = {
+  FX_MARKET_CLOCK_UNAVAILABLE: ["Esperando sincronización de precios", "No se pudo verificar la hora de Binance. El sistema espera una referencia de tiempo segura antes de utilizar actualizaciones del mercado."],
+  FX_NO_RESERVATIONS: ["Hay fondos reservados", "Es necesario conciliar las reservas pendientes antes de iniciar FX."],
+  FX_INVENTORY_UNVALUED: [
+    "Esperando la valoración del inventario",
+    "Se conservan las cantidades propias. Faltan precios recientes para decidir la distribución del capital; esperá la actualización y conciliá antes de continuar.",
+  ],
   DATABASE_LEASE_LOST: [
     "La conexión con la base necesita recuperarse",
     "Se bloquearon nuevas operaciones hasta confirmar una conexión segura. Las órdenes pendientes se conservan para su conciliación.",
@@ -8,7 +14,7 @@ const messages = {
     "No se envió ningún mensaje. Revisá la habilitación del servidor antes de probar las notificaciones.",
   ],
   BINANCE_CONNECTION_CHECK_FAILED: [
-    "La cuenta Futures requiere revisión",
+    "La cuenta de Futuros requiere revisión",
     "Binance respondió, pero la cuenta no cumple alguna condición para utilizar Futuros. Revisá permisos, modo de posiciones y configuración de la cuenta. FX verifica sus propios requisitos Spot al preparar LIVE.",
   ],
   FX_LEASE: [
@@ -41,7 +47,7 @@ const messages = {
   ],
   FX_REBALANCE_RECOVERY_REQUIRED: [
     "Preparación pendiente de conciliación",
-    "Una conversión requiere confirmar sus fills. Los fondos propios permanecen registrados; conciliá antes de continuar.",
+    "Una conversión requiere confirmar sus ejecuciones. Los fondos propios permanecen registrados; conciliá antes de continuar.",
   ],
   FX_ORDER_UNCERTAIN: [
     "Orden pendiente de confirmación",
