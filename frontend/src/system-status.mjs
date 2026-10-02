@@ -4,9 +4,7 @@ export function systemStatusRows(data) {
   const access = credentials?.credentialsState === 'INCOMPLETE'
     ? ['Credenciales incompletas', 'Completá la conexión antes de utilizar LIVE.', 'warn']
     : credentials?.credentialsConfigured
-      ? ['Credenciales guardadas', futures.mode === 'LIVE'
-          ? 'Acceso privado configurado. Guardar claves no confirma permisos ni habilita entradas.'
-          : 'PAPER usa datos públicos; las claves quedan disponibles para configurar LIVE.', 'neutral']
+      ? ['Acceso configurado', 'Credenciales para uso LIVE. PAPER utiliza datos públicos.', 'good']
       : credentials ? ['Datos públicos', 'Sin claves privadas. PAPER puede funcionar; LIVE requiere configurar la conexión.', 'neutral']
         : ['Sin información', 'No se recibió el estado de las credenciales.', 'neutral'];
   const marketState = futures.market?.state || system.marketData;

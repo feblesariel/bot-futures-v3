@@ -330,6 +330,14 @@ export function HealthIndicator({ label, healthy = true, text }) {
     </div>
   );
 }
+export function ActivityStatus({ state, children }) {
+  return (
+    <div className="product-activity">
+      <i className={"status-dot " + (state === "RUNNING" ? "good" : "neutral")} />
+      <span>{children}</span>
+    </div>
+  );
+}
 export function LoadingState({ text = "Cargando información…" }) {
   return (
     <div className="loading-state" role="status">

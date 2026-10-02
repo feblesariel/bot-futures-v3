@@ -9,6 +9,7 @@ import {
   MetricCard,
   StatusBadge,
   Badge,
+  ActivityStatus,
   Button,
   Icon,
   EmptyState,
@@ -105,13 +106,7 @@ export function ProductCard({ area, navigate }) {
             ))}
         </div>
       )}
-      <div className="product-activity">
-        <i
-          className={
-            "status-dot " + (item.state === "RUNNING" ? "good" : "neutral")
-          }
-        />
-        <span>
+      <ActivityStatus state={item.state}>
           {!item.configured
             ? "Definí el capital y los límites para comenzar."
             : item.state === "DEGRADED"
@@ -123,8 +118,7 @@ export function ProductCard({ area, navigate }) {
                   : item.state === "RUNNING"
                     ? "Buscando diferencias relativas de precio."
                     : "Inventario conservado. Sin nuevas operaciones."}
-        </span>
-      </div>
+      </ActivityStatus>
       <footer className="product-card-footer">
         {fut ? (
           <FuturesControls compact navigate={navigate} />
@@ -240,7 +234,7 @@ export function CommandCenter({ navigate }) {
               </div>
             ))}
           </div>
-          <p className="system-status-footnote">Última respuesta: {date(data.at)}. Si falla una actualización, esta tarjeta conserva el último estado recibido.</p>
+          <p className="system-status-footnote">Última actualización: {date(data.at)}</p>
         </Card>
       </div>
     </>
@@ -328,7 +322,8 @@ function History({ filter }) {
 }
 export function Portfolio({ navigate }) {
   const { data } = useProduct(),
-    [context, setContext] = useState(data.consolidation.defaultContext),
+    context = data.futures.mode,
+    activeFx = data.fx?.enabled !== false && data.fx?.mode === context,
     [filter, setFilter] = useState("ALL"),
     [external, setExternal] = useState(null),
     [externalError, setExternalError] = useState(null),
@@ -354,9 +349,9 @@ export function Portfolio({ navigate }) {
       <div className="summary-heading">
         <div>
           <h2>Patrimonio del bot</h2>
-          <span>Los activos personales no están incluidos.</span>
+          <span>{context === "LIVE" ? "Patrimonio real" : "Patrimonio simulado"} · Los activos personales no están incluidos.</span>
         </div>
-        <ContextChoice value={context} setValue={setContext} />
+        <Badge tone={context === "LIVE" ? "live" : "paper"}>{context}</Badge>
       </div>
       <div className="metrics four">
         <MetricCard label="Patrimonio total" value={money(totals.equity)} />
@@ -372,7 +367,7 @@ export function Portfolio({ navigate }) {
         <MetricCard label="PnL total" value={signedMoney(totals.pnlTotal)} />
       </div>
       <div className="allocation-grid">
-        {["futures", "fx"].map((area) => {
+        {["futures", ...(activeFx ? ["fx"] : [])].map((area) => {
           const v = data.consolidation.areas[area];
           return (
             <Card
@@ -413,13 +408,13 @@ export function Portfolio({ navigate }) {
           );
         })}
       </div>
-      <Card
+      {activeFx && <Card
         title="Capital FX por activo"
         description="Únicamente inventario propio autorizado a FX."
       >
         <InventoryTable inventory={data.fx.inventory} expanded />
-      </Card>
-      <Card
+      </Card>}
+      {activeFx && context === "LIVE" && <Card
         title="Activos externos en Binance Spot"
         description="Fondos personales o no asignados. Se muestran separados y FX no puede utilizarlos."
         extra={
@@ -448,17 +443,17 @@ export function Portfolio({ navigate }) {
             PAPER funciona sin ella.
           </p>
         )}
-      </Card>
+      </Card>}
       <Card
         title="Posiciones Futuros"
-        description="FX trabaja con inventario y ciclos, sin posiciones direccionales normales."
+        description={"Posiciones del entorno configurado: " + context + "."}
       >
         <Positions positions={data.futures.positions || []} />
       </Card>
       <Card
         title="Historial"
         extra={
-          <div className="segmented compact">
+          activeFx ? <div className="segmented compact">
             {[
               ["ALL", "Todos"],
               ["FUTURES", "Futuros"],
@@ -472,10 +467,10 @@ export function Portfolio({ navigate }) {
                 {label}
               </button>
             ))}
-          </div>
+          </div> : null
         }
       >
-        <History filter={filter} />
+        <History key={context} filter={activeFx ? filter : "FUTURES"} />
       </Card>
     </>
   );

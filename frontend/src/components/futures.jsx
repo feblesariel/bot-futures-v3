@@ -18,6 +18,7 @@ import {
   MetricCard,
   StatusBadge,
   Badge,
+  ActivityStatus,
   Button,
   DataTable,
   ErrorState,
@@ -382,14 +383,14 @@ export function FuturesPanel({ navigate }) {
       </Card>
       <div className="bottom-grid">
         <Card title="Última actividad">
-          <p className="activity-lead">
+          <ActivityStatus state={f.state}>
             {data.activity.find((e) => e.area === "FUTURES")?.message ||
               (f.state === "RUNNING"
                 ? "Buscando señales dentro de los límites configurados."
                 : f.state === "DEGRADED"
                   ? "Requiere atención antes de abrir nuevas operaciones."
                   : "Futuros está detenido. No busca nuevas entradas.")}
-          </p>
+          </ActivityStatus>
           <dl className="compact-details">
             <div>
               <dt>Último escaneo</dt>
