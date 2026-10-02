@@ -52,7 +52,7 @@ test('browser verifies active-only defaults, tabs, page 2, detail/help and respo
       {key:'created',type:'OPPORTUNITY_CREATED',title:'Oportunidad creada',at:'2026-10-01T21:25:44Z'},
       {key:'start',type:'CONFIRMATION_STARTED',title:'Confirmación iniciada',at:'2026-10-01T21:25:44Z',evidence:{mode:'PERSISTENCE',requiredMs:507155,conditionValidSince:1790889944000}},
       {key:'confirmed',type:'CONFIRMATION_CONFIRMED',title:'Confirmación conseguida',at:'2026-10-01T21:26:00Z'},
-      {key:'score',type:'SCORE_CALCULATED',title:'Score calculado',at:'2026-10-01T21:34:09Z',evidence:{score:57.331928}},
+      {key:'score',type:'SCORE_CALCULATED',title:'Score calculado',at:'2026-10-01T21:34:09Z',evidence:{score:57.331928,snapshotId:'a'.repeat(64),snapshot:{id:'a'.repeat(64),input:{regimeConfidence:38.034123456,featuresSnapshot:{'5m':{close:169.61,ema20:169.623237}}},options:{weights:{regime:14}}}}},
       {key:'revalidation',type:'REVALIDATION_APPROVED',title:'Revalidación aprobada',at:'2026-10-01T21:34:10Z'},
       {key:'terminal',type:'OPPORTUNITY_REJECTED',code:'REJECTED_LOW_SCORE',title:'Descartada por score',reason:'Score menor al mínimo.',at:'2026-10-01T21:34:11Z'},
       {key:'auxiliary',type:'OPPORTUNITY_REJECTED',code:'REJECTED_STALE',title:'Descarte auxiliar por datos stale',reason:'Datos de mercado desactualizados.',at:'2026-10-01T21:34:13Z'}
@@ -157,6 +157,10 @@ test('browser verifies active-only defaults, tabs, page 2, detail/help and respo
     assert.ok(await evaluate('document.querySelector(".decision-technical").textContent.includes("PERSISTENCE")'));
     assert.ok(await evaluate('document.querySelector(".decision-technical").textContent.includes("507.155")'));
     assert.ok(await evaluate('document.querySelector(".decision-technical").textContent.includes("Descarte auxiliar por datos stale")'));
+    await evaluate('[...document.querySelectorAll(".decision-technical summary")].find(x=>x.textContent.includes("Inputs y pesos exactos")).click()');
+    assert.ok(await evaluate('document.querySelector(".decision-technical pre").textContent.includes("38.034123456")'));
+    const technicalOverflow=await evaluate('(()=>{const modal=document.querySelector(".decision-detail"),box=modal.getBoundingClientRect();return {overflow:modal.scrollWidth>modal.clientWidth,nodes:[...modal.querySelectorAll("*")].filter(x=>x.getBoundingClientRect().right>box.right).slice(0,8).map(x=>({tag:x.tagName,className:x.className,width:x.getBoundingClientRect().width,text:x.textContent.slice(0,40)}))};})()');
+    assert.equal(technicalOverflow.overflow,false,JSON.stringify(technicalOverflow.nodes));
     assert.equal(await evaluate('document.querySelector(".decision-timeline").textContent.includes("Descarte auxiliar")'),false);
     await evaluate('[...document.querySelectorAll(".decision-detail button")].find(x=>x.textContent.includes("Ver posición")).click()'); assert.equal(await evaluate('window.fixturePosition'), 99);
     await evaluate('[...document.querySelectorAll(".decision-detail button")].find(x=>x.textContent.includes("Cerrar")).click()');

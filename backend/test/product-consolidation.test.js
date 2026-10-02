@@ -86,7 +86,7 @@ test('restore blocks RUNNING/PAUSED, positions/uncertainty, Research, transition
   const f=restoration();await assert.rejects(restoreDefaults(f.engine,{running:true},f.request),{code:'RESEARCH_BUSY'});
 });
 
-for(const type of ['RSI_ARMED','RSI_EXPIRED','RSI_EXTREME_ARMED','RSI_EXTREME_EXPIRED','OPPORTUNITY_CREATED','DETECTED','WATCHING','EXPIRED','REJECTED_LOW_SCORE','CONFIRMATION_RESET','WATCHLIST_CHANGED','SCAN_COMPLETED','NO_SETUP'])test(`Telegram rejects internal noise ${type}`,async()=>{
+for(const type of ['RSI_ARMED','RSI_EXPIRED','RSI_EXTREME_ARMED','RSI_EXTREME_EXPIRED','OPPORTUNITY_CREATED','DETECTED','WATCHING','EXPIRED','REJECTED_LOW_SCORE','SCORE_BELOW_THRESHOLD','SCORE_RECALCULATED','POST_TERMINAL_EVIDENCE','CONFIRMATION_RESET','WATCHLIST_CHANGED','SCAN_COMPLETED','NO_SETUP'])test(`Telegram rejects internal noise ${type}`,async()=>{
   assert.equal(format(type,{symbol:'BTCUSDT'}),null);resetModels();await new Notifications({},noNetwork).onEvent({type});
 });
 test('Telegram durable claims deduplicate concurrent delivery, restart, retries and polling',async()=>{

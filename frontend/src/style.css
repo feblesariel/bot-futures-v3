@@ -1328,7 +1328,8 @@ button:focus-visible, summary:focus-visible, a:focus-visible, [tabindex="0"]:foc
 .decision-outcome { border-left: 3px solid #edb660; padding: 8px 14px; }
 .decision-outcome p { margin: 6px 0 0; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .85rem; }
 .decision-outcome strong { font-size: .9rem; line-height: 1.5; }
-.decision-technical { border-top: 1px solid #26384c; padding-top: 8px; }
+.decision-technical { border-top: 1px solid #26384c; padding-top: 8px; overflow-wrap: anywhere; }
+.decision-technical pre { max-width: 100%; max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .78rem; }
 .decision-technical-timeline { padding: 0; list-style: none; }
 .decision-technical-timeline > li { border-top: 1px solid #26384c; padding-block: 14px; }
 .decision-technical-timeline > li > time, .decision-technical-timeline > li > b, .decision-technical-timeline > li > small { display: block; overflow-wrap: anywhere; }
@@ -1383,4 +1384,5 @@ button:focus-visible, summary:focus-visible, a:focus-visible, [tabindex="0"]:foc
   .decision-checklist { grid-template-columns: 1fr; }
   .decision-timeline > li { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .decision-evidence { grid-template-columns: 1fr; }
+  .decision-detail .decision-help [role="tooltip"] { position: fixed; left: 32px; right: 32px; width: auto; bottom: 24px; max-height: 40vh; overflow: auto; }
 }

@@ -8,10 +8,22 @@ function isActiveOpportunity(opportunity) {
 function activeOpportunityWhere(context) {
   return { mode: context.mode, settlementAsset: context.settlementAsset, status: [...ACTIVE_OPPORTUNITY_STATUSES] };
 }
+function isPro(op) { return op?.strategyEngineVersion === '3.1' || op?.features?.strategyEngineVersion === '3.1' || op?.decisionHistory?.policySnapshot?.strategyEngineVersion === '3.1'; }
+function identity(context, op, cycleId) {
+  const asset = op.settlementAsset || (op.strategyEngineVersion === '3.1' ? context.settlementAsset : null) || 'USDT';
+  const prefix = `${context.mode}:${asset}:${op.symbol}:${op.strategy}:${op.direction}:V${op.strategyEngineVersion || '3'}`;
+  if (op.strategyEngineVersion === '3.1') {
+    if (!op.id) throw Object.assign(Error('La señal V3 Pro requiere UUID.'), { code: 'SIGNAL_ID_REQUIRED' });
+    return `${prefix}:signal:${op.id}`;
+  }
+  return `${prefix}:${cycleId || 'runtime'}`;
+}
+function isTerminal(op) { return !!op && !isActiveOpportunity(op); }
 function appendLifecycle(history = {}, events = []) {
   const lifecycle = [...(history.lifecycle || [])];
   for (const event of events) {
-    if (!lifecycle.some(item => item.key === event.key)) lifecycle.push(event);
+    const sameScore = item => event.evidence?.snapshotId && ['SCORE_CALCULATED', 'SCORE_RECALCULATED'].includes(event.type) && ['SCORE_CALCULATED', 'SCORE_RECALCULATED'].includes(item.type) && item.instance === event.instance && item.evidence?.snapshotId === event.evidence.snapshotId && item.evidence?.score === event.evidence.score;
+    if (!lifecycle.some(item => item.key === event.key || sameScore(item))) lifecycle.push(event);
   }
   return { ...history, lifecycle };
 }
@@ -26,4 +38,4 @@ function policyEvidence(policy, strategy) {
   const keys = ['strategyEngineVersion', 'minScore', 'opportunityTtlMinutes', 'maxSpreadPct', 'maxFundingAbs', 'symbolCooldownMinutes', 'maxOpenPositions', 'maxRiskPerTradePct', 'maxTotalOpenRiskPct', 'maxDirectionalRiskPct', 'maxStrategyRiskPct', 'maxCorrelatedRiskPct', 'correlationThreshold', 'minimumEffectiveRiskFraction', 'maxLeverage'];
   return { ...Object.fromEntries(keys.filter(key => policy[key] !== undefined).map(key => [key, policy[key]])), strategy: { ...(policy.strategyPolicies?.[strategy] || {}) } };
 }
-module.exports = { ACTIVE_OPPORTUNITY_STATUSES, isActiveOpportunity, activeOpportunityWhere, appendLifecycle, appendStatus, policyEvidence };
+module.exports = { ACTIVE_OPPORTUNITY_STATUSES, isActiveOpportunity, activeOpportunityWhere, appendLifecycle, appendStatus, policyEvidence, identity, isPro, isTerminal };

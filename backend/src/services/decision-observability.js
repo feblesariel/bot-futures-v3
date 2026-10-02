@@ -61,7 +61,7 @@ function initialEvents(op, at) {
     events.push({ key: `started:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_STARTED', at: new Date(op.confirmation.conditionValidSince).toISOString(), evidence: { mode: op.confirmation.mode, requiredMs: op.confirmation.requiredMs }, checks: ['regime', 'setup', 'recovery', ...(op.strategy === 'TREND_PULLBACK' ? ['momentum', 'volume', 'structure'] : op.strategy === 'BREAKOUT' ? ['volume', 'candleMomentum'] : [])] });
     if (op.confirmation.confirmationAt) events.push({ key: `confirmed:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_CONFIRMED', at: new Date(op.confirmation.confirmationAt).toISOString(), evidence: op.confirmation, checks: ['confirmation'] });
   }
-  if (op.score != null) events.push({ key: `score:first:${instance}`, type: 'SCORE_CALCULATED', at: new Date(at).toISOString(), evidence: { score: op.score, breakdown: op.scoreBreakdown } });
+  if (op.score != null) events.push(op.scoreSnapshot ? require('./score-snapshot').event(op, new Date(at).toISOString(), 'SCORE_CALCULATED') : { key: `score:first:${instance}`, type: 'SCORE_CALCULATED', at: new Date(at).toISOString(), evidence: { score: op.score, breakdown: op.scoreBreakdown } });
   if (op.setupTrace) {
     const t = op.setupTrace;
     for (const [type, value] of [['TREND_DETECTED', t.trendDetectedAt], ['EMA_APPROACH', t.candidateAt], ['PULLBACK_OBSERVED', t.pullbackStartedAt], ['MOMENTUM_RECOVERED', t.recoveryEventAt || t.priceRecoveryEvent?.at]]) if (value) {

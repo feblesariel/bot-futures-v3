@@ -22,6 +22,7 @@ function features(rsi = 55) {
 function persistence(p = policy()) {
   const records = [], events = [], bot = { mode: 'LIVE', settlementAsset: 'USDT', policy: p };
   resetModels({ Opportunity: {
+    findOne: async () => null,
     findOrCreate: async ({ where, defaults }) => { const old = records.find(item => item.opportunityKey === where.opportunityKey); if (old) return [old, false]; const item = row({ id: records.length + 1, ...defaults }); records.push(item); return [item, true]; },
     findByPk: async id => records.find(item => item.id === id),
     findAll: async () => records,
@@ -60,11 +61,16 @@ test('MR recovery creates persisted confirmation start and exact lost-condition 
   assert.equal(reset.code, 'RSI_RECOVERY_LOST');
   assert.deepEqual(reset.evidence.failures[0], { code: 'RSI_RECOVERY_LOST', reason: 'Recovery RSI perdió su trail', previousValue: 31.82, currentValue: 28.9, requiredValue: 29.46, threshold: 5 });
   assert.ok(record.decisionHistory.lifecycle.some(item => item.type === 'CONFIRMATION_STARTED'));
-  assert.equal(record.status, 'DETECTED'); // Observation never changes strategy state.
+  assert.equal(record.status, 'INVALIDATED'); // Lost UUID ends its observation, without changing detector state.
+  assert.match(record.decisionHistory.terminal.reason, /Confirmación perdida/);
+  assert.equal(x.engine.strategies.alphaPending.size, 0);
+  // A fresh independent signal can still expire normally.
+  const next = { ...detected.op, id: 'fresh-expiry', timestamp: at + 5000, validUntil: at + 10000 };
+  const expiring = await x.engine.persistOpportunity(next, 'DETECTED');
   await x.engine.expireOpportunities(x.bot, detected.op.validUntil + 1);
-  assert.equal(record.status, 'EXPIRED'); assert.equal(record.decisionHistory.items.at(-1).status, 'EXPIRED');
-  assert.match(view.detail(record).conclusion, /no consiguió confirmación dentro del tiempo permitido/);
-  const expiry = record.decisionHistory.lifecycle.find(item => item.type === 'OPPORTUNITY_EXPIRED');
+  assert.equal(record.status, 'INVALIDATED'); assert.equal(expiring.status, 'EXPIRED');
+  assert.match(view.detail(expiring).conclusion, /no consiguió confirmación dentro del tiempo permitido/);
+  const expiry = expiring.decisionHistory.lifecycle.find(item => item.type === 'OPPORTUNITY_EXPIRED');
   assert.equal(expiry.evidence.thresholdMinutes, x.p.opportunityTtlMinutes); assert.equal(expiry.evidence.previousStatus, 'DETECTED');
 });
 test('confirmation confirmed, status transitions and score are recorded once across identical ticks', async () => {

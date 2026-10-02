@@ -40,7 +40,7 @@ class StrategyEngine{
   }
   detect(...args){return this.detectDetailed(...args).opportunities;}
   revalidateOpportunity(op,regime,features,policy,now=Date.now()){
-    return policy.strategyEngineVersion==='3.1'?require('./alpha').revalidate(op,regime,features,policy,now):{valid:true,opportunity:op};
+    return policy.strategyEngineVersion==='3.1'?require('./alpha').revalidate(op,regime,features,policy,now,this.researchRules):{valid:true,opportunity:op};
   }
   meanReversion(symbol,selected,regime,f,market,policy,now){
     if(this.researchRules.meanReversionCandleClose && f['5m'].openTime+300000>now) return {reason:'Research: se requiere cierre de vela 5m.'};

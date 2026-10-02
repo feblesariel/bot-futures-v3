@@ -2,6 +2,18 @@
 
 Referencia de reglas, fórmulas y fuentes implementadas. Los snapshots de una operación prevalecen sobre los defaults actuales; un score no es una probabilidad ni una prueba de rentabilidad.
 
+## Identidad y terminalidad de Oportunidades V3 Pro
+
+La identidad nueva es `mode:asset:symbol:strategy:direction:V3.1:signal:UUID`. El UUID representa la tesis activa emitida por el detector: cambiar `cycleId` no crea otra Opportunity. Una nueva tesis emitida con otro UUID sí tiene identidad independiente. Un reinicio busca la clave canónica o el UUID exacto en `decisionHistory.activeInstance`, scoped por contexto, contrato, estrategia y dirección. Reutiliza el registro anterior sin reescribir claves ni fusionar duplicados históricos.
+
+La fecha de detección Pro pertenece a la primera observación de la tesis y no se desplaza con cada actualización o ciclo. Las features y sus timestamps continúan describiendo cada observación real. Se conserva la fecha almacenada de los registros anteriores, sin reconstruir ni reescribir historia.
+
+El primer terminal publicado queda inmutable (status, motivo, fecha y vínculo a posición). Un terminal no vuelve a DETECTED/WATCHING/READY. Evidencia posterior puede agregarse al historial como `POST_TERMINAL_EVIDENCE`, sin reemplazar el resultado. La pérdida de confirmación de un UUID removido por el detector finaliza su observación como INVALIDATED; el vencimiento usa EXPIRED. No modifica los checks del detector ni su persistencia.
+
+Durante el handoff ya iniciado hacia ejecución, resets/expiry no publican un terminal prematuro: conservan evidencia y esperan el resultado real del pipeline. El marcador transitorio sólo protege trazabilidad; no altera órdenes, stops, reconciliation ni permisos financieros. Tanto terminales concurrentes como resultados posteriores mantienen una única causa principal. Las observaciones auxiliares posteriores no modifican el checklist principal.
+
+Score bajo con señal todavía viva es `SCORE_BELOW_THRESHOLD`, no terminal. Los scores conservan snapshots exactos y hashes propios; revalidar no modifica snapshots anteriores. Decisions Pro equivalentes se deduplican por UUID, estado, reason, score, snapshot y posición, con firma persistida para restart. V3 Base conserva su identidad y comportamiento anteriores. No se migran balances, historia ni configuración financiera.
+
 ## 1. Universo y datos
 
 `UniverseService.refresh` (`backend/src/services/universe.js`) cruza ExchangeInfo, ticker 24 h, bookTicker y premiumIndex públicos. Requiere `contractType=PERPETUAL`, `status=TRADING`, `quoteAsset=marginAsset=settlementAsset`. La selección USDC/USDT utiliza metadata, no solamente el sufijo.

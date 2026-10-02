@@ -7,6 +7,7 @@ const titles = { OPPORTUNITY_CREATED: 'Oportunidad creada', CONFIRMATION_STARTED
 const resultNames = { REJECTED_LOW_SCORE: 'Score insuficiente', REJECTED_SETUP_NO_LONGER_VALID: 'Confirmación o setup ya no vigente', INVALIDATED: 'Setup invalidado', REJECTED_SPREAD: 'Spread fuera de límite', REJECTED_FUNDING: 'Funding fuera de límite', COOLDOWN: 'Contrato en cooldown', REJECTED_STALE: 'Datos de mercado desactualizados', REJECTED_REGIME: 'Régimen incompatible', REJECTED_CAPITAL: 'Capital insuficiente', REJECTED_CORRELATION: 'Correlación fuera de límite', REJECTED_MAX_POSITIONS: 'Máximo de posiciones', REJECTED_EXECUTION: 'Rechazo durante la ejecución', EXECUTED: 'Entrada ejecutada', EXPIRED: 'Oportunidad vencida' };
 Object.assign(titles, { TREND_DETECTED: 'Tendencia detectada', EMA_APPROACH: 'Acercamiento a EMA', PULLBACK_OBSERVED: 'Corrección observada', MOMENTUM_RECOVERED: 'Recovery de momentum', BREAKOUT_DETECTED: 'Ruptura detectada', RSI_CANDIDATE_RESET: 'Candidato RSI reseteado' });
 titles.EVALUATION_STARTED = 'Evaluación final iniciada';
+Object.assign(titles, { SCORE_RECALCULATED: 'Score recalculado', SCORE_BELOW_THRESHOLD: 'Score insuficiente: continúa en evaluación', POST_TERMINAL_EVIDENCE: 'Evidencia posterior al resultado' });
 Object.assign(resultNames, { REJECTED_INSUFFICIENT_CAPITAL: 'Capital insuficiente', REJECTED_RISK: 'Riesgo bloqueado', REJECTED_RISK_BUDGET: 'Presupuesto de riesgo insuficiente', REJECTED_DIRECTIONAL_RISK: 'Límite de riesgo por dirección', REJECTED_STRATEGY_RISK: 'Límite de riesgo por estrategia', REJECTED_SYMBOL_CONCENTRATION: 'Concentración por contrato', REJECTED_INSUFFICIENT_MEANINGFUL_RISK: 'Riesgo autorizado insuficiente', REJECTED_LOW_RR: 'R:R insuficiente', REJECTED_LIQUIDATION_SAFETY: 'Margen de seguridad de liquidación insuficiente', REJECTED_EXTERNAL_POSITION_CONFLICT: 'Conflicto con posición externa', REJECTED_EXCHANGE_FILTER: 'Restricción del contrato', REJECTED_POST_FILL_RISK: 'Incidencia de riesgo después del fill' });
 function stage(op) {
   if (op.status === 'EXECUTED') return 'ORDEN ENVIADA';
@@ -24,7 +25,7 @@ function terminalReason(op, decisions = []) {
 }
 function observedScore(op) {
   const history = op.decisionHistory;
-  if (history?.activeInstance && !history.lifecycle?.some(event => event.instance === history.activeInstance && ['SCORE_CALCULATED', 'SCORE_APPROVED'].includes(event.type))) return null;
+  if (history?.activeInstance && !history.lifecycle?.some(event => event.instance === history.activeInstance && ['SCORE_CALCULATED', 'SCORE_RECALCULATED', 'SCORE_APPROVED'].includes(event.type))) return null;
   return number(op.score);
 }
 function evaluationPolicy(op) {
@@ -34,17 +35,19 @@ function evaluationPolicy(op) {
 }
 function summary(op, decisions = []) {
   const reason = terminalReason(op, decisions);
-  const confirmationLost = reason?.includes('confirmación vigente desapareció');
+  const confirmationLost = /confirmación vigente desapareció|Confirmación perdida/i.test(reason || '');
+  const below = isActiveOpportunity(op) && op.decisionHistory?.lastEvaluation?.code === 'SCORE_BELOW_THRESHOLD' && observedScore(op) != null && number(evaluationPolicy(op)?.minScore) != null && observedScore(op) < number(evaluationPolicy(op)?.minScore);
   return { id: op.id, opportunityId: op.id, decisionId: decisions.at(-1)?.id || null, symbol: op.symbol, strategy: op.strategy, strategyName: strategyNames[op.strategy] || op.strategy, direction: op.direction,
     strategyEngineVersion: evaluationPolicy(op)?.strategyEngineVersion || op.features?.strategyEngineVersion || null,
     status: op.status, stage: stage(op), active: isActiveOpportunity(op), detectedAt: op.detectedAt, finalizedAt: isActiveOpportunity(op) ? null : op.finalizedAt, validUntil: op.validUntil, positionId: op.positionId,
     score: observedScore(op), scoreMin: number(evaluationPolicy(op)?.minScore),
-    humanReason: isActiveOpportunity(op) ? 'En evaluación' : confirmationLost ? 'Confirmación perdida' : op.status === 'EXPIRED' && reason?.includes('no consiguió confirmación') ? 'No confirmó a tiempo' : resultNames[op.status] || reason || 'No disponible',
+    humanReason: isActiveOpportunity(op) ? below ? 'Score insuficiente · continúa en evaluación' : 'En evaluación' : confirmationLost ? 'Confirmación perdida' : op.status === 'EXPIRED' && reason?.includes('no consiguió confirmación') ? 'No confirmó a tiempo' : resultNames[op.status] || reason || 'No disponible',
   };
 }
 function checklist(op, timeline) {
   const instance = op.decisionHistory?.activeInstance;
-  const relevant = timeline.filter(event => !instance || event.instance === instance);
+  const end = isActiveOpportunity(op) || !op.finalizedAt ? NaN : new Date(op.finalizedAt).getTime();
+  const relevant = timeline.filter(event => (!instance || event.instance === instance) && event.evidence?.authoritative !== false && (!Number.isFinite(end) || new Date(event.at).getTime() <= end));
   const passed = new Set(relevant.flatMap(event => event.checks || [])), failed = new Map();
   for (const event of relevant) {
     if (event.type === 'CONFIRMATION_RESET') {
@@ -60,6 +63,7 @@ function checklist(op, timeline) {
   }
   const terminalKey = { REJECTED_LOW_SCORE: 'score', REJECTED_SETUP_NO_LONGER_VALID: 'revalidation', REJECTED_SPREAD: 'spread', REJECTED_FUNDING: 'funding', REJECTED_STALE: 'freshness', COOLDOWN: 'cooldown' }[op.status];
   if (terminalKey) failed.set(terminalKey, terminalReason(op) || resultNames[op.status]);
+  if (isActiveOpportunity(op) && op.decisionHistory?.lastEvaluation?.code === 'SCORE_BELOW_THRESHOLD' && observedScore(op) < number(evaluationPolicy(op)?.minScore)) failed.set('score', 'Score insuficiente; la oportunidad continúa en evaluación.');
   if (!isActiveOpportunity(op) && op.portfolio?.plan?.accepted === false) failed.set('risk', op.portfolio.plan.detail || op.portfolio.plan.reason);
   const riskKey = { REJECTED_INSUFFICIENT_CAPITAL: 'capital', REJECTED_CORRELATION: 'correlation', REJECTED_MAX_POSITIONS: 'maxPositions' }[op.status];
   if (riskKey) failed.set(riskKey, terminalReason(op) || resultNames[op.status]);
@@ -88,9 +92,10 @@ function detail(op, decisions = [], candidateEvents = []) {
   const scoreText = data.score == null ? '' : ` El último score fue ${data.score.toLocaleString('es-AR', { maximumFractionDigits: 3 })}${data.scoreMin == null ? ' / 100; mínimo de entonces: No disponible' : ` / ${data.scoreMin}`}.`;
   data.conclusion = op.status === 'EXECUTED' ? 'La entrada se ejecutó y la oportunidad fue entregada a la gestión de la posición.' : isActiveOpportunity(op) ? 'El motor continúa evaluando esta oportunidad.' : op.status === 'EXPIRED' ? reason || 'La oportunidad expiró. No disponible el motivo histórico de la falta de ejecución.' : op.status === 'REJECTED_EXECUTION' || /UNCERTAIN|FILL_UNKNOWN|POST_FILL/.test(op.status) ? `El motor registró una incidencia de ejecución. ${reason || 'Resultado de la orden: No disponible. Consulte la posición y su reconciliación.'}` : `No se abrió posición: ${(reason || resultNames[op.status] || 'motivo no disponible').replace(/[.\s]+$/, '')}.${scoreText}`;
   const policy = evaluationPolicy(op);
+  if (data.active && data.humanReason.startsWith('Score insuficiente')) data.conclusion = `El score actual es ${data.score.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, inferior al mínimo de ${data.scoreMin}. La oportunidad sigue en evaluación y puede volver a evaluarse mientras permanezca vigente.`;
   const evaluatedAllocation = op.portfolio?.plan && (!isActiveOpportunity(op) || !history.activeInstance || stored.some(event => event.instance === history.activeInstance && event.type === 'RISK_APPROVED'));
   return { ...data, timeline, checklist: checklist(op, timeline), scoreBreakdown: data.score == null ? {} : op.scoreBreakdown || {}, policyValues: policy,
-    regime: { name: op.regime || null, confidence: number(op.regimeConfidence) }, allocation: evaluatedAllocation ? op.portfolio : null,
+    regime: { name: op.regime || null, confidence: number(op.features?.regimeEvidence?.quality ?? op.regimeConfidence), heuristic: data.strategyEngineVersion === '3.1' }, allocation: evaluatedAllocation ? op.portfolio : null,
     technical: { code: history.terminal?.code || op.status, opportunityKey: op.opportunityKey, decisionIds: decisions.map(item => item.id), reasons: reason, candidateId: op.features?.meanReversionEvidence?.candidateId || null },
     missingEvidence: stored.length ? [] : ['El historial anterior no registra todos los motivos de reset ni cada transición. No disponible la evidencia que no se persistió.'] };
 }

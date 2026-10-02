@@ -23,12 +23,13 @@ const causes = {
 };
 export function decisionCause(item) {
   const code = terminalCode(item), persisted = item.technical?.reasons;
-  if (item.active) return 'El motor continúa evaluando esta oportunidad.';
+  if (item.active) return item.humanReason?.startsWith('Score insuficiente') ? item.humanReason : 'El motor continúa evaluando esta oportunidad.';
   if (item.status === 'EXECUTED') return 'La oportunidad fue entregada a la gestión de la posición.';
   return causes[code] || persisted || item.humanReason || 'Motivo no disponible en este registro.';
 }
 export function decisionConclusion(item) {
   const code = terminalCode(item);
+  if (item.active) return item.conclusion || decisionCause(item);
   if (['REJECTED_LOW_SCORE', 'LOW_SCORE'].includes(code) && item.score != null && item.scoreMin != null && Number(item.score) < Number(item.scoreMin))
     return `No se abrió una posición porque el score final fue ${formatScore(item.score)}, inferior al mínimo requerido de ${formatScore(item.scoreMin)}.`;
   // An execution incident does not prove the absence of a fill.
@@ -53,7 +54,7 @@ export function primaryTerminal(item) {
 }
 const milestoneTitles = {
   OPPORTUNITY_CREATED: 'Oportunidad creada', CONFIRMATION_CONFIRMED: 'Confirmación conseguida', CONFIRMATION_RESET: 'Confirmación perdida',
-  SCORE_CALCULATED: 'Score calculado', REVALIDATION_APPROVED: 'Revalidación aprobada', RISK_APPROVED: 'Riesgo aprobado',
+  SCORE_CALCULATED: 'Score calculado', SCORE_RECALCULATED: 'Score recalculado', REVALIDATION_APPROVED: 'Revalidación aprobada', RISK_APPROVED: 'Riesgo aprobado',
   BREAKOUT_DETECTED: 'Setup de ruptura detectado', RSI_SIGNAL_TRIGGERED: 'Recuperación RSI conseguida',
 };
 export function decisionMilestones(item) {
@@ -64,8 +65,8 @@ export function decisionMilestones(item) {
     if (isTerminal(event) || !milestoneTitles[event.type] || end != null && timestamp(event.at) > end) continue;
     // Routine repetitions of the same approval/score are one visible milestone;
     // the full original sequence remains in Información técnica.
-    if (['SCORE_CALCULATED', 'REVALIDATION_APPROVED', 'RISK_APPROVED'].includes(event.type) && events.some(other => other !== event && other.type === event.type && other.instance === event.instance && timestamp(other.at) > timestamp(event.at) && (end == null || timestamp(other.at) <= end))) continue;
-    const score = event.type === 'SCORE_CALCULATED' ? event.evidence?.score : null;
+    if (['SCORE_CALCULATED', 'SCORE_RECALCULATED', 'REVALIDATION_APPROVED', 'RISK_APPROVED'].includes(event.type) && events.some(other => other !== event && (other.type === event.type || ['SCORE_CALCULATED', 'SCORE_RECALCULATED'].includes(event.type) && ['SCORE_CALCULATED', 'SCORE_RECALCULATED'].includes(other.type)) && other.instance === event.instance && timestamp(other.at) > timestamp(event.at) && (end == null || timestamp(other.at) <= end))) continue;
+    const score = ['SCORE_CALCULATED', 'SCORE_RECALCULATED'].includes(event.type) ? event.evidence?.score : null;
     const view = { ...event, title: milestoneTitles[event.type] + (score != null ? ` · ${formatScore(score)}` : '') };
     const previous = result.at(-1);
     if (previous?.type === view.type && previous?.code === view.code && previous?.instance === view.instance && previous?.title === view.title) result[result.length - 1] = view;

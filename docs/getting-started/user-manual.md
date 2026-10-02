@@ -131,6 +131,8 @@ Oportunidades responde qué detectó el bot, hasta dónde llegó una oportunidad
 
 Cada fila resume fecha/hora, contrato, dirección, estrategia, estado/etapa, score y resultado. En móvil se adapta a una card. Al abrirla aparecen conclusión humana, condiciones cumplidas/no cumplidas/no evaluadas y timeline. El desglose de score, parámetros, riesgo, ayuda y código técnico se abren progresivamente. El icono de información explica cada concepto. Score y confidence no son probabilidades de ganar.
 
+En V3 Pro, «Score insuficiente · continúa en evaluación» indica una evaluación intermedia de una señal vigente: no se abrió posición y el motor puede volver a evaluarla. Cuando termina, la oportunidad conserva un único resultado principal; los eventos posteriores quedan como evidencia auxiliar. «Calidad» de régimen es una heurística de contexto, no una probabilidad. Información técnica permite consultar inputs, pesos y hashes exactos de cada score, sin sustituir la conclusión humana.
+
 Los parámetros provienen de la política guardada con la evaluación. Si un histórico no guardó un valor o motivo, se muestra No disponible. La pantalla no envía órdenes ni influye en las decisiones del motor. Una entrada ejecutada enlaza Ver posición; su gestión posterior pertenece a Portafolio e Historial.
 
 Active Watch comparte chips compactos en Mercados y Centro de mando, conserva orden/Watch Score y abrevia sólo visualmente el sufijo de la moneda. La tabla conserva el contrato completo. En pantallas estrechas, el desplazamiento horizontal mantiene chips legibles.

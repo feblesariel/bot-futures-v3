@@ -86,6 +86,15 @@ const terminalDetail = {
   ],scoreBreakdown:{setup:7.038},policyValues:{minScore:70,strategy:{confirmationMode:'PERSISTENCE',confirmationSeconds:19}},technical:{code:'REJECTED_LOW_SCORE',reasons:'Score menor al mínimo.',decisionIds:[55]},missingEvidence:[]
 };
 
+test('intermediate low score remains active and exact score snapshots are accessible in collapsed technical evidence',()=>{
+ const item={...terminalDetail,status:'WATCHING',active:true,stage:'OBSERVANDO',humanReason:'Score insuficiente · continúa en evaluación',conclusion:'El score actual no alcanza el mínimo. La oportunidad sigue en evaluación.',regime:{...terminalDetail.regime,heuristic:true},technical:{code:'WATCHING'},timeline:[{type:'SCORE_RECALCULATED',at:'2026-10-01T07:34:09Z',evidence:{score:57.33,snapshotId:'snapshot-b',snapshot:{id:'snapshot-b',input:{regimeConfidence:38.034123},options:{weights:{regime:14}}}}}]};
+ const html=render(components.DecisionDetail,{item,close(){},viewPosition(){}});
+ assert.match(html,/sigue en evaluación/);assert.doesNotMatch(html,/score final|Por qué terminó/);assert.match(html,/Calidad: 38,0/);
+ assert.match(html,/Snapshot de score: snapshot-b/);assert.match(html,/Inputs y pesos exactos del score/);assert.match(html,/38.034123/);
+ assert.doesNotMatch(html,/<details[^>]*open/);
+ assert.equal(presentation.decisionMilestones(item)[0].title,'Score recalculado · 57,33');
+});
+
 test('table uses canonical date and exact date/contract/side/strategy/stage/score/result order',()=>{
  const html=render(components.DecisionsList,{dataset:dashboard.activeDecisions,open(){}});
  assert.ok(html.includes(format.date(row.detectedAt)));

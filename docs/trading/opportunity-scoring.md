@@ -22,9 +22,15 @@ Se mantienen pesos, escala0–100, minScore y ajuste Learning±5. V3 conserva qu
 
 componentSources identifica métricas dinámicas y la oportunidad conserva breakdown, evidencia y versión. El score sigue siendo calidad interna, no probabilidad de ganar. Runner puntúa y valida RR al target tradicional de referencia, no usa8R de seguridad para fabricar calidad. La revalidación actualiza features/qualities y vuelve a puntuar antes del último plan sin mutar lifecycle del detector. dynamicScoreEnabled permite aislamiento en Research, sin activar cambios globales.
 
+La evaluación histórica de calibración de octubre2026 no promovió parámetros: Pro conserva `minScore=70`, aporte de régimen `quality/100×14`, persistencia15s y checks de entrada/mantenimiento actuales. La calidad Pro sigue siendo una heurística de separación/eficiencia, con orden y clasificación intactos. Las sondas de minScore y mapping monotónico train-only no demostraron un edge OOS robusto; bandas de mantenimiento requieren evidencia intraminuto. Resultado: INSUFFICIENT_EVIDENCE, no una afirmación de rentabilidad. [Protocolo y evidencia](../research/backtesting.md#evidencia-de-calibración-pro-2026-10-01).
+
 Buckets por versión añaden count, win rate, expectancy net R, PF, MFE/MAE, ganador/perdedor medios y DD de cierres. Ausencia de muestra se indica explícitamente; DD de buckets no es DD mark-to-market de una portafolio independiente.
 
 ## Lectura del score en Oportunidades
+
+En V3 Pro, cada cálculo conserva `scoreSnapshot`: inputs y features copiados, pesos, ajuste Learning, correlación, desglose y hash SHA256. `SCORE_CALCULATED` / `SCORE_RECALCULATED` apuntan a ese snapshot; la revalidación identifica sus propias features y vuelve a puntuar cuando las actualiza. Nunca se atribuyen features posteriores al score anterior. La calidad de régimen conserva su precisión en evidencia JSON, aunque las columnas históricas INTEGER sigan existiendo por compatibilidad.
+
+Un score inferior al mínimo mientras el mismo UUID continúa en `alphaPending` y dentro del TTL se registra como `SCORE_BELOW_THRESHOLD`, con estado WATCHING. Es una evaluación intermedia, no un descarte definitivo: el score puede mejorar. La UI dice «Score insuficiente · continúa en evaluación». Expiry, invalidación u otro terminal real concluyen la oportunidad una sola vez. Los inputs exactos están disponibles dentro de Información técnica, cerrada inicialmente.
 
 Oportunidades muestra el score y las contribuciones ponderadas exactamente como quedaron persistidos, sin recalcularlos en React. El score no es probabilidad de ganar. Confidence describe acuerdo entre reglas de régimen y tampoco representa probabilidad de éxito.
 
