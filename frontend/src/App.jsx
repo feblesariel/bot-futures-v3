@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
-import { ProductProvider, useProduct } from "./product-context";
+import { TradingProvider, useTrading } from "./trading-context";
 import { groups, pageFromPath, pagePath } from "./navigation";
 import {
   Button,
@@ -12,12 +12,11 @@ import {
 } from "./components/ui";
 import { CommandCenter, Portfolio } from "./components/general";
 import {
-  FuturesPanel,
   Markets,
   FuturesOpportunities,
 } from "./components/futures";
-import { FxPanel, FxOpportunities } from "./components/fx";
-import { FuturesSettings, FxSettings } from "./components/settings";
+import { FuturesSettings } from "./components/settings";
+import {MakerPanel,MakerMarkets,MakerActivity,MakerSettings} from './components/market-making';
 import Connections from "./components/connections";
 export function Login({ onLogin }) {
   const [username, setUsername] = useState(""),
@@ -50,8 +49,8 @@ export function Login({ onLogin }) {
           <span>Todo bajo control.</span>
         </h1>
         <p>
-          Futuros y arbitraje Spot, con capital separado, límites claros y
-          trazabilidad de cada operación.
+          Binance Futures y Market Making, con capital independiente,
+          límites claros y trazabilidad de cada operación.
         </p>
         <div className="login-products">
           <div>
@@ -60,12 +59,12 @@ export function Login({ onLogin }) {
             <span>Contratos perpetuos</span>
           </div>
           <div>
-            <Icon name="exchange" />
-            <strong>FX</strong>
-            <span>Arbitraje relativo Spot</span>
+            <Icon name="market" />
+            <strong>Market Making</strong>
+            <span>Liquidez pasiva · SHADOW / PAPER</span>
           </div>
         </div>
-        <small>PAPER y LIVE · Dos áreas independientes</small>
+        <small>Capital y controles independientes</small>
       </div>
       <div className="login-form-wrap">
         <form className="login-form" onSubmit={login}>
@@ -107,7 +106,7 @@ function Workspace({ logout }) {
     ),
     [drawer, setDrawer] = useState(false),
     [connections, setConnections] = useState(false),
-    { data, error, loading, refresh } = useProduct();
+    { data, error, loading, refresh } = useTrading();
   function navigate(next, params) {
     const query = params ? "?" + new URLSearchParams(params) : "";
     window.history.pushState(null, "", pagePath(next) + query);
@@ -234,17 +233,16 @@ function Workspace({ logout }) {
               )}
               {page === "center" && <CommandCenter navigate={navigate} />}{" "}
               {page === "portfolio" && <Portfolio navigate={navigate} />}{" "}
-              {page === "futures" && <FuturesPanel navigate={navigate} />}{" "}
               {page === "scanner" && <Markets />}{" "}
               {page === "decisions" && <FuturesOpportunities />}{" "}
-              {page === "futuresSettings" && (
+              {page === "settings" && (
                 <FuturesSettings connections={() => setConnections(true)} />
               )}{" "}
-              {page === "fx" && <FxPanel navigate={navigate} />}{" "}
-              {page === "fxOpportunities" && <FxOpportunities />}{" "}
-              {page === "fxSettings" && (
-                <FxSettings connections={() => setConnections(true)} />
-              )}
+              {page==='maker'&&<MakerPanel/>}
+              {page==='makerMarkets'&&<MakerMarkets/>}
+              {page==='makerActivity'&&<MakerActivity/>}
+              {page==='makerSettings'&&<MakerSettings/>}
+
             </>
           )}
         </main>
@@ -262,9 +260,9 @@ export default function App() {
       setAuthed(false);
     }, []);
   return authed ? (
-    <ProductProvider onLogout={logout}>
+    <TradingProvider onLogout={logout}>
       <Workspace logout={logout} />
-    </ProductProvider>
+    </TradingProvider>
   ) : (
     <Login onLogin={() => setAuthed(true)} />
   );

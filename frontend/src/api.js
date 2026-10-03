@@ -4,9 +4,8 @@ export { isSessionFailure } from "./session";
 api.interceptors.request.use((config) => {
   if (
     api.mode &&
-    !config.url.startsWith("/fx/") &&
-    !config.url.startsWith("/general/") &&
-    !["/config", "/dashboard", "/login"].includes(config.url)
+    !config.url.startsWith('/market-making/') &&
+    !["/config", "/dashboard", "/overview", "/login"].includes(config.url)
   )
     config.params = { ...config.params, mode: api.mode };
   const token = sessionStorage.getItem("v3_token");

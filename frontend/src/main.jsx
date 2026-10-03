@@ -24,7 +24,7 @@ class ErrorBoundary extends React.Component {
           <h1>No se pudo mostrar la aplicación</h1>
           <p>
             Ocurrió un error al preparar la interfaz. Recargá la pantalla para
-            consultar el estado de Futuros y FX.
+            consultar el estado de Trading Bot V3.
           </p>
           <div className="button-row">
             <button

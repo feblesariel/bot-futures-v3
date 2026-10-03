@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { api } from "../api";
-import { useApiResource } from "../product-context";
+import { useApiResource } from "../trading-context";
 import {
   Modal,
   Card,

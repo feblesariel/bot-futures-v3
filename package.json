@@ -11,8 +11,6 @@
     "start": "node backend/src/server.js",
     "dev": "node backend/src/server.js",
     "build": "npm --prefix frontend run build",
-    "fx:doctor": "node backend/scripts/fx-doctor.js",
-    "db:reset-local": "node backend/scripts/reset-local.js",
     "postinstall": "npm run install:all"
   }
 }

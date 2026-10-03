@@ -19,7 +19,6 @@ const { opportunitiesCounts, opportunitiesPage, opportunityDetail } = require('.
 const { initializePaper, hasPaperActivity, transferPaperSettlement } = require('./services/accounting');
 const { scannerView } = require('./services/scanner-view');
 const connectionDiagnostics = require('./services/connection-diagnostics');
-const FX_ENABLED = process.env.FX_ENABLED === 'true';
 const safeException = error => ({
   name: /^[A-Za-z0-9_]{1,64}$/.test(String(error?.name || '')) ? error.name : 'Error',
   code: /^[A-Za-z0-9_-]{1,64}$/.test(String(error?.code || error?.original?.code || '')) ? (error.code || error.original.code) : null,
@@ -54,8 +53,8 @@ async function main() {
   connectionDiagnostics.configure({ mysqlHost: cfg.db.host, mysqlPort: cfg.db.port });
   await db.sequelize.authenticate();
   if (!(await db.SchemaMigration.findByPk('001-trading-bot-v3'))) throw Error('Run npm run migrate before starting Trading Bot V3.');
-  let engine, fx, leaseReady = false, leaseChangePromise = Promise.resolve();
   cfg.databaseLeaseReady = false;
+  let engine, marketMaker, leaseReady = false, leaseChangePromise = Promise.resolve();
   const lock = new (require('./services/database-lease'))({ host: cfg.db.host, port: cfg.db.port, user: cfg.db.username, password: cfg.db.password, database: cfg.db.database }, `trading_v3_${cfg.db.database}`.slice(0, 64), (ready, code) => {
     leaseReady = ready; cfg.databaseLeaseReady = ready;
     if (!engine) return;
@@ -64,7 +63,7 @@ async function main() {
       .catch(error => logger.error({ code: error.code }, 'lease transition failed'));
     if (!ready) {
       logger.error({ code }, 'database lease lost; entries blocked');
-      if(fx)void fx.degrade('FX_DATABASE_LEASE_LOST').catch(()=>{});
+      if(marketMaker)void marketMaker.leaseLost().catch(()=>{});
     }
   });
   await lock.start();
@@ -73,10 +72,10 @@ async function main() {
     binance = new Binance(secrets, events),
     telegram = new Telegram(events);
   engine = new Engine(binance, events, telegram);
-  if (FX_ENABLED) fx = new (require('./services/fx/engine'))(db,secrets,{liveEnabled:cfg.fxLiveEnabled,leaseReady:()=>leaseReady,notify:async(type,data)=>{const text=require('./services/fx/notifications').format(type,data);if(text)await telegram.send(text);}});
   try {
     await engine.initialize();
-    if (fx) await fx.initialize();
+    marketMaker = new (require('./services/market-making/engine').MarketMaker)(db,{leaseReady:()=>leaseReady,notify:text=>telegram.send(text),liveEnabled:cfg.marketMakingLiveEnabled,feeResolver:symbol=>require('./services/market-making/fees').commission(secrets,symbol)});
+    await marketMaker.initialize();
   } catch (error) { await lock.stop(); throw error; }
   const operationalNotifications = new (require('./services/operational-notifications'))(engine, telegram);
   engine.operationalNotifications = operationalNotifications;
@@ -111,22 +110,16 @@ async function main() {
         });
     }
   });
-  if (!FX_ENABLED) app.use(['/api/fx', '/api/general/spot-balances'], (req, res) =>
-    res.status(503).json({ success: false, code: 'FX_DISABLED', state: 'DISABLED', message: 'FX está deshabilitado.' }));
   app.use('/api', wrap(async (req, res, next) => {
     if (req.path === '/login') return next();
     if (!leaseReady) throw fault('MySQL se está recuperando. Se conserva la sesión; las nuevas entradas están bloqueadas.', 'DATABASE_UNAVAILABLE', 503);
-    if(req.path.startsWith('/fx')||req.path.startsWith('/general'))return next();
+    if(req.path.startsWith('/market-making'))return next();
     const bot = await engine.config();
     if (req.query.mode && req.query.mode !== bot.mode || req.query.environment && req.query.environment !== bot.mode)
       throw fault('El entorno cambió. Recargue esta vista.', 'ENVIRONMENT_MISMATCH', 409);
     if (engine.contextBusy && req.method !== 'GET') throw fault('Espere a que termine el cambio de entorno.', 'CONTEXT_BUSY', 409);
     next();
   }));
-  if (fx) app.use('/api/fx',require('./services/fx/routes')(fx));
-  app.get('/api/general/overview',wrap(async(req,res)=>res.json(await require('./services/product-overview').overview(db,engine,fx))));
-  app.get('/api/general/history',wrap(async(req,res)=>res.json(await require('./services/product-history').history(db,await engine.config(),fx?.mode || (await db.FxEngineState.findOne({where:{selected:true},attributes:['mode']}))?.mode || 'PAPER',req.query))));
-  app.get('/api/general/spot-balances',wrap(async(req,res)=>{const account=await fx.adapter.account();const inventory=await fx.inventory();res.json({at:new Date().toISOString(),assets:account.balances.filter(b=>Number(b.free)+Number(b.locked)>0).map(b=>{const owned=Number(inventory.items.find(i=>i.asset===b.asset)?.owned||0),total=Number(b.free)+Number(b.locked);return {asset:b.asset,external:Math.max(0,total-(fx.mode==='LIVE'?owned:0)),valueUSDT:inventory.rates[b.asset]?Math.max(0,total-(fx.mode==='LIVE'?owned:0))*inventory.rates[b.asset]:null};})});}));
 
   app.post(
     "/api/login",
@@ -153,6 +146,12 @@ async function main() {
     // Middleware verifies the existing JWT. Transient DB errors are not auth failures.
     res.json({ token: jwt.sign({ id: req.user.id }, cfg.sessionSecret, { expiresIn: '12h' }) });
   }));
+  app.use('/api/market-making',require('./services/market-making/routes')(marketMaker));
+  app.get('/api/overview',wrap(async(req,res)=>{
+    const overview=await require('./services/dashboard').overview(db,engine), marketMaking=marketMaker.snapshot();
+    if(marketMaking.state==='ERROR') overview.system.state='ATTENTION';
+    res.json({...overview,marketMaking});
+  }));
   app.get(
     "/health",
     wrap(async (req, res) => {
@@ -167,11 +166,11 @@ async function main() {
           db: leaseReady ? "CONNECTED" : "DEGRADED",
           engine: snapshot.state,
           systemHealth: snapshot.systemHealth,
+          marketMaking:marketMaker.snapshot().health,
           ...engine.recoveryStatus(bot, market),
           engineState: snapshot.engineState,
           lease: lock.snapshot(),
           market,
-          fx: fx ? { state:(await fx.store.get('EngineState',fx.mode)).state,mode:fx.mode,market:fx.market.snapshot(fx.p),private:fx.mode==='LIVE'?fx.adapter.health.private:'NOT_REQUIRED' } : { enabled:false, state:'DISABLED', market:{state:'DISABLED'}, private:'NOT_REQUIRED' },
           lastScan: engine.lastScan,
           lastReconciliation: engine.lastReconciliation,
           uptimeSeconds: Math.round(process.uptime()),
@@ -410,7 +409,6 @@ async function main() {
           "ENGINE_MUST_STOP",
           409,
         );
-      if(fx && ((await fx.store.get('EngineState',fx.mode)).state!=='STOPPED'||fx.busy||fx.transition||fx.executor.busy||(await fx.incomplete()).length))throw fault('Detenga FX y resuelva ejecuciones pendientes antes de cambiar credenciales.','FX_MUST_STOP',409);
       if (typeof req.body.apiKey !== 'string' || !req.body.apiKey.trim() || typeof req.body.apiSecret !== 'string' || !req.body.apiSecret.trim())
         throw fault("Ingrese API Key y API Secret.");
       await secrets.saveBinance(req.body.apiKey, req.body.apiSecret);
@@ -711,8 +709,9 @@ async function main() {
     closing = true;
     logger.warn({ reason }, "shutdown started");
     operationalNotifications.stop();
+    await engine.shutdown();
+    await marketMaker.shutdown();
     server.close();
-    await Promise.all([engine.shutdown(),fx?.shutdown()]);
     const deadline = Date.now() + 30000;
     while (requests && Date.now() < deadline) await wait(100);
     if (requests) {
@@ -738,7 +737,7 @@ async function main() {
     );
     void shutdown("uncaughtException");
   });
-  return { server, engine, fx, databaseLease: lock, shutdown };
+  return {server, engine, marketMaker, databaseLease:lock, shutdown};
 }
 const n = (value) => Number(value || 0),
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

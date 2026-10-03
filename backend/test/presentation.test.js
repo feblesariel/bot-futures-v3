@@ -38,8 +38,3 @@ test('scanner projects persisted score/confidence, sorts nulls last and preserve
   assert.equal(rows[2].confidence,45.6539281);assert.equal(rows[2].activeWatch,true);
   assert.equal(rows[3].score,null);assert.equal(rows[3].activeWatch,false);
 });
-test('FX tab counts cover the full filtered set, independent of visible pages', () => {
-  const {opportunityCounts}=require('../src/services/fx/routes');
-  assert.deepEqual(opportunityCounts([{status:'ELIGIBLE',total:'25'},{status:'DETECTED',total:'7'},{status:'EXECUTED',total:'38'},{status:'EXPIRED',total:'14'}]),
-    {ALL:84,ELIGIBLE:25,TERMINAL:52});
-});

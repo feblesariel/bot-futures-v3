@@ -1,6 +1,6 @@
 export function systemStatusRows(data) {
-  const system = data.system || {}, futures = data.futures || {};
-  const credentials = system.futuresCredentials;
+  const system = data.system || {}, futures = data;
+  const credentials = system.credentials;
   const access = credentials?.credentialsState === 'INCOMPLETE'
     ? ['Credenciales incompletas', 'Completá la conexión antes de utilizar LIVE.', 'warn']
     : credentials?.credentialsConfigured
@@ -19,16 +19,15 @@ export function systemStatusRows(data) {
   const infrastructure = (state, detail) => state === 'CONNECTED'
     ? ['Disponible', detail, 'good']
     : ['Requiere atención', 'No se confirmó disponibilidad en esta actualización.', 'warn'];
-  const spot = system.spot === 'DISABLED' || data.fx?.enabled === false
-    ? ['Deshabilitado', 'FX no inicia mercados, WebSockets ni mantenimiento Spot.', 'neutral']
-    : system.spot === 'CONNECTED'
-      ? ['Datos actuales', 'Observador de mercados Spot de FX activo.', 'good']
-      : ['En preparación', 'FX aún no confirmó datos actuales de Spot.', 'warn'];
   return [
     ['Backend', ...infrastructure(system.backend, 'La API respondió a esta actualización.')],
     ['Base de datos', ...infrastructure(system.database, 'El backend pudo consultar la base de datos.')],
     ['Binance Futures · acceso', ...access],
     ['Precios de mercado · Futuros', ...market],
-    ['Binance Spot · FX', ...spot],
+    ...(data.marketMaking ? [['Binance Spot · Market Making', ...(data.marketMaking.state === 'STOPPED'
+      ? ['En espera', 'Sin conexión requerida mientras Market Making está detenido.', 'neutral']
+      : data.marketMaking.health?.public === 'CONNECTED'
+        ? ['Conectado', 'Datos públicos Spot. SHADOW y PAPER no envían órdenes reales.', 'good']
+        : ['Verificando datos', 'Las quotes requieren un libro sincronizado y referencias recientes.', 'warn'])]] : []),
   ].map(([label, text, detail, tone]) => ({label, text, detail, tone}));
 }

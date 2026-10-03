@@ -47,7 +47,7 @@ for (const title of [
 ])
   if (!text.includes("## " + title + "\n"))
     errors.push("Falta sección: " + title);
-if (!text.startsWith("# Trading Bot V3 — Futuros\n"))
+if (!text.startsWith("# Trading Bot V3\n"))
   errors.push("Nombre oficial incorrecto.");
 for (const m of text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g))
   if (
@@ -55,8 +55,9 @@ for (const m of text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g))
     !fs.existsSync(path.resolve(root, m[1].split("#")[0]))
   )
     errors.push("Enlace local inexistente: " + m[1]);
+if (!text.includes("## Market Making\n")) errors.push("Falta Market Making.");
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exitCode = 1;
 } else
-  console.log("Documentation OK: README.md único, 25 secciones canónicas de Futuros.");
+  console.log("Documentation OK: README.md único, Futuros y Market Making.");

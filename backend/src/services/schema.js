@@ -9,7 +9,7 @@ async function initialize(db) {
     !(await db.SchemaMigration.findByPk(NAME))
   )
     throw Error(
-      "La base corresponde al esquema anterior. Detenga ambos servicios y use npm run db:reset-local -- --confirm RESET_LOCAL después de revisar seguridad.",
+      "Baseline incompatible. Revise el esquema antes de aplicar cambios; los datos existentes se conservan.",
     );
   const models = Object.values(db).filter(
     (m) => typeof m?.getTableName === "function",
@@ -70,16 +70,7 @@ async function initialize(db) {
       paperBalance: 0,
     },
   });
-  for (const mode of ["PAPER", "LIVE"]) {
-    await db.FxConfiguration.findOrCreate({
-      where: { mode },
-      defaults: { policy: require("./fx/policy").defaults },
-    });
-    await db.FxEngineState.findOrCreate({
-      where: { mode },
-      defaults: { selected: mode === "PAPER" },
-    });
-  }
+  await db.MarketMakingConfiguration.findOrCreate({where:{singletonKey:1},defaults:{mode:'SHADOW',state:'STOPPED',policy:require('./market-making/policy').defaults}});
   await db.SchemaMigration.findOrCreate({ where: { name: NAME } });
   return { baseline: NAME, tables: models.length };
 }

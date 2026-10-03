@@ -1,5 +1,5 @@
 import React, { useState, useRef } from "react";
-import { useProduct, useApiResource } from "../product-context";
+import { useTrading, useApiResource } from "../trading-context";
 import { api } from "../api";
 import {
   money,
@@ -28,7 +28,6 @@ import {
   Pagination,
   Icon,
 } from "./ui";
-import { FuturesControls } from "./product-controls";
 import PositionDetail from "./position-detail";
 export function PositionView({ id, close }) {
   const r = useApiResource("/positions/" + id);
@@ -45,7 +44,7 @@ export function PositionView({ id, close }) {
   );
 }
 export function Positions({ positions = [] }) {
-  const { refresh } = useProduct(),
+  const { refresh } = useTrading(),
     [selected, setSelected] = useState(null),
     [closing, setClosing] = useState(null),
     [accepted, setAccepted] = useState(false),
@@ -158,9 +157,9 @@ export function Positions({ positions = [] }) {
     </>
   );
 }
-function CloseOwnedPositions() {
-  const { data, refresh } = useProduct(),
-    f = data.futures,
+export function CloseOwnedPositions() {
+  const { data, refresh } = useTrading(),
+    f = data,
     positions = (f.positions || []).filter(
       (p) =>
         !p.external &&
@@ -254,8 +253,7 @@ function CloseOwnedPositions() {
         >
           <p className="hint">
             Se cerrarán únicamente las posiciones propias del entorno {f.mode} y
-            moneda {f.settlementAsset}. Futuros pausará nuevas entradas; FX
-            conserva su funcionamiento independiente.
+            moneda {f.settlementAsset}. El bot pausará nuevas entradas.
           </p>
           <DataTable
             headers={["Contrato", "Dirección", "Margen"]}
@@ -313,143 +311,8 @@ function CloseOwnedPositions() {
     </>
   );
 }
-export function FuturesPanel({ navigate }) {
-  const { data } = useProduct(),
-    f = data.futures,
-    v = data.consolidation.areas.futures,
-    cap = f.capital || {};
-  return (
-    <>
-      <PageHeader
-        title="Futuros"
-        description="Contratos perpetuos de Binance. Capital y riesgo independientes de FX."
-        eyebrow="Binance Futures"
-      >
-        <StatusBadge state={f.state} configured={f.configured} />
-        <Badge tone={f.mode === "LIVE" ? "live" : "paper"}>{f.mode}</Badge>
-        <FuturesControls navigate={navigate} />
-      </PageHeader>
-      {!f.configured && (
-        <Card
-          className="setup-card"
-          title="Futuros todavía no está configurado"
-        >
-          <p>
-            Asigná capital, elegí PAPER o LIVE y revisá los límites de riesgo.
-            PAPER no necesita claves privadas Binance.
-          </p>
-          <Button variant="primary" onClick={() => navigate("futuresSettings")}>
-            Configurar Futuros
-            <Icon name="arrow" />
-          </Button>
-        </Card>
-      )}
-      {f.state === "DEGRADED" && (
-        <ErrorState
-          error={{
-            code: f.degradedReason || f.error?.code || "MARKET_WS_STALE",
-          }}
-        />
-      )}
-      <div className="metrics four">
-        <MetricCard
-          label="Capital asignado"
-          value={money(f.policy?.allocatedCapital, f.settlementAsset)}
-        />
-        <MetricCard label="Disponible" value={money(v.available)} />
-        <MetricCard
-          label="PnL hoy"
-          value={signedMoney(v.pnlToday)}
-          sub="Resultado registrado · UTC"
-        />
-        <MetricCard
-          label="Riesgo abierto"
-          value={money(cap.openRisk, f.settlementAsset)}
-          sub={"Máximo " + percent(f.policy?.maxTotalOpenRiskPct)}
-        />
-      </div>
-      <Card
-        title="Posiciones abiertas"
-        extra={
-          <div className="button-group">
-            <Badge>
-              {f.positions?.filter((p) => !p.external).length || 0} propias
-            </Badge>
-            <CloseOwnedPositions />
-          </div>
-        }
-      >
-        <Positions positions={f.positions || []} />
-      </Card>
-      <div className="bottom-grid">
-        <Card title="Última actividad">
-          <ActivityStatus state={f.state}>
-            {data.activity.find((e) => e.area === "FUTURES")?.message ||
-              (f.state === "RUNNING"
-                ? "Buscando señales dentro de los límites configurados."
-                : f.state === "DEGRADED"
-                  ? "Requiere atención antes de abrir nuevas operaciones."
-                  : "Futuros está detenido. No busca nuevas entradas.")}
-          </ActivityStatus>
-          <dl className="compact-details">
-            <div>
-              <dt>Último escaneo</dt>
-              <dd>{date(f.scan?.last)}</dd>
-            </div>
-            <div>
-              <dt>Mercados del universo</dt>
-              <dd>{f.scan?.counters?.universe ?? "—"}</dd>
-            </div>
-            <div><dt>Elegibles</dt><dd>{f.scan?.counters?.eligible ?? "—"}</dd></div>
-            <div><dt>Analizados en el último escaneo</dt><dd>{f.scan?.counters?.analyzed ?? "—"}</dd></div>
-            <div><dt>Seguimiento activo</dt><dd>{f.scan?.counters?.activeWatch ?? "—"}</dd></div>
-            <div><dt>Oportunidades en evaluación</dt><dd>{f.scan?.counters?.opportunitiesInEvaluation ?? "—"}</dd></div>
-            <div>
-              <dt>Aprendizaje</dt>
-              <dd>
-                {f.learning?.state === "ACTIVE"
-                  ? "Activo"
-                  : f.learning?.sampleCount
-                    ? "Reuniendo evidencia"
-                    : "Sin operaciones suficientes"}
-              </dd>
-            </div>
-          </dl>
-          <Button variant="ghost" onClick={() => navigate("scanner")}>
-            Ver mercados
-            <Icon name="arrow" />
-          </Button>
-        </Card>
-        <Card title="Capital y protección">
-          <dl className="compact-details">
-            <div>
-              <dt>Patrimonio propio</dt>
-              <dd>{money(v.equity)}</dd>
-            </div>
-            <div>
-              <dt>Margen reservado</dt>
-              <dd>{money(v.reserved)}</dd>
-            </div>
-            <div>
-              <dt>PnL acumulado</dt>
-              <dd>{signedMoney(v.pnlTotal)}</dd>
-            </div>
-            <div>
-              <dt>Máximo de posiciones</dt>
-              <dd>{f.policy?.maxOpenPositions}</dd>
-            </div>
-          </dl>
-          <Button variant="ghost" onClick={() => navigate("futuresSettings")}>
-            Revisar configuración
-            <Icon name="arrow" />
-          </Button>
-        </Card>
-      </div>
-    </>
-  );
-}
 export function Markets() {
-  const { data } = useProduct(),
+  const { data } = useTrading(),
     r = useApiResource("/scanner"),
     [busy, setBusy] = useState(false),
     [query, setQuery] = useState(""),
@@ -522,10 +385,10 @@ export function Markets() {
             <tr key={row.symbol}>
               <td><a className="table-primary" href={`https://www.binance.com/es-AR/futures/${encodeURIComponent(row.symbol)}`}
                 target="_blank" rel="noopener noreferrer">{row.symbol} <span aria-hidden="true">↗</span></a></td>
-              <td title={money(row.quoteVolume, row.settlementAsset || data.futures.settlementAsset)}>
+              <td title={money(row.quoteVolume, row.settlementAsset || data.settlementAsset)}>
                 {compactMoney(
                   row.quoteVolume,
-                  row.settlementAsset || data.futures.settlementAsset,
+                  row.settlementAsset || data.settlementAsset,
                 )}
               </td>
               <td>{r.data?.regimes?.[row.symbol]?.name ? status(r.data.regimes[row.symbol].name) : "—"}</td>
@@ -555,7 +418,7 @@ export function Markets() {
   );
 }
 export function FuturesOpportunities() {
-  const { data } = useProduct(),
+  const { data } = useTrading(),
     [filter, setFilter] = useState("active"),
     [page, setPage] = useState(1),
     [detail, setDetail] = useState(null),

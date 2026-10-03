@@ -1,8 +1,7 @@
-import React, { useState, useEffect } from "react";
-import { useProduct, useApiResource } from "../product-context";
-import { api } from "../api";
+import React, { useState } from "react";
+import { useTrading, useApiResource } from "../trading-context";
 import { systemStatusRows } from "../system-status.mjs";
-import { money, signedMoney, weight, assetAmount, date } from "../format";
+import { money, signedMoney, percent, date } from "../format";
 import {
   PageHeader,
   Card,
@@ -14,199 +13,177 @@ import {
   Icon,
   EmptyState,
   DataTable,
-  ErrorState,
   Pagination,
+  ErrorState,
 } from "./ui";
-import { FuturesControls, FxControls } from "./product-controls";
-import { Positions, PositionView } from "./futures";
-import { InventoryTable, CycleDetail } from "./fx";
-function ContextChoice({ value, setValue }) {
+import { EngineControls } from "./engine-controls";
+import { Positions, PositionView, CloseOwnedPositions } from "./futures";
+import { MakerSummary, MakerPortfolio } from "./market-making";
+function CapitalMetrics({ data, portfolio = false }) {
+  const c = data.capital || {},
+    asset = data.settlementAsset;
   return (
-    <div className="segmented compact" aria-label="Tipo de patrimonio">
-      {["PAPER", "LIVE"].map((m) => (
-        <button
-          key={m}
-          className={m === value ? "active" : ""}
-          onClick={() => setValue(m)}
-        >
-          {m === "PAPER" ? "Simulado" : "Real"}
-        </button>
-      ))}
+    <div className="metrics four">
+      <MetricCard
+        label="Patrimonio del bot"
+        value={money(c.botEquity, asset)}
+        sub={
+          data.mode === "PAPER" ? "Fondos simulados" : "Capital propio del bot"
+        }
+      />
+      <MetricCard
+        label="Capital disponible"
+        value={money(c.cashFreeCapital ?? c.freeCapital, asset)}
+        sub="Disponible para nuevas operaciones"
+      />
+      <MetricCard
+        label="Margen reservado"
+        value={money(c.reservedMargin ?? c.usedMargin, asset)}
+        sub="Incluido en el patrimonio"
+      />
+      <MetricCard
+        label={portfolio ? "PnL acumulado" : "PnL del día"}
+        value={signedMoney(
+          portfolio
+            ? (c.accumulatedPnl ?? c.netPnl)
+            : (data.finances?.selected?.realizedPnlToday ?? c.dayNet),
+          asset,
+        )}
+        sub={
+          portfolio
+            ? "Resultado neto registrado"
+            : "Resultado registrado · día UTC"
+        }
+      />
     </div>
   );
 }
-export function ProductCard({ area, navigate }) {
-  const { data } = useProduct(),
-    fut = area === "futures",
-    item = fut ? data.futures : data.fx,
-    values = data.consolidation.areas[area],
-    title = fut ? "Futuros" : "FX",
-    lastActivity = data.activity.find(
-      (e) => e.area === (fut ? "FUTURES" : "FX"),
-    );
-  const metrics = fut
-    ? [
-        [
-          "Capital asignado",
-          money(item.policy?.allocatedCapital, item.settlementAsset),
-        ],
-        ["Disponible", money(values.available)],
-        ["PnL hoy", signedMoney(values.pnlToday)],
-        [
-          "Posiciones abiertas",
-          item.positions?.filter((p) => !p.external).length || 0,
-        ],
-        ["Riesgo abierto", money(item.capital?.openRisk, item.settlementAsset)],
-      ]
-    : [
-        ["Capital asignado", money(item.authorizedCapital)],
-        ["Patrimonio", money(values.equity)],
-        ["Disponible", money(values.available)],
-        ["PnL hoy", signedMoney(values.pnlToday)],
-        ["Ciclos hoy", item.statistics?.arbitragesToday || 0],
-      ];
-  return (
-    <Card className={"product-card " + area}>
-      <div className="product-card-header">
-        <div className="product-title">
-          <span className="product-icon">
-            <Icon name={fut ? "market" : "exchange"} size={24} />
-          </span>
-          <div>
-            <h2>{title}</h2>
-            <p>{fut ? "Contratos perpetuos" : "Arbitraje Binance Spot"}</p>
-          </div>
-        </div>
-        <div className="product-state">
-          <StatusBadge state={fut ? item.state : item.control?.state || item.state} configured={item.configured} />
-          <Badge tone={item.mode === "LIVE" ? "live" : "paper"}>
-            {item.mode}
-          </Badge>
-        </div>
-      </div>
-      <div className="product-metrics">
-        {metrics.map(([label, value]) => (
-          <div key={label}>
-            <span>{label}</span>
-            <strong>{value}</strong>
-          </div>
-        ))}
-      </div>
-      {!fut && (
-        <div className="inventory-mini">
-          {item.inventory?.items
-            ?.filter((i) => ["ARS", "USDT", "USDC"].includes(i.asset))
-            .map((i) => (
-              <div key={i.asset}>
-                <span>{i.asset}</span>
-                <strong>
-                  {Number(i.owned) > 0 ? weight(i.pct) : "Sin asignar"}
-                </strong>
-              </div>
-            ))}
-        </div>
-      )}
-      <ActivityStatus state={item.state}>
-          {!item.configured
-            ? "Definí el capital y los límites para comenzar."
-            : item.state === "DEGRADED"
-              ? "Hay una condición pendiente de revisión."
-              : lastActivity
-                ? lastActivity.message
-                : fut
-                  ? "Sin nuevas operaciones."
-                  : item.state === "RUNNING"
-                    ? "Buscando diferencias relativas de precio."
-                    : "Inventario conservado. Sin nuevas operaciones."}
-      </ActivityStatus>
-      <footer className="product-card-footer">
-        {fut ? (
-          <FuturesControls compact navigate={navigate} />
-        ) : (
-          <FxControls compact navigate={navigate} />
-        )}
-        <Button
-          variant="ghost"
-          onClick={() =>
-            navigate(
-              !item.configured && !fut ? "fxSettings" : fut ? "futures" : "fx",
-            )
-          }
-        >
-          {item.configured || fut ? "Ver" : "Configurar"} {title}
-          <Icon name="arrow" />
-        </Button>
-      </footer>
-    </Card>
-  );
-}
 export function CommandCenter({ navigate }) {
-  const { data, error } = useProduct(),
-    [context, setContext] = useState(data.consolidation.defaultContext),
-    totals = data.consolidation.totals[context];
+  const { data: f, error } = useTrading(),
+    c = f.capital || {},
+    counters = f.scan?.counters || {};
   return (
     <>
       <PageHeader
         title="Trading Bot V3"
         eyebrow="Centro de mando"
-        description="Dos áreas autónomas. Una vista de todo tu sistema."
+        description="Operación, capital y control de Binance Futures."
       />
-      <div className="summary-heading">
-        <div>
-          <h2>Resumen global</h2>
-          <span>
-            {context === "PAPER"
-              ? "Fondos simulados"
-              : "Capital propio del bot"}{" "}
-            · equivalente USDT
-          </span>
+      <Card
+        className="engine-card"
+        title="Estado del motor"
+        description="Contratos perpetuos · Binance USD-M Futures"
+        extra={
+          <div className="button-group">
+            <StatusBadge state={f.state} configured={f.configured} />
+            <Badge tone={f.mode === "LIVE" ? "live" : "paper"}>{f.mode}</Badge>
+            <Badge>{f.settlementAsset}</Badge>
+          </div>
+        }
+      >
+        <div className="engine-operation">
+          <ActivityStatus state={f.state}>
+            {f.activity?.[0]?.message ||
+              (f.state === "RUNNING"
+                ? "Buscando oportunidades dentro de los límites configurados."
+                : "El motor está detenido. No busca nuevas entradas.")}
+          </ActivityStatus>
+          <EngineControls navigate={navigate} compact />
         </div>
-        <ContextChoice value={context} setValue={setContext} />
+        {!f.configured && (
+          <p className="hint">
+            Asigná capital y revisá la configuración antes de comenzar. PAPER
+            utiliza datos públicos.
+          </p>
+        )}
+        {f.state === "DEGRADED" && (
+          <ErrorState error={{ code: f.degradedReason || "MARKET_WS_STALE" }} />
+        )}
+      </Card>
+      <MakerSummary navigate={navigate} />
+      <div className="summary-heading">
+        <h2>Futuros · capital y riesgo</h2>
+        <Badge tone={f.mode === "LIVE" ? "live" : "paper"}>{f.mode}</Badge>
       </div>
-      <div className="metrics four">
-        <MetricCard
-          label="Patrimonio total"
-          value={money(totals.equity)}
-          sub="Futuros + inventario FX"
-        />
-        <MetricCard
-          label="PnL del día"
-          value={signedMoney(totals.pnlToday)}
-          tone={Number(totals.pnlToday) >= 0 ? "positive" : "negative"}
-          sub="Resultado registrado · día UTC"
-        />
-        <MetricCard
-          label="PnL acumulado"
-          value={signedMoney(totals.pnlTotal)}
-          sub="Incluye costos y revalorización del inventario FX"
-        />
-        <MetricCard
-          label="Capital operativo"
-          value={money(totals.available)}
-          sub="Disponible para nuevas operaciones"
-        />
+      <CapitalMetrics data={f} />
+      <div className="bottom-grid">
+        <Card
+          title="Capital y riesgo"
+          extra={
+            <Button variant="ghost small" onClick={() => navigate("portfolio")}>
+              Ver portafolio
+              <Icon name="arrow" />
+            </Button>
+          }
+        >
+          <dl className="compact-details">
+            <div>
+              <dt>Capital asignado</dt>
+              <dd>{money(f.policy?.allocatedCapital, f.settlementAsset)}</dd>
+            </div>
+            <div>
+              <dt>PnL acumulado</dt>
+              <dd>
+                {signedMoney(c.accumulatedPnl ?? c.netPnl, f.settlementAsset)}
+              </dd>
+            </div>
+            <div>
+              <dt>Riesgo abierto</dt>
+              <dd>
+                {money(c.openRisk, f.settlementAsset)} · máximo{" "}
+                {percent(f.policy?.maxTotalOpenRiskPct)}
+              </dd>
+            </div>
+            <div>
+              <dt>Posiciones propias</dt>
+              <dd>
+                {f.positions?.filter((p) => !p.external).length || 0} /{" "}
+                {f.policy?.maxOpenPositions}
+              </dd>
+            </div>
+          </dl>
+        </Card>
+        <Card
+          title="Scanner"
+          description="Del universo al seguimiento activo."
+          extra={
+            <Button variant="ghost small" onClick={() => navigate("scanner")}>
+              Ver mercados
+              <Icon name="arrow" />
+            </Button>
+          }
+        >
+          <div className="scanner-summary">
+            {[
+              ["Universo", "universe"],
+              ["Elegibles", "eligible"],
+              ["Analizados", "analyzed"],
+              ["Seguimiento activo", "activeWatch"],
+              ["Oportunidades en evaluación", "opportunitiesInEvaluation"],
+            ].map(([label, key]) => (
+              <div key={key}>
+                <span>{label}</span>
+                <strong>{counters[key] ?? "—"}</strong>
+              </div>
+            ))}
+          </div>
+          <p className="hint">Último escaneo: {date(f.scan?.last)}</p>
+        </Card>
       </div>
-      {data.consolidation.mixedContexts && (
-        <p className="context-note">
-          Futuros y FX utilizan entornos distintos. Los fondos reales y
-          simulados se muestran por separado.
-        </p>
-      )}
-      <div className="product-grid">
-        <ProductCard area="futures" navigate={navigate} />
-        <ProductCard area="fx" navigate={navigate} />
-      </div>
+      <Card title="Posiciones abiertas" extra={<CloseOwnedPositions />}>
+        <Positions positions={f.positions || []} />
+      </Card>
       <div className="bottom-grid">
         <Card
           title="Actividad reciente"
-          description="Operaciones y cambios relevantes del sistema."
+          description="Operaciones y cambios relevantes del motor."
         >
-          {data.activity.length ? (
+          {f.activity?.length ? (
             <ol className="activity-list">
-              {data.activity.map((e) => (
+              {f.activity.map((e) => (
                 <li key={e.id}>
-                  <span className={"activity-icon " + e.area.toLowerCase()}>
-                    <Icon name={e.area === "FX" ? "exchange" : "chart"} />
+                  <span className="activity-icon">
+                    <Icon name="chart" />
                   </span>
                   <div>
                     <strong>{e.message}</strong>
@@ -219,86 +196,78 @@ export function CommandCenter({ navigate }) {
             </ol>
           ) : (
             <EmptyState title="El sistema está en espera">
-              Las primeras operaciones y cambios de estado aparecerán acá.
+              Las operaciones y cambios de estado aparecerán acá.
             </EmptyState>
           )}
         </Card>
-        <Card title="Estado del sistema" description="Disponibilidad técnica, acceso y datos de mercado." className="system-status-card" extra={error ? <Badge tone="warn">Sin actualizar</Badge> : null}>
-          <p className="system-status-context">{data.futures.mode} · El acceso configurado no implica autorización para operar.</p>
-          {error && <p className="system-status-warning" role="status">No se pudo actualizar el estado. Los indicadores muestran la última respuesta recibida.</p>}
+        <Card
+          title="Estado del sistema"
+          description="Disponibilidad técnica, acceso y datos de mercado."
+          className="system-status-card"
+          extra={error ? <Badge tone="warn">Sin actualizar</Badge> : null}
+        >
+          <p className="system-status-context">
+            {f.mode} · El acceso configurado no implica autorización para
+            operar.
+          </p>
+          {error && (
+            <p className="system-status-warning" role="status">
+              No se pudo actualizar el estado. Se conserva la última respuesta
+              recibida.
+            </p>
+          )}
           <div className="system-status-list">
-            {systemStatusRows(data).map(({label, text, detail, tone}) => (
+            {systemStatusRows(f).map(({ label, text, detail, tone }) => (
               <div className="system-status-row" key={label}>
-                <div><strong>{label}</strong><p>{detail}</p></div>
+                <div>
+                  <strong>{label}</strong>
+                  <p>{detail}</p>
+                </div>
                 <Badge tone={tone}>{text}</Badge>
               </div>
             ))}
           </div>
-          <p className="system-status-footnote">Última actualización: {date(data.at)}</p>
+          <p className="system-status-footnote">
+            Última actualización: {date(f.at)}
+          </p>
         </Card>
       </div>
     </>
   );
 }
-function History({ filter }) {
-  const { data } = useProduct(),
-    [selected, setSelected] = useState(null),
+function History() {
+  const [selected, setSelected] = useState(null),
     [page, setPage] = useState(1),
-    resource = useApiResource(
-      "/general/history?area=" + filter + "&page=" + page + "&pageSize=20",
-    );
-  useEffect(() => {
-    setPage(1);
-  }, [filter]);
-  const futures = (resource.data?.rows || [])
-    .filter((p) => p.area === "FUTURES")
-    .map((p) => ({
-      id: p.id,
-      area: "FUTURES",
-      route: p.symbol + " " + p.side,
-      capital: money(p.initialExposure?.margin ?? p.margin, p.settlementAsset),
-      pnl: p.netPnl,
-      at: p.closedAt,
-      record: p,
-    }));
-  const fx = (resource.data?.rows || [])
-    .filter((c) => c.area === "FX")
-    .map((c) => ({
-      id: c.id,
-      area: "FX",
-      route: c.route?.assets?.join(" → "),
-      capital: assetAmount(c.startAmount, c.startAsset),
-      pnl: c.actual?.netPnlUSDT,
-      at: c.completedAt,
-      record: c,
-    }));
-  const rows = [...futures, ...fx]
-    .filter((r) => filter === "ALL" || r.area === filter)
-    .sort((a, b) => new Date(b.at) - new Date(a.at));
+    r = useApiResource("/history?page=" + page + "&pageSize=20");
   return (
     <>
       <DataTable
-        headers={["Área / operación", "Capital", "Resultado", "Fecha", ""]}
-        loading={resource.loading}
-        error={resource.error}
-        rows={rows.map((r) => (
-          <tr key={r.area + r.id}>
+        headers={[
+          "Contrato / dirección",
+          "Margen inicial",
+          "Resultado",
+          "Fecha",
+          "",
+        ]}
+        loading={r.loading}
+        error={r.error}
+        rows={(r.data?.rows || []).map((p) => (
+          <tr key={p.id}>
             <td>
-              <span className="table-primary">{r.route}</span>
-              <small>
-                {r.area === "FX" ? "FX" : "Futuros"} {r.record.mode}
-              </small>
+              <span className="table-primary">
+                {p.symbol} {p.side}
+              </span>
+              <small>{p.mode}</small>
             </td>
-            <td>{r.capital}</td>
-            <td className={Number(r.pnl) >= 0 ? "positive" : "negative"}>
-              {signedMoney(
-                r.pnl,
-                r.area === "FX" ? "USDT" : r.record.settlementAsset,
-              )}
-            </td>
-            <td>{date(r.at)}</td>
             <td>
-              <Button variant="ghost small" onClick={() => setSelected(r)}>
+              {money(p.initialExposure?.margin ?? p.margin, p.settlementAsset)}
+            </td>
+            <td className={Number(p.netPnl) >= 0 ? "positive" : "negative"}>
+              {signedMoney(p.netPnl, p.settlementAsset)}
+            </td>
+            <td>{date(p.closedAt)}</td>
+            <td>
+              <Button variant="ghost small" onClick={() => setSelected(p.id)}>
                 Detalle
               </Button>
             </td>
@@ -306,172 +275,48 @@ function History({ filter }) {
         ))}
         empty="Todavía no hay operaciones cerradas."
       />
-      <Pagination
-        page={page}
-        pages={resource.data?.pages || 1}
-        setPage={setPage}
-      />
-      {selected?.area === "FUTURES" && (
-        <PositionView id={selected.id} close={() => setSelected(null)} />
-      )}{" "}
-      {selected?.area === "FX" && (
-        <CycleDetail id={selected.id} close={() => setSelected(null)} />
+      <Pagination page={page} pages={r.data?.pages || 1} setPage={setPage} />
+      {selected && (
+        <PositionView id={selected} close={() => setSelected(null)} />
       )}
     </>
   );
 }
-export function Portfolio({ navigate }) {
-  const { data } = useProduct(),
-    context = data.futures.mode,
-    activeFx = data.fx?.enabled !== false && data.fx?.mode === context,
-    [filter, setFilter] = useState("ALL"),
-    [external, setExternal] = useState(null),
-    [externalError, setExternalError] = useState(null),
-    [busy, setBusy] = useState(false),
-    totals = data.consolidation.totals[context];
-  async function readSpot() {
-    setBusy(true);
-    try {
-      setExternal(await api.get("/general/spot-balances"));
-      setExternalError(null);
-    } catch (e) {
-      setExternalError(e);
-    } finally {
-      setBusy(false);
-    }
-  }
+export function Portfolio() {
+  const { data } = useTrading();
   return (
     <>
       <PageHeader
         title="Portafolio"
-        description="Tu capital, su distribución y sus resultados."
+        description="Capital y resultados separados por operación. Los fondos reales y simulados no se suman."
       />
       <div className="summary-heading">
         <div>
-          <h2>Patrimonio del bot</h2>
-          <span>{context === "LIVE" ? "Patrimonio real" : "Patrimonio simulado"} · Los activos personales no están incluidos.</span>
+          <h2>Futuros · patrimonio del bot</h2>
+          <span>
+            {data.mode === "LIVE" ? "Patrimonio real" : "Patrimonio simulado"} ·{" "}
+            {data.settlementAsset} · Los activos personales no están incluidos.
+          </span>
         </div>
-        <Badge tone={context === "LIVE" ? "live" : "paper"}>{context}</Badge>
+        <Badge tone={data.mode === "LIVE" ? "live" : "paper"}>
+          {data.mode}
+        </Badge>
       </div>
-      <div className="metrics four">
-        <MetricCard label="Patrimonio total" value={money(totals.equity)} />
-        <MetricCard
-          label="Capital disponible"
-          value={money(totals.available)}
-        />
-        <MetricCard
-          label="Capital reservado"
-          value={money(totals.reserved)}
-          sub="Ya está incluido en el patrimonio"
-        />
-        <MetricCard label="PnL total" value={signedMoney(totals.pnlTotal)} />
-      </div>
-      <div className="allocation-grid">
-        {["futures", ...(activeFx ? ["fx"] : [])].map((area) => {
-          const v = data.consolidation.areas[area];
-          return (
-            <Card
-              key={area}
-              title={area === "fx" ? "Spot / FX" : "Futuros"}
-              extra={<Badge>{v.mode}</Badge>}
-            >
-              <div className="balance-hero">
-                <span>Patrimonio equivalente</span>
-                <strong>{money(v.equity)}</strong>
-              </div>
-              <dl className="compact-details">
-                <div>
-                  <dt>Capital autorizado</dt>
-                  <dd>{money(v.allocated)}</dd>
-                </div>
-                <div>
-                  <dt>Disponible</dt>
-                  <dd>{money(v.available)}</dd>
-                </div>
-                <div>
-                  <dt>Reservado</dt>
-                  <dd>{money(v.reserved)}</dd>
-                </div>
-                <div>
-                  <dt>PnL acumulado</dt>
-                  <dd>{signedMoney(v.pnlTotal)}</dd>
-                </div>
-              </dl>
-              <Button
-                variant="ghost"
-                onClick={() => navigate(area === "fx" ? "fx" : "futures")}
-              >
-                Ver {area === "fx" ? "FX" : "Futuros"}
-                <Icon name="arrow" />
-              </Button>
-            </Card>
-          );
-        })}
-      </div>
-      {activeFx && <Card
-        title="Capital FX por activo"
-        description="Únicamente inventario propio autorizado a FX."
-      >
-        <InventoryTable inventory={data.fx.inventory} expanded />
-      </Card>}
-      {activeFx && context === "LIVE" && <Card
-        title="Activos externos en Binance Spot"
-        description="Fondos personales o no asignados. Se muestran separados y FX no puede utilizarlos."
-        extra={
-          <Button variant="ghost small" loading={busy} onClick={readSpot}>
-            Consultar saldos
-          </Button>
-        }
-      >
-        {externalError ? (
-          <ErrorState error={externalError} retry={readSpot} />
-        ) : external ? (
-          <DataTable
-            headers={["Activo", "Cantidad externa", "Valor de referencia"]}
-            rows={external.assets.map((i) => (
-              <tr key={i.asset}>
-                <td>{i.asset}</td>
-                <td>{assetAmount(i.external, i.asset)}</td>
-                <td>{money(i.valueUSDT)}</td>
-              </tr>
-            ))}
-            empty="No hay activos externos en esta consulta."
-          />
-        ) : (
-          <p className="hint">
-            La consulta es opcional y necesita una conexión privada Binance.
-            PAPER funciona sin ella.
-          </p>
-        )}
-      </Card>}
+      <CapitalMetrics data={data} portfolio />
       <Card
-        title="Posiciones Futuros"
-        description={"Posiciones del entorno configurado: " + context + "."}
+        title="Posiciones abiertas"
+        description={"Entorno configurado: " + data.mode + "."}
+        extra={<CloseOwnedPositions />}
       >
-        <Positions positions={data.futures.positions || []} />
+        <Positions positions={data.positions || []} />
       </Card>
       <Card
         title="Historial"
-        extra={
-          activeFx ? <div className="segmented compact">
-            {[
-              ["ALL", "Todos"],
-              ["FUTURES", "Futuros"],
-              ["FX", "FX"],
-            ].map(([key, label]) => (
-              <button
-                key={key}
-                className={filter === key ? "active" : ""}
-                onClick={() => setFilter(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div> : null
-        }
+        description="Resultados registrados con fees, funding y detalle de ejecución."
       >
-        <History key={context} filter={activeFx ? filter : "FUTURES"} />
+        <History key={data.mode + "_" + data.settlementAsset} />
       </Card>
+      <MakerPortfolio />
     </>
   );
 }

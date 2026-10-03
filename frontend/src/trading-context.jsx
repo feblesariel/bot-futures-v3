@@ -8,8 +8,8 @@ import React, {
 } from "react";
 import { api, isSessionFailure } from "./api";
 const Context = createContext();
-export const useProduct = () => useContext(Context);
-export function ProductProvider({ children, onLogout }) {
+export const useTrading = () => useContext(Context);
+export function TradingProvider({ children, onLogout }) {
   const [data, setData] = useState(null),
     [error, setError] = useState(null),
     [loading, setLoading] = useState(true),
@@ -19,10 +19,10 @@ export function ProductProvider({ children, onLogout }) {
     if (flight.current) return flight.current;
     const request = (async () => {
       try {
-        const result = await api.get("/general/overview", { timeout: 20000 });
+        const result = await api.get("/overview", { timeout: 20000 });
         if (mounted.current) {
           setData(result);
-          api.mode = result.futures.mode;
+          api.mode = result.mode;
           setError(null);
         }
         return result;

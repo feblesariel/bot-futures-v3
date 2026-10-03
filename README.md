@@ -1,4 +1,6 @@
-# Trading Bot V3 — Futuros
+# Trading Bot V3
+
+Binance Futures y evaluación de Market Making Spot. Futuros mantiene su operación PAPER/LIVE. Market Making funciona exclusivamente en SHADOW/PAPER.
 
 ## Inicio rápido
 
@@ -590,3 +592,75 @@ La fila Opportunity comienza a guardarse durante confirmación; la línea muestr
 | Learning | [learning.js](backend/src/services/learning.js), [learning-confidence.js](backend/src/services/learning-confidence.js) |
 
 Checks documentales: `npm run docs:check` y `git diff --check`. Identificador técnico persistido de estrategia: `3.1`; producto: Trading Bot V3.
+
+## Market Making
+
+Proveedor **pasivo** de liquidez en Binance Spot. Busca cotizar por debajo y por encima de un fair value cuando el spread remunera fees, selección adversa e inventario. Puede permanecer en **NO QUOTE**; actividad y rentabilidad son cosas distintas.
+
+### Modos y primeros pasos
+
+- **SHADOW:** observa mercado real, genera quotes hipotéticas y mide touches, fills conservadores y resultados hipotéticos. Cero órdenes Binance.
+- **PAPER:** simula ejecución, inventario y accounting propios. No toca capital, riesgo, posiciones ni Learning Futures.
+- **LIVE:** fuera de esta versión. `MARKET_MAKING_LIVE_ENABLED=false` por defecto; cambiarlo a true tampoco implementa ni autoriza órdenes reales. No existe un cliente de escritura Spot en este módulo.
+
+En **Market Making → Panel**, PLAY inicia descubrimiento y observación. En **Configuración**, seleccioná un mercado observado y un presupuesto simulado; detené el módulo antes de guardar. El presupuesto se expresa en USDT equivalentes y se convierte a la moneda quote sólo con una referencia pública fresca. El inventario inicial 50/50 es una dotación simulada, no una compra ni una conversión de activos personales.
+
+El capital y mercado de una simulación ya inicializada quedan ligados a su inventario. No se reasignan ni se resetean al editar configuración. SHADOW y PAPER conservan balances separados. **STOP** bloquea nuevas quotes, cancela las simuladas y conserva el inventario; no lo liquida. Restart conserva fills y balances, cancela quotes anteriores y exige PLAY manual. No reproduce trades perdidos durante la desconexión.
+
+### Mercado, fair value y confianza
+
+El scanner filtra contratos Spot TRADING con LIMIT_MAKER y pares de stablecoin contra fiat u otra stablecoin. Los activos preferidos son configurables; ningún símbolo se presupone existente. Se realiza un prefiltro de hasta 32 pares y se observan hasta seis; V1 cotiza **un mercado seleccionado por vez**. La selección inicial considera spread y actividad; la evaluación continua utiliza mediana, P10/P90, profundidad, volatilidad y edge neto sostenible.
+
+Feeds públicos WS: depth diff de 100 ms y aggTrade. REST se limita a metadata, prefiltro, snapshot inicial de 100 niveles y resync. El libro verifica secuencias, expone los mejores 20 niveles y se invalida ante gaps, cruces, stale o pérdida de cobertura. No hay polling REST continuo de books; detenido no mantiene conexiones ni timers de mercado.
+
+Fair value combina referencias válidas: **mid directo peso 4**, **microprice peso 3**, **media de VWAP de cinco niveles por lado peso 1**, y **referencia sintética peso 4** cuando existe una referencia de dos precios fresca. Son pesos iniciales explicables: prioridad al precio directo y una referencia externa; microprice aporta presión local y profundidad tiene menor influencia para evitar que niveles lejanos dominen. La referencia sintética sólo valora precios: no ejecuta conversiones.
+
+Confianza 0–100: base 35 + frescura hasta 20 + consistencia hasta 15 + profundidad hasta 10 + disponibilidad de referencias 5/10 + spread hasta 5, menos penalización de volatilidad hasta 15. Profundidad se normaliza contra 100 USDT equivalentes cuando hay valoración. **No es probabilidad de ganar.** Referencias divergentes, stale o confianza baja impiden cotizar.
+
+### Quotes, inventario y riesgo
+
+`edge neto = spread capturable − 2 × fee maker − costo inventario − buffer adverse selection − buffer ejecución`
+
+También se exige edge positivo por lado tras cuantizar precio/cantidad. El P10 observado debe conservar el edge mínimo; un ensanchamiento fugaz no basta. Fair offset incorpora volatilidad y skew; JOIN acompaña el mejor nivel e IMPROVE permite sólo un tick con edge suficiente. Las quotes permanecen maker, sin cruce ni conversión automática a taker. Binance utiliza [LIMIT_MAKER para órdenes pasivas](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/trading-endpoints); esta versión sólo las simula.
+
+| Factory V1 | Valor / finalidad |
+|---|---|
+| Presupuesto inicial / máximo | 0 / 1.000 USDT equivalentes; asignación explícita |
+| Quote por lado | 2%, permitido 1–5%; reducción por inventario/cautela |
+| Fees sin evidencia privada | mínimo 10 bps maker y 10 bps taker, estimadas |
+| Edge neto / buffers | 3 / adverse 8 / ejecución 2 bps |
+| Inventario objetivo / blando / duro | 50 / 60 / 70%; límite inferior simétrico |
+| Desvío direccional máximo | 20 puntos porcentuales del objetivo |
+| Órdenes abiertas | 2, sin leverage |
+| Pérdida diaria / drawdown | 2% / 3%; hard limits propios |
+| Confianza / dispersión | mínimo 65 / máximo 20 bps |
+| Volatilidad cautelosa / pausa | 10 / 20 bps en ventana corta de 5 s |
+| Markout adverso máximo | promedio de 5 s: −5 bps |
+| Stale book / flujo trades | 3 s / 60 s |
+| Observación previa | 60 s y al menos 20 muestras |
+| Repricing | 3 ticks o fair 5 bps; mínimo 5 s; edad máxima 30 s |
+| Reemplazos | máximo 12 por minuto; luego pausa |
+| Cola / participación / reposo | 1,5 × cantidad delante / 25% del flujo / 1 s |
+| Persistencia | eventos significativos y snapshot cada 60 s; no INSERT por tick |
+
+Las fees se consultan una vez al iniciar el mercado seleccionado, con las credenciales compartidas, mediante GET de comisión por símbolo. Se suman componentes estándar, especiales e impuestos, usando el lado más caro y sin asumir descuento BNB. Si falla o faltan claves, rige la estimación conservadora; una fee configurada menor a 10 bps no reduce ese piso sin evidencia Binance. La evidencia queda asociada a cada quote.
+
+Skew monotónico y acotado: neutral en 50%, mitad de skew en el límite blando y máximo en el duro. Exceso de base aleja BID y acerca ASK; déficit hace lo inverso. El límite duro y la exposición proyectada bloquean el lado que aumentaría riesgo. El tamaño también respeta saldo propio, fees, profundidad y filtros básicos de Binance. No hay martingale, DCA, aumento para recuperar pérdidas ni hedge Futures.
+
+### Fills, markout y PnL
+
+**Touch optimista no significa fill.** El modelo principal sobredimensiona la cola, no acredita cancelaciones delante, utiliza sólo flujo agresor compatible y una participación parcial conservadora. Respeta reposo y permite fills parciales. SHADOW muestra touches y fills conservadores; PAPER utiliza estos últimos para el ledger. Continúa siendo una aproximación: no conoce nuestra posición real en cola ni reproduce toda latencia/competencia y filtros de una ejecución LIVE.
+
+Cada fill deduplicado registra fair, precio, cantidad, fee, flujo, cola y tiempo hasta fill. Markouts: **100 ms, 500 ms, 1 s, 5 s y 30 s**, con signo favorable positivo para el lado ejecutado. Se usa la primera referencia posterior suficientemente cercana: tolerancia máxima de 100 ms o 5% del horizonte. Sin evidencia temporal válida queda **sin datos**, no cero ni un precio inventado. La evaluación segmenta las últimas 500 ejecuciones por mercado, hora UTC, spread y volatilidad.
+
+`PnL neto = spread capturado bruto − fees + PnL de inventario`
+
+Spread capture marca cada fill contra fair contemporáneo; no equivale a un beneficio cerrado de ida/vuelta. Accounting registra además resultado realizado por costo promedio y no realizado del saldo base. Una subida del inventario nunca se presenta como mejora de spread capture. El portafolio muestra ambas áreas por separado y no suma fondos reales, PAPER e hipótesis SHADOW.
+
+Quotes, fills y ledger se actualizan en transacciones; el runtime serializa decisiones y deduplica trades. Los estados operativos provienen del backend: detenido, observando, preparado, cotizando, cauteloso, pausado, recuperando o error. Cautela reduce tamaño y amplía distancia; pausa cancela y sigue observando. Telegram sólo informa inicio/stop y condiciones importantes.
+
+**Evaluación inicial:** se necesita edge después de fees, markout aceptable, inventario controlado, drawdown contenido y muestra suficiente. Muchos fills no demuestran éxito; ninguna métrica promueve a LIVE automáticamente.
+
+### Persistencia
+
+Además de las 14 tablas de acceso/sistema y Futures, el baseline crea sólo cinco entidades nuevas: MarketMakingConfigurations, MarketMakingAccounts, MarketMakingQuotes, MarketMakingFills y MarketMakingObservations. Fuentes de fair, filtros, decisiones de riesgo y simulación viven en contexto JSON auditable; no se crean tablas por tick o por referencia.

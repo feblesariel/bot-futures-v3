@@ -9,8 +9,8 @@ const {mergePolicy}=service('policy');
 const time=Date.parse('2026-09-30T13:01:58.102Z');
 const trade=(asset='BNB',amount='0.00002087')=>({id:413590511,orderId:14264412616,symbol:'SOLUSDC',side:'SELL',price:'121.6200',qty:'0.37',realizedPnl:'0',commission:amount,commissionAsset:asset,time});
 const quote=request=>({asset:request.asset,settlementAsset:request.settlementAsset,asOf:request.at,price:900,source:'VERIFIED_FILL_TIMESTAMP_RATE',reference:'fixture-rate-evidence'});
-test('settlement-asset commission is valued without FX',async()=>{
-  const value=await valueCommissions([trade('USDC','0.02')],'USDC',{},()=>assert.fail('FX not needed'));
+test('settlement-asset commission is valued without price conversion',async()=>{
+  const value=await valueCommissions([trade('USDC','0.02')],'USDC',{},()=>assert.fail('price conversion not needed'));
   assert.equal(value.convertedTotal,0.02);assert.equal(value.status,'VALUED');assert.equal(value.commissions[0].asset,'USDC');
 });
 test('foreign commission uses an auditable rate at the fill timestamp',async()=>{
@@ -32,7 +32,7 @@ test('mixed currency fees never become a summed settlement amount',async()=>{
   const value=await valueCommissions([trade(),{...trade('USDC','0.02'),id:2}],'USDC');
   assert.equal(value.convertedTotal,null);assert.equal(value.knownConvertedTotal,0.02);assert.equal(value.commissions.length,2);
 });
-test('persisted DECIMAL trailing zeros retain verified FX evidence',async()=>{
+test('persisted DECIMAL trailing zeros retain verified price conversion evidence',async()=>{
   const accounting=await valueCommissions([trade()],'USDC',{},quote);
   const fill={exchangeTradeId:String(trade().id),commission:'0.000020870000',commissionAsset:'BNB',executedAt:new Date(time)};
   assert.equal(valuedFillCommission(fill,{settlementAsset:'USDC',thesis:{commissionAccounting:accounting}}),0.00002087*900);

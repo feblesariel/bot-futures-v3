@@ -14,46 +14,41 @@ export const groups = [
   {
     label: "Futuros",
     pages: [
-      {
-        key: "futures",
-        label: "Panel Futuros",
-        path: "/futures",
-        icon: "chart",
-      },
-      {
-        key: "scanner",
-        label: "Mercados",
-        path: "/futures/markets",
-        icon: "market",
-      },
+      { key: "scanner", label: "Mercados", path: "/markets", icon: "market" },
       {
         key: "decisions",
         label: "Oportunidades",
-        path: "/futures/opportunities",
+        path: "/opportunities",
         icon: "routes",
       },
       {
-        key: "futuresSettings",
+        key: "settings",
         label: "Configuración",
-        path: "/futures/configuration",
+        path: "/configuration",
         icon: "settings",
       },
     ],
   },
   {
-    label: "FX",
+    label: "Market Making",
     pages: [
-      { key: "fx", label: "Panel FX", path: "/fx", icon: "exchange" },
+      { key: "maker", label: "Panel", path: "/market-making", icon: "chart" },
       {
-        key: "fxOpportunities",
-        label: "Oportunidades FX",
-        path: "/fx/opportunities",
+        key: "makerMarkets",
+        label: "Mercados",
+        path: "/market-making/markets",
+        icon: "market",
+      },
+      {
+        key: "makerActivity",
+        label: "Quotes y actividad",
+        path: "/market-making/activity",
         icon: "routes",
       },
       {
-        key: "fxSettings",
+        key: "makerSettings",
         label: "Configuración",
-        path: "/fx/configuration",
+        path: "/market-making/configuration",
         icon: "settings",
       },
     ],

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import { useApiResource, useProduct } from "../product-context";
-import { futuresFields, fxFields, strategyField } from "../settings-schema";
+import { useApiResource, useTrading } from "../trading-context";
+import { futuresFields, strategyField } from "../settings-schema";
 import { num, bps, elapsed } from "../format";
 import {
   PageHeader,
@@ -166,7 +166,7 @@ function Saved({ children }) {
 }
 export function FuturesSettings({ connections }) {
   const r = useApiResource("/config"),
-    { refresh } = useProduct(),
+    { refresh } = useTrading(),
     [draft, setDraft] = useState(null),
     [asset, setAsset] = useState("USDT"),
     [busy, setBusy] = useState(false),
@@ -566,9 +566,7 @@ export function FuturesSettings({ connections }) {
         ) : (
           <>
             <p>
-              La conexión Binance se comparte con FX; los fondos y las
-              autorizaciones permanecen separados. No se necesitan permisos de
-              retiro.
+              La conexión Binance se utiliza para Futures LIVE. No se necesitan permisos de retiro.
             </p>
             <div className="form-grid">{field("liveFeeEstimatePct")}</div>
             <Button variant="ghost" onClick={connections}>
@@ -649,7 +647,7 @@ export function FuturesSettings({ connections }) {
         >
           <p>
             Reiniciar elimina la historia simulada de Futuros y crea otro
-            capital inicial. FX y LIVE no se modifican.
+            capital inicial. LIVE no se modifica.
           </p>
           <Button
             variant="danger ghost"
@@ -712,8 +710,7 @@ export function FuturesSettings({ connections }) {
           }}
         >
           <p>
-            Se eliminarán los datos PAPER de Futuros. Esta acción no afecta FX
-            ni fondos reales.
+            Se eliminarán los datos PAPER de Futuros. Esta acción no afecta fondos reales.
           </p>
           <FormField label="Nuevo capital simulado">
             <NumericInput
@@ -722,407 +719,6 @@ export function FuturesSettings({ connections }) {
               onValueChange={setResetCapital}
             />
           </FormField>
-          {error && <ErrorState error={error} />}
-        </ConfirmModal>
-      )}
-    </>
-  );
-}
-export function FxSettings({ connections }) {
-  const r = useApiResource("/fx/config"),
-    { data, refresh } = useProduct(),
-    [draft, setDraft] = useState(null),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState(null),
-    [saved, setSaved] = useState(false),
-    [switchTo, setSwitchTo] = useState(null),
-    [accepted, setAccepted] = useState(false),
-    [reset, setReset] = useState(false);
-  useEffect(() => {
-    if (r.data) setDraft(structuredClone(r.data.policy));
-  }, [r.data]);
-  if (r.loading && !r.data) return <LoadingState />;
-  if (r.error && !r.data)
-    return <ErrorState error={r.error} retry={r.reload} />;
-  if (!draft) return null;
-  const c = r.data,
-    disabled = !data.fx.control?.canConfigure,
-    set = (key, v) => {
-      setDraft((p) => ({ ...p, [key]: v }));
-      setSaved(false);
-    },
-    field = (key) => (
-      <PolicyField
-        key={key}
-        name={key}
-        value={draft[key]}
-        set={(v) => set(key, v)}
-        defaults={c.defaults[key]}
-        meta={fxFields[key]}
-        disabled={disabled}
-      />
-    );
-  async function save() {
-    setBusy(true);
-    setError(null);
-    try {
-      const patch = Object.fromEntries(
-        Object.entries(draft).filter(
-          ([k, v]) => JSON.stringify(v) !== JSON.stringify(c.policy[k]),
-        ),
-      );
-      if (data.fx.bootstrapState === "UNFUNDED") {
-        patch.fundingAmount = Number(draft.fundingAmount);
-        patch.fundingAsset = draft.fundingAsset;
-      }
-      await api.put("/fx/config", {
-        expectedMode: c.mode,
-        revision: c.revision,
-        policy: patch,
-      });
-      await r.reload();
-      await refresh();
-      setSaved(true);
-    } catch (e) {
-      setError(e);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <>
-      <PageHeader
-        title="Configuración FX"
-        description="Capital, inventario y seguridad del arbitraje Spot. Los cambios requieren FX detenido."
-      />
-      {disabled && (
-        <Alert>
-          Detené FX y resolvé cualquier ejecución pendiente antes de modificar
-          su configuración.
-        </Alert>
-      )}
-      <Card title="General">
-        <Environment
-          mode={c.mode}
-          disabled={disabled}
-          onChange={(m) => {
-            if (m !== c.mode) {
-              setSwitchTo(m);
-              setAccepted(false);
-            }
-          }}
-        />
-        <label className="check-field">
-          <input
-            type="checkbox"
-            checked={draft.enabled}
-            disabled={disabled}
-            onChange={(e) => set("enabled", e.target.checked)}
-          />
-          Permitir el inicio autónomo de FX
-        </label>
-      </Card>
-      <Card
-        title="Capital inicial"
-        description="También podés elegirlo al pulsar PLAY FX."
-      >
-        <div className="capital-input-row">
-          <FormField
-            label="Capital"
-            description="Cantidad de la moneda inicial autorizada a FX. Se convierte internamente a equivalente USDT."
-            unit="moneda seleccionada"
-            defaultValue="100 USDT"
-            range="Positivo y hasta el equivalente de 1.000.000 USDT"
-            effect="Aumentarlo amplía la autorización inicial; no incorpora automáticamente fondos personales."
-          >
-            <input
-              type="number"
-              aria-label="Capital FX"
-              value={draft.fundingAmount}
-              min="0.01"
-              step="any"
-              disabled={disabled || data.fx.bootstrapState !== "UNFUNDED"}
-              onChange={(e) => set("fundingAmount", e.target.value)}
-            />
-          </FormField>
-          <FormField label="Moneda">
-            <select
-              value={draft.fundingAsset}
-              disabled={disabled || data.fx.bootstrapState !== "UNFUNDED"}
-              onChange={(e) => set("fundingAsset", e.target.value)}
-            >
-              {["USDT", "USDC", "ARS"].map((a) => (
-                <option key={a}>{a}</option>
-              ))}
-            </select>
-          </FormField>
-        </div>
-        <p className="hint">
-          FX busca mantener aproximadamente un tercio en ARS, USDT y USDC. Son
-          pesos operativos, no una distribución económicamente óptima.
-        </p>
-      </Card>
-      <AdvancedSection
-        title="Inventario"
-        description="Objetivos y bandas de protección"
-      >
-        <div className="form-grid">
-          {["ARS", "USDT", "USDC"].map((a) => (
-            <FormField
-              key={a}
-              label={"Objetivo " + a}
-              description={
-                a === "USDC"
-                  ? "El remanente completa el 100 % automáticamente."
-                  : "Porcentaje objetivo del patrimonio FX equivalente USDT."
-              }
-              unit="%"
-              defaultValue="33,33 %"
-              range="Mayor que 0 y menor que 100; suma 100"
-              effect="Aumentarlo asigna más patrimonio objetivo a esta moneda."
-            >
-              <div className="input-unit">
-                <NumericInput
-                  aria-label={"Objetivo " + a}
-                  value={Number((draft.inventoryTargets[a] * 100).toFixed(2))}
-                  readOnly={a === "USDC"}
-                  disabled={disabled}
-                  precision={2}
-                  onValueChange={(next) => {
-                    const targets = {
-                      ...draft.inventoryTargets,
-                      [a]: Number(next) / 100,
-                    };
-                    targets.USDC = 1 - targets.ARS - targets.USDT;
-                    set("inventoryTargets", targets);
-                  }}
-                />
-                <span>%</span>
-              </div>
-            </FormField>
-          ))}
-        </div>
-        <div className="form-grid">{["softBand", "hardBand"].map(field)}</div>
-      </AdvancedSection>
-      <AdvancedSection
-        title="Oportunidades"
-        description="Edge neto, capital y universo de rutas"
-      >
-        <div className="form-grid">
-          {[
-            "minNetEdgeBps",
-            "executionBufferBps",
-            "minimumExpectedProfit",
-            "maxCycleNotional",
-            "maxCapitalPctPerCycle",
-            "maxRouteLegs",
-            "autoDiscoverBridges",
-            "maxBridgeAssets",
-            "minBridgeVolumeUSDT",
-          ].map(field)}
-        </div>
-        <FormField
-          label="Activos puente permitidos"
-          description="Sólo se utilizan si existen los mercados activos y líquidos necesarios. No forman parte del inventario objetivo."
-          unit="símbolos separados por coma"
-          defaultValue="BTC, ETH, SOL"
-          range="Hasta 8 activos"
-          effect="Agregar activos amplía rutas posibles, sin autorizar trading direccional."
-        >
-          <input
-            value={draft.allowedBridgeAssets.join(", ")}
-            disabled={disabled}
-            onChange={(e) =>
-              set(
-                "allowedBridgeAssets",
-                e.target.value
-                  .split(",")
-                  .map((v) => v.trim().toUpperCase())
-                  .filter(Boolean),
-              )
-            }
-          />
-        </FormField>
-        <p className="info-caption">
-          V1 utiliza un solo ciclo simultáneo para proteger reservas e
-          idempotencia.
-        </p>
-      </AdvancedSection>
-      <AdvancedSection
-        title="Ejecución y preparación"
-        description="Precio protegido, frescura y costo del inventario inicial"
-        open={
-          new URLSearchParams(window.location.search).get("section") ===
-          "execution"
-        }
-      >
-        <div className="form-grid">
-          {[
-            "maxBootstrapCostBps",
-            "maxSlippageBps",
-            "maxBookAgeMs",
-            "maxCycleAgeMs",
-            "maxLegExecutionMs",
-            "maxDailyLossUSDT",
-            "maxRecoveryCostBps",
-            "maxRecoveryNotional",
-          ].map(field)}
-        </div>
-        <p className="info-caption">
-          La preparación inicial y el rebalanceo usan límites distintos. Sus
-          defaults permanecen en 40 bps; no se relajan automáticamente.
-        </p>
-      </AdvancedSection>
-      <AdvancedSection
-        title="Rebalanceo"
-        description="Conversión automática de excedentes y déficits"
-      >
-        <div className="form-grid">
-          {["maxRebalanceCostBps", "rebalanceCooldownMs"].map(field)}
-        </div>
-      </AdvancedSection>
-      {c.mode === "PAPER" ? (
-        <AdvancedSection
-          title="PAPER"
-          description="Costos y latencia simulados"
-        >
-          <div className="form-grid">
-            {["paperFeeBps", "paperLatencyMs", "paperAdverseSlippageBps"].map(
-              field,
-            )}
-          </div>
-        </AdvancedSection>
-      ) : (
-        <AdvancedSection
-          title="LIVE"
-          description="Cuenta privada, ownership y conciliación"
-        >
-          <p>
-            LIVE verifica permisos Spot, saldo libre de la moneda elegida y
-            comisiones de cuenta. Sólo utiliza inventario propio; no requiere
-            permisos de retiro.
-          </p>
-          <div className="form-grid">{field("mismatchToleranceUSDT")}</div>
-          <Button variant="ghost" onClick={connections}>
-            Ver conexiones
-          </Button>
-          {!c.liveAvailable && (
-            <Alert>El servidor tiene deshabilitado el inicio FX LIVE.</Alert>
-          )}
-        </AdvancedSection>
-      )}
-      <AdvancedSection
-        title="Registro de oportunidades"
-        description="Persistencia acotada de cambios materiales"
-      >
-        <div className="form-grid">
-          {[
-            "opportunityMaterialBps",
-            "opportunityMinIntervalMs",
-            "opportunityCooldownMs",
-          ].map(field)}
-        </div>
-      </AdvancedSection>
-      {error && <ErrorState error={error} />}{" "}
-      {saved && <Saved>Configuración FX guardada.</Saved>}
-      <div className="save-bar">
-        <span>Guardar no asigna fondos ni inicia FX.</span>
-        <Button
-          variant="primary"
-          loading={busy}
-          disabled={disabled}
-          onClick={save}
-        >
-          Guardar FX
-        </Button>
-      </div>
-      {c.mode === "PAPER" && (
-        <AdvancedSection
-          title="Administrar simulación"
-          description="Acción limitada a FX PAPER"
-        >
-          <p>
-            Elimina únicamente datos e inventario ficticios FX para probar otro
-            capital inicial. Futuros y LIVE permanecen separados.
-          </p>
-          <Button
-            variant="danger ghost"
-            disabled={disabled}
-            onClick={() => setReset(true)}
-          >
-            Reiniciar FX PAPER
-          </Button>
-        </AdvancedSection>
-      )}
-      {switchTo && (
-        <ConfirmModal
-          title={"Cambiar FX a " + switchTo}
-          close={() => setSwitchTo(null)}
-          confirmLabel="Cambiar entorno"
-          loading={busy}
-          disabled={switchTo === "LIVE" && !accepted}
-          onConfirm={async () => {
-            setBusy(true);
-            try {
-              await api.put("/fx/config", {
-                expectedMode: c.mode,
-                mode: switchTo,
-                confirmLive: switchTo === "LIVE" && accepted,
-              });
-              setSwitchTo(null);
-              await r.reload();
-              await refresh();
-            } catch (e) {
-              setError(e);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <p>
-            Las configuraciones y fondos de cada entorno permanecen separados.
-            Cambiar de entorno no inicia FX.
-          </p>
-          {switchTo === "LIVE" && (
-            <label className="check-field">
-              <input
-                type="checkbox"
-                checked={accepted}
-                onChange={(e) => setAccepted(e.target.checked)}
-              />
-              Entiendo que LIVE utilizará fondos reales cuando lo inicie.
-            </label>
-          )}
-          {error && <ErrorState error={error} />}
-        </ConfirmModal>
-      )}
-      {reset && (
-        <ConfirmModal
-          title="Reiniciar FX PAPER"
-          close={() => setReset(false)}
-          confirmLabel="Eliminar simulación FX"
-          loading={busy}
-          onConfirm={async () => {
-            setBusy(true);
-            try {
-              await api.post("/fx/paper/reset", {
-                expectedMode: "PAPER",
-                confirmation: "RESET FX PAPER",
-              });
-              setReset(false);
-              await r.reload();
-              await refresh();
-            } catch (e) {
-              setError(e);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <p>
-            Se eliminarán los ciclos, inventario e historia simulada de FX.
-            Ningún dato Futuros o LIVE se modifica.
-          </p>
           {error && <ErrorState error={error} />}
         </ConfirmModal>
       )}

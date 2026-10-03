@@ -133,7 +133,7 @@ class AccountingService {
     return { assets: balances, selected, timezone: 'UTC',
       fundingAccumulated: financial?.fundingAccumulated ?? null,
       summary: { unit: 'USD', estimated: bot.mode === 'LIVE',
-        // Supported stablecoins only; this is a stated 1:1 approximation, not FX.
+        // Supported stablecoins only; this is a stated 1:1 approximation.
         totalMarginBalance: balances.length ? balances.reduce((sum, a) => sum + n(a.marginBalance), 0) : null,
         realizedPnlToday: financial && balances.length && balances.every(a => a.realizedPnlToday !== null)
           ? balances.reduce((sum, a) => sum + a.realizedPnlToday, 0) : null,
