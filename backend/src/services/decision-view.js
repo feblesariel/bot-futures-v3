@@ -127,6 +127,8 @@ function detail(op, decisions = [], candidateEvents = []) {
     tradePlan: { entry: op.entryReference, stop: op.stopPrice, target: op.targetPrice, rewardRisk: op.expectedRR, ...(evaluatedAllocation ? op.portfolio.plan : {}), riskPct: evaluatedAllocation ? op.portfolio.plan?.riskPct ?? op.portfolio.plan?.sizing?.effectiveRiskPct ?? op.portfolio.sizing?.effectiveRiskPct : null },
     setupExplanation: (Array.isArray(op.reasons) ? op.reasons : op.reasons?.items || []).filter(x => typeof x === "string").map(presentationText),
     regime: { name: op.regime || null, confidence: number(op.features?.regimeEvidence?.quality ?? op.regimeConfidence), heuristic: data.strategyEngineVersion === '3.1' }, allocation: evaluatedAllocation ? op.portfolio : null,
+    tickSize: op.features?.exchangeFilters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize || null,
+    participation: number(op.features?.['5m']?.volumePaceNormalized),
     technical: { code: history.terminal?.code || op.status, opportunityKey: op.opportunityKey, decisionIds: decisions.map(item => item.id), reasons: reason, candidateId: op.features?.meanReversionEvidence?.candidateId || null },
     missingEvidence: stored.length ? [] : ['El historial anterior no registra todos los motivos de reset ni cada transición. No disponible la evidencia que no se persistió.'] };
 }

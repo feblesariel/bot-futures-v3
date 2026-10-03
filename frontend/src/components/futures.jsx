@@ -1,7 +1,11 @@
+import ContractLink from './contract-link';
+import OpportunityDetail from './opportunity-detail';
 import React, { useState, useRef } from "react";
 import { useTrading, useApiResource } from "../trading-context";
 import { api } from "../api";
 import {
+  pnlTone,
+  buildBinanceFuturesUrl,
   money,
   signedMoney,
   num,
@@ -79,12 +83,7 @@ export function Positions({ positions = [] }) {
         rows={positions.map((p) => (
           <tr key={p.id}>
             <td>
-              <button
-                className="text-button table-primary"
-                onClick={() => setSelected(p.id)}
-              >
-                {p.symbol}
-              </button>
+              <ContractLink symbol={p.symbol} />
               <small>
                 {p.external ? "Externa · sólo lectura" : status(p.strategy)}
               </small>
@@ -97,7 +96,7 @@ export function Positions({ positions = [] }) {
             <td><div className="financial-cell"><strong>{p.leverage != null ? p.leverage + "×" : "—"}</strong><small>{money(p.notional, p.settlementAsset)} nocional</small><small>{money(p.margin, p.settlementAsset)} margen</small><small>{num(p.remainingQuantity ?? p.quantity, 8)} cantidad</small></div></td>
             <td><div className="financial-cell">{price(p.entryPrice,p.tickSize)}<small>{price(p.markPrice ?? p.currentPrice,p.tickSize)}</small></div></td>
             <td
-              className={Number(p.unrealizedPnl) >= 0 ? "positive" : "negative"}
+              className={pnlTone(p.unrealizedPnl)}
             >
               <div className="financial-cell">{signedMoney(p.unrealizedPnl, p.settlementAsset)}<small>{num(p.currentR, 2)} R · Riesgo {money(p.currentRiskUsd ?? p.plannedRiskUsd, p.settlementAsset)}</small></div>
             </td>
@@ -385,7 +384,7 @@ export function Markets() {
           error={scanError || r.error}
           rows={rows.map((row) => (
             <tr key={row.symbol}>
-              <td><a className="table-primary" href={`https://www.binance.com/es-AR/futures/${encodeURIComponent(row.symbol)}`}
+              <td><a className="table-primary" href={buildBinanceFuturesUrl(row.symbol)}
                 target="_blank" rel="noopener noreferrer">{row.symbol} <span aria-hidden="true">↗</span></a></td>
               <td title={money(row.quoteVolume, row.settlementAsset || data.settlementAsset)}>
                 {compactMoney(
@@ -487,7 +486,7 @@ export function FuturesOpportunities() {
           rows={rows.map((o) => (
             <tr key={o.id}>
               <td>
-                <span className="table-primary">{o.symbol}</span>
+                <ContractLink symbol={o.symbol} />
                 <small>{status(o.strategy)}</small>
               </td>
               <td>
@@ -513,59 +512,7 @@ export function FuturesOpportunities() {
       </Card>
       {positionId && <PositionView id={positionId} close={() => setPositionId(null)} />}
       {detailError && <ErrorState error={detailError} />}{" "}
-      {detail && (
-        <Modal
-          title={
-            detail.symbol || detail.summary?.symbol || "Oportunidad Futuros"
-          }
-          close={() => setDetail(null)}
-        >
-          <div className="confirmation-summary">
-            <div><span>Dirección · detectada</span><strong>{detail.direction} · {date(detail.detectedAt)}</strong></div>
-            <div>
-              <span>Estrategia</span>
-              <strong>
-                {status(detail.strategy || detail.summary?.strategy)}
-              </strong>
-            </div>
-            <div>
-              <span>Estado</span>
-              <strong>{detail.statusLabel || status(detail.status || detail.summary?.status)}</strong>
-            </div>
-          </div>
-          <p>
-            {detail.conclusion ||
-              detail.humanReason ||
-              detail.summary?.reason ||
-              "La operación depende de confirmación, calidad de la señal y límites de riesgo."}
-          </p>
-          {!!detail.reasonItems?.length && <><p>Motivos</p><ul>{detail.reasonItems.map(reason => <li key={reason}>{reason}</li>)}</ul></>}
-          <p>{detail.active ? "Puntuación" : "Puntuación final"}: {opportunityScore(detail, detail.scoreMin)}</p>
-          <Card title="Contexto y setup">
-            <p>{status(detail.regime?.name)} · Confianza {num(detail.regime?.confidence, 1)} / 100</p>
-            {(detail.setupExplanation || []).map((text,i) => <p key={i}>{text}</p>)}
-            <dl className="compact-details">{(detail.checklist || []).filter(x => ["PASS", "FAIL"].includes(x.state)).map(item => <div key={item.key}><dt>{item.label}</dt><dd>{item.state === "PASS" ? "✓ Cumplida" : "No cumplida"}</dd></div>)}</dl>
-          </Card>
-          <Card title="Plan de operación">
-            <dl className="compact-details">{[
-              ["Entrada", price(detail.tradePlan?.entry)], ["Stop", price(detail.tradePlan?.stop)], ["Target", price(detail.tradePlan?.target)], ["R:R", num(detail.tradePlan?.rewardRisk,2)],
-              ["Cantidad", detail.tradePlan?.quantity == null ? "Pendiente de sizing" : num(detail.tradePlan.quantity,8)],
-              ["Nocional", money(detail.tradePlan?.notional, detail.settlementAsset)], ["Margen", money(detail.tradePlan?.margin, detail.settlementAsset)],
-              ["Apalancamiento", detail.tradePlan?.leverage != null ? detail.tradePlan.leverage + "×" : "Pendiente de sizing"],
-              ["Riesgo autorizado", money(detail.tradePlan?.riskUsd, detail.settlementAsset)],
-              ["Riesgo %", percent(detail.tradePlan?.riskPct)],
-            ].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-            {detail.positionId && <Button onClick={() => {setPositionId(detail.positionId);setDetail(null);}}>Ver posición</Button>}
-          </Card>
-          <Card title="Evolución de la tesis"><ol className="activity-list">{(detail.timeline || []).filter(x => !["SCORE_RECALCULATED"].includes(x.type)).map((event,i) => <li key={event.key || i}><div><strong>{event.title}</strong><small>{date(event.at)}</small>{event.reason && <p>{event.reason}</p>}</div></li>)}</ol></Card>
-          <details className="technical">
-            <summary>Evidencia de evaluación</summary>
-            <dl className="compact-details">{(detail.checklist || []).map(item =>
-              <div key={item.key}><dt>{item.label}</dt><dd>{item.state === "PASS" ? "Aprobada" : item.state === "FAIL" ? "No cumplida" : "Sin evaluar"}</dd></div>)}</dl>
-            <details><summary>Evidencia técnica</summary><pre>{JSON.stringify(detail.technical, null, 2)}</pre></details>
-          </details>
-        </Modal>
-      )}
+      {detail && <OpportunityDetail detail={detail} close={() => setDetail(null)} viewPosition={id => {setPositionId(id);setDetail(null);}}/>}
     </>
   );
 }

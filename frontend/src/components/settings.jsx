@@ -1,3 +1,4 @@
+import {inputLimits,limitsText} from '../input-limits.mjs';
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { useApiResource, useTrading } from "../trading-context";
@@ -64,27 +65,21 @@ export function PolicyField({
   disabled = false,
   options,
   limits,
+  values,
 }) {
   if (!meta) return null;
   const scale = meta.scale || 1,
     current =
       typeof value === "number" ? Number((value * scale).toFixed(4)) : value,
     def = typeof defaults === "number" ? defaults * scale : defaults;
-  const range =
-    limits?.max != null
-      ? (limits.min ?? limits.exclusiveMinimum ?? 0) +
-        " a " +
-        limits.max +
-        " " +
-        meta.unit
-      : meta.range;
+  const bounds=inputLimits(limits,values,scale),range=limitsText(bounds,meta.unit);
   return (
     <FormField
       label={meta.label}
       description={meta.description}
       unit={meta.unit}
       defaultValue={shown(def, meta)}
-      range={range}
+      range={typeof value !== "boolean" && !options ? range : undefined}
       effect={meta.effect}
     >
       {typeof value === "boolean" ? (
@@ -117,8 +112,11 @@ export function PolicyField({
             aria-label={meta.label}
             value={current ?? ""}
             disabled={disabled}
-            min={limits?.min ?? limits?.exclusiveMinimum}
-            max={limits?.max}
+            min={bounds.min}
+            max={bounds.max}
+            minExclusive={bounds.minExclusive}
+            maxExclusive={bounds.maxExclusive}
+            integer={bounds.integer}
             onValueChange={(next) => set(next === "" ? "" : next / scale)}
           />
           <span>{meta.unit}</span>
@@ -202,6 +200,7 @@ export function FuturesSettings({ connections }) {
         defaults={c.factoryPolicy[key]}
         meta={futuresFields[key]}
         limits={c.policyLimits?.[key]}
+        values={draft}
         disabled={disabled}
       />
     );
@@ -284,7 +283,6 @@ export function FuturesSettings({ connections }) {
             description="Determina si los beneficios realizados amplían el capital operativo autorizado."
             unit="opción"
             defaultValue="Automática"
-            range="Desactivada, manual o automática"
             effect="La reinversión automática amplía el capital operativo con beneficios realizados."
           >
             <select
@@ -322,7 +320,6 @@ export function FuturesSettings({ connections }) {
           description="Aplica los límites de un perfil operativo existente. Revisá los valores antes de guardar."
           unit="perfil"
           defaultValue="Moderado"
-          range="Conservador, moderado, agresivo o personalizado"
           effect="Cambiarlo actualiza los límites de riesgo del perfil elegido."
         >
           <select
@@ -417,7 +414,6 @@ export function FuturesSettings({ connections }) {
               description={help}
               unit="símbolos separados por coma"
               defaultValue="Vacío"
-              range="Símbolos Binance Futures"
               effect="La lista limita el universo; no genera nuevas operaciones."
             >
               <input
@@ -472,6 +468,8 @@ export function FuturesSettings({ connections }) {
                       }
                       defaults={c.factoryPolicy.strategyPolicies[name][key]}
                       meta={strategyField(key, value)}
+                      limits={{...c.strategyLimits?.[key],...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),...(policy.exitMode==="PARTIAL_RUNNER"?c.strategyRunnerLimits?.[key]:{})}}
+                      values={policy}
                       disabled={disabled}
                       options={
                         typeof value === "string"
@@ -676,10 +674,11 @@ export function FuturesSettings({ connections }) {
           <p>
             Se eliminarán los datos PAPER de Futuros. Esta acción no afecta fondos reales.
           </p>
-          <FormField label="Nuevo capital simulado">
+          <FormField label="Nuevo capital simulado" range={limitsText(inputLimits(c.policyLimits?.allocatedCapital),asset)}>
             <NumericInput
               value={resetCapital}
-              min="1"
+              min={inputLimits(c.policyLimits?.allocatedCapital).min}
+              minExclusive={inputLimits(c.policyLimits?.allocatedCapital).minExclusive}
               onValueChange={setResetCapital}
             />
           </FormField>

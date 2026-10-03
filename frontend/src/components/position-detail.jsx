@@ -1,5 +1,7 @@
+import ContractLink from './contract-link';
 import React from "react";
 import {
+  pnlTone,
   money,
   signedMoney,
   price,
@@ -18,14 +20,7 @@ import { CommissionLine, commissionSummary } from "./commissions";
 
 const available = (value, formatter) =>
   value == null || value === "" ? "No disponible" : formatter(value);
-const tone = (value) =>
-  value == null
-    ? ""
-    : Number(value) > 0
-      ? "positive"
-      : Number(value) < 0
-        ? "negative"
-        : "";
+const tone = pnlTone;
 function DetailFields({ fields }) {
   return (
     <dl className="position-fields">
@@ -212,7 +207,7 @@ function PositionTimeline({ position, pending }) {
                   ? `Abrió ${position.side}`
                   : titles[event.type]}
             </h4>
-            <p>{text(event)}</p>
+            <p className={pnlTone(event.data?.netPnl ?? (event.type==="FUNDING_APPLIED"?event.data?.amount:null))}>{text(event)}</p>
           </div>
         </li>
       ))}
@@ -291,7 +286,7 @@ export default function PositionDetail({ position, close }) {
         ],
         ["Cantidad inicial", qty(initial.quantity ?? position.quantity)],
         ["Comisiones", <CommissionLine summary={summary} />],
-        ["Funding", available(realized.funding, (v) => signedMoney(v, asset))],
+        ["Funding", available(realized.funding, (v) => signedMoney(v, asset)), undefined, pnlTone(realized.funding)],
       ]
     : [
         ["Entrada", level(initial.entryPrice ?? position.entryPrice)],
@@ -329,7 +324,7 @@ export default function PositionDetail({ position, close }) {
         ["Riesgo actual", cash(risk.currentRiskUsd ?? position.plannedRiskUsd)],
       ];
   return (
-    <Modal title={position.symbol} className="position-detail" close={close}>
+    <Modal title={<ContractLink symbol={position.symbol} />} className="position-detail" close={close}>
       <header className="position-identity">
         <Badge size="sm" tone={position.side === "LONG" ? "good" : "danger"}>
           {position.side}
@@ -391,14 +386,15 @@ export default function PositionDetail({ position, close }) {
         <h3>{closed ? "Operación cerrada" : "Posición"}</h3>
         <DetailFields fields={[...main,
           ["Apalancamiento", available(initial.leverage ?? position.leverage, v => `${v}×`)],
-          ["Cantidad actual", qty(closed ? initial.quantity : current.quantity ?? position.remainingQuantity ?? position.quantity)],
-          ["Nocional inicial", cash(initial.notional ?? position.notional)],
-          ["Margen inicial", cash(initial.margin ?? position.margin)],
+          ...(!closed ? [["Cantidad actual", qty(current.quantity ?? position.remainingQuantity ?? position.quantity)]] : []),
+          ...(closed || changed(initial.notional,current.notional ?? position.notional) ? [["Nocional inicial", cash(initial.notional ?? position.notional)]] : []),
+          ...(closed || changed(initial.margin,current.margin ?? position.margin) ? [["Margen inicial", cash(initial.margin ?? position.margin)]] : []),
           ["Riesgo inicial", cash(risk.initialRiskUsd ?? position.initialRiskUsd)],
           ["Riesgo inicial %", available(position.thesis?.postFillRisk?.actualRiskPct ?? position.thesis?.allocation?.sizing?.effectiveRiskPct ?? position.entryContext?.postFillRisk?.actualRiskPct, v => `${Number(v).toLocaleString("es-AR",{maximumFractionDigits:2})}%`)],
           ["R:R inicial", available(position.thesis?.opportunity?.expectedRR ?? position.entryContext?.opportunity?.expectedRR, v => `${Number(v).toLocaleString("es-AR",{maximumFractionDigits:2})} R`)],
-          ["Funding acumulado", available(realized.funding, v => signedMoney(v, asset))],
+          ...(!closed ? [["Funding acumulado", available(realized.funding, v => signedMoney(v, asset)), undefined, pnlTone(realized.funding)]] : []),
           ["Stop inicial", level(stop.initialStop ?? position.stopPrice)],
+          ...(closed ? [["Último stop",level(stop.currentStop ?? position.currentStop ?? position.stopPrice)],["Target",level(position.targetPrice)]] : []),
           ["Distancia al stop inicial", Number(position.entryPrice) > 0 && position.stopPrice != null ? `${(Math.abs(Number(position.entryPrice)-Number(position.stopPrice))/Number(position.entryPrice)*100).toLocaleString("es-AR",{maximumFractionDigits:2})}%` : "—"],
           ["Slippage de entrada", available(position.actualSlippagePct, v => `${Number(v).toLocaleString("es-AR",{maximumFractionDigits:4})}%`)],
         ]} />
@@ -446,7 +442,7 @@ export default function PositionDetail({ position, close }) {
             </section>
           )}
           <EntryExplanation position={position} />
-          <details className="technical"><summary>Evidencia técnica y ejecución</summary><p>Apalancamiento: {initial.leverage ?? position.leverage ?? "—"}×</p><pre>{JSON.stringify({orders:position.Orders,fills:position.Fills,entry:position.entryContext || position.thesis,liquidationPrice:position.liquidationPrice},null,2)}</pre></details>
+          <details className="technical"><summary>Evidencia técnica y ejecución</summary><p>Apalancamiento: {initial.leverage ?? position.leverage ?? "—"}×</p><dl className="compact-details">{(position.Fills||[]).map((fill,i)=><div key={fill.id||i}><dt>Fill · {date(fill.executedAt)}</dt><dd>{level(fill.price)} · {qty(fill.quantity)}</dd></div>)}</dl><pre>{JSON.stringify({orders:position.Orders,fills:position.Fills,entry:position.entryContext || position.thesis,liquidationPrice:position.liquidationPrice},null,2)}</pre></details>
         </>
       )}
     </Modal>

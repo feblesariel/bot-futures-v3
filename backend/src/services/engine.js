@@ -581,12 +581,12 @@ class AutonomousEngine {
   validatePolicy(policy, options) {
     validateRiskPolicy(policy, options);
     if (!['OFF', 'AUTOMATIC'].includes(require('./reinvestment').reinvestmentMode(policy))) throw Object.assign(Error('Seleccione Reinvertir ganancias ON u OFF. Actualice la opción desde Configuración.'), { status: 400, code: 'INVALID_POLICY' });
-    const mean = policy.strategyPolicies?.MEAN_REVERSION || {};
+    const mean = policy.strategyPolicies?.MEAN_REVERSION || {}, rsiBounds=require("./policy-validation").rsiBounds;
     if (
       !(
         n(mean.oversold) > n(mean.longMediumThreshold) &&
         n(mean.longMediumThreshold) > n(mean.longExtremeThreshold) &&
-        n(mean.longExtremeThreshold) >= 0
+        n(mean.longExtremeThreshold) >= rsiBounds.longExtremeThreshold.min
       )
     )
       throw Object.assign(
@@ -597,20 +597,21 @@ class AutonomousEngine {
       !(
         n(mean.overbought) < n(mean.shortMediumThreshold) &&
         n(mean.shortMediumThreshold) < n(mean.shortExtremeThreshold) &&
-        n(mean.shortExtremeThreshold) <= 100
+        n(mean.shortExtremeThreshold) <= rsiBounds.shortExtremeThreshold.max
       )
     )
       throw Object.assign(
         Error("RSI SHORT debe cumplir: sobrecompra < medio < extremo ≤ 100."),
         { status: 400, code: "INVALID_STRATEGY_POLICY" },
       );
+    const bounds = require("./policy-validation").strategyExitLimits;
     for (const [name, rules] of Object.entries(policy.strategyPolicies || {})) {
       if (
-        !(n(rules.targetR) > 1) ||
-        !(n(rules.stopAtrBuffer) > 0) ||
-        n(rules.partialFraction) <= 0 ||
-        n(rules.partialFraction) >= 1 ||
-        !(n(rules.timeStopHours) > 0)
+        !(n(rules.targetR) > bounds.targetR.exclusiveMinimum) ||
+        !(n(rules.stopAtrBuffer) > bounds.stopAtrBuffer.exclusiveMinimum) ||
+        n(rules.partialFraction) <= bounds.partialFraction.exclusiveMinimum ||
+        n(rules.partialFraction) >= bounds.partialFraction.exclusiveMaximum ||
+        !(n(rules.timeStopHours) > bounds.timeStopHours.exclusiveMinimum)
       )
         throw Object.assign(
           Error(`Política de salida inválida para ${name}.`),
@@ -1151,7 +1152,7 @@ class AutonomousEngine {
     const view = positionMetrics(position, last, this.market.fresh(position.symbol));
     const metadata = this.universe.get(position.symbol), filters = metadata?.filters || [];
     const cached = this.binance.filters?.get(position.symbol);
-    const enriched = { ...view, ...(this.exits.checkpoints.get(position.id)?.values || {}), ...(isExternal(position) ? { external: true, currentR: null, externalExposure: externalPositionExposure(position) } : {}), tickSize: view.tickSize || cached?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: view.stepSize || cached?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE' && n(f.stepSize) > 0)?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize };
+    const enriched = { ...view, ...(this.exits.checkpoints.get(position.id)?.values || {}), ...(isExternal(position) ? { external: true, currentR: null, externalExposure: externalPositionExposure(position) } : {}), tickSize: view.tickSize || cached?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize || position.exchangeSnapshot?.tick || position.exchangeSnapshot?.filters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize || position.thesis?.opportunity?.featuresSnapshot?.exchangeFilters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize, stepSize: view.stepSize || cached?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE' && n(f.stepSize) > 0)?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize };
     const audit = projectPositionHistory(enriched);
     return audit ? { ...enriched, initialExposure: audit.initialExposure, currentExposure: audit.currentExposure, realizedResult: audit.realizedResult, unrealizedResult: audit.unrealizedResult, riskEvolution: audit.riskEvolution, stopEvolution: audit.stopEvolution, managementState: audit.managementState } : enriched;
   }

@@ -2,7 +2,6 @@ export const groups=[{label:'Trading Bot V3',pages:[
  {key:'center',label:'Centro de mando',path:'/',icon:'grid'},
  {key:'scanner',label:'Mercados',path:'/markets',icon:'market'},
  {key:'decisions',label:'Oportunidades',path:'/opportunities',icon:'routes'},
- {key:'portfolio',label:'Portafolio',path:'/portfolio',icon:'wallet'},
  {key:'settings',label:'Configuración',path:'/configuration',icon:'settings'},
  {key:'connections',label:'Conexiones',path:'/connections',icon:'exchange'},
 ]}];

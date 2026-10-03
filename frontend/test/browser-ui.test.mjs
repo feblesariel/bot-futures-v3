@@ -17,7 +17,7 @@ const require = createRequire(import.meta.url),
   WebSocket = require("../../backend/node_modules/ws");
 test(
   "navigation, market presentation, controls and responsive layouts",
-  { timeout: 120000 },
+  { timeout: 180000 },
   async () => {
     const binary = await browserBinary();
     assert.ok(binary, "Local Edge/Chromium required");
@@ -32,6 +32,7 @@ test(
       settlementAsset: "USDT",
       policy: { ...p, allocatedCapital: 1000 },
       capital: {
+        unrealizedPnl:-12,netPnl:8,accumulatedPnl:0,availableCapital:990,
         botEquity: 1000,
         cashFreeCapital: 1000,
         reservedMargin: 0,
@@ -62,12 +63,13 @@ test(
         },
       },
     };
+    let connectionsConfigured=false, binanceSaves=0, telegramSaves=0;
     const at=new Date().toISOString();
-    const position={id:1,symbol:'BTCUSDT',mode:'PAPER',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,entryPrice:60000,currentPrice:60300,markPrice:60300,quantity:.01,remainingQuantity:.01,notional:600,margin:200,leverage:3,initialRiskUsd:12,plannedRiskUsd:12,stopPrice:58800,currentStop:58800,targetPrice:62640,unrealizedPnl:3,currentR:.25,fees:.27,funding:0,netPnl:-.27,openedAt:at,policySnapshot:p,thesis:{initialExecution:{entryPrice:60000,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12},opportunity:{strategy:'TREND_PULLBACK',regime:'TREND_UP',regimeConfidence:72,score:74,expectedRR:2.2,reasons:['Corrección observada y recuperación de momentum con estructura intacta.']}}};
+    const position={tickSize:'0.01',id:1,symbol:'BTCUSDT',mode:'PAPER',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,entryPrice:60000,currentPrice:60300,markPrice:60300,quantity:.01,remainingQuantity:.01,notional:600,margin:200,leverage:3,initialRiskUsd:12,plannedRiskUsd:12,stopPrice:58800,currentStop:58800,targetPrice:62640,unrealizedPnl:3,currentR:.25,fees:.27,funding:0,netPnl:-.27,openedAt:at,policySnapshot:p,thesis:{initialExecution:{entryPrice:60000,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12},opportunity:{strategy:'TREND_PULLBACK',regime:'TREND_UP',regimeConfidence:72,score:74,expectedRR:2.2,reasons:['Corrección observada y recuperación de momentum con estructura intacta.']}}};
     f.positions=[position];
     const op={id:7,symbol:'BTCUSDT',strategy:'TREND_PULLBACK',direction:'LONG',status:'EXECUTED',statusLabel:'Ejecutada',score:74,scoreMin:60,detectedAt:at,positionId:1,mode:'PAPER',settlementAsset:'USDT'};
-    const opDetail={...op,conclusion:'Entrada ejecutada y protegida.',regime:{name:'TREND_UP',confidence:72},setupExplanation:position.thesis.opportunity.reasons,checklist:[{key:'structure',label:'Estructura intacta',state:'PASS'},{key:'confirmation',label:'Trigger confirmado',state:'PASS'}],tradePlan:{entry:60000,stop:58800,target:62640,rewardRisk:2.2,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12,riskPct:.24},timeline:[{key:'detected',title:'Tesis detectada',at},{key:'confirmed',title:'Confirmación conseguida',at},{key:'entry',title:'Entrada ejecutada',at}],technical:{code:'EXECUTED'}};
-    const known=new Set(['/api/session','/api/overview','/api/config','/api/scanner','/api/decision-opportunities/counts','/api/decision-opportunities','/api/decision-opportunities/7','/api/positions/1','/api/portfolio','/api/history','/api/engine/start','/api/engine/stop']);
+    const opDetail={...op,tickSize:"0.01",participation:.83,conclusion:'Entrada ejecutada y protegida.',regime:{name:'TREND_UP',confidence:72},setupExplanation:position.thesis.opportunity.reasons,checklist:['regime','setup','structure','momentum','volume','confirmation','capital','spread'].map(key=>({key,label:key,state:'PASS'})),tradePlan:{entry:60000,stop:58800,target:62640,rewardRisk:2.2,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12,riskPct:.24},timeline:[{type:'OPPORTUNITY_CREATED',key:'detected',title:'Tesis detectada',at},{type:'CONFIRMATION_CONFIRMED',key:'confirmed',title:'Confirmación conseguida',at},{type:'OPPORTUNITY_EXECUTED',key:'entry',title:'Entrada ejecutada',at}],technical:{code:'EXECUTED'}};
+    const known=new Set(['/api/binance','/api/telegram','/api/logout','/api/session','/api/overview','/api/config','/api/scanner','/api/decision-opportunities/counts','/api/decision-opportunities','/api/decision-opportunities/7','/api/positions/1','/api/portfolio','/api/history','/api/engine/start','/api/engine/stop']);
     const server = await createServer({
       root: path.resolve(import.meta.dirname, ".."),
       configFile: false,
@@ -82,14 +84,27 @@ test(
                 requests.push(u.pathname);
                 if(!known.has(u.pathname)){res.statusCode=404;res.end('{}');return;}
                 let value = { rows: [], total: 0, pages: 1 };
+                if(['/api/binance','/api/telegram'].includes(u.pathname)) {
+                  for await (const chunk of req) { /* Consume only synthetic test credentials. */ }
+                  await pause(600);
+                  if(u.pathname==='/api/binance' && ++binanceSaves===1){res.statusCode=400;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({code:'INVALID_INPUT'}));return;}
+                  if(u.pathname==='/api/telegram')telegramSaves++;
+                  connectionsConfigured=true;value={ok:true};
+                }
                 if(u.pathname === '/api/positions/1') value={...position,...require('../../backend/src/services/position-history').projectPositionHistory(position,[],[],[])};
                 if(u.pathname === '/api/decision-opportunities') value={rows:[op],total:1,pages:1};
                 if(u.pathname === '/api/decision-opportunities/7') value=opDetail;
+                if(u.pathname === '/api/history') value={rows:[{...position,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT',symbol:u.searchParams.get('page')==='2'?'ETHUSDT':'BTCUSDT'}],total:21,pages:2};
+                if(u.pathname === '/api/portfolio') value={costs:{fees:.27,funding:0,pending:0},statistics:[{key:'strategy:TREND_PULLBACK',count:8,eligibleForAdjustment:false,netPnl:2.7},{key:'strategy:BREAKOUT',count:100,eligibleForAdjustment:true,netPnl:8,winRate:52,profitFactor:1.2,expectancyR:.08,averageWinner:4,averageLoser:-3}]};
                 if (u.pathname === "/api/session") value = {ok:true};
                 if (u.pathname === "/api/overview")
                   value = { ...f, at: new Date().toISOString() };
                 if (u.pathname === "/api/config")
                   value = {
+                    binance:connectionsConfigured?{credentialsConfigured:true,status:'CONNECTED',apiKeyMasked:'••••TEST',verification:{canTrade:true,positionMode:'ONE_WAY',assets:['USDT']}}:{credentialsConfigured:false},
+                    telegram:connectionsConfigured?{credentialsConfigured:true,enabled:true,chatIdMasked:'••••1234'}:{credentialsConfigured:false},
+                    policyLimits:require("../../backend/src/services/policy-validation").policyLimits,
+                    strategyLimits:require("../../backend/src/services/policy-validation").strategyLimits,
                     mode: f.mode,
                     state: f.state,
                     settlementAsset: "USDT",
@@ -220,22 +235,40 @@ test(
             (await evaluate("document.body.innerText.slice(0,1200)")),
         );
       };
+      async function checkConnectionModals(width, configured=false) {
+        const before=await evaluate('[...document.querySelectorAll(".connection-card")].map(c=>({width:c.getBoundingClientRect().width,height:c.getBoundingClientRect().height}))');
+        assert.equal(await evaluate('document.querySelectorAll(".connection-card input,.connection-card details").length'),0,'status cards never contain forms');
+        for(const [i,name] of ['Binance','Telegram'].entries()) {
+          await evaluate('[...document.querySelectorAll(".connection-card")]['+i+'].querySelectorAll("button")['+(configured?1:0)+'].click()');
+          await until('!!document.querySelector(".connection-modal input")');
+          assert.equal(await evaluate('document.activeElement===document.querySelector(".connection-modal input")'),true,'focus first field');
+          assert.equal(await evaluate('[...document.querySelectorAll(".connection-modal input")].filter(x=>x.type!=="checkbox").every(x=>x.value==="")'),true,'never prefill stored secrets');
+          assert.equal(await evaluate('document.querySelector(".connection-modal input[type=password]")!==null'),true);
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".connection-card")].map(c=>({width:c.getBoundingClientRect().width,height:c.getBoundingClientRect().height}))'),before,'opening modal preserves cards');
+          assert.equal(await evaluate('document.querySelector(".connection-modal").scrollWidth<=document.querySelector(".connection-modal").clientWidth'),true,'modal width '+width);
+          if(configured&&i===0)assert.equal(await evaluate('document.querySelector(".connection-modal input").placeholder'),'••••TEST');
+          if(process.env.QA_SCREENSHOT_DIR&&[1440,390].includes(width)){const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(path.join(process.env.QA_SCREENSHOT_DIR,'connection-modal-'+name+'-'+width+'.png'),Buffer.from(shot.data,'base64'));}
+          await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+          await until('!document.querySelector("[role=dialog]")');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".connection-card")].map(c=>({width:c.getBoundingClientRect().width,height:c.getBoundingClientRect().height}))'),before,'close preserves cards');
+        }
+      }
       for (const route of [
         "/",
-        "/portfolio",
         "/markets",
         "/opportunities",
         "/configuration",
         "/connections",
       ]) {
         await call("Page.navigate", { url: origin + route });
-        await until('document.querySelectorAll(".sidebar nav a").length===6');
+        await until('document.querySelectorAll(".sidebar nav a").length===5');
         await pause(500);
-        if(['/configuration','/connections'].includes(route)) {
+        if(route==='/')await until('document.querySelector(".history-card tbody tr")&&document.body.innerText.includes("Muestra disponible")');
+        if(route==='/configuration') {
           await until('document.querySelectorAll("details").length>0');
           await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');
         }
-        await until('document.querySelectorAll(".sidebar nav a").length===6');
+        await until('document.querySelectorAll(".sidebar nav a").length===5');
         for (const width of [1920, 1440, 1280, 1024, 768, 390]) {
           await call("Emulation.setDeviceMetricsOverride", {
             width,
@@ -244,6 +277,23 @@ test(
             mobile: width < 600,
           });
           await pause(70);
+          assert.equal(await evaluate('document.querySelector(".topbar [aria-label=Conexiones]")===null'),true);
+          if(route==='/configuration') {await until('!!document.querySelector(".field-limits")');assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Mercados a analizar").getAttribute("max")'), '50');}
+          assert.equal(await evaluate('[...document.querySelectorAll(".sidebar nav a")].some(a=>a.textContent.includes("Portafolio"))'),false);
+          if(route==='/configuration')assert.equal(await evaluate('[...document.querySelectorAll(".form-field")].filter(x=>x.querySelector("select,input[type=checkbox],input[type=radio]")).every(x=>!x.querySelector(".field-limits"))'),true,'no limits on choice controls');
+          if(route==='/connections')await checkConnectionModals(width);
+          if(route==='/connections'&&width>1100)assert.equal(await evaluate('Math.abs(document.querySelectorAll(".connection-card")[0].getBoundingClientRect().height-document.querySelectorAll(".connection-card")[1].getBoundingClientRect().height)<1'),true,'equal connection card heights');
+          if(route==='/') {
+            assert.equal(await evaluate('[...document.querySelectorAll("main h2")].filter(x=>x.textContent==="Posiciones abiertas").length'),1);
+            for(const label of ['Patrimonio del bot','Capital disponible','Margen reservado','PnL no realizado','PnL del día','PnL realizado','PnL acumulado','Drawdown / límite'])assert.equal(await evaluate('([...document.querySelectorAll(".metric>span,dl dt")].filter(x=>x.textContent==='+JSON.stringify(label)+')).length'),1,'unique metric '+label);
+            assert.equal(await evaluate('document.querySelector(".history-card").innerText.includes("Objetivo de beneficio")'),true,'history close reason');
+            assert.equal(await evaluate('document.body.innerText.includes("Muestra insuficiente")&&document.body.innerText.includes("Muestra disponible")'),true,'strategy samples');
+            assert.equal(await evaluate('document.querySelectorAll(".history-card tbody tr").length'),1,'server page only');
+            if(width===390)assert.equal(await evaluate('document.querySelector(".history-card table").getBoundingClientRect().width<=document.querySelector(".history-card").clientWidth'),true,'history uses mobile rows');
+            if(width>1100)assert.equal(await evaluate('Math.abs(document.querySelectorAll(".bottom-grid")[0].querySelectorAll("h2")[0].getBoundingClientRect().top-document.querySelectorAll(".bottom-grid")[0].querySelectorAll("h2")[1].getBoundingClientRect().top)<1'),true,'risk/scanner headers aligned');
+          }
+          if(route==='/')assert.equal(await evaluate('[...document.querySelectorAll(".metric")].find(x=>x.textContent.includes("PnL no realizado")).classList.contains("negative")'),true);
+
           assert.equal(
             await evaluate(
               "document.documentElement.scrollWidth<=innerWidth+2",
@@ -281,6 +331,8 @@ test(
             await until('document.querySelector("[role=dialog]")?.innerText.includes("Apalancamiento")');
             assert.equal(await evaluate('document.querySelector("[role=dialog]").scrollWidth<=document.querySelector("[role=dialog]").clientWidth+2'),true,route+' detail overflow '+width);
             assert.equal(await evaluate('document.querySelector("[role=dialog]").innerText.includes("Apalancamiento")'),true,'leverage visible');
+            assert.equal(await evaluate('document.querySelector("[role=dialog] .contract-link").target'), '_blank');
+            if(route==='/opportunities')assert.equal(await evaluate('document.querySelector("[role=dialog] .technical").open'),false);
             if(process.env.QA_SCREENSHOT_DIR && [1440,390].includes(width)){const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});await writeFile(path.join(process.env.QA_SCREENSHOT_DIR,(route==='/'?'position':'opportunity')+'-detail-'+width+'.png'),Buffer.from(shot.data,'base64'));}
             await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
             await until('!document.querySelector("[role=dialog]")');
@@ -299,11 +351,61 @@ test(
             );
           }
         }
+        if(route==='/') {
+          await evaluate('[...document.querySelectorAll(".history-card button")].find(b=>b.textContent.trim()==="Siguiente").click()');
+          await until('document.querySelector(".history-card").innerText.includes("ETHUSDT")');
+          await evaluate('[...document.querySelectorAll(".history-card button")].find(b=>b.textContent.trim()==="Detalle").click()');
+          await until('!!document.querySelector("[role=dialog]")');
+          await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
+        }
         if (route === "/markets")
           assert.equal(
             await evaluate('document.querySelector(".markets-table a").href'),
             "https://www.binance.com/es-AR/futures/BTCUSDT",
           );
+      }
+
+      connectionsConfigured=true;
+      await call('Page.navigate',{url:origin+'/connections'});
+      await until('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Verificar conexión")');
+      for(const width of [1920,1440,1280,1024,768,390]){
+        await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});await pause(70);
+        await checkConnectionModals(width,true);
+        if(width>1100){
+          assert.equal(await evaluate('Math.abs(document.querySelectorAll(".connection-card")[0].getBoundingClientRect().height-document.querySelectorAll(".connection-card")[1].getBoundingClientRect().height)<1'),true,'configured cards equal height');
+          assert.equal(await evaluate('Math.abs(document.querySelectorAll(".connection-actions>button")[0].getBoundingClientRect().top-document.querySelectorAll(".connection-card")[1].querySelector(".connection-actions>button").getBoundingClientRect().top)<1'),true,'principal actions aligned');
+          assert.equal(await evaluate('Math.abs(document.querySelectorAll(".connection-card .badge")[0].getBoundingClientRect().top-document.querySelectorAll(".connection-card .badge")[1].getBoundingClientRect().top)<1'),true,'badges aligned');
+        }
+        assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),true,'configured connections '+width);
+
+        if(process.env.QA_SCREENSHOT_DIR&&[1440,390].includes(width)){const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});await writeFile(path.join(process.env.QA_SCREENSHOT_DIR,'connections-configured-'+width+'.png'),Buffer.from(shot.data,'base64'));}
+      }
+      async function fillEditor(values) {
+        await evaluate('(()=>{const fields=[...document.querySelectorAll(".connection-modal input")].filter(x=>x.type!=="checkbox");const values='+JSON.stringify(values)+';fields.forEach((field,i)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,values[i]);field.dispatchEvent(new Event("input",{bubbles:true}));});})()');
+      }
+      await evaluate('document.querySelectorAll(".connection-card")[0].querySelectorAll("button")[1].click()');
+      await until('!!document.querySelector(".connection-modal")');
+      await fillEditor(['TEST_PUBLIC_KEY','TEST_NEW_SECRET']);
+      await evaluate('document.querySelector(".connection-modal form").requestSubmit()');
+      await until('document.querySelector(".connection-modal [aria-busy=true]")!==null');
+      assert.equal(await evaluate('document.querySelector(".connection-modal button[type=submit]").disabled'),true,'saving locks submit');
+      await until('!!document.querySelector(".connection-modal [role=alert]")');
+      assert.equal(binanceSaves,1);
+      await evaluate('document.querySelector(".connection-modal form").requestSubmit();document.querySelector(".connection-modal form").requestSubmit()');
+      await until('!document.querySelector(".connection-modal")');
+      assert.equal(binanceSaves,2,'one request per save, no duplicate');
+      await until('document.body.innerText.includes("Credenciales guardadas.")');
+      await evaluate('document.querySelectorAll(".connection-card")[1].querySelectorAll("button")[1].click()');
+      await until('!!document.querySelector(".connection-modal")');
+      await fillEditor(['TEST_BOT_TOKEN','TEST_CHAT']);
+      await evaluate('document.querySelector(".connection-modal form").requestSubmit()');
+      await until('!document.querySelector(".connection-modal")');
+      assert.equal(telegramSaves,1);
+      for(const i of [0,1]) {
+        await evaluate('document.querySelectorAll(".connection-card")['+i+'].querySelectorAll("button")[2].click()');
+        await until('!!document.querySelector("[role=dialog]")');
+        assert.equal(await evaluate('document.querySelector("[role=dialog] .button.danger").textContent'),'Eliminar');
+        await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(x=>x.textContent==="Cancelar").click()');
       }
       await call("Page.navigate", { url: origin + "/" });
       await until('!!document.querySelector(".engine-card")');
@@ -317,11 +419,21 @@ test(
         ),
         true,
       );
+      await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
+      await evaluate('[...document.querySelectorAll(".sidebar button")].find(b=>b.textContent.trim()==="Salir").click()');
+      await until('!!document.querySelector(".login-form")');
+      for(const width of [1920,1440,1280,1024,768,390]){
+        await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});await pause(70);
+        assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),true,'login '+width);
+        assert.equal(await evaluate('document.querySelector(".login-form").getBoundingClientRect().width<=480'),true);
+        assert.equal(await evaluate('document.querySelector(".login-story")===null'),true);
+        if(process.env.QA_SCREENSHOT_DIR&&[1440,390].includes(width)){const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(path.join(process.env.QA_SCREENSHOT_DIR,'login-'+width+'.png'),Buffer.from(shot.data,'base64'));}
+      }
       assert.deepEqual(errors, []);
       assert.ok(requests.includes("/api/scanner"));
       assert.ok(requests.every(x=>known.has(x)),"No unknown API polling");
       console.log(
-        "QA PASS: 6 pages x 6 widths, current configured mode, PAPER confirmation, public contract links",
+        "QA PASS: 5 pages x 6 widths, current configured mode, PAPER confirmation, public contract links",
       );
     } finally {
       if (call) await call("Browser.close").catch(() => {});

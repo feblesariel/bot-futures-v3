@@ -38,3 +38,5 @@ test('scanner projects persisted score/confidence, sorts nulls last and preserve
   assert.equal(rows[2].confidence,45.6539281);assert.equal(rows[2].activeWatch,true);
   assert.equal(rows[3].score,null);assert.equal(rows[3].activeWatch,false);
 });
+
+test('opportunity detail exposes stored exchange tick and participation without changing levels',()=>{const op={id:99,status:'DETECTED',symbol:'ZECUSDT',strategy:'TREND_PULLBACK',direction:'LONG',entryReference:1307.94,stopPrice:1290,targetPrice:1340,features:{exchangeFilters:[{filterType:'PRICE_FILTER',tickSize:'0.01'}],'5m':{volumePaceNormalized:.83}}};const result=detail(op);assert.equal(result.tickSize,'0.01');assert.equal(result.participation,.83);assert.equal(result.tradePlan.entry,1307.94);});

@@ -82,3 +82,10 @@ test('regime confidence displays Spanish locale, exactly one decimal, and never 
  for(const value of [null,undefined,'',NaN])assert.equal(format.formatConfidence(value),'—');
  assert.equal(format.formatConfidence(121.3),'121,3 / 100');assert.equal(format.formatConfidence(-2.34),'-2,3 / 100');
 });
+
+test('canonical Futures prices use fixed tick precision, including fractional ticks',()=>{
+ for(const [tick,values,expected] of [['0.10',[61250,61250.1],['61.250,00','61.250,10']],['0.01',[1307.94,1321,1280.17],['1.307,94','1.321,00','1.280,17']],['0.0001',[.4288,.42],['0,4288','0,4200']],['1e-8',[.00000001],['0,00000001']]])assert.deepEqual(values.map(v=>format.price(v,tick)),expected);
+ assert.equal(format.price(null,'.01'),'—');assert.equal(format.price(.00000001),'0,00000001');
+});
+test('PnL colors distinguish gains, losses and neutral or missing results',()=>{assert.equal(format.pnlTone(1),'positive');assert.equal(format.pnlTone(-1),'negative');for(const value of [0,null,undefined,NaN])assert.equal(format.pnlTone(value),'');});
+test('contract URL uses one escaped public Futures route',()=>{assert.equal(format.buildBinanceFuturesUrl('ZECUSDT'),'https://www.binance.com/es-AR/futures/ZECUSDT');assert.equal(format.buildBinanceFuturesUrl('X/Y'),'https://www.binance.com/es-AR/futures/X%2FY');});

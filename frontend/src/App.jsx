@@ -10,7 +10,7 @@ import {
   ErrorState,
   Alert,
 } from "./components/ui";
-import { CommandCenter, Portfolio } from "./components/general";
+import { CommandCenter } from "./components/general";
 import {
   Markets,
   FuturesOpportunities,
@@ -37,32 +37,9 @@ export function Login({ onLogin }) {
   }
   return (
     <div className="login-page">
-      <div className="login-story">
-        <div className="brand">
-          <span className="brand-mark">V3</span>
-          <span>Trading Bot V3</span>
-        </div>
-        <h1>
-          Tu sistema de trading.
-          <br />
-          <span>Todo bajo control.</span>
-        </h1>
-        <p>
-          Binance USD-M Futures, con
-          límites claros y trazabilidad de cada operación.
-        </p>
-        <div className="login-products">
-          <div>
-            <Icon name="market" />
-            <strong>Futuros</strong>
-            <span>Contratos perpetuos</span>
-          </div>
-        </div>
-        <small>Operación y riesgo bajo control</small>
-      </div>
       <div className="login-form-wrap">
         <form className="login-form" onSubmit={login}>
-          <span className="eyebrow">Trading Bot V3</span>
+          <div className="brand login-brand"><span className="brand-mark">V3</span><span>Trading Bot V3</span></div>
           <h2>Iniciá sesión</h2>
           <p>Accedé a tu centro de mando.</p>
           <label>
@@ -202,14 +179,7 @@ function Workspace({ logout }) {
                   ? "Sistema: operativo"
                   : "Sistema: atención"}
             </Badge>
-            <Button
-              variant="icon ghost"
-              title="Conexiones"
-              aria-label="Conexiones"
-              onClick={() => navigate("connections")}
-            >
-              <Icon name="settings" />
-            </Button>
+
           </div>
         </header>
         <main className="content" key={page}>
@@ -226,7 +196,6 @@ function Workspace({ logout }) {
                 </Alert>
               )}
               {page === "center" && <CommandCenter navigate={navigate} />}{" "}
-              {page === "portfolio" && <Portfolio navigate={navigate} />}{" "}
               {page === "connections" && <Connections />}
               {page === "scanner" && <Markets />}{" "}
               {page === "decisions" && <FuturesOpportunities />}{" "}

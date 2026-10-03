@@ -88,7 +88,7 @@ export const signedMoney = (value, asset = settlementAsset) =>
     : "—";
 export const price = (value, tickSize) =>
   !missing(value) && Number(value) > 0
-    ? num(value, precision(tickSize, Number(value) < 1 ? 6 : 4))
+    ? num(value, Math.max(2, precision(tickSize, 8)), Math.max(2, precision(tickSize, 8)))
     : "—";
 export const quantity = (value, stepSize) =>
   !missing(value) && Number.isFinite(Number(value))
@@ -376,3 +376,6 @@ export const elapsed = (ms) =>
       : Number(ms) < 60000
         ? `${num(Number(ms) / 1000, 1)} s`
         : formatDuration(Number(ms) / 1000);
+
+export const pnlTone = value => value == null || !Number.isFinite(Number(value)) || Number(value) === 0 ? "" : Number(value) > 0 ? "positive" : "negative";
+export const buildBinanceFuturesUrl = symbol => `https://www.binance.com/es-AR/futures/${encodeURIComponent(String(symbol))}`;

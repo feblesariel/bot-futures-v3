@@ -61,3 +61,12 @@ test('hard counts and leverage must be integers; fraction is validated',()=>{
   for(const freeCapital of [NaN,Infinity,null])assert.equal(plan({freeCapital}).reason,'REJECTED_RISK');
   for(const patch of [{maxOpenPositions:2.5},{maxLeverage:1.5},{minimumEffectiveRiskFraction:0},{minimumEffectiveRiskFraction:1.1}])assert.ok(policyIssues(mergePolicy(patch)).length);
 });
+
+test('published numeric strategy bounds are exactly the validation boundaries',()=>{
+ const {strategyLimits}=service('policy-validation');
+ for(const [key,limit] of Object.entries(strategyLimits).filter(([,x])=>x.min!=null&&x.max!=null)){
+  for(const [value,invalid] of [[limit.min,false],[limit.max,false],[limit.min-.001,true],[limit.max+.001,true]]){
+   const p=mergePolicy({strategyPolicies:{TREND_PULLBACK:{[key]:value}}});assert.equal(policyIssues(p).some(x=>x.field==='TREND_PULLBACK.'+key),invalid,key+' '+value);
+  }
+ }
+});

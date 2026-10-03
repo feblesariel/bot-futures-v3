@@ -11,12 +11,6 @@ export function Icon({ name = "grid", size = 20 }) {
         <rect x="14" y="14" width="7" height="7" rx="1.5" />
       </>
     ),
-    wallet: (
-      <>
-        <path d="M4 6h15a2 2 0 0 1 2 2v11H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13" />
-        <path d="M16 10h5v5h-5z" />
-      </>
-    ),
     chart: (
       <>
         <path d="M3 20h18M4 16l5-6 4 3 7-9" />
@@ -95,11 +89,11 @@ export function Card({ title, description, children, extra, className = "" }) {
     <section className={"card " + className}>
       {(title || extra) && (
         <div className="card-head">
-          <div>
+          <div className="card-heading-row">
             <h2>{title}</h2>
-            {description && <p className="hint">{description}</p>}
+            {extra}
           </div>
-          {extra}
+          {description && <p className="hint">{description}</p>}
         </div>
       )}
       {children}
@@ -170,6 +164,9 @@ export function NumericInput({
   precision = 4,
   min,
   max,
+  minExclusive = false,
+  maxExclusive = false,
+  integer = false,
   ...props
 }) {
   const display = (number) =>
@@ -190,6 +187,8 @@ export function NumericInput({
       type="text"
       inputMode="decimal"
       value={text}
+      min={min}
+      max={max}
       aria-valuemin={min}
       aria-valuemax={max}
       onFocus={() => {
@@ -202,6 +201,9 @@ export function NumericInput({
       onChange={(e) => {
         const next = e.target.value;
         if (!/^-?\d*(?:[.,]\d*)?$/.test(next)) return;
+        const value=Number(next.replace(",","."));
+        const invalid=next!==""&&((min!=null&&(minExclusive?value<=min:value<min))||(max!=null&&(maxExclusive?value>=max:value>max))||(integer&&!Number.isInteger(value)));
+        e.target.setCustomValidity(invalid?"Revisá los límites indicados para este campo.":"");
         setText(next);
         if (next === "") onValueChange("");
         else if (Number.isFinite(Number(next.replace(",", "."))))
@@ -238,6 +240,7 @@ export function FormField({
           ? React.cloneElement(child, { id })
           : child,
       )}
+      {range && <small className="field-limits">{range}</small>}
       {(help || description) && (
         <FieldHelp
           description={description || help}
