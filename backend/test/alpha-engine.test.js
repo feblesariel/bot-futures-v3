@@ -35,11 +35,11 @@ function breakout(p=policy('BREAKOUT'),f=features()){
  const engine=new StrategyEngine();engine.detect('TESTUSDT',trend,f,market,p,start);
  return {engine,p,f,op:engine.detect('TESTUSDT',trend,f,market,p,start+15000)[0],now:start+15000};
 }
-test('Pro numerical golden fixtures preserve entry, stop, target and score after Base removal',()=>{
+test('Structural entry, stop and target remain fixed; quality score uses seven components',()=>{
  for(const [side,entry,stop,target]of [['LONG',101.2,98.1,108.02000000000002],['SHORT',98.8,101.9,91.97999999999998]]){
-  const x=tp(undefined,undefined,side),s=score(x.op);assert.equal(x.op.entryReference,entry);assert.equal(x.op.stopPrice,stop);assert.equal(x.op.targetCandidates[0],target);assert.equal(s.score,76.35);assert.equal(s.scoreBreakdown.base,76.353);
+  const x=tp(undefined,undefined,side),s=score(x.op);assert.equal(x.op.entryReference,entry);assert.equal(x.op.stopPrice,stop);assert.equal(x.op.targetCandidates[0],target);assert.equal(s.score,78.64);assert.equal(Object.values(s.scoreBreakdown.weights).reduce((a,b)=>a+b,0),100);
  }
- const b=breakout();assert.equal(b.op.entryReference,101.2);assert.equal(b.op.stopPrice,99.8);assert.equal(b.op.targetCandidates[0],104.42000000000002);assert.equal(score(b.op).score,74.01);
+ const b=breakout();assert.equal(b.op.entryReference,101.2);assert.equal(b.op.stopPrice,99.8);assert.equal(b.op.targetCandidates[0],104.42000000000002);assert.equal(score(b.op).score,72.29);
 });
 test('legacy engine policy or opportunity cannot reach Futures execution or persistence',async()=>{
  const Execution=service('execution'),execution=new Execution(noNetwork,noNetwork,noNetwork);resetModels();
@@ -88,9 +88,9 @@ test('candle-close confirmation uses closed evidence even while the current cand
  assert.equal(engine.revalidateOpportunity(op,trend,f,p,start+1000).valid,true);
  f['5m'].close=100;assert.equal(engine.revalidateOpportunity(op,trend,f,p,start+1000).valid,false);
 });
-test('breakout checks continuous compression, temporal ATR, pace, body, location and extension again',()=>{
+test('breakout hard gates retain compression, participation, direction and extension',()=>{
  const x=breakout();assert.ok(x.op);assert.equal(x.op.breakoutEvidence.referenceAtr,x.f['5m'].referenceAtr);
- for(const [frame,key,value] of [['15m','compression',1.1],['5m','atrExpansionRatio',.9],['5m','volumeRatioRaw',.01],['5m','bodyToRange',.1],['5m','closeLocation',.3],['5m','close',110],['5m','close',100]]){
+ for(const [frame,key,value] of [['15m','compression',1.1],['5m','volumeRatioRaw',.01],['5m','close',110],['5m','close',100]]){
   const changed=structuredClone(x.f);changed[frame][key]=value;
   assert.equal(x.engine.revalidateOpportunity(x.op,trend,changed,x.p,x.now).valid,false,key);
  }
@@ -169,6 +169,7 @@ test('factor analytics align timestamps and remain descriptive without changing 
 });
 test('MR keeps its RSI lifecycle and requires persistent recovery before execution',()=>{
  const p=policy('MEAN_REVERSION'),engine=new StrategyEngine(),f=features(100),regime={name:'RANGE',confidence:65,regimeQuality:60,volatility:'NORMAL'};
+ f['5m'].open=101;f['15m'].rangeLow=90;
  const tick=(rsi,at)=>{f['5m'].rsi=rsi;return engine.detect('TESTUSDT',regime,f,market,p,at);};
  tick(70,start);tick(76,start+1000);tick(84,start+2000);
  assert.equal(engine.context('TESTUSDT').status,'EXTREME_ARMED');
@@ -229,6 +230,7 @@ test('LIVE runner never widens the newly confirmed BE stop when the ATR trailing
 test('MR confirmation and stateless revalidation have PAPER/LIVE strategic parity',()=>{
  const result=mode=>{
   const engine=new StrategyEngine(),p=policy('MEAN_REVERSION',{mode}),f=features(100),regime={name:'RANGE',confidence:65,regimeQuality:60,volatility:'NORMAL'};
+  f['5m'].open=101;f['15m'].rangeLow=90;
   let op;for(const [rsi,elapsed] of [[70,0],[76,1000],[84,2000],[76,3000],[76,18000]]){f['5m'].rsi=rsi;op=engine.detect('TESTUSDT',regime,f,market,p,start+elapsed)[0];}
   assert.ok(op);const validated=engine.revalidateOpportunity(op,regime,f,p,start+18000);assert.equal(validated.valid,true);
   const decision=score(validated.opportunity);return {strategy:decision.strategy,direction:decision.direction,score:decision.score,breakdown:decision.scoreBreakdown,stop:decision.stopPrice,targets:decision.targetCandidates,exitPolicy:decision.exitPolicy,confirmation:decision.confirmation};
@@ -253,4 +255,40 @@ test('a queued Alpha batch cannot use an obsolete persistence certificate after 
  const x=tp(),Engine=service('engine'),engine=Object.create(Engine.prototype),clock=Date.now;
  Object.assign(engine,{strategies:x.engine,market:{fresh:()=>true,timeframeFresh:()=>true,features:()=>x.f},universe:{get:()=>({...market,eligible:true})},features:new Map()});
  try{Date.now=()=>x.now;const proposal=structuredClone(x.op);assert.equal(engine.validateOpportunity(proposal,x.p).valid,true);x.engine.alphaPending.clear();assert.equal(engine.validateOpportunity(proposal,x.p).status,'REJECTED_SETUP_NO_LONGER_VALID');}finally{Date.now=clock;}
+});
+
+test('quality is continuous above the participation floor; safety gates still reject',()=>{
+ const x=breakout();
+ for(const [key,value] of [['atrExpansionRatio',.9],['bodyToRange',.1],['closeLocation',.3],['volumeRatioRaw',.1]]) {
+  const f=structuredClone(x.f);f['5m'][key]=value;
+  const next=x.engine.revalidateOpportunity(x.op,trend,f,x.p,x.now);
+  assert.equal(next.valid,true,key);
+  assert.ok(score(next.opportunity).score < score(x.op).score,key+' reduces quality');
+ }
+ const y=tp();y.f['5m'].rsi=45;
+ assert.equal(y.engine.revalidateOpportunity(y.op,trend,y.f,y.p,y.now).valid,true,'RSI is quality, not another trigger gate');
+ y.f['5m'].roc5=-.01;assert.equal(y.engine.revalidateOpportunity(y.op,trend,y.f,y.p,y.now).valid,false,'contrary momentum invalidates trigger');
+});
+test('score quality weights total 100, learning is capped and correlation belongs to risk',()=>{
+ const op={regimeConfidence:100,volatilitySuitability:100,setupQuality:100,momentumQuality:100,structureQuality:100,expectedRR:3,liquidityQuality:100,spreadPct:0,funding:0,volumeQuality:100};
+ assert.equal(score(op).score,100);
+ assert.equal(score(op,{historicalAdjustment:-20}).score,98);
+ assert.equal(score({...op,setupQuality:0},{historicalAdjustment:20}).score,82);
+ assert.equal(score(op,{correlation:1}).score,100);
+});
+test('mean reversion needs actual price reversal and room inside the range',()=>{
+ const p=policy('MEAN_REVERSION'),engine=new StrategyEngine(),f=features(100),regime={name:'RANGE',confidence:65,volatility:'NORMAL'};
+ f['5m'].open=101;f['15m'].rangeLow=90;
+ let op;for(const [rsi,elapsed] of [[70,0],[76,1000],[84,2000],[76,3000],[76,18000]]){f['5m'].rsi=rsi;op=engine.detect('TESTUSDT',regime,f,market,p,start+elapsed)[0];}
+ assert.ok(op);assert.ok(op.targetCandidates[0] > f['15m'].rangeLow);
+ f['5m'].open=99;assert.equal(engine.revalidateOpportunity(op,regime,f,p,start+18000).valid,false);
+});
+
+test('RSI recovery waits for price reversal without consuming its candidate',()=>{
+ const p=policy('MEAN_REVERSION'),engine=new StrategyEngine(),f=features(100),regime={name:'RANGE',confidence:65,volatility:'NORMAL'};
+ f['5m'].open=99;f['15m'].rangeLow=90;
+ for(const [rsi,elapsed] of [[70,0],[76,1000],[84,2000],[76,3000]]){f['5m'].rsi=rsi;assert.equal(engine.detect('TESTUSDT',regime,f,market,p,start+elapsed).length,0);}
+ const candidate=engine.context('TESTUSDT').candidate;assert.ok(candidate);assert.equal(engine.context('TESTUSDT').status,'EXTREME_ARMED');
+ f['5m'].open=101;assert.equal(engine.detect('TESTUSDT',regime,f,market,p,start+4000).length,0);
+ const op=engine.detect('TESTUSDT',regime,f,market,p,start+19000)[0];assert.ok(op);assert.equal(op.meanReversionEvidence.candidateId,candidate.candidateId);
 });

@@ -248,8 +248,8 @@ export function FuturesSettings({ connections }) {
   return (
     <>
       <PageHeader
-        title="Configuración Futuros"
-        description="Capital, límites y comportamiento de Futuros. Sus cambios requieren el área detenida."
+        title="Configuración"
+        description="Capital, límites y comportamiento de Futuros. Los cambios requieren el motor detenido."
       />
       {disabled && <Alert>{c.configurationAccess.reason}</Alert>}
       <Card title="General">
@@ -450,9 +450,14 @@ export function FuturesSettings({ connections }) {
               description={policy.enabled ? "Habilitada" : "Desactivada"}
               key={name}
             >
-              <div className="form-grid">
+              {[
+                ["Entrada y setup", key => !managementKeys.has(key) && !key.startsWith("confirmation")],
+                ["Confirmación", key => key.startsWith("confirmation")],
+                ["Stop y target", key => ["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR"].includes(key)],
+                ["Gestión de posición", key => managementKeys.has(key) && !["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR"].includes(key)],
+              ].map(([section, include]) => <section key={section}><h3>{section}</h3><div className="form-grid">
                 {Object.entries(policy)
-                  .filter(([key]) => !managementKeys.has(key))
+                  .filter(([key]) => include(key))
                   .sort(([, a], [, b]) => Number(typeof b === "boolean") - Number(typeof a === "boolean"))
                   .map(([key, value]) => (
                     <PolicyField
@@ -483,53 +488,12 @@ export function FuturesSettings({ connections }) {
                       }
                     />
                   ))}
-              </div>
+              </div></section>)}
             </AdvancedSection>
           ))}
         </div>
       </Card>
-      <Card
-        title="Gestión de posiciones"
-        description="Límites de pérdida, objetivos y administración de cada estrategia."
-      >
-        <div className="strategy-list">
-          {Object.entries(draft.strategyPolicies).map(([name, policy]) => (
-            <AdvancedSection key={name} title={strategyNames[name]}>
-              <div className="form-grid">
-                {Object.entries(policy)
-                  .filter(([key]) => managementKeys.has(key))
-                  .sort(([, a], [, b]) => Number(typeof b === "boolean") - Number(typeof a === "boolean"))
-                  .map(([key, value]) => (
-                    <PolicyField
-                      key={key}
-                      name={key}
-                      value={value}
-                      set={(v) =>
-                        set("strategyPolicies", {
-                          ...draft.strategyPolicies,
-                          [name]: { ...policy, [key]: v },
-                        })
-                      }
-                      defaults={c.factoryPolicy.strategyPolicies[name][key]}
-                      meta={strategyField(key, value)}
-                      disabled={disabled}
-                      options={
-                        typeof value === "string"
-                          ? key === "exitMode"
-                            ? name === "MEAN_REVERSION"
-                              ? ["HARD_TARGET"]
-                              : ["HARD_TARGET", "PARTIAL_RUNNER"]
-                            : ["SWING", "ATR", "R_BASED"]
-                          : undefined
-                      }
-                    />
-                  ))}
-              </div>
-            </AdvancedSection>
-          ))}
-        </div>
-      </Card>
-      <AdvancedSection
+<AdvancedSection
         title="Evaluación y aprendizaje"
         description="Calidad mínima y evidencia histórica"
       >
@@ -583,14 +547,14 @@ export function FuturesSettings({ connections }) {
       {error && <ErrorState error={error} />}{" "}
       {saved && <Saved>Configuración Futuros guardada.</Saved>}
       <div className="save-bar">
-        <span>Los cambios no inician Futuros.</span>
+        <span>Guardar no inicia el motor.</span>
         <Button
           variant="primary"
           disabled={disabled}
           loading={busy}
           onClick={save}
         >
-          Guardar Futuros
+          Guardar cambios
         </Button>
       </div>
       <AdvancedSection
@@ -643,7 +607,7 @@ export function FuturesSettings({ connections }) {
       {c.mode === "PAPER" && (
         <AdvancedSection
           title="Administrar simulación"
-          description="Acción limitada a PAPER Futuros"
+          description="Acción limitada a la simulación PAPER"
         >
           <p>
             Reiniciar elimina la historia simulada de Futuros y crea otro

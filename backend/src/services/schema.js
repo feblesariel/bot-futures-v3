@@ -1,15 +1,8 @@
-const NAME = "001-trading-bot-v3";
+
 async function initialize(db) {
   const qi = db.sequelize.getQueryInterface(),
     existing = new Set(
       (await qi.showAllTables()).map((t) => String(t).toLowerCase()),
-    );
-  if (
-    existing.has("schemamigrations") &&
-    !(await db.SchemaMigration.findByPk(NAME))
-  )
-    throw Error(
-      "Baseline incompatible. Revise el esquema antes de aplicar cambios; los datos existentes se conservan.",
     );
   const models = Object.values(db).filter(
     (m) => typeof m?.getTableName === "function",
@@ -70,8 +63,15 @@ async function initialize(db) {
       paperBalance: 0,
     },
   });
-  await db.MarketMakingConfiguration.findOrCreate({where:{singletonKey:1},defaults:{mode:'SHADOW',state:'STOPPED',policy:require('./market-making/policy').defaults}});
-  await db.SchemaMigration.findOrCreate({ where: { name: NAME } });
-  return { baseline: NAME, tables: models.length };
+  return { tables: models.length };
 }
-module.exports = { NAME, initialize };
+async function verify(db) {
+  const qi=db.sequelize.getQueryInterface(), tables=new Set((await qi.showAllTables()).map(x=>String(x).toLowerCase()));
+  for(const model of Object.values(db).filter(x=>typeof x?.getTableName==='function')) {
+    const name=model.getTableName();
+    if(!tables.has(name.toLowerCase())) throw Error('Falta '+name+'. Ejecute npm run db:init.');
+    const columns=await qi.describeTable(name);
+    if(Object.keys(model.getAttributes()).some(key=>!columns[key])) throw Error('Esquema incompatible en '+name+'. Revise la inicialización de la DB.');
+  }
+}
+module.exports = { initialize, verify };

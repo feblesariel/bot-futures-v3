@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from "react";
-import { status, money, signedMoney } from "../format";
+import { status } from "../format";
 import { presentError } from "../errors";
 export function Icon({ name = "grid", size = 20 }) {
   const paths = {
@@ -164,25 +164,6 @@ export function Button({
     </button>
   );
 }
-export function FinancialValue({
-  value,
-  asset = "USDT",
-  signed = false,
-  className = "",
-}) {
-  const tone = signed
-    ? Number(value) > 0
-      ? "positive"
-      : Number(value) < 0
-        ? "negative"
-        : ""
-    : "";
-  return (
-    <span className={"financial-value " + tone + " " + className}>
-      {signed ? signedMoney(value, asset) : money(value, asset)}
-    </span>
-  );
-}
 export function NumericInput({
   value,
   onValueChange,
@@ -316,17 +297,6 @@ export function Alert({ children, tone = "warn" }) {
   return (
     <div className={"alert " + tone} role="status">
       {children}
-    </div>
-  );
-}
-export function HealthIndicator({ label, healthy = true, text }) {
-  return (
-    <div className="health-indicator">
-      <span>
-        <i className={"status-dot " + (healthy ? "good" : "warn")} />
-        {label}
-      </span>
-      <strong>{text || (healthy ? "Operativo" : "En preparación")}</strong>
     </div>
   );
 }
@@ -509,10 +479,3 @@ export function Pagination({ page, pages, setPage }) {
 export function BadgeGroup({ children }) {
   return <div className="badge-group">{children}</div>;
 }
-export function ButtonGroup({ children }) {
-  return <div className="button-group">{children}</div>;
-}
-export const Input = (props) => <input {...props} />;
-export const Select = ({ children, ...props }) => (
-  <select {...props}>{children}</select>
-);

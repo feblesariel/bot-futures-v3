@@ -55,9 +55,9 @@ for (const m of text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g))
     !fs.existsSync(path.resolve(root, m[1].split("#")[0]))
   )
     errors.push("Enlace local inexistente: " + m[1]);
-if (!text.includes("## Market Making\n")) errors.push("Falta Market Making.");
+if (!text.includes("npm run db:init")) errors.push("Falta inicialización canónica.");
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exitCode = 1;
 } else
-  console.log("Documentation OK: README.md único, Futuros y Market Making.");
+  console.log("Documentation OK: README.md único, Binance Futures.");

@@ -183,6 +183,10 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
   };
 
   const timeline = [];
+  const thesis=p.thesis?.opportunity;
+  const detected=iso(thesis?.timestamp ?? thesis?.createdAt),confirmed=iso(thesis?.confirmation?.confirmationAt ?? thesis?.featuresSnapshot?.signalConfirmation?.confirmationAt);
+  if(detected)timeline.push({id:'detected:'+p.id,type:'OPPORTUNITY_DETECTED',at:detected,data:{strategy:p.strategy}});
+  if(confirmed)timeline.push({id:'confirmed:'+p.id,type:'OPPORTUNITY_CONFIRMED',at:confirmed,data:{}});
   const openedAt = entryFills.map(fill => iso(fill.executedAt)).filter(Boolean).sort()[0] || iso(p.openedAt) || iso(p.createdAt);
   timeline.push({
     id: `opened:${p.id}`, type: 'POSITION_OPENED', at: openedAt,

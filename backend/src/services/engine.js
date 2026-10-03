@@ -580,7 +580,7 @@ class AutonomousEngine {
   }
   validatePolicy(policy, options) {
     validateRiskPolicy(policy, options);
-    if (!['OFF', 'AUTOMATIC'].includes(require('./reinvestment').reinvestmentMode(policy))) throw Object.assign(Error('Seleccione Reinvertir ganancias ON u OFF. Las configuraciones MANUAL requieren npm run migrate.'), { status: 400, code: 'INVALID_POLICY' });
+    if (!['OFF', 'AUTOMATIC'].includes(require('./reinvestment').reinvestmentMode(policy))) throw Object.assign(Error('Seleccione Reinvertir ganancias ON u OFF. Actualice la opción desde Configuración.'), { status: 400, code: 'INVALID_POLICY' });
     const mean = policy.strategyPolicies?.MEAN_REVERSION || {};
     if (
       !(
@@ -1260,14 +1260,15 @@ class AutonomousEngine {
         (a, b) =>
           b.op.score - a.op.score ||
           b.op.expectedRR - a.op.expectedRR ||
+          b.op.structureQuality - a.op.structureQuality ||
           b.op.liquidity - a.op.liquidity ||
           a.op.spreadPct - b.op.spreadPct ||
           Math.abs(a.op.funding) - Math.abs(b.op.funding) ||
           a.op.symbol.localeCompare(b.op.symbol) || a.op.strategy.localeCompare(b.op.strategy),
       );
       const batchId = randomUUID();
-      const comparison = prepared.map(({op}) => ({symbol:op.symbol,strategy:op.strategy,direction:op.direction,score:op.score,expectedRR:op.expectedRR,liquidity:op.liquidity,spreadPct:op.spreadPct,funding:op.funding}));
-      prepared.forEach(({op},index) => { op.batchSelection={id:batchId,rank:index+1,comparedAt:new Date().toISOString(),tieBreakOrder:['score','expectedRR','liquidity','spreadPct','absFunding','symbol','strategy'],candidates:comparison}; });
+      const comparison = prepared.map(({op}) => ({symbol:op.symbol,strategy:op.strategy,direction:op.direction,score:op.score,expectedRR:op.expectedRR,structureQuality:op.structureQuality,liquidity:op.liquidity,spreadPct:op.spreadPct,funding:op.funding}));
+      prepared.forEach(({op},index) => { op.batchSelection={id:batchId,rank:index+1,comparedAt:new Date().toISOString(),tieBreakOrder:['score','expectedRR','structureQuality','liquidity','spreadPct','absFunding','symbol','strategy'],candidates:comparison}; });
 
       for (const { op } of prepared) {
         if(this.evaluatingOpportunity?.symbol!==op.symbol)this.evaluatingOpportunity={symbol:op.symbol,since:Date.now()};
@@ -1545,7 +1546,7 @@ class AutonomousEngine {
       at = new Date().toISOString();
     if (opportunityLifecycle.isActiveOpportunity(record) && record.decisionHistory?.activeInstance !== op.id) {
       this.opportunities?.delete(op.id);
-      this.observeOpportunity(op, { key: `superseded:${status}`, type: 'POST_TERMINAL_EVIDENCE', at, code: status, reason, evidence: { authoritative: false, supersededSignal: true } });
+
       return record;
     }
     if (opportunityLifecycle.isActiveOpportunity(record) && (observation.transient || status === 'REJECTED_SETUP_NO_LONGER_VALID' && opportunityLifecycle.transientRejection(reason, op))) {
@@ -1560,7 +1561,7 @@ class AutonomousEngine {
     if (record.positionId != null || record.status === 'EXECUTED' || opportunityLifecycle.isPro(record) && opportunityLifecycle.isTerminal(record)) {
       {
         op.lifecycleTerminal = true;
-        this.observeOpportunity(op, { key: `auxiliary:${status}:${reason || ''}`, type: 'POST_TERMINAL_EVIDENCE', at, code: status, reason, evidence: { authoritative: false, terminalCode: record.decisionHistory?.terminal?.code || record.status } });
+
       }
       return record;
     }
@@ -1570,8 +1571,7 @@ class AutonomousEngine {
         return { decisionHistory: opportunityLifecycle.appendLifecycle(current.decisionHistory, [event]) };
       }
       if (opportunityLifecycle.isPro(current) && opportunityLifecycle.isTerminal(current)) {
-        const event = { key: `${op.id}:auxiliary:${status}:${reason || ''}`, instance: op.id, type: 'POST_TERMINAL_EVIDENCE', at, code: status, reason, evidence: { authoritative: false, terminalCode: current.decisionHistory?.terminal?.code || current.status } };
-        return current.decisionHistory?.lifecycle?.some(item => item.key === event.key) ? null : { decisionHistory: opportunityLifecycle.appendLifecycle(current.decisionHistory, [event]) };
+        return null;
       }
       if (current.positionId != null || current.status === 'EXECUTED') return null;
       const type = status === 'EXECUTED' ? 'OPPORTUNITY_EXECUTED' : status === 'EXPIRED' ? 'OPPORTUNITY_EXPIRED' : status === 'INVALIDATED' ? 'OPPORTUNITY_INVALIDATED' : 'OPPORTUNITY_REJECTED';
@@ -1600,7 +1600,7 @@ class AutonomousEngine {
       }
     }
     const record = await this.finalizeOpportunity(op, status, portfolio, null, reason);
-    await this.journal(op.symbol, op, record.status !== status ? 'POST_TERMINAL_EVIDENCE' : status, [reason], null, null, portfolio);
+    if (record.status === status) await this.journal(op.symbol, op, status, [reason], null, null, portfolio);
   }
   updateOpportunityRecord(record, transform) {
     // Serialize all JSON history writes in this engine; fresh reload preserves
@@ -1625,7 +1625,7 @@ class AutonomousEngine {
     const job = async () => {
       if (!op.dbId) return;
       const record = await db.Opportunity.findByPk(op.dbId);
-      if (record) await this.updateOpportunityRecord(record, current => current.decisionHistory?.lifecycle?.some(item => item.key === event.key) ? null : ({ decisionHistory: opportunityLifecycle.appendLifecycle(current.decisionHistory, [event]) }));
+      if (record) await this.updateOpportunityRecord(record, current => (!opportunityLifecycle.isActiveOpportunity(current) && current.finalizedAt && new Date(event.at) > new Date(current.finalizedAt)) || current.decisionHistory?.lifecycle?.some(item => item.key === event.key) ? null : ({ decisionHistory: opportunityLifecycle.appendLifecycle(current.decisionHistory, [event]) }));
     };
     this.observationJobs ||= new Set();
     const task = job().catch(error => console.error(JSON.stringify({ type: 'DECISION_OBSERVATION_ERROR', opportunityId: op.dbId, code: error.code || 'PERSISTENCE_FAILED' }))).finally(() => this.observationJobs.delete(task));

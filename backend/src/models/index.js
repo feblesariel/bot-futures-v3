@@ -24,6 +24,8 @@ const User = sequelize.define("User", {
 });
 const ExchangeCredential = sequelize.define("ExchangeCredential", {
   apiKeyMasked: DataTypes.STRING,
+  verification: json(),
+  lastVerifiedAt: DataTypes.DATE,
   apiKeyCiphertext: DataTypes.TEXT,
   apiSecretCiphertext: DataTypes.TEXT,
   apiKeyIv: DataTypes.STRING,
@@ -34,6 +36,8 @@ const ExchangeCredential = sequelize.define("ExchangeCredential", {
 });
 const TelegramConfiguration = sequelize.define("TelegramConfiguration", {
   enabled: { type: DataTypes.BOOLEAN, defaultValue: false },
+  lastVerifiedAt: DataTypes.DATE,
+  notificationPreferences: json(),
   tokenCiphertext: DataTypes.TEXT,
   tokenIv: DataTypes.STRING,
   tokenTag: DataTypes.STRING,
@@ -230,11 +234,6 @@ const Fill = sequelize.define("Fill", {
   slippagePct: DataTypes.DECIMAL(16, 8),
   executedAt: DataTypes.DATE,
 });
-const SchemaMigration = sequelize.define(
-  "SchemaMigration",
-  { name: { type: DataTypes.STRING, primaryKey: true } },
-  { timestamps: false },
-);
 Position.hasMany(Order, { foreignKey: "positionId" });
 Order.belongsTo(Position, { foreignKey: "positionId" });
 Position.hasMany(Fill, { foreignKey: "positionId" });
@@ -242,7 +241,6 @@ Fill.belongsTo(Position, { foreignKey: "positionId" });
 Opportunity.hasMany(Decision, { foreignKey: "opportunityId" });
 Decision.belongsTo(Opportunity, { foreignKey: "opportunityId" });
 module.exports = {
-  ...require('./market-making')(sequelize, DataTypes),
   sequelize,
   User,
   ExchangeCredential,
@@ -257,5 +255,4 @@ module.exports = {
   FinancialAccount,
   Event,
   Fill,
-  SchemaMigration,
 };

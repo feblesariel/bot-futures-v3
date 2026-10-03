@@ -16,7 +16,6 @@ import {
   FuturesOpportunities,
 } from "./components/futures";
 import { FuturesSettings } from "./components/settings";
-import {MakerPanel,MakerMarkets,MakerActivity,MakerSettings} from './components/market-making';
 import Connections from "./components/connections";
 export function Login({ onLogin }) {
   const [username, setUsername] = useState(""),
@@ -27,8 +26,8 @@ export function Login({ onLogin }) {
     e.preventDefault();
     setBusy(true);
     try {
-      const result = await api.post("/login", { username, password });
-      sessionStorage.setItem("v3_token", result.token);
+      await api.post("/login", { username, password });
+
       onLogin();
     } catch (e) {
       setError(e);
@@ -49,7 +48,7 @@ export function Login({ onLogin }) {
           <span>Todo bajo control.</span>
         </h1>
         <p>
-          Binance Futures y Market Making, con capital independiente,
+          Binance USD-M Futures, con
           límites claros y trazabilidad de cada operación.
         </p>
         <div className="login-products">
@@ -58,13 +57,8 @@ export function Login({ onLogin }) {
             <strong>Futuros</strong>
             <span>Contratos perpetuos</span>
           </div>
-          <div>
-            <Icon name="market" />
-            <strong>Market Making</strong>
-            <span>Liquidez pasiva · SHADOW / PAPER</span>
-          </div>
         </div>
-        <small>Capital y controles independientes</small>
+        <small>Operación y riesgo bajo control</small>
       </div>
       <div className="login-form-wrap">
         <form className="login-form" onSubmit={login}>
@@ -105,7 +99,7 @@ function Workspace({ logout }) {
       pageFromPath(window.location.pathname),
     ),
     [drawer, setDrawer] = useState(false),
-    [connections, setConnections] = useState(false),
+
     { data, error, loading, refresh } = useTrading();
   function navigate(next, params) {
     const query = params ? "?" + new URLSearchParams(params) : "";
@@ -212,7 +206,7 @@ function Workspace({ logout }) {
               variant="icon ghost"
               title="Conexiones"
               aria-label="Conexiones"
-              onClick={() => setConnections(true)}
+              onClick={() => navigate("connections")}
             >
               <Icon name="settings" />
             </Button>
@@ -233,32 +227,31 @@ function Workspace({ logout }) {
               )}
               {page === "center" && <CommandCenter navigate={navigate} />}{" "}
               {page === "portfolio" && <Portfolio navigate={navigate} />}{" "}
+              {page === "connections" && <Connections />}
               {page === "scanner" && <Markets />}{" "}
               {page === "decisions" && <FuturesOpportunities />}{" "}
               {page === "settings" && (
-                <FuturesSettings connections={() => setConnections(true)} />
+                <FuturesSettings connections={() => navigate("connections")} />
               )}{" "}
-              {page==='maker'&&<MakerPanel/>}
-              {page==='makerMarkets'&&<MakerMarkets/>}
-              {page==='makerActivity'&&<MakerActivity/>}
-              {page==='makerSettings'&&<MakerSettings/>}
 
             </>
           )}
         </main>
       </div>
-      {connections && <Connections close={() => setConnections(false)} />}
+
     </div>
   );
 }
 export default function App() {
   const [authed, setAuthed] = useState(
-      () => !!sessionStorage.getItem("v3_token"),
+      null,
     ),
     logout = useCallback(() => {
-      sessionStorage.removeItem("v3_token");
+      void api.post("/logout").catch(()=>{});
       setAuthed(false);
     }, []);
+  useEffect(()=>{api.get("/session").then(()=>setAuthed(true)).catch(()=>setAuthed(false));},[]);
+  if(authed===null)return <LoadingState text="Verificando sesión…"/>;
   return authed ? (
     <TradingProvider onLogout={logout}>
       <Workspace logout={logout} />

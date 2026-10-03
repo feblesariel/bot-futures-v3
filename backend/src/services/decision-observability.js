@@ -15,8 +15,8 @@ const reasonCodes = {
   'Recovery de momentum no vigente': 'MOMENTUM_LOST', 'Volume pace insuficiente o todavía no fiable': 'VOLUME_CONDITION_LOST',
   'Faltan métricas V3.1 de ruptura': 'BREAKOUT_FEATURES_INCOMPLETE', 'Ruptura perdida o extensión excesiva': 'BREAKOUT_EXTENSION_INVALID',
   'Rango o compresión inválida': 'RANGE_OR_COMPRESSION_LOST', 'Nivel de ruptura dejó de ser vigente': 'BREAKOUT_LEVEL_CHANGED',
-  'Sin expansión ATR temporal': 'ATR_EXPANSION_LOST', 'Volumen de ruptura insuficiente': 'VOLUME_CONDITION_LOST',
-  'Vela o momentum débiles': 'CANDLE_OR_MOMENTUM_LOST', 'Candidato RSI no vigente': 'RSI_CANDIDATE_NOT_VALID',
+  'Momentum de ruptura contrario': 'MOMENTUM_LOST', 'Volumen de ruptura insuficiente': 'VOLUME_CONDITION_LOST',
+  'Reversión del precio no demostrada': 'PRICE_RECOVERY_LOST', 'Participación prácticamente ausente': 'VOLUME_CONDITION_LOST', 'Candidato RSI no vigente': 'RSI_CANDIDATE_NOT_VALID',
   'Recovery RSI perdió su trail': 'RSI_RECOVERY_LOST', 'Extremo escapó del rango': 'PRICE_OUTSIDE_RANGE',
 };
 function failureEvidence(reason, previous, features, policy, now) {
@@ -26,12 +26,10 @@ function failureEvidence(reason, previous, features, policy, now) {
     const e = previous.meanReversionEvidence;
     Object.assign(result, { previousValue: old?.rsi, currentValue: m.rsi, requiredValue: e.extremeRsi + (previous.direction === 'LONG' ? 1 : -1) * e.trail, threshold: e.trail });
   }
-  if (result.code === 'MOMENTUM_LOST' && m) Object.assign(result, { previousValue: { rsi: old?.rsi, roc5: old?.roc5, price: old?.close, ema20: old?.ema20 }, currentValue: { rsi: m.rsi, roc5: m.roc5, price: m.close, ema20: m.ema20 }, requiredValue: { rsi: previous.direction === 'LONG' ? c.recoveryRsiLong : c.recoveryRsiShort } });
-  if (result.code === 'ATR_EXPANSION_LOST') Object.assign(result, { previousValue: old?.atrExpansionRatio, currentValue: m?.atrExpansionRatio, threshold: c.minAtrExpansionRatio });
+  if (result.code === 'MOMENTUM_LOST' && m) Object.assign(result, { previousValue: { rsi: old?.rsi, roc5: old?.roc5, price: old?.close, ema20: old?.ema20 }, currentValue: { rsi: m.rsi, roc5: m.roc5, price: m.close, ema20: m.ema20 }, requiredValue: { signedRocAbove: 0, ...(previous.strategy === 'TREND_PULLBACK' ? { priceSideOfEma20: previous.direction === 'LONG' ? 'ABOVE' : 'BELOW' } : {}) } });
   if (result.code === 'VOLUME_CONDITION_LOST' && m && now != null) {
-    const signal = c.confirmationMode === 'CANDLE_CLOSE' ? features['5mClosed'] || m : m;
-    const v = require('./alpha').volumeEvidence(signal, c, now);
-    Object.assign(result, { previousValue: old?.volumePaceNormalized, currentValue: v.pace, threshold: c.minVolumeRatio, reliable: v.reliable, valueKind: 'VOLUME_PACE' });
+    const v = require('./alpha').triggerVolume(features, c, now);
+    Object.assign(result, { previousValue: old?.volumePaceNormalized, currentValue: v.pace, threshold: c.minParticipationRatio, reliable: v.reliable, source: v.source, valueKind: 'VOLUME_PACE' });
   }
   if (result.code === 'BREAKOUT_EXTENSION_INVALID' && m && previous.breakoutEvidence) {
     const sign = previous.direction === 'LONG' ? 1 : -1, level = previous.breakoutEvidence.level;
@@ -58,7 +56,7 @@ function initialEvents(op, at) {
   const instance = op.id;
   const events = [{ key: `created:${instance}`, type: 'OPPORTUNITY_CREATED', at: new Date(op.timestamp || at).toISOString(), evidence: { strategy: op.strategy, regime: op.regime, regimeConfidence: op.regimeConfidence, depthAtr: op.setupTrace?.depthAtr, durationMs: op.setupTrace?.pullbackDurationMs, meanReversion: op.meanReversionEvidence } }];
   if (op.confirmation) {
-    events.push({ key: `started:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_STARTED', at: new Date(op.confirmation.conditionValidSince).toISOString(), evidence: { mode: op.confirmation.mode, requiredMs: op.confirmation.requiredMs }, checks: ['regime', 'setup', 'recovery', ...(op.strategy === 'TREND_PULLBACK' ? ['momentum', 'volume', 'structure'] : op.strategy === 'BREAKOUT' ? ['volume', 'candleMomentum'] : [])] });
+    events.push({ key: `started:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_STARTED', at: new Date(op.confirmation.conditionValidSince).toISOString(), evidence: { mode: op.confirmation.mode, requiredMs: op.confirmation.requiredMs }, checks: ['regime', 'setup', 'recovery', ...(op.strategy === 'TREND_PULLBACK' ? ['momentum', 'volume', 'structure'] : op.strategy === 'BREAKOUT' ? ['volume', 'momentum'] : [])] });
     if (op.confirmation.confirmationAt) events.push({ key: `confirmed:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_CONFIRMED', at: new Date(op.confirmation.confirmationAt).toISOString(), evidence: op.confirmation, checks: ['confirmation'] });
   }
   if (op.score != null) events.push(op.scoreSnapshot ? require('./score-snapshot').event(op, new Date(at).toISOString(), 'SCORE_CALCULATED') : { key: `score:first:${instance}`, type: 'SCORE_CALCULATED', at: new Date(at).toISOString(), evidence: { score: op.score, breakdown: op.scoreBreakdown } });

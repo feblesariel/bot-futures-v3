@@ -26,7 +26,7 @@ function sameEpisodeStructure(record, op) {
   // Old rows do not persist the regime-transition timestamp.
   return Object.keys(stored).filter(key => stored[key] !== undefined).every(key => stored[key] === current[key]);
 }
-const transientCodes = new Set(['MOMENTUM_LOST', 'VOLUME_CONDITION_LOST', 'ATR_EXPANSION_LOST', 'CANDLE_OR_MOMENTUM_LOST', 'RSI_RECOVERY_LOST', 'CONDITION_VALID_SINCE_RESET', 'FEATURES_INCOMPLETE', 'FEATURES_INVALID', 'VOLUME_INVALID', 'BREAKOUT_FEATURES_INCOMPLETE']);
+const transientCodes = new Set(['MOMENTUM_LOST', 'VOLUME_CONDITION_LOST', 'PRICE_RECOVERY_LOST', 'RSI_RECOVERY_LOST', 'CONDITION_VALID_SINCE_RESET', 'FEATURES_INCOMPLETE', 'FEATURES_INVALID', 'VOLUME_INVALID', 'BREAKOUT_FEATURES_INCOMPLETE']);
 function transientReset(event) {
   return (event.evidence?.failures || [{ code: event.code }]).every(item => transientCodes.has(item.code));
 }

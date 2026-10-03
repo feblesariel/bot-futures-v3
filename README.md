@@ -1,6 +1,6 @@
 # Trading Bot V3
 
-Binance Futures y evaluación de Market Making Spot. Futuros mantiene su operación PAPER/LIVE. Market Making funciona exclusivamente en SHADOW/PAPER.
+Sistema exclusivo de Binance USD-M Futures: contexto válido, setup real, trigger simple, calidad medible y riesgo duro. PAPER es el punto de partida; no se afirma rentabilidad sin evidencia.
 
 ## Inicio rápido
 
@@ -20,7 +20,7 @@ El comando instala también las dependencias de backend y frontend.
 npm run setup
 ```
 
-Seguí las indicaciones en una terminal interactiva. Setup crea `backend/.env` si falta, genera los secretos iniciales, prepara la base y el usuario técnico MySQL, aplica las migraciones, compila el frontend y ejecuta la verificación final. Para crear la base y otorgar permisos puede pedir credenciales de un administrador MySQL.
+Seguí las indicaciones en una terminal interactiva. Setup crea `backend/.env` si falta, genera los secretos iniciales, prepara la base y el usuario técnico MySQL, inicializa directamente el esquema final, compila el frontend y ejecuta la verificación final. Para crear la base y otorgar permisos puede pedir credenciales de un administrador MySQL.
 
 ### 3. Crear el usuario inicial
 
@@ -29,7 +29,7 @@ El mismo `setup` solicita usuario/email y contraseña de la aplicación si todav
 Si la instalación ya tiene configuración y usuario, podés aplicar el esquema y recompilar con:
 
 ```bash
-npm run migrate
+npm run db:init
 npm run build
 ```
 
@@ -69,7 +69,7 @@ Trading Bot V3 analiza contratos perpetuos Binance USD-M Futures y decide autom�
 
 Cada etapa puede terminar en **NO TRADE**. Encontrar un contrato interesante, un setup o una señal confirmada no obliga a ejecutar.
 
-Documentación canónica del flujo productivo de Futuros, verificada contra el código el **2 de octubre de 2026**. Las tablas muestran **valores de fábrica del código actual**: la configuración guardada puede reemplazarlos. No se consultó una cuenta ni una base de datos operativa para afirmar sus valores particulares. Cada decisión y posición conserva evidencia de la política utilizada.
+Documentación canónica del flujo productivo de Futuros, verificada contra el código el **3 de octubre de 2026**. Las tablas muestran **valores de fábrica del código actual**: la configuración guardada puede reemplazarlos. Una instalación nueva comienza en PAPER, detenida y sin capital asignado. Cada decisión y posición conserva evidencia de la política utilizada.
 
 ## 2. Arranque del bot
 
@@ -92,8 +92,8 @@ El universo incluye contratos **PERPETUAL**, en estado **TRADING**, cuyo quote a
 | Parámetro | Valor de fábrica | Función |
 | --- | --- | --- |
 | Stablecoin | USDT; admite USDC | Define contratos y liquidación |
-| Top N | 30 | Máximo de elegibles para análisis amplio, por volumen; configurable hasta 50 |
-| Active Watch / Watch N | 8 | Máximo seleccionado para seguimiento activo; configurable hasta 10 y nunca mayor que Top N |
+| Top N | 50 | Máximo de elegibles para análisis amplio, por volumen; configurable hasta 50 |
+| Active Watch / Watch N | 10 | Máximo seleccionado para seguimiento activo; configurable hasta 10 y nunca mayor que Top N |
 | Intervalo de scanner | 5 minutos | Renueva universo/ranking; mínimo operativo 1 minuto |
 | Volumen mínimo 24 h | 10.000.000 de la stablecoin | Filtro de liquidez |
 | Spread máximo | 0,12% | Diferencia bid/ask respecto de su punto medio |
@@ -142,7 +142,7 @@ Carga **120 velas por timeframe mediante REST** y necesita al menos **60 utiliza
 
 Features incluye EMA20/50, RSI14, ATR14, ROC de cinco velas, volumen relativo, rango, swings, eficiencia direccional y ATR relativo. Con datos faltantes o inválidos no fuerza una señal.
 
-En modo configurable **CANDLE_CLOSE**, el disparador usa 5m cerrada; la ejecución revalida igualmente mercado y precio actuales. En el modo predeterminado el volumen intrabar se ajusta al tiempo transcurrido y sólo es fiable después de **60 segundos**; una vela cerrada ya es fiable.
+En modo configurable **CANDLE_CLOSE**, el disparador usa 5m cerrada; la ejecución revalida igualmente mercado y precio actuales. En el modo predeterminado el volumen intrabar se ajusta al tiempo transcurrido y sólo es fiable después de **60 segundos**; una vela cerrada ya es fiable. Durante ese primer minuto se utiliza el volumen de la última 5m cerrada, si está disponible; no se extrapolan los primeros segundos.
 
 Datos stale, reconexión en curso o timeframes incompletos bloquean entradas. Una reconexión reconstruye datos y exige nueva confirmación. Sin estructura fresca, trailing SWING conserva el stop confirmado. Los SL/TP LIVE aceptados siguen en Binance; los PAPER dependen del backend y precios actuales.
 
@@ -214,7 +214,9 @@ Con extremos recientes de las cinco velas 15m anteriores a la última:
 
 `stop SHORT = max(máximo reciente + 0,35 × ATR15m, entrada + ATR15m)`
 
-`target = entrada ± 2 × distancia al stop`
+`target teórico = entrada ± 2 × distancia al stop`
+
+En Mean Reversion el target se limita al interior del rango, descontando el buffer ATR. Requiere R:R actual ≥ 1,5 y una vela 5m con movimiento de precio a favor de la reversión (cierre sobre apertura LONG, bajo apertura SHORT). RSI solo no habilita una entrada.
 
 | Estado del ciclo RSI | Significado |
 | --- | --- |
@@ -242,8 +244,8 @@ Busca corrección y recuperación a favor de tendencia. **Sí exige un retroceso
 | EMA50 como fallback estructural | Desactivado; swing estructural requerido |
 | Precio 5m frente a EMA20 5m | Por encima LONG; por debajo SHORT |
 | ROC5 | Positivo LONG; negativo SHORT |
-| RSI14 5m | ≥ 48 LONG; ≤ 52 SHORT |
-| Volume pace 5m | ≥ 0,35 veces, ajustado al tiempo y fiable |
+| RSI14 5m | Referencia de calidad: 48 LONG / 52 SHORT; no bloquea por sí solo |
+| Volume pace 5m | Piso 0,10; referencia de calidad 0,35 |
 | Stop | Extremo reciente 15m con buffer 0,45 ATR; al menos 1 ATR desde entrada |
 | Target | 2,2R |
 
@@ -259,23 +261,23 @@ Las condiciones deben persistir y se revalidan antes de ejecutar.
 
 ## 9. Breakout
 
-Rompe un rango comprimido **a favor de tendencia 1h/4h**, con volumen, expansión ATR y vela convincente; evita perseguir una ruptura excesivamente extendida.
+Rompe un rango comprimido **a favor de tendencia 1h/4h**, con participación y momentum direccional; evita perseguir una ruptura excesivamente extendida. Expansión ATR, cuerpo y ubicación de cierre graduan calidad, sin constituir tres rechazos adicionales.
 
 | Parámetro | Regla de fábrica |
 | --- | --- |
 | Rango 15m | Máximo/mínimo de 20 velas anteriores a la última |
 | Compresión | Media high−low de últimas 5 del rango / media de las 15 anteriores ≤ 0,85 |
 | Dirección | LONG rompe máximo; SHORT rompe mínimo, compatibles con régimen |
-| Volume pace 5m | ≥ 1,25 veces, ajustado al tiempo y fiable |
-| Expansión ATR 5m | ATR14 actual / media de 20 ATR anteriores ≥ 1,05 |
-| Cuerpo de vela 5m / rango de vela | ≥ 0,50 |
-| Ubicación direccional del cierre | ≥ 0,70: LONG cerca de máximo; SHORT cerca de mínimo |
+| Volume pace 5m | Piso 0,10; referencia de calidad 1,25 |
+| Expansión ATR 5m | Referencia de calidad: ATR14 / media de 20 ATR anteriores = 1,05 |
+| Cuerpo de vela 5m / rango de vela | Referencia de calidad 0,50 |
+| Ubicación direccional del cierre | Referencia de calidad 0,70: LONG cerca de máximo; SHORT cerca de mínimo |
 | ROC5 | Acompaña dirección |
 | Extensión desde nivel roto | > 0 y ≤ 1,80 × ATR5m |
 | Stop | Nivel roto ∓ 0,60 × ATR15m |
 | Target | 2,3R |
 
-El nivel roto debe seguir vigente durante confirmación/revalidación. Volver dentro del rango o cambiar el nivel termina el episodio. Pérdidas transitorias de volumen, expansión ATR o fuerza de vela pueden reiniciar confirmación sin cerrar por sí solas la tesis, si conserva estructura.
+El nivel roto debe seguir vigente durante confirmación/revalidación. Volver dentro del rango o cambiar el nivel termina el episodio. Participación bajo el piso o momentum contrario pueden reiniciar confirmación. Expansión ATR y fuerza de vela sólo modifican calidad si el trigger sigue vigente.
 
 ## 10. Opportunity / episodio
 
@@ -303,40 +305,34 @@ Las tres estrategias usan **PERSISTENCE de 15 segundos** por defecto. El reloj c
 | --- | --- |
 | Mean Reversion | RANGE, evidencia RSI vigente, recuperación, precio dentro del rango, stop válido y R:R ≥ 1,5 |
 | Trend Pullback | Tendencia, corrección/recuperación demostradas, swing/distancia, momentum y volumen fiable |
-| Breakout | Nivel vigente, ruptura sin exceso de extensión, compresión, expansión ATR, volumen y vela direccional |
+| Breakout | Nivel vigente, ruptura sin exceso de extensión, compresión, participación mínima y momentum direccional |
 
 Todas requieren features numéricas válidas, régimen compatible, ausencia de HIGH_VOLATILITY, stop no atravesado y R:R actual ≥ 1,5.
 
-Pérdidas transitorias de momentum, volumen, expansión ATR, recuperación RSI o features reinician el reloj. **Confirmación perdida no significa necesariamente episodio terminado.** Si sobrevive la estructura y la estrategia puede rearmarse dentro del TTL, vuelve a evaluar la misma fila. Reset del candidato RSI, nuevo nivel de ruptura o pérdida real de contexto/estructura pueden terminarla.
+El piso de participación 0,10 es una salvaguarda operativa contra ausencia de actividad; no representa un umbral de rentabilidad validado. Su efecto debe medirse en PAPER, separado de las referencias de calidad de cada estrategia.
+
+Pérdidas transitorias del trigger, participación bajo el piso, recuperación RSI o features inválidas reinician el reloj. Una variación de calidad que permanece por encima del piso no reinicia confirmación. **Confirmación perdida no significa necesariamente episodio terminado.** Si sobrevive la estructura y la estrategia puede rearmarse dentro del TTL, vuelve a evaluar la misma fila. Reset del candidato RSI, nuevo nivel de ruptura o pérdida real de contexto/estructura pueden terminarla.
 
 Modos configurables: **CANDLE_CLOSE** usa 5m cerrada; **STRUCTURAL**, exclusivo de Pullback, exige estructura favorable y los segundos de persistencia configurados. Una propuesta retenida por batch pierde autorización si su confirmación desapareció o se reinició.
 
 ## 12. Score
 
-El Score resume calidad operativa; se recalcula con condiciones actuales y se acota a 0–100.
+El score mide calidad heurística entre 0 y 100. **No es probabilidad de ganar.** Se calcula una vez por evaluación con evidencia persistida y se recalcula antes de ejecutar.
 
-| Componente | Peso / efecto actual | Evaluación |
-| --- | --- | --- |
-| Régimen | Hasta 14 puntos | Separación/eficiencia |
-| Setup | Hasta 12 | Calidad específica de estrategia |
-| Estructura | Hasta 12 | Swings, espacio y contexto |
-| Momentum | Hasta 10 | Recuperación, ROC, RSI o fuerza de vela |
-| Volumen | Hasta 8 | Ritmo frente a media |
-| Liquidez | Hasta 9 | Volumen, notional del primer nivel y actividad |
-| Volatilidad | Hasta 8 | ATR relativo y, en Breakout, expansión |
-| R:R | Hasta 12 | R:R actual / 3, saturado al máximo |
-| Spread | Hasta 7 | Escala fija: máximo a 0; cero desde 0,12% |
-| Funding | Hasta 4 | Costo según dirección, horizonte e intervalo |
-| Correlación | Penalización hasta 4 | Desde correlación absoluta 0,70, resta `abs(correlación) × 4` |
-| Learning | −5 a +5 | Evidencia histórica del contexto |
+| Componente | Máximo |
+| --- | ---: |
+| Contexto / régimen | 15 |
+| Setup | 20 |
+| Trigger / momentum | 20 |
+| Estructura | 15 |
+| R:R | 15 |
+| Liquidez / costos | 10 |
+| Volumen | 5 |
+| **Total** | **100** |
 
-Los diez componentes positivos tienen techo de **96 puntos**; correlación resta y Learning ajusta. No son doce porcentajes que sumen 100. Funding favorable conserva el máximo sin premio ilimitado. Liquidez del Score excluye spread; el proxy de desempate del ranking sí lo incorpora.
+Contexto combina 85% claridad del régimen y 15% adecuación de volatilidad. Liquidez/costos combina 50% liquidez, 30% spread y 20% funding esperado según dirección y horizonte. R:R satura a 3R. Funding favorable no genera un premio ilimitado. Volumen utiliza una saturación gradual sobre su referencia de calidad. Learning ajusta como máximo −2 a +2 puntos y el resultado final se acota a 0–100. Correlación se controla en PortfolioRisk, sin otra penalización en score.
 
-Por defecto las calidades son dinámicas: Pullback evalúa profundidad, duración, cercanía EMA, estructura y recuperación; Breakout, compresión, extensión y fuerza; Mean Reversion, extremo RSI, distancia EMA, espacio en rango y recuperación. Volumen usa saturación gradual. Si se desactiva score dinámico, setup/estructura/momentum/volumen/volatilidad se fijan en 70.
-
-**minScore = 70 de fábrica. Score 70 no significa 70% de probabilidad de ganar.**
-
-Por debajo no ejecuta. Puede permanecer WATCHING, registrar el motivo y mejorar mientras sobreviva el episodio y no venza. Superar 70 no salta confirmación, ranking ni riesgo.
+**minScore = 60**. Por debajo, la misma Opportunity puede seguir en evaluación y mejorar mientras conserve su tesis y TTL. Superar el mínimo no evita controles de riesgo ni ejecución. Los pesos son una decisión de diseño, no un ajuste para fabricar operaciones o demostrar rentabilidad retrospectiva.
 
 ## 13. Batch / selección
 
@@ -344,10 +340,11 @@ Continúa el **batch de 3 segundos** desde la primera señal confirmada que prog
 
 1. Score mayor.
 2. R:R mayor.
-3. Liquidez mayor, con proxy volumen/spread.
-4. Spread menor.
-5. Funding absoluto menor.
-6. Símbolo y estrategia como desempates deterministas.
+3. Calidad estructural mayor.
+4. Liquidez mayor, con proxy volumen/spread.
+5. Spread menor.
+6. Funding absoluto menor.
+7. Símbolo y estrategia como desempates deterministas.
 
 Antes de planificar y justo antes de ejecutar revalida frescura, elegibilidad, régimen, confirmación vigente, precio, stop, target, spread, funding y TTL; recalcula score/sizing. Conserva niveles de stop/target de la propuesta durante revalidación, pero actualiza referencia de entrada. LIVE vuelve a conciliar cartera/disponible. Entradas posteriores respetan presupuestos restantes.
 
@@ -430,7 +427,7 @@ Usa mercado/filtros públicos Binance, simulando saldo, órdenes, fills y protec
 
 | Costo | Valor de fábrica |
 | --- | --- |
-| Fee por fill | 0,04% del nocional, en entrada y salidas |
+| Fee por fill | 0,045% del nocional, en entrada y salidas |
 | Slippage base | 0,02% adverso por entrada/salida |
 | Slippage adaptativo | Adicional por spread, liquidez y ATR5m; techo adicional 0,12% |
 
@@ -514,6 +511,8 @@ PAPER usa fills/costos simulados. LIVE concilia fills y movimientos reales dedup
 
 Flotante se muestra separado de realizado. Margen reservado/libre son partes del patrimonio, no ganancias adicionales. PAPER/LIVE mantienen resultados separados.
 
+La única consulta Spot pertenece a la valoración contable de comisiones LIVE en otro activo: exchangeInfo público para identificar el par y klines históricas de 1 minuto (directas o mediante un activo puente). Se consulta a demanda, con caché; no usa cuenta, órdenes, libros ni WebSocket Spot. Una comisión ya expresada en la stablecoin no necesita conversión.
+
 ## 22. Restart / recovery
 
 | Estado al reiniciar | Comportamiento actual |
@@ -543,7 +542,7 @@ Usa **posiciones propias cerradas del motor actual**, con PnL/R válidos. Separa
 | Bloques símbolo/día mínimos con confianza | 10 |
 | Tamaño efectivo mínimo | 20 |
 | Intervalo de confianza | 95%, remuestreo por bloques símbolo/día |
-| Ajuste Score | −5 a +5 puntos |
+| Ajuste efectivo Score | −2 a +2 puntos |
 | Multiplicador sizing | 0,80 a 1,05 |
 
 Prioriza estrategia+régimen+dirección, después estrategia+régimen y estrategia. Con confianza activada, intervalo de expectativa debe excluir cero para ajustar; si inconcluso, es neutro. Grupos solapados no suman trades independientes.
@@ -593,74 +592,42 @@ La fila Opportunity comienza a guardarse durante confirmación; la línea muestr
 
 Checks documentales: `npm run docs:check` y `git diff --check`. Identificador técnico persistido de estrategia: `3.1`; producto: Trading Bot V3.
 
-## Market Making
+## Base de datos y credenciales
 
-Proveedor **pasivo** de liquidez en Binance Spot. Busca cotizar por debajo y por encima de un fair value cuando el spread remunera fees, selección adversa e inventario. Puede permanecer en **NO QUOTE**; actividad y rentabilidad son cosas distintas.
+Hay un único mecanismo canónico: **npm run db:init**. Crea las tablas e índices finales y una configuración PAPER detenida; ejecutarlo de nuevo es idempotente. No elimina datos ni transforma silenciosamente esquemas incompatibles. El arranque verifica el esquema: no lo altera. El usuario inicial se crea mediante **npm run setup**; si existe, conserva su acceso.
 
-### Modos y primeros pasos
+Las 13 tablas son: Users, ExchangeCredentials, TelegramConfigurations, Configurations, FinancialAccounts, RiskStates, MarketSnapshots, Opportunities, Decisions, Positions, Orders, Fills y Events. Órdenes/fills tienen relación con posiciones y decisiones con oportunidades. Los importes financieros usan DECIMAL y la contabilidad modifica saldos en transacciones. No se guarda cada tick.
 
-- **SHADOW:** observa mercado real, genera quotes hipotéticas y mide touches, fills conservadores y resultados hipotéticos. Cero órdenes Binance.
-- **PAPER:** simula ejecución, inventario y accounting propios. No toca capital, riesgo, posiciones ni Learning Futures.
-- **LIVE:** fuera de esta versión. `MARKET_MAKING_LIVE_ENABLED=false` por defecto; cambiarlo a true tampoco implementa ni autoriza órdenes reales. No existe un cliente de escritura Spot en este módulo.
+Binance y Telegram se configuran en **Conexiones**. Las claves se cifran con AES-256-GCM usando APP_MASTER_KEY; el navegador recibe únicamente máscara y estado. No se devuelve el secreto guardado. Cambiar o eliminar Binance exige motor detenido y ausencia de exposición LIVE; probar conexión sólo lee Binance. LIVE exige su autorización explícita y controles de cuenta. La sesión usa cookie HttpOnly, SameSite=Strict y Secure cuando se sirve por HTTPS; las escrituras verifican origen y cabecera de aplicación.
 
-En **Market Making → Panel**, PLAY inicia descubrimiento y observación. En **Configuración**, seleccioná un mercado observado y un presupuesto simulado; detené el módulo antes de guardar. El presupuesto se expresa en USDT equivalentes y se convierte a la moneda quote sólo con una referencia pública fresca. El inventario inicial 50/50 es una dotación simulada, no una compra ni una conversión de activos personales.
+No cambies APP_MASTER_KEY de una instalación existente: impediría descifrar sus credenciales. Conservá los secretos fuera del repositorio. Telegram admite selección de eventos importantes y nunca notifica cada tick.
 
-El capital y mercado de una simulación ya inicializada quedan ligados a su inventario. No se reasignan ni se resetean al editar configuración. SHADOW y PAPER conservan balances separados. **STOP** bloquea nuevas quotes, cancela las simuladas y conserva el inventario; no lo liquida. Restart conserva fills y balances, cancela quotes anteriores y exige PLAY manual. No reproduce trades perdidos durante la desconexión.
+## Responsabilidad de cada pantalla
 
-### Mercado, fair value y confianza
+- **Centro de mando:** estado, PLAY/STOP, capital operativo, riesgo, scanner, posiciones y salud.
+- **Mercados:** universo, elegibles, analizados, Active Watch y evidencia de contexto.
+- **Oportunidades:** una fila por tesis; calidad, setup, plan, cronología y vínculo a posición.
+- **Portafolio:** capital y resultados del modo configurado, fees/funding, historial y resultados por estrategia. Las estadísticas con menos de 50 operaciones se identifican como muestra insuficiente.
+- **Configuración:** motor, scanner, calidad, riesgo, ejecución y una sección por estrategia con entrada, confirmación, stop/target y gestión.
+- **Conexiones:** acceso Binance y Telegram. Tener claves guardadas no activa LIVE.
 
-El scanner filtra contratos Spot TRADING con LIMIT_MAKER y pares de stablecoin contra fiat u otra stablecoin. Los activos preferidos son configurables; ningún símbolo se presupone existente. Se realiza un prefiltro de hasta 32 pares y se observan hasta seis; V1 cotiza **un mercado seleccionado por vez**. La selección inicial considera spread y actividad; la evaluación continua utiliza mediana, P10/P90, profundidad, volatilidad y edge neto sostenible.
+Los detalles muestran cantidad, nocional, margen y leverage disponibles; antes de la asignación financiera indican “Pendiente de sizing”. Un dato no registrado se muestra como no disponible, sin reconstruir evidencia ficticia.
 
-Feeds públicos WS: depth diff de 100 ms y aggTrade. REST se limita a metadata, prefiltro, snapshot inicial de 100 niveles y resync. El libro verifica secuencias, expone los mejores 20 niveles y se invalida ante gaps, cruces, stale o pérdida de cobertura. No hay polling REST continuo de books; detenido no mantiene conexiones ni timers de mercado.
+## Comandos y troubleshooting
 
-Fair value combina referencias válidas: **mid directo peso 4**, **microprice peso 3**, **media de VWAP de cinco niveles por lado peso 1**, y **referencia sintética peso 4** cuando existe una referencia de dos precios fresca. Son pesos iniciales explicables: prioridad al precio directo y una referencia externa; microprice aporta presión local y profundidad tiene menor influencia para evitar que niveles lejanos dominen. La referencia sintética sólo valora precios: no ejecuta conversiones.
+| Comando | Uso |
+| --- | --- |
+| npm install | Dependencias de ambos proyectos |
+| npm run setup | Configuración inicial, DB, propietario, build y doctor |
+| npm run db:init | Esquema final sobre una DB vacía o compatible |
+| npm start / npm run dev | Backend y frontend previamente compilado |
+| npm run build | Compilar cambios del frontend |
+| npm test | Backend y frontend, incluyendo navegador local para QA |
+| npm run doctor | Configuración, DB, esquema, acceso y build |
+| npm run docs:check | Documento canónico y enlaces |
 
-Confianza 0–100: base 35 + frescura hasta 20 + consistencia hasta 15 + profundidad hasta 10 + disponibilidad de referencias 5/10 + spread hasta 5, menos penalización de volatilidad hasta 15. Profundidad se normaliza contra 100 USDT equivalentes cuando hay valoración. **No es probabilidad de ganar.** Referencias divergentes, stale o confianza baja impiden cotizar.
+Después de modificar frontend ejecutá build y recargá la aplicación. Los cambios de backend requieren reiniciar. Un reinicio no sustituye build.
 
-### Quotes, inventario y riesgo
+**PLAY tarda:** está preparando universo, velas y WS; no admite entradas con datos incompletos. Consultá scanner y salud. **NO TRADE:** revisá contexto/setup, score y motivo principal de rechazo; no relajes riesgo para forzar actividad. **Datos stale:** bloquea entradas y recupera datos; posiciones protegidas conservan su SL en Binance. **DB incompatible:** ejecutá doctor; db:init no borra ni repara columnas a ciegas. **Sesión vencida:** iniciá sesión nuevamente. **Sin historial:** una base nueva comienza sin resultados; hace falta observación PAPER suficiente.
 
-`edge neto = spread capturable − 2 × fee maker − costo inventario − buffer adverse selection − buffer ejecución`
-
-También se exige edge positivo por lado tras cuantizar precio/cantidad. El P10 observado debe conservar el edge mínimo; un ensanchamiento fugaz no basta. Fair offset incorpora volatilidad y skew; JOIN acompaña el mejor nivel e IMPROVE permite sólo un tick con edge suficiente. Las quotes permanecen maker, sin cruce ni conversión automática a taker. Binance utiliza [LIMIT_MAKER para órdenes pasivas](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/trading-endpoints); esta versión sólo las simula.
-
-| Factory V1 | Valor / finalidad |
-|---|---|
-| Presupuesto inicial / máximo | 0 / 1.000 USDT equivalentes; asignación explícita |
-| Quote por lado | 2%, permitido 1–5%; reducción por inventario/cautela |
-| Fees sin evidencia privada | mínimo 10 bps maker y 10 bps taker, estimadas |
-| Edge neto / buffers | 3 / adverse 8 / ejecución 2 bps |
-| Inventario objetivo / blando / duro | 50 / 60 / 70%; límite inferior simétrico |
-| Desvío direccional máximo | 20 puntos porcentuales del objetivo |
-| Órdenes abiertas | 2, sin leverage |
-| Pérdida diaria / drawdown | 2% / 3%; hard limits propios |
-| Confianza / dispersión | mínimo 65 / máximo 20 bps |
-| Volatilidad cautelosa / pausa | 10 / 20 bps en ventana corta de 5 s |
-| Markout adverso máximo | promedio de 5 s: −5 bps |
-| Stale book / flujo trades | 3 s / 60 s |
-| Observación previa | 60 s y al menos 20 muestras |
-| Repricing | 3 ticks o fair 5 bps; mínimo 5 s; edad máxima 30 s |
-| Reemplazos | máximo 12 por minuto; luego pausa |
-| Cola / participación / reposo | 1,5 × cantidad delante / 25% del flujo / 1 s |
-| Persistencia | eventos significativos y snapshot cada 60 s; no INSERT por tick |
-
-Las fees se consultan una vez al iniciar el mercado seleccionado, con las credenciales compartidas, mediante GET de comisión por símbolo. Se suman componentes estándar, especiales e impuestos, usando el lado más caro y sin asumir descuento BNB. Si falla o faltan claves, rige la estimación conservadora; una fee configurada menor a 10 bps no reduce ese piso sin evidencia Binance. La evidencia queda asociada a cada quote.
-
-Skew monotónico y acotado: neutral en 50%, mitad de skew en el límite blando y máximo en el duro. Exceso de base aleja BID y acerca ASK; déficit hace lo inverso. El límite duro y la exposición proyectada bloquean el lado que aumentaría riesgo. El tamaño también respeta saldo propio, fees, profundidad y filtros básicos de Binance. No hay martingale, DCA, aumento para recuperar pérdidas ni hedge Futures.
-
-### Fills, markout y PnL
-
-**Touch optimista no significa fill.** El modelo principal sobredimensiona la cola, no acredita cancelaciones delante, utiliza sólo flujo agresor compatible y una participación parcial conservadora. Respeta reposo y permite fills parciales. SHADOW muestra touches y fills conservadores; PAPER utiliza estos últimos para el ledger. Continúa siendo una aproximación: no conoce nuestra posición real en cola ni reproduce toda latencia/competencia y filtros de una ejecución LIVE.
-
-Cada fill deduplicado registra fair, precio, cantidad, fee, flujo, cola y tiempo hasta fill. Markouts: **100 ms, 500 ms, 1 s, 5 s y 30 s**, con signo favorable positivo para el lado ejecutado. Se usa la primera referencia posterior suficientemente cercana: tolerancia máxima de 100 ms o 5% del horizonte. Sin evidencia temporal válida queda **sin datos**, no cero ni un precio inventado. La evaluación segmenta las últimas 500 ejecuciones por mercado, hora UTC, spread y volatilidad.
-
-`PnL neto = spread capturado bruto − fees + PnL de inventario`
-
-Spread capture marca cada fill contra fair contemporáneo; no equivale a un beneficio cerrado de ida/vuelta. Accounting registra además resultado realizado por costo promedio y no realizado del saldo base. Una subida del inventario nunca se presenta como mejora de spread capture. El portafolio muestra ambas áreas por separado y no suma fondos reales, PAPER e hipótesis SHADOW.
-
-Quotes, fills y ledger se actualizan en transacciones; el runtime serializa decisiones y deduplica trades. Los estados operativos provienen del backend: detenido, observando, preparado, cotizando, cauteloso, pausado, recuperando o error. Cautela reduce tamaño y amplía distancia; pausa cancela y sigue observando. Telegram sólo informa inicio/stop y condiciones importantes.
-
-**Evaluación inicial:** se necesita edge después de fees, markout aceptable, inventario controlado, drawdown contenido y muestra suficiente. Muchos fills no demuestran éxito; ninguna métrica promueve a LIVE automáticamente.
-
-### Persistencia
-
-Además de las 14 tablas de acceso/sistema y Futures, el baseline crea sólo cinco entidades nuevas: MarketMakingConfigurations, MarketMakingAccounts, MarketMakingQuotes, MarketMakingFills y MarketMakingObservations. Fuentes de fair, filtros, decisiones de riesgo y simulación viven en contexto JSON auditable; no se crean tablas por tick o por referencia.
+La evaluación posterior debe separar estrategia, dirección, régimen y score; considerar costos, R:R, MFE/MAE, expectancy R, Profit Factor y drawdown. La cantidad de trades por sí sola no mide éxito. No hay promoción automática a LIVE.

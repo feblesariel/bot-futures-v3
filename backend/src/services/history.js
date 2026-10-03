@@ -1,4 +1,5 @@
 const db = require('../models');
+const {literal}=require('sequelize');
 const { scope } = require('./environment');
 
 // Sort only narrow IDs, never position JSON blobs or a join product of fills
@@ -10,7 +11,7 @@ async function historyPage(bot, query = {}) {
   if (bot.mode === 'PAPER') where.paperGeneration = Number(bot.paperGeneration);
   const total = await db.Position.count({ where });
   const ids = await db.Position.findAll({ attributes: ['id'], where, order: [['closedAt', 'DESC'], ['id', 'DESC']], offset: (page - 1) * pageSize, limit: pageSize, raw: true });
-  const found = ids.length ? await db.Position.findAll({ where: { ...where, id: ids.map(p => p.id) }, attributes: { exclude: ['thesis', 'policySnapshot', 'versionSnapshot', 'exchangeSnapshot', 'fundingState'] } }) : [];
+  const found = ids.length ? await db.Position.findAll({ where: { ...where, id: ids.map(p => p.id) }, attributes: { exclude: ['thesis', 'policySnapshot', 'versionSnapshot', 'exchangeSnapshot', 'fundingState'], include: ['margin','notional','quantity'].map(field=>[literal("JSON_UNQUOTE(JSON_EXTRACT(`thesis`, '$.initialExecution."+field+"'))"),'initial'+field[0].toUpperCase()+field.slice(1)]) } }) : [];
   const byId = new Map(found.map(p => [p.id, p]));
   return { rows: ids.map(p => byId.get(p.id)).filter(Boolean), total, page, pageSize, pages: Math.max(1, Math.ceil(total / pageSize)) };
 }

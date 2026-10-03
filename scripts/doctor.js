@@ -98,14 +98,6 @@ async function main() {
         const missing = required.filter(
           (name) => !names.has(String(name).toLowerCase()),
         );
-        let migrated = false;
-        if (names.has("schemamigrations")) {
-          const [applied] = await c.query(
-            "SELECT name FROM SchemaMigrations WHERE name = ?",
-            ["001-trading-bot-v3"],
-          );
-          migrated = applied.length === 1;
-        }
         const [columns] = await c.query(
           "SELECT TABLE_NAME,COLUMN_NAME,COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ?",
           [env.DB_NAME],
@@ -129,15 +121,13 @@ async function main() {
               .map((name) => `${model.getTableName()}.${name}`),
           );
         report(
-          "Migrations",
-          missing.length === 0 && missingColumns.length === 0 && migrated,
+          "Schema",
+          missing.length === 0 && missingColumns.length === 0,
           missing.length
             ? `Missing tables: ${missing.join(", ")}`
             : missingColumns.length
               ? `Missing columns: ${missingColumns.join(", ")}`
-              : migrated
-                ? "Baseline actual aplicada"
-                : "Run npm run migrate",
+              : "Esquema canónico completo",
         );
         const paperBalanceColumn = columns.find(
           (row) =>
@@ -148,21 +138,21 @@ async function main() {
           "PAPER SQL default",
           paperBalanceColumn?.COLUMN_DEFAULT != null &&
             Number(paperBalanceColumn.COLUMN_DEFAULT) === 0,
-          "Zero initial balance; each area defines its capital",
+          "Zero initial balance; Futures defines its capital",
         );
         await c.end();
       } catch (error) {
         report("Database", false, h.mysqlError(error));
-        report("Migrations", false, "Database unavailable");
+        report("Schema", false, "Database unavailable");
       }
     } else {
       report("Database", false, "DB_NAME missing");
-      report("Migrations", false, "Database unavailable");
+      report("Schema", false, "Database unavailable");
     }
   } else {
     report("MySQL", false, "Database configuration or mysql2 missing");
     report("Database", false);
-    report("Migrations", false);
+    report("Schema", false);
   }
 
   const index = path.join(h.frontend, "dist", "index.html");

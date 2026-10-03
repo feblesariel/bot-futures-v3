@@ -5,15 +5,15 @@ const versionOf=p=>p.versionSnapshot?.strategyEngineVersion||p.policySnapshot?.s
 function bucket(value, size = 10) { const start = Math.floor(n(value) / size) * size; return `${start}-${start + size - 1}`; }
 function volatilityBucket(value) { return n(value) < .3 ? 'LOW' : n(value) > 1.5 ? 'HIGH' : 'NORMAL'; }
 function summarize(key, items, minimumSampleSize, halfLifeDays, asOf=Date.now()) {
-  let weight = 0, squaredWeight = 0, weightedR = 0, weightedNet = 0, wins = 0, grossWins = 0, grossLoss = 0;
+  let weight = 0, squaredWeight = 0, weightedR = 0, weightedNet = 0, wins = 0, losses = 0, grossWins = 0, grossLoss = 0;
   for (const p of items) {
     const age = Math.max(0, (asOf - new Date(p.closedAt).getTime()) / 86400000), w = Math.pow(.5, age / Math.max(1, halfLifeDays));
     weight += w; squaredWeight += w * w; weightedR += n(p.realizedR) * w; weightedNet += n(p.netPnl) * w;
-    if (n(p.netPnl) > 0) { wins++; grossWins += n(p.netPnl); } else grossLoss += Math.abs(n(p.netPnl));
+    if (n(p.netPnl) > 0) { wins++; grossWins += n(p.netPnl); } else if(n(p.netPnl)<0) {losses++;grossLoss += Math.abs(n(p.netPnl));}
   }
   let curve = 0, peak = 0, maxDrawdown = 0;
   for (const p of [...items].sort((a, b) => new Date(a.closedAt) - new Date(b.closedAt))) { curve += n(p.netPnl); peak = Math.max(peak, curve); maxDrawdown = Math.max(maxDrawdown, peak - curve); }
-  return { key, count: items.length, weightSum: Number(weight.toFixed(2)), effectiveSample: Number(weight.toFixed(2)), effectiveSampleSize: squaredWeight > 0 ? Number((weight * weight / squaredWeight).toFixed(2)) : 0, sampleMethod: 'KISH_DECAY_WEIGHTS_NOT_INDEPENDENCE', wins, winRate: items.length ? wins / items.length * 100 : 0, netPnl: items.reduce((s, p) => s + n(p.netPnl), 0), netR: items.reduce((s, p) => s + n(p.realizedR), 0), maxDrawdown, weightedNetPnl: weight ? weightedNet / weight : 0, expectancyR: items.length ? items.reduce((s, p) => s + n(p.realizedR), 0) / items.length : 0, weightedExpectancyR: weight ? weightedR / weight : 0, profitFactor: grossLoss ? grossWins / grossLoss : null, eligibleForAdjustment: items.length >= minimumSampleSize };
+  return { key, count: items.length, weightSum: Number(weight.toFixed(2)), effectiveSample: Number(weight.toFixed(2)), effectiveSampleSize: squaredWeight > 0 ? Number((weight * weight / squaredWeight).toFixed(2)) : 0, sampleMethod: 'KISH_DECAY_WEIGHTS_NOT_INDEPENDENCE', wins, averageWinner: wins ? grossWins/wins : null, averageLoser: losses ? -grossLoss/losses : null, winRate: items.length ? wins / items.length * 100 : 0, netPnl: items.reduce((s, p) => s + n(p.netPnl), 0), netR: items.reduce((s, p) => s + n(p.realizedR), 0), maxDrawdown, weightedNetPnl: weight ? weightedNet / weight : 0, expectancyR: items.length ? items.reduce((s, p) => s + n(p.realizedR), 0) / items.length : 0, weightedExpectancyR: weight ? weightedR / weight : 0, profitFactor: grossLoss ? grossWins / grossLoss : null, eligibleForAdjustment: items.length >= minimumSampleSize };
 }
 class LearningEngine {
   async closedTrades(policy = {}, filters = {}, attributes) {

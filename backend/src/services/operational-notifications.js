@@ -62,6 +62,9 @@ class OperationalNotifications {
     });
   }
   async deliver(key, type, data, options={}) {
+    const category = ({START:'engine',STOPPED:'engine',PAUSE:'engine',RECOVERY:'engine',ENTRY:'entry',PARTIAL:'partial',STOP:'protection',CLOSE:'close',RISK_LOCK:'risk',DEGRADED:'incident',CRITICAL:'incident'})[type];
+    const config=await db.TelegramConfiguration.findOne();
+    if(category && config?.notificationPreferences?.[category] === false) return {disabled:true};
     const message=formatNotification(type,data);
     if (!message) return {ignored:true};
     const context=data.position||data;

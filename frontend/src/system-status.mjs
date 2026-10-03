@@ -1,7 +1,7 @@
 export function systemStatusRows(data) {
   const system = data.system || {}, futures = data;
   const credentials = system.credentials;
-  const access = credentials?.credentialsState === 'INCOMPLETE'
+  const access = credentials?.status === 'ERROR' ? ['Verificación fallida','Revisá la conexión antes de utilizar LIVE.','warn'] : credentials?.credentialsState === 'INCOMPLETE'
     ? ['Credenciales incompletas', 'Completá la conexión antes de utilizar LIVE.', 'warn']
     : credentials?.credentialsConfigured
       ? ['Acceso configurado', 'Credenciales para uso LIVE. PAPER utiliza datos públicos.', 'good']
@@ -24,10 +24,8 @@ export function systemStatusRows(data) {
     ['Base de datos', ...infrastructure(system.database, 'El backend pudo consultar la base de datos.')],
     ['Binance Futures · acceso', ...access],
     ['Precios de mercado · Futuros', ...market],
-    ...(data.marketMaking ? [['Binance Spot · Market Making', ...(data.marketMaking.state === 'STOPPED'
-      ? ['En espera', 'Sin conexión requerida mientras Market Making está detenido.', 'neutral']
-      : data.marketMaking.health?.public === 'CONNECTED'
-        ? ['Conectado', 'Datos públicos Spot. SHADOW y PAPER no envían órdenes reales.', 'good']
-        : ['Verificando datos', 'Las quotes requieren un libro sincronizado y referencias recientes.', 'warn'])]] : []),
+    ...(system.lease ? [['Ownership de la base',system.lease.status === 'HELD' ? 'Confirmado' : 'Sin confirmar','Sólo un proceso puede admitir entradas.',system.lease.status === 'HELD' ? 'good' : 'warn']] : []),
+    ...(system.publicRest ? [['Binance Futures REST',system.publicRest.ok ? 'Última lectura correcta' : 'Error de lectura','Último intento: '+new Date(system.publicRest.at).toLocaleString('es-AR'),system.publicRest.ok ? 'good' : 'warn']] : []),
+    ...(system.reconciliation ? [['Conciliación',system.reconciliation==='NOT_REQUIRED'?'PAPER · sin cuenta real':system.reconciliation==='VERIFIED'?'Verificada':'Pendiente',system.reconciliation==='NOT_REQUIRED'?'Contabilidad simulada independiente.':'Órdenes, fills y protecciones propias.',system.reconciliation==='NOT_REQUIRED'?'neutral':system.reconciliation==='VERIFIED'?'good':'warn']] : []),
   ].map(([label, text, detail, tone]) => ({label, text, detail, tone}));
 }

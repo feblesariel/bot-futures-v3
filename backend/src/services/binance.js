@@ -22,13 +22,14 @@ class BinanceService{
     this.timeSyncPromise=(async()=>{const start=Date.now();const server=Number(await observe('binance-rest','futuresTime','fapi.binance.com',()=>deadline(this.publicClient.futuresTime())));if(!Number.isFinite(server))throw fail('Hora Binance no disponible.','BINANCE_TIME',503);this.timeOffset=server-(start+Date.now())/2;this.timeSyncedAt=Date.now();})().finally(()=>{this.timeSyncPromise=null;});return this.timeSyncPromise;
   }
   async signedTime(){if(Date.now()-this.timeSyncedAt>60000)await this.syncTime();return Math.floor(Date.now()+this.timeOffset-250);}
-  async get(){if(!this.client){const keys=await this.secrets.binance();this.client=Binance({...keys,getTime:()=>this.signedTime(),httpBase:'https://api.binance.com',httpFutures:'https://fapi.binance.com'});}return this.client;}
+  async get(){if(!this.client){const keys=await this.secrets.binance();this.client=Binance({...keys,getTime:()=>this.signedTime(),httpFutures:'https://fapi.binance.com'});}return this.client;}
   async read(method,args={},publicOnly=false){
     if(!['futuresTime','futuresCandles','futuresMarkPrice','futuresAccountInfo','futuresPositionRisk','futuresPositionMode','futuresUserTrades','futuresIncome','futuresOpenOrders','futuresGetOpenAlgoOrders','futuresGetAlgoOrder','futuresGetOrder','futuresExchangeInfo','futuresLeverageBracket','futuresCommissionRate','futuresAllOrders'].includes(method))throw fail('Este endpoint no está permitido como lectura.','READ_ONLY_GUARD');
     for(let attempt=0;attempt<3;attempt++){
       if(this.cooldownUntil>Date.now())throw fail('Binance limitó las consultas. Se reintentará tras la pausa del servidor.','BINANCE_RATE_LIMIT',503);
-      try{return await observe('binance-rest',method,'fapi.binance.com',async()=>deadline((publicOnly?this.publicClient:await this.get())[method](args)),attempt);}
+      try{const result=await observe('binance-rest',method,'fapi.binance.com',async()=>deadline((publicOnly?this.publicClient:await this.get())[method](args)),attempt);if(publicOnly)this.publicReadHealth={ok:true,at:new Date().toISOString()};return result;}
       catch(error){
+        if(publicOnly)this.publicReadHealth={ok:false,at:new Date().toISOString()};
         const status=error.response?.status||error.status,code=Number(error.code);
         if(code===-1021&&attempt<2){await this.syncTime();continue;}
         if(status===429||status===418||code===-1003){this.cooldownUntil=Date.now()+Math.max(60000,Number(error.response?.headers?.get?.('retry-after')||error.response?.headers?.['retry-after']||60)*1000);throw fail('Binance limitó temporalmente las consultas.','BINANCE_RATE_LIMIT',503);}
@@ -40,7 +41,7 @@ class BinanceService{
   }
   candles(args){return this.read('futuresCandles',args,true);}
   candlesWs(symbol,interval,callback){return observe('binance-ws','futuresCandles','fstream.binance.com',()=>this.publicClient.ws.futuresCandles(symbol,interval,callback));}
-  async publicRest(path){for(let attempt=0;attempt<3;attempt++){if(this.cooldownUntil>Date.now())throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);try{return await observe('binance-rest','publicRest','fapi.binance.com',async()=>(await axios.get(`https://fapi.binance.com${path}`,{timeout:12000})).data,attempt);}catch(error){const status=error.response?.status;if(status===429||status===418){this.cooldownUntil=Date.now()+60000;throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);}if(attempt===2||!(status>=500||['ETIMEDOUT','ECONNRESET','EAI_AGAIN'].includes(error.code)))throw fail('No se pudieron obtener datos públicos de Binance.','BINANCE_PUBLIC_ERROR',503);await wait(400*2**attempt);}}}
+  async publicRest(path){for(let attempt=0;attempt<3;attempt++){if(this.cooldownUntil>Date.now())throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);try{const result=await observe('binance-rest','publicRest','fapi.binance.com',async()=>(await axios.get(`https://fapi.binance.com${path}`,{timeout:12000})).data,attempt);this.publicReadHealth={ok:true,at:new Date().toISOString()};return result;}catch(error){this.publicReadHealth={ok:false,at:new Date().toISOString()};const status=error.response?.status;if(status===429||status===418){this.cooldownUntil=Date.now()+60000;throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);}if(attempt===2||!(status>=500||['ETIMEDOUT','ECONNRESET','EAI_AGAIN'].includes(error.code)))throw fail('No se pudieron obtener datos públicos de Binance.','BINANCE_PUBLIC_ERROR',503);await wait(400*2**attempt);}}}
   exchangeInfo(){return this.read('futuresExchangeInfo',{},true);}
   tickerBulk(){return this.publicRest('/fapi/v1/ticker/24hr');}
   bookBulk(){return this.publicRest('/fapi/v1/ticker/bookTicker');}

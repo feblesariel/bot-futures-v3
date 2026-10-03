@@ -3,6 +3,7 @@ document.title = PRODUCT_DISPLAY_NAME;
 import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App.jsx";
+import { api } from "./api";
 import "./style.css";
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -39,8 +40,7 @@ class ErrorBoundary extends React.Component {
             <button
               className="button ghost"
               onClick={() => {
-                sessionStorage.removeItem("v3_token");
-                window.location.reload();
+                void api.post("/logout").finally(()=>window.location.reload());
               }}
             >
               Cerrar sesión

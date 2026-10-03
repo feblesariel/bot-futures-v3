@@ -112,3 +112,15 @@ test('strategy episode boundaries use pullback trace, breakout range and RSI res
   assert.equal(lifecycle.transientRejection('Recovery de momentum no vigente; Volume pace insuficiente o todavía no fiable', f.signal('A')), true);
   assert.equal(lifecycle.transientRejection('Invalidación atravesada; Recovery de momentum no vigente', f.signal('A')), false);
 });
+
+test('terminal episode ignores later confirmation noise while retaining earlier delayed evidence',async()=>{
+ const f=fixture(),op=f.signal('A',70),record=await f.engine.persistOpportunity(op,'READY');
+ await f.engine.finalizeOpportunity(op,'EXECUTED',{},42,'Ejecutada');
+ const terminal=new Date(record.finalizedAt).getTime();
+ f.engine.observeOpportunity(op,{key:'late-reset',type:'CONFIRMATION_RESET',at:new Date(terminal+1000).toISOString()});
+ f.engine.observeOpportunity(op,{key:'earlier-evidence',type:'CONFIRMATION_CONFIRMED',at:new Date(terminal-1).toISOString()});
+ await Promise.all([...f.engine.observationJobs]);
+ assert.equal(record.decisionHistory.lifecycle.some(e=>e.key.endsWith('late-reset')),false);
+ assert.equal(record.decisionHistory.lifecycle.some(e=>e.key.endsWith('earlier-evidence')),true);
+ assert.equal(record.status,'EXECUTED');assert.equal(record.positionId,42);
+});

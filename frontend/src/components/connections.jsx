@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { api } from "../api";
 import { useApiResource } from "../trading-context";
 import {
-  Modal,
+  PageHeader,
   Card,
   Badge,
   Button,
@@ -10,9 +10,11 @@ import {
   ErrorState,
   AdvancedSection,
   Alert,
+  ConfirmModal,
 } from "./ui";
-export default function Connections({ close }) {
+export default function Connections() {
   const r = useApiResource("/config"),
+    [deleting, setDeleting] = useState(null),
     [key, setKey] = useState(""),
     [secret, setSecret] = useState(""),
     [token, setToken] = useState(""),
@@ -37,28 +39,34 @@ export default function Connections({ close }) {
     }
   }
   return (
-    <Modal
-      title="Conexiones"
-      description="Servicios compartidos. Las autorizaciones financieras permanecen separadas."
-      close={close}
-    >
+    <>
+      <PageHeader title="Conexiones" description="Acceso a Binance Futures y notificaciones. Las claves se almacenan cifradas." />
       <Card
         title="Binance"
         extra={
           <Badge
-            tone={r.data?.binance?.credentialsConfigured ? "good" : "neutral"}
+            tone={r.data?.binance?.status === "ERROR" ? "danger" : r.data?.binance?.credentialsConfigured ? "good" : "neutral"}
           >
-            {r.data?.binance?.credentialsConfigured
-              ? "Configurado"
+            {r.data?.binance?.status === "ERROR" ? "Error de conexión" : r.data?.binance?.credentialsConfigured
+              ? r.data?.binance?.status === "CONNECTED" ? "Conectado" : "Configurado"
               : "Sin configurar"}
           </Badge>
         }
       >
+        <p className="hint">API key: {r.data?.binance?.apiKeyMasked || "Sin configurar"}</p>
         <p className="hint">
           PAPER utiliza datos públicos y no necesita claves privadas. LIVE
-          requiere permisos de lectura y trading del mercado correspondiente,
+          requiere permisos de lectura y trading de Binance Futures,
           sin retiro.
         </p>
+        <dl className="compact-details">{[
+          ["Estado", r.data?.binance?.status === "ERROR" ? "Error en la última verificación" : r.data?.binance?.status === "CONNECTED" ? "Conectado" : r.data?.binance?.credentialsConfigured ? "Configurado · pendiente de verificar" : "No configurado"],
+          ["Permiso de trading", r.data?.binance?.verification?.canTrade == null ? "Sin verificar" : r.data.binance.verification.canTrade ? "Disponible · sólo para LIVE" : "No autorizado"],
+          ["Modo de posición", r.data?.binance?.verification?.positionMode === "ONE_WAY" ? "Unidireccional" : r.data?.binance?.verification?.positionMode === "HEDGE" ? "Cobertura" : "Sin verificar"],
+          ["Margen requerido", "Aislado por contrato · verificado antes de LIVE"],
+          ["Stablecoins", (r.data?.binance?.verification?.assets || []).join(" · ") || "Sin verificar"],
+          ["Última verificación", r.data?.binance?.lastVerifiedAt ? new Date(r.data.binance.lastVerifiedAt).toLocaleString("es-AR") : "Sin verificar"],
+        ].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         <Button
           variant="ghost"
           loading={busy}
@@ -107,6 +115,7 @@ export default function Connections({ close }) {
             Guardar credenciales
           </Button>
         </AdvancedSection>
+        <Button variant="ghost" disabled={busy || !r.data?.binance?.credentialsConfigured} onClick={() => setDeleting("binance")}>Eliminar credenciales</Button>
       </Card>
       <Card
         title="Telegram"
@@ -118,6 +127,8 @@ export default function Connections({ close }) {
           Notificaciones de estados, ejecuciones confirmadas e incidentes. No se
           envía cada oportunidad ni cada cambio de precio.
         </p>
+        <p className="hint">Bot: {r.data?.telegram?.credentialsConfigured ? "Configurado" : "Sin configurar"} · Chat: {r.data?.telegram?.chatIdMasked || "Sin configurar"}</p>
+        <p className="hint">Última prueba: {r.data?.telegram?.lastVerifiedAt ? new Date(r.data.telegram.lastVerifiedAt).toLocaleString("es-AR") : "Sin prueba registrada"}</p>
         <div className="button-group">
           <Button
             variant="ghost"
@@ -155,6 +166,10 @@ export default function Connections({ close }) {
             </Button>
           )}
         </div>
+        <AdvancedSection title="Notificaciones importantes">
+          {Object.entries({engine:"Inicio, detención y recuperación",entry:"Posición abierta",partial:"Parcial realizada",protection:"Stop y protección",close:"Posición cerrada",risk:"Bloqueo de riesgo",incident:"Incidentes importantes"}).map(([key,label]) => <label className="check-field" key={key}><input type="checkbox" disabled={busy || !r.data?.telegram?.credentialsConfigured} checked={r.data?.telegram?.notificationPreferences?.[key] !== false} onChange={e => run(() => api.put("/telegram/preferences",{[key]:e.target.checked}))}/>{label}</label>)}
+        </AdvancedSection>
+        <Button variant="ghost" disabled={busy || !r.data?.telegram?.credentialsConfigured} onClick={() => setDeleting("telegram")}>Eliminar Telegram</Button>
         <AdvancedSection title="Configurar Telegram">
           <FormField label="Token del bot">
             <input
@@ -188,8 +203,9 @@ export default function Connections({ close }) {
           </Button>
         </AdvancedSection>
       </Card>
+      {deleting && <ConfirmModal title="Eliminar conexión" close={() => setDeleting(null)} onConfirm={() => run(async () => {const result=await api.delete('/'+deleting);setDeleting(null);return result;})} loading={busy} confirmLabel="Eliminar"><p>Se eliminarán las credenciales guardadas de {deleting === 'binance' ? 'Binance' : 'Telegram'}. Binance requiere motor detenido y ninguna exposición LIVE.</p></ConfirmModal>}
       {error && <ErrorState error={error} />}{" "}
       {result && <Alert tone="good">{result}</Alert>}
-    </Modal>
+    </>
   );
 }

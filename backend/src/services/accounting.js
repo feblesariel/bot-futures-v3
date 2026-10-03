@@ -178,7 +178,7 @@ class AccountingService {
       const initial = n(ledger.initialEquity);
       const botEquity = initial + netPnl + unrealized;
       const changes = { peakEquity: Math.max(initial, n(ledger.peakEquity), botEquity), lastEquity: botEquity };
-      // On migration, reconstruct the closed-trade part of the current period.
+      // On first ledger initialization, reconstruct the closed-trade part of the current period.
       // Subsequent rollovers use the last observed bot equity (UTC boundaries).
       if (ledger.dailyKey !== keys.dailyKey) Object.assign(changes, { dailyKey: keys.dailyKey, dailyLocked: false, dailyStartEquity: ledger.dailyKey ? n(ledger.lastEquity) : botEquity - history.filter(p => p.closedAt && new Date(p.closedAt) >= keys.day).reduce((sum, p) => sum + n(p.netPnl), 0) });
       if (ledger.weeklyKey !== keys.weeklyKey) Object.assign(changes, { weeklyKey: keys.weeklyKey, weeklyLocked: false, weeklyStartEquity: ledger.weeklyKey ? n(ledger.lastEquity) : botEquity - history.filter(p => p.closedAt && new Date(p.closedAt) >= keys.week).reduce((sum, p) => sum + n(p.netPnl), 0) });

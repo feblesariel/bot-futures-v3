@@ -175,8 +175,8 @@ async function main(){
   for(const [key,value] of Object.entries(h.readEnv()))process.env[key]=String(value);
   await verifyStoredSecrets(h.readEnv());
 
-  section(5,'Running migrations...');
-  h.runNpm(['run','migrate']);
+  section(5,'Initializing schema...');
+  h.runNpm(['run','db:init']);
 
   section(6,'Creating administrator...');
   const db=require('../backend/src/models');

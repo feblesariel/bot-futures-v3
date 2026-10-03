@@ -70,7 +70,8 @@ export function Positions({ positions = [] }) {
         headers={[
           "Contrato",
           "Dirección",
-          "Margen",
+          "Exposición / Margen",
+          "Entrada / Actual",
           "PnL no realizado",
           "Protección",
           "",
@@ -93,11 +94,12 @@ export function Positions({ positions = [] }) {
                 {p.side}
               </Badge>
             </td>
-            <td>{money(p.margin, p.settlementAsset)}</td>
+            <td><div className="financial-cell"><strong>{p.leverage != null ? p.leverage + "×" : "—"}</strong><small>{money(p.notional, p.settlementAsset)} nocional</small><small>{money(p.margin, p.settlementAsset)} margen</small><small>{num(p.remainingQuantity ?? p.quantity, 8)} cantidad</small></div></td>
+            <td><div className="financial-cell">{price(p.entryPrice,p.tickSize)}<small>{price(p.markPrice ?? p.currentPrice,p.tickSize)}</small></div></td>
             <td
               className={Number(p.unrealizedPnl) >= 0 ? "positive" : "negative"}
             >
-              {signedMoney(p.unrealizedPnl, p.settlementAsset)}
+              <div className="financial-cell">{signedMoney(p.unrealizedPnl, p.settlementAsset)}<small>{num(p.currentR, 2)} R · Riesgo {money(p.currentRiskUsd ?? p.plannedRiskUsd, p.settlementAsset)}</small></div>
             </td>
             <td>
               <span className="table-primary">
@@ -422,6 +424,7 @@ export function FuturesOpportunities() {
     [filter, setFilter] = useState("active"),
     [page, setPage] = useState(1),
     [detail, setDetail] = useState(null),
+    [positionId, setPositionId] = useState(null),
     [detailError, setDetailError] = useState(null),
     counts = useApiResource("/decision-opportunities/counts"),
     r = useApiResource(
@@ -508,6 +511,7 @@ export function FuturesOpportunities() {
         />
         <Pagination page={page} pages={r.data?.pages || 1} setPage={setPage} />
       </Card>
+      {positionId && <PositionView id={positionId} close={() => setPositionId(null)} />}
       {detailError && <ErrorState error={detailError} />}{" "}
       {detail && (
         <Modal
@@ -517,6 +521,7 @@ export function FuturesOpportunities() {
           close={() => setDetail(null)}
         >
           <div className="confirmation-summary">
+            <div><span>Dirección · detectada</span><strong>{detail.direction} · {date(detail.detectedAt)}</strong></div>
             <div>
               <span>Estrategia</span>
               <strong>
@@ -536,6 +541,23 @@ export function FuturesOpportunities() {
           </p>
           {!!detail.reasonItems?.length && <><p>Motivos</p><ul>{detail.reasonItems.map(reason => <li key={reason}>{reason}</li>)}</ul></>}
           <p>{detail.active ? "Puntuación" : "Puntuación final"}: {opportunityScore(detail, detail.scoreMin)}</p>
+          <Card title="Contexto y setup">
+            <p>{status(detail.regime?.name)} · Confianza {num(detail.regime?.confidence, 1)} / 100</p>
+            {(detail.setupExplanation || []).map((text,i) => <p key={i}>{text}</p>)}
+            <dl className="compact-details">{(detail.checklist || []).filter(x => ["PASS", "FAIL"].includes(x.state)).map(item => <div key={item.key}><dt>{item.label}</dt><dd>{item.state === "PASS" ? "✓ Cumplida" : "No cumplida"}</dd></div>)}</dl>
+          </Card>
+          <Card title="Plan de operación">
+            <dl className="compact-details">{[
+              ["Entrada", price(detail.tradePlan?.entry)], ["Stop", price(detail.tradePlan?.stop)], ["Target", price(detail.tradePlan?.target)], ["R:R", num(detail.tradePlan?.rewardRisk,2)],
+              ["Cantidad", detail.tradePlan?.quantity == null ? "Pendiente de sizing" : num(detail.tradePlan.quantity,8)],
+              ["Nocional", money(detail.tradePlan?.notional, detail.settlementAsset)], ["Margen", money(detail.tradePlan?.margin, detail.settlementAsset)],
+              ["Apalancamiento", detail.tradePlan?.leverage != null ? detail.tradePlan.leverage + "×" : "Pendiente de sizing"],
+              ["Riesgo autorizado", money(detail.tradePlan?.riskUsd, detail.settlementAsset)],
+              ["Riesgo %", percent(detail.tradePlan?.riskPct)],
+            ].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+            {detail.positionId && <Button onClick={() => {setPositionId(detail.positionId);setDetail(null);}}>Ver posición</Button>}
+          </Card>
+          <Card title="Evolución de la tesis"><ol className="activity-list">{(detail.timeline || []).filter(x => !["SCORE_RECALCULATED"].includes(x.type)).map((event,i) => <li key={event.key || i}><div><strong>{event.title}</strong><small>{date(event.at)}</small>{event.reason && <p>{event.reason}</p>}</div></li>)}</ol></Card>
           <details className="technical">
             <summary>Evidencia de evaluación</summary>
             <dl className="compact-details">{(detail.checklist || []).map(item =>

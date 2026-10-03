@@ -3,7 +3,6 @@ const path = require("node:path"),
   express = require("express"),
   cors = require("cors"),
   bcrypt = require("bcryptjs"),
-  jwt = require("jsonwebtoken"),
   pino = require("pino");
 const { Op } = require('sequelize');
 const db = require("./models"),
@@ -34,6 +33,7 @@ const logger = pino({
         "*.token",
         "*.secret",
         "req.headers.authorization",
+        "req.headers.cookie",
       ],
       remove: true,
     },
@@ -52,9 +52,9 @@ const logger = pino({
 async function main() {
   connectionDiagnostics.configure({ mysqlHost: cfg.db.host, mysqlPort: cfg.db.port });
   await db.sequelize.authenticate();
-  if (!(await db.SchemaMigration.findByPk('001-trading-bot-v3'))) throw Error('Run npm run migrate before starting Trading Bot V3.');
+  await require('./services/schema').verify(db);
   cfg.databaseLeaseReady = false;
-  let engine, marketMaker, leaseReady = false, leaseChangePromise = Promise.resolve();
+  let engine, leaseReady = false, leaseChangePromise = Promise.resolve();
   const lock = new (require('./services/database-lease'))({ host: cfg.db.host, port: cfg.db.port, user: cfg.db.username, password: cfg.db.password, database: cfg.db.database }, `trading_v3_${cfg.db.database}`.slice(0, 64), (ready, code) => {
     leaseReady = ready; cfg.databaseLeaseReady = ready;
     if (!engine) return;
@@ -63,7 +63,6 @@ async function main() {
       .catch(error => logger.error({ code: error.code }, 'lease transition failed'));
     if (!ready) {
       logger.error({ code }, 'database lease lost; entries blocked');
-      if(marketMaker)void marketMaker.leaseLost().catch(()=>{});
     }
   });
   await lock.start();
@@ -74,8 +73,6 @@ async function main() {
   engine = new Engine(binance, events, telegram);
   try {
     await engine.initialize();
-    marketMaker = new (require('./services/market-making/engine').MarketMaker)(db,{leaseReady:()=>leaseReady,notify:text=>telegram.send(text),liveEnabled:cfg.marketMakingLiveEnabled,feeResolver:symbol=>require('./services/market-making/fees').commission(secrets,symbol)});
-    await marketMaker.initialize();
   } catch (error) { await lock.stop(); throw error; }
   const operationalNotifications = new (require('./services/operational-notifications'))(engine, telegram);
   engine.operationalNotifications = operationalNotifications;
@@ -89,16 +86,14 @@ async function main() {
     res.once("close", () => requests--);
     next();
   });
-  app.use(cors({ origin: cfg.frontendUrl }));
+  app.use(cors({ origin: cfg.frontendUrl, credentials:true }));
+  app.use(require("./services/session").writeGuard);
   app.use(express.json({ limit: "1mb" }));
   app.use((req, res, next) => {
     if (req.path === "/api/login" || !req.path.startsWith("/api"))
       return next();
     try {
-      req.user = jwt.verify(
-        req.headers.authorization?.replace(/^Bearer /, ""),
-        cfg.sessionSecret,
-      );
+      req.user = require('./services/session').identity(req,cfg.sessionSecret);
       next();
     } catch {
       res
@@ -113,7 +108,6 @@ async function main() {
   app.use('/api', wrap(async (req, res, next) => {
     if (req.path === '/login') return next();
     if (!leaseReady) throw fault('MySQL se está recuperando. Se conserva la sesión; las nuevas entradas están bloqueadas.', 'DATABASE_UNAVAILABLE', 503);
-    if(req.path.startsWith('/market-making'))return next();
     const bot = await engine.config();
     if (req.query.mode && req.query.mode !== bot.mode || req.query.environment && req.query.environment !== bot.mode)
       throw fault('El entorno cambió. Recargue esta vista.', 'ENVIRONMENT_MISMATCH', 409);
@@ -135,23 +129,17 @@ async function main() {
           "INVALID_CREDENTIALS",
           401,
         );
-      res.json({
-        token: jwt.sign({ id: user.id }, cfg.sessionSecret, {
-          expiresIn: "12h",
-        }),
-      });
+      require('./services/session').issue(req,res,user.id,cfg.sessionSecret);
+      res.json({ok:true});
     }),
   );
+  app.get('/api/session',(req,res)=>res.json({ok:true}));
+  app.post('/api/logout',(req,res)=>{require('./services/session').clear(req,res);res.json({ok:true});});
   app.post('/api/session/refresh', wrap(async (req, res) => {
     // Middleware verifies the existing JWT. Transient DB errors are not auth failures.
-    res.json({ token: jwt.sign({ id: req.user.id }, cfg.sessionSecret, { expiresIn: '12h' }) });
+    require('./services/session').issue(req,res,req.user.id,cfg.sessionSecret);res.json({ok:true});
   }));
-  app.use('/api/market-making',require('./services/market-making/routes')(marketMaker));
-  app.get('/api/overview',wrap(async(req,res)=>{
-    const overview=await require('./services/dashboard').overview(db,engine), marketMaking=marketMaker.snapshot();
-    if(marketMaking.state==='ERROR') overview.system.state='ATTENTION';
-    res.json({...overview,marketMaking});
-  }));
+  app.get('/api/overview',wrap(async(req,res)=>res.json(await require('./services/dashboard').overview(db,engine,lock.snapshot()))));
   app.get(
     "/health",
     wrap(async (req, res) => {
@@ -166,7 +154,6 @@ async function main() {
           db: leaseReady ? "CONNECTED" : "DEGRADED",
           engine: snapshot.state,
           systemHealth: snapshot.systemHealth,
-          marketMaking:marketMaker.snapshot().health,
           ...engine.recoveryStatus(bot, market),
           engineState: snapshot.engineState,
           lease: lock.snapshot(),
@@ -214,10 +201,10 @@ async function main() {
     wrap(async (req, res) => {
       const bot = await engine.config(),
         credential = await db.ExchangeCredential.findOne({
-          attributes: [...require('./services/credential-status').credentialFields('binance'), "status"],
+          attributes: [...require('./services/credential-status').credentialFields('binance'), "status", "apiKeyMasked", "verification", "lastVerifiedAt"],
         }),
         tg = await db.TelegramConfiguration.findOne({
-          attributes: [...require('./services/credential-status').credentialFields('telegram'), "enabled", "status"],
+          attributes: [...require('./services/credential-status').credentialFields('telegram'), "enabled", "status", "notificationPreferences", "lastVerifiedAt"],
         });
       const transitioning = Boolean(engine.contextBusy || engine.starting || engine.stopping);
       const managedOpenPositions = await db.Position.count({ where: { mode: bot.mode, managedByBot: true, status: active } });
@@ -242,7 +229,7 @@ async function main() {
         policyFields: require('./services/policy-context').fields,
         policyLimits: { ...require('./services/policy-validation').policyLimits, ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0 } } : {}) },
         binance: require('./services/credential-status').credentialView(credential,'binance'),
-        telegram: require('./services/credential-status').credentialView(tg,'telegram'),
+        telegram: {...require('./services/credential-status').credentialView(tg,'telegram'),chatIdMasked:tg?.chatIdCiphertext?(() => {try {return '••••'+require('./utils/crypto').decrypt({ciphertext:tg.chatIdCiphertext,iv:tg.chatIdIv,tag:tg.chatIdTag}).slice(-4);}catch{return null;}})():null},
         liveAvailable: cfg.liveEnabled,
         privateValidationRequired: !cfg.liveEnabled,
       });
@@ -399,6 +386,28 @@ async function main() {
       });
     }),
   );
+  async function editBinanceCredentials(write) {
+    if(engine.contextBusy || engine.starting || engine.stopping) throw fault('Espere a que termine la operación del motor.','CONTEXT_BUSY',409);
+    engine.contextBusy=true;
+    try {
+    const bot = await engine.config();
+    if(bot.state !== 'STOPPED') throw fault('Detenga el motor antes de cambiar credenciales.', 'ENGINE_MUST_STOP', 409);
+    if(await db.Position.count({where:{mode:'LIVE',status:active}})) throw fault('Hay exposición LIVE pendiente. Conserve las credenciales para poder gestionarla.', 'LIVE_EXPOSURE_PRESENT', 409);
+    if(await db.ExchangeCredential.count()) {
+      const [positions,orders]=await Promise.all([binance.positions(),binance.openOrders()]);
+      if(positions.some(p=>Math.abs(Number(p.positionAmt))>0)||orders.length) throw fault('Binance registra posiciones u órdenes LIVE. No se cambiarán credenciales.', 'LIVE_EXPOSURE_PRESENT',409);
+    }
+    await write();binance.client=null;
+    } finally {engine.contextBusy=false;}
+  }
+  app.delete('/api/binance',wrap(async(req,res)=>{await editBinanceCredentials(()=>db.ExchangeCredential.destroy({where:{}}));res.json({ok:true});}));
+  app.delete('/api/telegram',wrap(async(req,res)=>{await db.TelegramConfiguration.destroy({where:{}});res.json({ok:true});}));
+  app.put('/api/telegram/preferences',wrap(async(req,res)=>{
+    const allowed=['engine','entry','partial','protection','close','risk','incident'];
+    if(!req.body || Object.entries(req.body).some(([k,v])=>!allowed.includes(k)||typeof v!=='boolean')) throw fault('Preferencias inválidas.');
+    const record=await db.TelegramConfiguration.findOne();if(!record)throw fault('Configure Telegram primero.');
+    await record.update({notificationPreferences:{...record.notificationPreferences,...req.body}});res.json({ok:true});
+  }));
   app.post(
     "/api/binance",
     wrap(async (req, res) => {
@@ -411,8 +420,7 @@ async function main() {
         );
       if (typeof req.body.apiKey !== 'string' || !req.body.apiKey.trim() || typeof req.body.apiSecret !== 'string' || !req.body.apiSecret.trim())
         throw fault("Ingrese API Key y API Secret.");
-      await secrets.saveBinance(req.body.apiKey, req.body.apiSecret);
-      binance.client = null;
+      await editBinanceCredentials(()=>secrets.saveBinance(req.body.apiKey, req.body.apiSecret));
       res.json({
         success: true,
         message: "Credenciales cifradas y guardadas.",
@@ -423,7 +431,10 @@ async function main() {
     "/api/binance/test",
     wrap(async (req, res) => {
       const bot = await engine.config();
-      const result = await binance.privateDiagnostic(bot.settlementAsset || "USDT");
+      let result;
+      try { result=await binance.privateDiagnostic(bot.settlementAsset || "USDT"); }
+      catch(error) { await db.ExchangeCredential.update({status:'ERROR',lastVerifiedAt:new Date(),verification:{errorCode:'CONNECTION_CHECK_FAILED'}},{where:{}});throw error; }
+      await db.ExchangeCredential.update({status: "CONNECTED", lastVerifiedAt: new Date(), verification: {canTrade: result.canTrade === true, positionMode: result.positionMode, multiAssetsMargin: result.multiAssetsMargin === true, assets: (result.assets || []).map(x => x.asset), marginModes: [...new Set((result.positions || []).map(x => x.marginMode))]}}, {where: {}});
       res.json({
         success: true,
         mode: bot.mode,
@@ -456,13 +467,11 @@ async function main() {
   );
   app.post(
     "/api/telegram/test",
-    wrap(async (req, res) =>
-      res.json(
-        await telegram.send(require('./services/notification-formatters').formatNotification('TEST'), {
-          strict: true,
-        }),
-      ),
-    ),
+    wrap(async (req, res) => {
+      const result=await telegram.send(require('./services/notification-formatters').formatNotification('TEST'),{strict:true});
+      if(result.ok)await db.TelegramConfiguration.update({lastVerifiedAt:new Date()},{where:{}});
+      res.json(result);
+    }),
   );
   app.post(
     "/api/engine/start",
@@ -615,6 +624,8 @@ async function main() {
         positions,
         assets: snapshot.accountAssets,
         finances: snapshot.finances,
+        statistics: await engine.learning.stats(snapshot.policy.minimumSampleSize, {...snapshot.policy,mode:snapshot.mode,settlementAsset:snapshot.settlementAsset}),
+        costs: await (async()=>{const bot=await engine.config();const where={mode:bot.mode,settlementAsset:bot.settlementAsset,managedByBot:true,...(bot.mode==='PAPER'?{paperGeneration:bot.paperGeneration}:{})};const [rows]=await db.sequelize.query('SELECT SUM(fees) AS fees, SUM(funding) AS funding, SUM(CASE WHEN netPnl IS NULL THEN 1 ELSE 0 END) AS pending FROM Positions WHERE mode=:mode AND settlementAsset=:asset AND managedByBot=1'+(bot.mode==='PAPER'?' AND paperGeneration=:generation':''),{replacements:{mode:bot.mode,asset:bot.settlementAsset,generation:bot.paperGeneration}});return rows[0];})(),
         watchlist: snapshot.scan.watchlist,
         systemHealth: snapshot.systemHealth,
       });
@@ -710,7 +721,6 @@ async function main() {
     logger.warn({ reason }, "shutdown started");
     operationalNotifications.stop();
     await engine.shutdown();
-    await marketMaker.shutdown();
     server.close();
     const deadline = Date.now() + 30000;
     while (requests && Date.now() < deadline) await wait(100);
@@ -737,7 +747,7 @@ async function main() {
     );
     void shutdown("uncaughtException");
   });
-  return {server, engine, marketMaker, databaseLease:lock, shutdown};
+  return {server, engine, databaseLease:lock, shutdown};
 }
 const n = (value) => Number(value || 0),
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

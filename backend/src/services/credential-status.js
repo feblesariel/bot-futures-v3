@@ -13,6 +13,8 @@ function credentialView(record, kind) {
     credentialsConfigured: configured,
     credentialsState: configured ? 'CONFIGURED' : any ? 'INCOMPLETE' : 'NOT_CONFIGURED',
     status: record?.status || null,
+    lastVerifiedAt: record?.lastVerifiedAt || null,
+    ...(kind === "binance" ? {apiKeyMasked: record?.apiKeyMasked || null, verification: record?.verification || {}} : {notificationPreferences: record?.notificationPreferences || {}}),
     ...(kind === 'telegram' ? {enabled: record?.enabled === true} : {}),
   };
 }

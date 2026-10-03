@@ -7,6 +7,10 @@ function volumeEvidence(m,c,now){
  const reliable=fraction>=1||(now-m.openTime)/1000>=Number(c.minVolumePaceElapsedSeconds??60);
  return {raw,elapsedFraction:fraction,reliable,pace:reliable?(fraction>=1?raw:raw/Math.max(fraction,.01)):null};
 }
+function triggerVolume(f,c,now){
+ const signal=c.confirmationMode==='CANDLE_CLOSE'?(f['5mClosed']||f['5m']):f['5m'],current=volumeEvidence(signal,c,now);
+ return current.reliable?{...current,source:signal===f['5mClosed']?'LAST_CLOSED_5M':'CURRENT_5M'}:f['5mClosed']?{...volumeEvidence(f['5mClosed'],c,now),source:'LAST_CLOSED_5M'}:{...current,source:'CURRENT_5M'};
+}
 function exitPolicy(c,strategy){
  const runner=c.exitMode==='PARTIAL_RUNNER'&&strategy!=='MEAN_REVERSION';
  return {mode:runner?'PARTIAL_RUNNER':'HARD_TARGET',targetR:runner?Number(c.safetyTargetR):Number(c.targetR),hardStopRequired:true,hardTargetRole:runner?'SAFETY':'FINAL',partialRequired:runner};
@@ -15,7 +19,7 @@ function checks(op,regime,f,rawPolicy,now){
  const policy=mergePolicy(rawPolicy),c=policy.strategyPolicies[op.strategy],m=f?.['5m'],s=f?.['15m'],long=op.direction==='LONG',sign=long?1:-1,reasons=[];
  if(!c?.enabled||!m||!s)return {valid:false,reasons:['Features incompletas']};
  if(![m.close,m.atr,m.rsi,m.roc5,m.ema20,s.atr,s.close,s.ema20,s.ema50,s.recentLow,s.recentHigh].every(Number.isFinite)||m.atr<=0||s.atr<=0||m.rsi<0||m.rsi>100)return {valid:false,reasons:['Features numéricas inválidas']};
- const signal=c.confirmationMode==='CANDLE_CLOSE'?(f['5mClosed']||m):m,v=volumeEvidence(signal,c,now),distance=Math.abs(s.close-s.ema20)/Math.max(s.atr,1e-12);
+ const signal=c.confirmationMode==='CANDLE_CLOSE'?(f['5mClosed']||m):m,v=triggerVolume(f,c,now),distance=Math.abs(s.close-s.ema20)/Math.max(s.atr,1e-12);
  if(!Number.isFinite(v.raw)||v.raw<0)reasons.push('Volumen observado inválido');
  if(regime.name!==op.regime||regime.volatility==='HIGH_VOLATILITY')reasons.push('Régimen o volatilidad incompatible');
  if(op.strategy!=='MEAN_REVERSION'&&regime.name!==(long?'TREND_UP':'TREND_DOWN'))reasons.push('Dirección de contexto incompatible');
@@ -27,39 +31,41 @@ function checks(op,regime,f,rawPolicy,now){
   if(!t?.pullbackStartedAt||!(t.maxPullbackDepth/s.atr>=c.minPullbackDepthAtr)||!(t.recoveryEventAt>t.pullbackStartedAt)||!(t.pullbackDurationMs>=c.minPullbackDurationSeconds*1000))reasons.push('Sin pullback real y recovery posteriores demostrados');
   if(c.requireStructuralSwing&&!swing||!swing&&(!c.allowEma50StructureFallback||(s.close-s.ema50)*sign<=0))reasons.push('HL/LH no confirmado; fallback no autorizado');
   if(distance>c.pullbackAtr||(s.close-(long?s.recentLow:s.recentHigh))*sign<=0)reasons.push('Estructura o distancia EMA inválida');
-  if((m.close-m.ema20)*sign<=0||m.roc5*sign<=0||(long?m.rsi<c.recoveryRsiLong:m.rsi>c.recoveryRsiShort))reasons.push('Recovery de momentum no vigente');
-  if(!v.reliable||v.pace<c.minVolumeRatio)reasons.push('Volume pace insuficiente o todavía no fiable');
+  if((m.close-m.ema20)*sign<=0||m.roc5*sign<=0)reasons.push('Recovery de momentum no vigente');
+  if(!v.reliable||v.pace<c.minParticipationRatio)reasons.push('Volume pace insuficiente o todavía no fiable');
  }else if(op.strategy==='BREAKOUT'){
   if(![m.atrExpansionRatio,signal.bodyToRange,signal.closeLocation,s.compression].every(Number.isFinite))reasons.push('Faltan métricas V3.1 de ruptura');
   const level=op.breakoutEvidence?.level,extension=(m.close-level)*sign/Math.max(m.atr,1e-12),location=long?signal.closeLocation:1-signal.closeLocation;
   if(!(extension>0&&extension<=c.maxExtensionAtr))reasons.push('Ruptura perdida o extensión excesiva');
   if(s.compression>c.maxCompression||s.rangeHigh<=s.rangeLow)reasons.push('Rango o compresión inválida');
   if((long?s.rangeHigh:s.rangeLow)!==level)reasons.push('Nivel de ruptura dejó de ser vigente');
-  if(m.atrExpansionRatio<c.minAtrExpansionRatio)reasons.push('Sin expansión ATR temporal');
-  if(!v.reliable||v.pace<c.minVolumeRatio)reasons.push('Volumen de ruptura insuficiente');
-  if(signal.bodyToRange<c.minBodyToRange||location<c.minCloseLocation||signal.roc5*sign<=0)reasons.push('Vela o momentum débiles');
+
+  if(!v.reliable||v.pace<c.minParticipationRatio)reasons.push('Volumen de ruptura insuficiente');
+  if(signal.roc5*sign<=0)reasons.push('Momentum de ruptura contrario');
  }else if(op.strategy==='MEAN_REVERSION'){
   const evidence=op.meanReversionEvidence;
   if(regime.name!=='RANGE'||!evidence||now-evidence.at>c.extremeValidityMinutes*60000)reasons.push('Candidato RSI no vigente');
   if(evidence&&(m.rsi-evidence.extremeRsi)*sign<evidence.trail)reasons.push('Recovery RSI perdió su trail');
   if(m.close<=s.rangeLow||m.close>=s.rangeHigh)reasons.push('Extremo escapó del rango');
+  if(!Number.isFinite(m.open)||(m.close-m.open)*sign<=0)reasons.push('Reversión del precio no demostrada');
+  if(!v.reliable||v.pace<c.minParticipationRatio)reasons.push('Participación prácticamente ausente');
  }
  return {valid:!reasons.length,reasons,rr,volume:v,distance};
 }
 function qualities(op,f,regime,c,now){
- const m=f['5m'],signal=c.confirmationMode==='CANDLE_CLOSE'?(f['5mClosed']||m):m,s=f['15m'],v=volumeEvidence(signal,c,now),long=op.direction==='LONG',sign=long?1:-1;
- const regimeQ=Number(regime.regimeQuality??regime.confidence),volume=saturation(v.pace??0),volatility=clamp(100-Math.abs(Number(c.useRelativeAtr===false?m.atrPercentile:m.relativeAtrPercentile)-50));
+ const m=f['5m'],signal=c.confirmationMode==='CANDLE_CLOSE'?(f['5mClosed']||m):m,s=f['15m'],v=triggerVolume(f,c,now),long=op.direction==='LONG',sign=long?1:-1;
+ const regimeQ=Number(regime.regimeQuality??regime.confidence),volume=saturation((v.pace??0)/Math.max(.1,c.minVolumeRatio||1)),volatility=clamp(100-Math.abs(Number(c.useRelativeAtr===false?m.atrPercentile:m.relativeAtrPercentile)-50));
  let setup,structure,momentum;
  if(op.strategy==='TREND_PULLBACK'){
   const t=op.setupTrace,depth=t.maxPullbackDepth/s.atr,distance=Math.abs(s.close-s.ema20)/s.atr;
   setup=clamp((100-Math.abs(depth-.8)*35)*.4+Math.min(100,t.pullbackDurationMs/1000)*.2+(100-distance/c.pullbackAtr*100)*.4);
   structure=clamp((long?s.higherLow:s.lowerHigh)?70:35);structure=clamp(structure*.5+saturation(s.emaSeparationAtr)*.25+regimeQ*.25);
-  momentum=clamp(saturation(m.roc5*sign*10)*.4+clamp((m.rsi-50)*sign*2+50)*.3+m.directionalEfficiency*100*.2+saturation((now-(op.confirmation?.conditionValidSince??now))/Math.max(1000,c.confirmationSeconds*1000))*.1);
+  momentum=clamp(saturation(m.roc5*sign*10)*.4+clamp((m.rsi-(long?c.recoveryRsiLong:c.recoveryRsiShort))*sign*2+50)*.3+m.directionalEfficiency*100*.2+saturation((now-(op.confirmation?.conditionValidSince??now))/Math.max(1000,c.confirmationSeconds*1000))*.1);
  }else if(op.strategy==='BREAKOUT'){
   const extension=(m.close-op.breakoutEvidence.level)*sign/m.atr,location=long?signal.closeLocation:1-signal.closeLocation;
   setup=clamp((1-s.compression)*100*.5+Math.min(100,extension/.5*100)*.2+(1-extension/c.maxExtensionAtr)*100*.3);
   structure=clamp(regimeQ*.5+saturation((s.rangeHigh-s.rangeLow)/s.atr)*.5);
-  momentum=clamp(signal.bodyToRange*100*.4+location*100*.4+saturation(signal.roc5*sign*10)*.2);
+  momentum=clamp(clamp(signal.bodyToRange/c.minBodyToRange*50)*.3+clamp(location/c.minCloseLocation*50)*.3+saturation(signal.roc5*sign*10)*.2+clamp(m.atrExpansionRatio/c.minAtrExpansionRatio*50)*.2);
  }else{
   const e=op.meanReversionEvidence,position=(m.close-s.rangeLow)/Math.max(s.rangeHigh-s.rangeLow,1e-12),space=long?1-position:position;
   setup=clamp(Math.abs(e.extremeRsi-50)*2*.5+saturation(Math.abs(m.close-s.ema20)/s.atr)*.5);
@@ -77,7 +83,7 @@ function rawSignal(engine,symbol,selected,regime,f,market,policy,now,pending){
  }
  let stop,trace,evidence;
  if(strategy==='TREND_PULLBACK'){
-  const near=Math.abs(s.close-s.ema20)/s.atr<=c.pullbackAtr,recovery=(m.close-m.ema20)*(long?1:-1)>0&&m.roc5*(long?1:-1)>0&&(long?m.rsi>=c.recoveryRsiLong:m.rsi<=c.recoveryRsiShort);
+  const near=Math.abs(s.close-s.ema20)/s.atr<=c.pullbackAtr,recovery=(m.close-m.ema20)*(long?1:-1)>0&&m.roc5*(long?1:-1)>0;
   const prior=engine.pullbackTrace.states.get(symbol),priorDepth=prior?.maxPullbackDepth||0;
   trace=engine.pullbackTrace.observe(symbol,direction,f,now,near,recovery);
   const stored=engine.pullbackTrace.states.get(symbol);
@@ -86,7 +92,7 @@ function rawSignal(engine,symbol,selected,regime,f,market,policy,now,pending){
   trace.priceRecoveryEvent=stored.alphaRecoveryEvent;
   trace.pullbackExtreme=trace.localHighLowBeforePullback-(long?1:-1)*trace.maxPullbackDepth;
   trace.version='3.1';trace.diagnosticOnly=false;
-  if(trace.pullbackStartedAt&&trace.priceRecoveryEvent){trace.recoveryEventAt=trace.priceRecoveryEvent.at;trace.pullbackDurationMs=trace.recoveryEventAt-trace.pullbackStartedAt;trace.depthAtr=trace.maxPullbackDepth/s.atr;trace.recoveryConditions={ema20:true,roc:true,rsi:true,structure:long?s.higherLow:s.lowerHigh,observed:{price:m.close,ema20:m.ema20,roc5:m.roc5,rsi:m.rsi,requiredRsi:long?c.recoveryRsiLong:c.recoveryRsiShort,direction}};}
+  if(trace.pullbackStartedAt&&trace.priceRecoveryEvent){trace.recoveryEventAt=trace.priceRecoveryEvent.at;trace.pullbackDurationMs=trace.recoveryEventAt-trace.pullbackStartedAt;trace.depthAtr=trace.maxPullbackDepth/s.atr;trace.recoveryConditions={ema20:true,roc:true,structure:long?s.higherLow:s.lowerHigh,observed:{price:m.close,ema20:m.ema20,roc5:m.roc5,rsi:m.rsi,qualityRsiReference:long?c.recoveryRsiLong:c.recoveryRsiShort,direction}};}
   stop=long?Math.min(s.recentLow-s.atr*c.stopAtrBuffer,m.close-s.atr):Math.max(s.recentHigh+s.atr*c.stopAtrBuffer,m.close+s.atr);
  }else{
   evidence={level:long?s.rangeHigh:s.rangeLow,rangeHigh:s.rangeHigh,rangeLow:s.rangeLow,compression:s.compression,currentAtr:m.atr,referenceAtr:m.referenceAtr,atrExpansionRatio:m.atrExpansionRatio};
@@ -118,7 +124,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   raw.strategyEngineVersion='3.1';raw.signalStage=confirmed?'CONFIRMED':'DETECTED';
   if(!same&&!confirmed)detected.push(raw);raw.confirmation={mode:c.confirmationMode,conditionValidSince:since,confirmationAt:confirmed?(same&&previous.raw.confirmation?.confirmationAt||now):null,requiredMs:c.confirmationSeconds*1000,candleClosedAt:closed?signalFeatures['5m'].openTime+300000:null};
   if(raw.setupTrace){raw.setupTrace.stage='RECOVERY_CONFIRMED';raw.setupTrace.confirmationAt=raw.confirmation.confirmationAt;}
-  raw.featuresSnapshot={...signalFeatures,exchangeFilters:market.filters||[],'5m':{...signalFeatures['5m'],volumePaceNormalized:valid.volume.pace,volumePaceReliable:valid.volume.reliable},strategyEngineVersion:'3.1',setupTrace:raw.setupTrace,signalConfirmation:{...raw.confirmation,stage:raw.signalStage},breakoutEvidence:raw.breakoutEvidence,meanReversionEvidence:raw.meanReversionEvidence,exitPolicy:raw.exitPolicy};
+  raw.featuresSnapshot={...signalFeatures,exchangeFilters:market.filters||[],'5m':{...signalFeatures['5m'],volumePaceNormalized:valid.volume.pace,volumePaceReliable:valid.volume.reliable,volumePaceSource:valid.volume.source},strategyEngineVersion:'3.1',setupTrace:raw.setupTrace,signalConfirmation:{...raw.confirmation,stage:raw.signalStage},breakoutEvidence:raw.breakoutEvidence,meanReversionEvidence:raw.meanReversionEvidence,exitPolicy:raw.exitPolicy};
   Object.assign(raw,policy.dynamicScoreEnabled===false?{setupQuality:70,structureQuality:70,momentumQuality:70,volumeQuality:70,volatilitySuitability:70}:qualities(raw,signalFeatures,regime,{...c,useRelativeAtr:policy.useRelativeAtr},now));
   raw.reasons=entryReasons(raw,signalFeatures,valid.volume);
   raw.regimeTransition={...engine.regimeHistory.get(symbol),minutesSinceChange:(now-engine.regimeHistory.get(symbol).at)/60000};
@@ -129,9 +135,9 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
 }
 function mClosed(f,now){return f['5m'].openTime+300000<=now;}
 function entryReasons(op,f,volume){
- if(op.strategy==='TREND_PULLBACK')return ['Pullback real confirmado.',(op.direction==='LONG'?f['15m'].higherLow:f['15m'].lowerHigh)?(op.direction==='LONG'?'Higher Low preservado.':'Lower High preservado.'):'Fallback estructural EMA50 autorizado por policy.','Recuperación de momentum confirmada.',`Volume pace ${volume.pace.toFixed(2)}x.`];
- if(op.strategy==='BREAKOUT')return ['Compresión y ruptura de rango confirmadas.',`Expansión ATR temporal ${f['5m'].atrExpansionRatio.toFixed(2)}x.`,`Cuerpo ${(f['5m'].bodyToRange*100).toFixed(0)}%; cierre direccional fuerte.`];
- return ['Candidato RSI y trail de recuperación vigentes.','Régimen RANGE confirmado.'];
+ if(op.strategy==='TREND_PULLBACK')return ['Pullback real confirmado.',(op.direction==='LONG'?f['15m'].higherLow:f['15m'].lowerHigh)?(op.direction==='LONG'?'Higher Low preservado.':'Lower High preservado.'):'Fallback estructural EMA50 autorizado por policy.','Recuperación de momentum confirmada.',`Participación ${Number(volume.pace||0).toFixed(2)}x; volumen ponderado en calidad.`];
+ if(op.strategy==='BREAKOUT')return ['Compresión y ruptura de rango confirmadas.',`Expansión ATR temporal ${f['5m'].atrExpansionRatio.toFixed(2)}x.`,`Cuerpo ${(f['5m'].bodyToRange*100).toFixed(0)}%; calidad de cierre ponderada en Score.`];
+ return ['Candidato RSI y trail de recuperación vigentes.','Reversión del precio y espacio dentro del rango confirmados.','Régimen RANGE confirmado.'];
 }
 function revalidate(op,regime,f,policy,now=Date.now()){
  const result=checks(op,regime,f,policy,now);
@@ -157,4 +163,4 @@ function preview(engine,symbol,regime,f,policy){
  }
  return {selections,proximity};
 }
-module.exports={detect,revalidate,volumeEvidence,exitPolicy,qualities,preview};
+module.exports={detect,revalidate,volumeEvidence,triggerVolume,exitPolicy,qualities,preview};

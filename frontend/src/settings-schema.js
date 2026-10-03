@@ -301,18 +301,19 @@ const strategyLabels = {
   exitMode: "Gestión de salida",
   safetyTargetR: "Objetivo de seguridad",
   pullbackAtr: "Distancia máxima del retroceso",
-  recoveryRsiLong: "RSI de recuperación LONG",
-  recoveryRsiShort: "RSI de recuperación SHORT",
-  minVolumeRatio: "Volumen relativo mínimo",
+  recoveryRsiLong: "Referencia RSI LONG",
+  recoveryRsiShort: "Referencia RSI SHORT",
+  minParticipationRatio: "Participación mínima",
+  minVolumeRatio: "Referencia de calidad de volumen",
   requireStructuralSwing: "Exigir estructura del precio",
   allowEma50StructureFallback: "Permitir estructura alternativa EMA 50",
   minPullbackDepthAtr: "Profundidad mínima del retroceso",
   minPullbackDurationSeconds: "Duración mínima del retroceso",
   maxCompression: "Compresión máxima del rango",
   maxExtensionAtr: "Extensión máxima de ruptura",
-  minAtrExpansionRatio: "Expansión mínima de volatilidad",
-  minBodyToRange: "Cuerpo mínimo de la vela",
-  minCloseLocation: "Ubicación mínima del cierre",
+  minAtrExpansionRatio: "Referencia de expansión ATR",
+  minBodyToRange: "Referencia de cuerpo de vela",
+  minCloseLocation: "Referencia de ubicación de cierre",
 };
 const strategyHelp = {
   targetR:
@@ -325,7 +326,8 @@ const strategyHelp = {
   confirmationMode: "Evidencia necesaria antes de admitir una entrada.",
   safetyTargetR:
     "Objetivo protector de la parte restante cuando se utiliza gestión parcial.",
-  minVolumeRatio: "Volumen observado respecto de su referencia reciente.",
+  minParticipationRatio: "Piso de participación: por debajo no existe un trigger utilizable. No busca exigir volumen excepcional.",
+  minVolumeRatio: "Por encima del mínimo de participación, el volumen modifica el score sin invalidar por sí solo el setup.",
   requireStructuralSwing:
     "Requiere una estructura de precio compatible con la entrada.",
   minCloseLocation:

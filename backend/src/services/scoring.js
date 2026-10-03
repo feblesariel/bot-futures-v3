@@ -1,16 +1,29 @@
-const clamp=(value,min,max)=>Math.max(min,Math.min(max,Number(value)||0));
-const n=value=>Number(value||0);
-const DEFAULT_WEIGHTS={regime:14,setup:12,structure:12,momentum:10,volume:8,liquidity:9,volatility:8,rewardRisk:12,spread:7,funding:4,correlation:4};
-function score(opportunity,options={}){
+const clamp=(x,a=0,b=100)=>Math.max(a,Math.min(b,Number(x)||0));
+const DEFAULT_WEIGHTS=Object.freeze({regime:15,setup:20,momentum:20,structure:15,rewardRisk:15,liquidity:10,volume:5});
+function score(op,options={}) {
   if(typeof options==='number')options={historicalAdjustment:options};
-  const {historicalAdjustment=0,correlation=0,weights={}}=options,w={...DEFAULT_WEIGHTS,...weights},f=opportunity.featuresSnapshot||opportunity.features||{},fundingRate=n(opportunity.funding)*(opportunity.direction==='SHORT'?-1:1),horizon=Math.max(0,n(opportunity.holdingHorizonHours||8)),interval=Math.max(1,n(opportunity.fundingIntervalHours||8)),events=Math.max(0,horizon/interval),fundingCost=fundingRate*events;
-  const liquidityQuality=clamp(n(opportunity.liquidityQuality??(Math.log10(Math.max(1,n(opportunity.quoteVolume||opportunity.liquidity)))-6)/3*100),0,100);
-  const components={regime:clamp(opportunity.regimeConfidence/100*w.regime,0,w.regime),setup:clamp(n(opportunity.setupQuality)/100*w.setup,0,w.setup),structure:clamp(n(opportunity.structureQuality)/100*w.structure,0,w.structure),momentum:clamp(n(opportunity.momentumQuality)/100*w.momentum,0,w.momentum),volume:clamp(n(opportunity.volumeQuality)/100*w.volume,0,w.volume),liquidity:clamp(liquidityQuality/100*w.liquidity,0,w.liquidity),volatility:clamp(n(opportunity.volatilitySuitability)/100*w.volatility,0,w.volatility),rewardRisk:clamp(n(opportunity.scoreExpectedRR??opportunity.expectedRR)/3*w.rewardRisk,0,w.rewardRisk),spread:clamp((1-Math.min(1,n(opportunity.spreadPct)/.12))*w.spread,0,w.spread),funding:clamp((1-Math.min(1,Math.max(0,fundingCost)*500))*w.funding,0,w.funding),correlation:-(Math.abs(correlation)>=.7?Math.min(w.correlation,Math.abs(correlation)*w.correlation):0),historicalAdjustment:clamp(historicalAdjustment,-5,5)};
-  for(const key of Object.keys(components))components[key]=Number(components[key].toFixed(3));
-  const componentSources = { liquidity:'VOLUME_TOP_BOOK_ACTIVITY_PROXY',rewardRisk:'CURRENT_REFERENCE_AND_FIXED_LEVELS',spread:'FIXED_SCALE_0.12_PERCENT',correlation:'RANKING_PENALTY_FIXED_THRESHOLD_0.7',setup:'DYNAMIC_V3.1_SETUP',structure:'DYNAMIC_V3.1_STRUCTURE',momentum:'DYNAMIC_V3.1_MOMENTUM',volume:'HISTORICAL_VOLUME_PACE',volatility:'RELATIVE_ATR_AND_TEMPORAL_EXPANSION',regime:'SEPARATION_EFFICIENCY_NOT_PROBABILITY' };
-  const base=Object.entries(components).filter(([key])=>!['correlation','historicalAdjustment'].includes(key)).reduce((sum,[,value])=>sum+value,0),finalScore=clamp(Math.round((base+components.correlation+components.historicalAdjustment)*100)/100,0,100);
-  const result={...opportunity,score:finalScore,scoreBreakdown:{base:Number(base.toFixed(3)),...components,finalScore,componentSources,fundingAnalysis:{direction:opportunity.direction,holdingHorizonHours:horizon,intervalHours:interval,intervalSource:opportunity.fundingIntervalSource||'ESTIMATED_8H',estimatedEvents:events,signedCostPct:fundingCost*100,pays:fundingCost>0,benefitCapped:true},liquidityAnalysis:{quality:liquidityQuality,source:'quote volume / top book / activity; excludes spread'}}};
-  if(options.captureSnapshot!==false)result.scoreSnapshot=require('./score-snapshot').capture({...opportunity,holdingHorizonHours:horizon,fundingIntervalHours:interval,fundingIntervalSource:opportunity.fundingIntervalSource||'ESTIMATED_8H'}, {...options,weights:w},finalScore,result.scoreBreakdown);
+  const horizon=Math.max(0,Number(op.holdingHorizonHours||8)), interval=Math.max(1,Number(op.fundingIntervalHours||8));
+  const fundingCost=Number(op.funding||0)*(op.direction==='SHORT'?-1:1)*horizon/interval;
+  const liquidity=clamp(op.liquidityQuality??((Math.log10(Math.max(1,Number(op.quoteVolume||op.liquidity||0)))-6)/3*100));
+  const spreadQuality=clamp(100*(1-Number(op.spreadPct||0)/.12));
+  const fundingQuality=clamp(100*(1-Math.max(0,fundingCost)*500));
+  const qualities={
+    regime:clamp(op.regimeConfidence)*.85+clamp(op.volatilitySuitability)*.15,
+    setup:clamp(op.setupQuality),momentum:clamp(op.momentumQuality),structure:clamp(op.structureQuality),
+    rewardRisk:clamp(Number(op.scoreExpectedRR??op.expectedRR)/3*100),
+    liquidity:liquidity*.5+spreadQuality*.3+fundingQuality*.2,
+    volume:clamp(op.volumeQuality),
+  };
+  const components=Object.fromEntries(Object.entries(DEFAULT_WEIGHTS).map(([key,weight])=>[key,Number((qualities[key]*weight/100).toFixed(3))]));
+  const base=Object.values(components).reduce((a,b)=>a+b,0),historicalAdjustment=clamp(options.historicalAdjustment||0,-2,2);
+  const finalScore=Number(clamp(base+historicalAdjustment).toFixed(2));
+  const scoreBreakdown={version:'QUALITY_2',base:Number(base.toFixed(3)),...components,historicalAdjustment,finalScore,weights:DEFAULT_WEIGHTS,
+    componentSources:{regime:'CONTEXT_85_VOLATILITY_15',setup:'OBSERVED_SETUP',momentum:'TRIGGER_QUALITY',structure:'SWING_STRUCTURE',rewardRisk:'CURRENT_RR_SCALE_3',liquidity:'LIQUIDITY_50_SPREAD_30_FUNDING_20',volume:'PARTICIPATION_QUALITY'},
+    fundingAnalysis:{direction:op.direction,holdingHorizonHours:horizon,intervalHours:interval,intervalSource:op.fundingIntervalSource||'ESTIMATED_8H',estimatedEvents:horizon/interval,signedCostPct:fundingCost*100,pays:fundingCost>0,benefitCapped:true},
+    liquidityAnalysis:{quality:liquidity,spreadQuality,fundingQuality,source:'Liquidity and expected execution costs'},
+  };
+  const result={...op,score:finalScore,scoreBreakdown};
+  if(options.captureSnapshot!==false)result.scoreSnapshot=require('./score-snapshot').capture(op,{...options,weights:DEFAULT_WEIGHTS,correlation:0,historicalAdjustment},finalScore,scoreBreakdown);
   return result;
 }
 module.exports={score,DEFAULT_WEIGHTS};

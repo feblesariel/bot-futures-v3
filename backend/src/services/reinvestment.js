@@ -7,7 +7,7 @@ function reinvestmentMode(policy = {}) {
 }
 function simplifyReinvestmentPolicy(policy = {}) {
   // Retire partial manual authorization conservatively. Historical ledger
-  // amounts remain untouched; migration records the previous configuration.
+  // amounts remain untouched when normalizing policy.
   const previous = reinvestmentMode(policy);
   const mode = previous === 'MANUAL' ? 'OFF' : previous;
   return { ...policy, reinvestmentMode: mode, autoCompound: mode === 'AUTOMATIC' };

@@ -62,7 +62,7 @@ function summary(op, decisions = []) {
   const reason = terminalReason(op, decisions);
   const confirmationLost = /confirmación vigente desapareció|Confirmación perdida/i.test(reason || '');
   const below = isActiveOpportunity(op) && op.decisionHistory?.lastEvaluation?.code === 'SCORE_BELOW_THRESHOLD' && observedScore(op) != null && number(evaluationPolicy(op)?.minScore) != null && observedScore(op) < number(evaluationPolicy(op)?.minScore);
-  return { id: op.id, opportunityId: op.id, decisionId: decisions.at(-1)?.id || null, symbol: op.symbol, strategy: op.strategy, strategyName: strategyNames[op.strategy] || op.strategy, direction: op.direction,
+  return { id: op.id, opportunityId: op.id, decisionId: decisions.at(-1)?.id || null, symbol: op.symbol, mode: op.mode, settlementAsset: op.settlementAsset, strategy: op.strategy, strategyName: strategyNames[op.strategy] || op.strategy, direction: op.direction,
     strategyEngineVersion: evaluationPolicy(op)?.strategyEngineVersion || op.features?.strategyEngineVersion || null,
     status: op.status, statusLabel: below ? 'En evaluación' : resultNames[op.status] || (isActiveOpportunity(op) ? 'En evaluación' : 'Descartada'), stage: stage(op), active: isActiveOpportunity(op), detectedAt: op.detectedAt, finalizedAt: isActiveOpportunity(op) ? null : op.finalizedAt, validUntil: op.validUntil, positionId: op.positionId,
     score: observedScore(op), scoreMin: number(evaluationPolicy(op)?.minScore),
@@ -78,7 +78,7 @@ function checklist(op, timeline) {
     if (event.type === 'CONFIRMATION_RESET') {
       failed.set('confirmation', event.reason || 'La confirmación se perdió.');
       for (const failure of event.evidence?.failures || []) {
-        const key = { RSI_RECOVERY_LOST: 'recovery', VOLUME_CONDITION_LOST: 'volume', MOMENTUM_LOST: 'momentum', STRUCTURE_LOST: 'structure', CANDLE_OR_MOMENTUM_LOST: 'candleMomentum' }[failure.code] || (failure.code.includes('REGIME') ? 'regime' : null);
+        const key = { RSI_RECOVERY_LOST: 'recovery', VOLUME_CONDITION_LOST: 'volume', MOMENTUM_LOST: 'momentum', STRUCTURE_LOST: 'structure', PRICE_RECOVERY_LOST: 'recovery' }[failure.code] || (failure.code.includes('REGIME') ? 'regime' : null);
         if (key) failed.set(key, failure.reason);
       }
     }
@@ -124,6 +124,8 @@ function detail(op, decisions = [], candidateEvents = []) {
   return { ...data, humanReason: presentationText(data.humanReason), strategyName: presentationText(data.strategyName),
     timeline: timeline.map(event => ({ ...event, title: presentationText(event.title), reason: presentationText(event.reason) })),
     checklist: checklist(op, timeline).map(item => ({ ...item, label: presentationText(item.label), reason: presentationText(item.reason) })), scoreBreakdown: data.score == null ? {} : op.scoreBreakdown || {}, policyValues: policy,
+    tradePlan: { entry: op.entryReference, stop: op.stopPrice, target: op.targetPrice, rewardRisk: op.expectedRR, ...(evaluatedAllocation ? op.portfolio.plan : {}), riskPct: evaluatedAllocation ? op.portfolio.plan?.riskPct ?? op.portfolio.plan?.sizing?.effectiveRiskPct ?? op.portfolio.sizing?.effectiveRiskPct : null },
+    setupExplanation: (Array.isArray(op.reasons) ? op.reasons : op.reasons?.items || []).filter(x => typeof x === "string").map(presentationText),
     regime: { name: op.regime || null, confidence: number(op.features?.regimeEvidence?.quality ?? op.regimeConfidence), heuristic: data.strategyEngineVersion === '3.1' }, allocation: evaluatedAllocation ? op.portfolio : null,
     technical: { code: history.terminal?.code || op.status, opportunityKey: op.opportunityKey, decisionIds: decisions.map(item => item.id), reasons: reason, candidateId: op.features?.meanReversionEvidence?.candidateId || null },
     missingEvidence: stored.length ? [] : ['El historial anterior no registra todos los motivos de reset ni cada transición. No disponible la evidencia que no se persistió.'] };
@@ -178,6 +180,8 @@ async function opportunityDetail(bot, id) {
   const decisions = (await db.Decision.findAll({ where: { opportunityId: op.id, mode: bot.mode, settlementAsset: bot.settlementAsset }, order: [['id', 'ASC']] })).map(item => item.toJSON ? item.toJSON() : item);
   const ids = new Set([op.features?.meanReversionEvidence?.candidateId, ...(op.decisionHistory?.lifecycle || []).map(event => event.evidence?.meanReversion?.candidateId)].filter(Boolean));
   const events = ids.size ? await db.Event.findAll({ where: { mode: bot.mode, [Op.or]: [...ids].map(id => sqlWhere(json('metadata.candidateId'), id)) }, order: [['id', 'ASC']], limit: 1000 }) : [];
-  return detail(op, decisions, events.map(item => item.toJSON ? item.toJSON() : item));
+  const result = detail(op, decisions, events.map(item => item.toJSON ? item.toJSON() : item));
+  if(op.positionId) { const p=await db.Position.findOne({where:{id:op.positionId,mode:bot.mode,settlementAsset:bot.settlementAsset}}); if(p) {const initial=p.thesis?.initialExecution||{};result.tradePlan={entry:initial.entryPrice??p.entryPrice,stop:p.stopPrice,target:p.targetPrice,quantity:initial.quantity??p.quantity,notional:initial.notional??(p.status==='CLOSED'?null:p.notional),margin:initial.margin??(p.status==='CLOSED'?null:p.margin),leverage:initial.leverage??p.leverage,riskUsd:p.initialRiskUsd,riskPct:p.thesis?.postFillRisk?.actualRiskPct ?? p.thesis?.allocation?.sizing?.effectiveRiskPct,rewardRisk:p.entryPrice && p.stopPrice ? Math.abs(Number(p.targetPrice)-Number(p.entryPrice))/Math.abs(Number(p.entryPrice)-Number(p.stopPrice)) : null};} }
+  return result;
 }
 module.exports = { summary, detail, stage, checklist, queryWhere, activeDecisions, opportunitiesCounts, opportunitiesPage, opportunityDetail, presentationText, resultNames, reasonItems };

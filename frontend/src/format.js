@@ -17,9 +17,7 @@ export const opportunityScore = (opportunity, threshold = 100) =>
     : `${num(opportunity.score, 2, 2)} / ${num(threshold, 2)}`;
 export const money = (value, asset = settlementAsset) =>
   !missing(value) && Number.isFinite(Number(value))
-    ? asset === "ARS"
-      ? `$ ${num(value, 2, 2)}`
-      : `${num(value, 2, 2)} ${asset}`
+    ? `${num(value, 2, 2)} ${asset}`
     : "—";
 const timeFields = {
   hour: "2-digit",
@@ -311,7 +309,7 @@ const labels = {
   SETTLEMENT_CHANGED: "Moneda de liquidación actualizada",
 };
 export const status = (value) =>
-  labels[value] || (["LONG", "SHORT", "PAPER", "LIVE", "USDT", "USDC", "ARS"].includes(value) ? value : "Estado no disponible");
+  labels[value] || (["LONG", "SHORT", "PAPER", "LIVE", "USDT", "USDC"].includes(value) ? value : "Estado no disponible");
 export const formatEntryReason = (value) => {
   if (
     typeof value !== "string" ||
@@ -366,18 +364,10 @@ export function sizingExplanation(sizing, direction) {
   );
 }
 
-export const assetAmount = (value, asset) =>
-  asset === "ARS"
-    ? money(value, "ARS")
-    : `${num(value, ["USDT", "USDC"].includes(asset) ? 2 : asset === "BTC" ? 6 : 5, ["USDT", "USDC"].includes(asset) ? 2 : 0)} ${asset}`;
-export const weight = (value) =>
-  percent(value == null ? null : Number(value) * 100, 2, 2);
 export const bps = (value) =>
   value == null
     ? "—"
     : `${num(value, 2)} bps (${num(Number(value) / 100, 2, 2)} %)`;
-export const edge = (value) =>
-  value == null ? "\u2014" : `${num(Number(value) / 100, 2, 2)} %`;
 export const elapsed = (ms) =>
   ms == null
     ? "—"

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { useTrading, useApiResource } from "../trading-context";
 import { systemStatusRows } from "../system-status.mjs";
-import { money, signedMoney, percent, date } from "../format";
+import { money, signedMoney, percent, date, num, status } from "../format";
 import {
   PageHeader,
   Card,
@@ -18,7 +18,6 @@ import {
 } from "./ui";
 import { EngineControls } from "./engine-controls";
 import { Positions, PositionView, CloseOwnedPositions } from "./futures";
-import { MakerSummary, MakerPortfolio } from "./market-making";
 function CapitalMetrics({ data, portfolio = false }) {
   const c = data.capital || {},
     asset = data.settlementAsset;
@@ -41,6 +40,10 @@ function CapitalMetrics({ data, portfolio = false }) {
         value={money(c.reservedMargin ?? c.usedMargin, asset)}
         sub="Incluido en el patrimonio"
       />
+      <MetricCard label="PnL no realizado" value={signedMoney(c.unrealizedPnl,asset)} />
+      <MetricCard label="Margen disponible" value={money(c.availableCapital ?? c.freeCapital,asset)} sub="Sujeto a riesgo y filtros de ejecución" />
+      <MetricCard label="PnL realizado" value={signedMoney(c.netPnl,asset)} />
+      <MetricCard label="Drawdown" value={percent(c.drawdownPct)} />
       <MetricCard
         label={portfolio ? "PnL acumulado" : "PnL del día"}
         value={signedMoney(
@@ -100,9 +103,8 @@ export function CommandCenter({ navigate }) {
           <ErrorState error={{ code: f.degradedReason || "MARKET_WS_STALE" }} />
         )}
       </Card>
-      <MakerSummary navigate={navigate} />
       <div className="summary-heading">
-        <h2>Futuros · capital y riesgo</h2>
+        <h2>Capital y riesgo</h2>
         <Badge tone={f.mode === "LIVE" ? "live" : "paper"}>{f.mode}</Badge>
       </div>
       <CapitalMetrics data={f} />
@@ -116,7 +118,17 @@ export function CommandCenter({ navigate }) {
             </Button>
           }
         >
-          <dl className="compact-details">
+          <dl className="compact-details risk-details">
+            {[
+              ["Perfil", ({CONSERVATIVE:"Conservador",BALANCED:"Moderado",AGGRESSIVE:"Agresivo"})[f.policy?.riskProfile] || "Personalizado"],
+              ["Apalancamiento máximo", f.policy?.maxLeverage != null ? f.policy.maxLeverage + "×" : "—"],
+              ["Riesgo disponible", money(c.availableRisk, f.settlementAsset)],
+              ["Riesgo LONG / SHORT", money(c.longRisk,f.settlementAsset)+" / "+money(c.shortRisk,f.settlementAsset)],
+              ["Pérdida diaria / límite", percent(c.riskMetrics?.dailyLossPct)+" / "+percent(f.policy?.maxDailyLossPct)],
+              ["Pérdida semanal / límite", percent(c.riskMetrics?.weeklyLossPct)+" / "+percent(f.policy?.maxWeeklyLossPct)],
+              ["Drawdown / límite", percent(c.drawdownPct)+" / "+percent(f.policy?.maxDrawdownPct)],
+            ].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+
             <div>
               <dt>Capital asignado</dt>
               <dd>{money(f.policy?.allocatedCapital, f.settlementAsset)}</dd>
@@ -244,7 +256,7 @@ function History() {
       <DataTable
         headers={[
           "Contrato / dirección",
-          "Margen inicial",
+          "Margen / Apalancamiento",
           "Resultado",
           "Fecha",
           "",
@@ -260,7 +272,7 @@ function History() {
               <small>{p.mode}</small>
             </td>
             <td>
-              {money(p.initialExposure?.margin ?? p.margin, p.settlementAsset)}
+              {money(p.initialExposure?.margin ?? p.initialMargin, p.settlementAsset)}<small>{p.initialExposure?.leverage ?? p.leverage ?? "—"}×</small>
             </td>
             <td className={Number(p.netPnl) >= 0 ? "positive" : "negative"}>
               {signedMoney(p.netPnl, p.settlementAsset)}
@@ -284,6 +296,7 @@ function History() {
 }
 export function Portfolio() {
   const { data } = useTrading();
+  const report=useApiResource("/portfolio");
   return (
     <>
       <PageHeader
@@ -292,7 +305,7 @@ export function Portfolio() {
       />
       <div className="summary-heading">
         <div>
-          <h2>Futuros · patrimonio del bot</h2>
+          <h2>Patrimonio del bot</h2>
           <span>
             {data.mode === "LIVE" ? "Patrimonio real" : "Patrimonio simulado"} ·{" "}
             {data.settlementAsset} · Los activos personales no están incluidos.
@@ -303,6 +316,16 @@ export function Portfolio() {
         </Badge>
       </div>
       <CapitalMetrics data={data} portfolio />
+      <div className="metrics four">
+        <MetricCard label="Fees acumulados" value={Number(report.data?.costs?.pending)>0 ? "Valoración pendiente" : money(report.data?.costs?.fees,data.settlementAsset)} />
+        <MetricCard label="Funding acumulado" value={signedMoney(report.data?.costs?.funding,data.settlementAsset)} />
+        <MetricCard label="Riesgo abierto" value={money(data.capital?.openRisk,data.settlementAsset)} sub={"Disponible: "+money(data.capital?.availableRisk,data.settlementAsset)} />
+        <MetricCard label="Riesgo LONG / SHORT" value={money(data.capital?.longRisk,data.settlementAsset)+" / "+money(data.capital?.shortRisk,data.settlementAsset)} />
+      </div>
+      <Card title="Resultados por estrategia" description={"Ventana de hasta "+(data.policy?.learningWindowTrades ?? 500)+" operaciones cerradas. Estadísticas descriptivas; no prueban rentabilidad futura."}>
+        <DataTable headers={["Estrategia","Muestra","PnL neto","Win rate","Profit Factor","Expectancy R","Ganadora media","Perdedora media"]} rows={(report.data?.statistics || []).filter(x=>x.key.startsWith("strategy:")).map(x=><tr key={x.key}><td>{status(x.key.split(":")[1])}</td><td>{x.count} operaciones<small>{x.eligibleForAdjustment ? "Muestra disponible" : "Muestra insuficiente"}</small></td><td>{signedMoney(x.netPnl,data.settlementAsset)}</td><td>{x.eligibleForAdjustment ? percent(x.winRate) : "—"}</td><td>{x.eligibleForAdjustment ? num(x.profitFactor,2) : "—"}</td><td>{x.eligibleForAdjustment ? num(x.expectancyR,2) : "—"}</td><td>{x.eligibleForAdjustment ? money(x.averageWinner,data.settlementAsset) : "—"}</td><td>{x.eligibleForAdjustment ? money(x.averageLoser,data.settlementAsset) : "—"}</td></tr>)} empty="Todavía no hay operaciones cerradas suficientes para evaluar resultados."/>
+        {report.error && <ErrorState error={report.error}/>}
+      </Card>
       <Card
         title="Posiciones abiertas"
         description={"Entorno configurado: " + data.mode + "."}
@@ -316,7 +339,6 @@ export function Portfolio() {
       >
         <History key={data.mode + "_" + data.settlementAsset} />
       </Card>
-      <MakerPortfolio />
     </>
   );
 }

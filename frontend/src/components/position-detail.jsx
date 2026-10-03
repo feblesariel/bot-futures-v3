@@ -51,6 +51,7 @@ function EntryExplanation({ position }) {
       <h3>Por qué entró</h3>
       <p className="entry-context">
         {status(position.strategy)}
+        {entry?.regime && <span>{status(entry.regime)} · Confianza {num(entry.regimeConfidence)} / 100</span>}
         {entry?.score != null && (
           <span>
             Puntuación <b>{num(entry.score)} / 100</b>
@@ -150,6 +151,8 @@ function AutomaticManagement({ position }) {
   );
 }
 const titles = {
+  OPPORTUNITY_DETECTED: "Tesis detectada",
+  OPPORTUNITY_CONFIRMED: "Trigger confirmado",
   POSITION_OPENED: "Abrió",
   PARTIAL_EXIT: "Cerró un parcial",
   BREAK_EVEN_ACTIVATED: "Movió la protección al punto de equilibrio",
@@ -174,6 +177,8 @@ function PositionTimeline({ position, pending }) {
     level = (value) => available(value, (v) => price(v, position.tickSize));
   const text = (event) => {
     const d = event.data || {};
+    if(event.type === "OPPORTUNITY_DETECTED") return status(position.strategy);
+    if(event.type === "OPPORTUNITY_CONFIRMED") return "La señal superó la confirmación configurada.";
     if (event.type === "POSITION_OPENED")
       return `Entrada ${level(d.entryPrice)}`;
     if (event.type === "PARTIAL_EXIT")
@@ -384,7 +389,19 @@ export default function PositionDetail({ position, close }) {
       )}
       <section className="position-section">
         <h3>{closed ? "Operación cerrada" : "Posición"}</h3>
-        <DetailFields fields={main} />
+        <DetailFields fields={[...main,
+          ["Apalancamiento", available(initial.leverage ?? position.leverage, v => `${v}×`)],
+          ["Cantidad actual", qty(closed ? initial.quantity : current.quantity ?? position.remainingQuantity ?? position.quantity)],
+          ["Nocional inicial", cash(initial.notional ?? position.notional)],
+          ["Margen inicial", cash(initial.margin ?? position.margin)],
+          ["Riesgo inicial", cash(risk.initialRiskUsd ?? position.initialRiskUsd)],
+          ["Riesgo inicial %", available(position.thesis?.postFillRisk?.actualRiskPct ?? position.thesis?.allocation?.sizing?.effectiveRiskPct ?? position.entryContext?.postFillRisk?.actualRiskPct, v => `${Number(v).toLocaleString("es-AR",{maximumFractionDigits:2})}%`)],
+          ["R:R inicial", available(position.thesis?.opportunity?.expectedRR ?? position.entryContext?.opportunity?.expectedRR, v => `${Number(v).toLocaleString("es-AR",{maximumFractionDigits:2})} R`)],
+          ["Funding acumulado", available(realized.funding, v => signedMoney(v, asset))],
+          ["Stop inicial", level(stop.initialStop ?? position.stopPrice)],
+          ["Distancia al stop inicial", Number(position.entryPrice) > 0 && position.stopPrice != null ? `${(Math.abs(Number(position.entryPrice)-Number(position.stopPrice))/Number(position.entryPrice)*100).toLocaleString("es-AR",{maximumFractionDigits:2})}%` : "—"],
+          ["Slippage de entrada", available(position.actualSlippagePct, v => `${Number(v).toLocaleString("es-AR",{maximumFractionDigits:4})}%`)],
+        ]} />
         {external && (
           <p className="hint">
             Posición externa a V3. No se administra ni se incluye en sus
@@ -429,6 +446,7 @@ export default function PositionDetail({ position, close }) {
             </section>
           )}
           <EntryExplanation position={position} />
+          <details className="technical"><summary>Evidencia técnica y ejecución</summary><p>Apalancamiento: {initial.leverage ?? position.leverage ?? "—"}×</p><pre>{JSON.stringify({orders:position.Orders,fills:position.Fills,entry:position.entryContext || position.thesis,liquidationPrice:position.liquidationPrice},null,2)}</pre></details>
         </>
       )}
     </Modal>

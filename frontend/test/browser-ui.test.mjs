@@ -62,89 +62,12 @@ test(
         },
       },
     };
-    const mp =
-      require("../../backend/src/services/market-making/policy").defaults;
-    const mm = {
-      mode: "SHADOW",
-      state: "STOPPED",
-      running: false,
-      policy: mp,
-      revision: 1,
-      incident: null,
-      account: null,
-      selected: null,
-      quotes: [],
-      markets: [],
-      discovery: { observed: 0, candidates: 0 },
-      health: { public: "STOPPED", book: "NOT_REQUIRED" },
-    };
-    f.marketMaking = mm;
-    const mb = {
-      valid: true,
-      bid: 0.997,
-      ask: 1.003,
-      bidQty: 1000,
-      askQty: 1000,
-      bids: [[0.997, 1000]],
-      asks: [[1.003, 1000]],
-      at: Date.now(),
-      eventAt: Date.now(),
-    };
-    const math = require("../../backend/src/services/market-making/math");
-    const mf = math.fairValue(mb, null, mp, Date.now());
-    mm.selected = {
-      symbol: "USDCUSDT",
-      base: "USDC",
-      quote: "USDT",
-      tick: 0.0001,
-      step: 0.01,
-      book: mb,
-      fair: mf,
-      quality: { volatilityBps: 1, toxicity: 5, averageMarkoutBps: -0.1 },
-      plan: {
-        edge: {
-          grossEdgeBps: 60,
-          makerFeesBps: 20,
-          inventoryCostBps: 0,
-          adverseSelectionBufferBps: 8,
-          executionBufferBps: 2,
-          expectedNetEdgeBps: 30,
-          sustainableNetEdgeBps: 28,
-        },
-        inventoryPct: 50,
-        skew: 0,
-      },
-      spreadStatistics: { median: 60, p10: 58, p90: 65 },
-      reason: null,
-    };
-    mm.markets = [mm.selected];
-    mm.account = {
-      base: 500,
-      quote: 460,
-      baseAsset: "USDC",
-      quoteAsset: "USDT",
-      equity: 960,
-      capitalUSD: 1000,
-      netPnl: -40,
-      grossSpreadCapture: 50,
-      inventoryPnl: -80,
-      fees: 10,
-      reserved: 20,
-      available: 940,
-      valuationCurrent: true,
-      maxDrawdownPct: 4,
-    };
-    mm.metrics = {
-      observedMs: 120000,
-      quotedMs: 60000,
-      conservativeFills: 3,
-      optimisticTouches: 8,
-      partials: 1,
-      cancels: 2,
-      replacements: 2,
-    };
-    mm.discovery = { observed: 1, candidates: 14 };
-    const quoteFixture={id:'qa-quote',mode:'SHADOW',symbol:'USDCUSDT',side:'BUY',status:'PARTIALLY_FILLED',price:.997,quantity:10,filledQuantity:2,createdAt:new Date().toISOString(),context:{fair:mf,edge:mm.selected.plan.edge,quoteAsset:'USDT',inventoryPct:50},simulation:{initialQueueAhead:1500},fills:[{id:'qa-fill',quantity:2,fee:.002,executedAt:new Date().toISOString(),markouts:{100:{bps:1},500:null,1000:{bps:-1},5000:{bps:2},30000:null}}]};
+    const at=new Date().toISOString();
+    const position={id:1,symbol:'BTCUSDT',mode:'PAPER',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,entryPrice:60000,currentPrice:60300,markPrice:60300,quantity:.01,remainingQuantity:.01,notional:600,margin:200,leverage:3,initialRiskUsd:12,plannedRiskUsd:12,stopPrice:58800,currentStop:58800,targetPrice:62640,unrealizedPnl:3,currentR:.25,fees:.27,funding:0,netPnl:-.27,openedAt:at,policySnapshot:p,thesis:{initialExecution:{entryPrice:60000,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12},opportunity:{strategy:'TREND_PULLBACK',regime:'TREND_UP',regimeConfidence:72,score:74,expectedRR:2.2,reasons:['Corrección observada y recuperación de momentum con estructura intacta.']}}};
+    f.positions=[position];
+    const op={id:7,symbol:'BTCUSDT',strategy:'TREND_PULLBACK',direction:'LONG',status:'EXECUTED',statusLabel:'Ejecutada',score:74,scoreMin:60,detectedAt:at,positionId:1,mode:'PAPER',settlementAsset:'USDT'};
+    const opDetail={...op,conclusion:'Entrada ejecutada y protegida.',regime:{name:'TREND_UP',confidence:72},setupExplanation:position.thesis.opportunity.reasons,checklist:[{key:'structure',label:'Estructura intacta',state:'PASS'},{key:'confirmation',label:'Trigger confirmado',state:'PASS'}],tradePlan:{entry:60000,stop:58800,target:62640,rewardRisk:2.2,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12,riskPct:.24},timeline:[{key:'detected',title:'Tesis detectada',at},{key:'confirmed',title:'Confirmación conseguida',at},{key:'entry',title:'Entrada ejecutada',at}],technical:{code:'EXECUTED'}};
+    const known=new Set(['/api/session','/api/overview','/api/config','/api/scanner','/api/decision-opportunities/counts','/api/decision-opportunities','/api/decision-opportunities/7','/api/positions/1','/api/portfolio','/api/history','/api/engine/start','/api/engine/stop']);
     const server = await createServer({
       root: path.resolve(import.meta.dirname, ".."),
       configFile: false,
@@ -157,19 +80,12 @@ test(
               const u = new URL(req.url, "http://local");
               if (u.pathname.startsWith("/api/")) {
                 requests.push(u.pathname);
+                if(!known.has(u.pathname)){res.statusCode=404;res.end('{}');return;}
                 let value = { rows: [], total: 0, pages: 1 };
-                if (u.pathname === "/api/market-making/config")
-                  value = {
-                    mode: mm.mode,
-                    policy: mp,
-                    revision: 1,
-                    defaults: mp,
-                    liveAvailable: false,
-                  };
-                if (u.pathname === "/api/market-making/metrics")
-                  value = { markouts: {} };
-                if (u.pathname === "/api/market-making/activity")
-                  value={mode:mm.mode,rows:[quoteFixture],total:1,pages:1};
+                if(u.pathname === '/api/positions/1') value={...position,...require('../../backend/src/services/position-history').projectPositionHistory(position,[],[],[])};
+                if(u.pathname === '/api/decision-opportunities') value={rows:[op],total:1,pages:1};
+                if(u.pathname === '/api/decision-opportunities/7') value=opDetail;
+                if (u.pathname === "/api/session") value = {ok:true};
                 if (u.pathname === "/api/overview")
                   value = { ...f, at: new Date().toISOString() };
                 if (u.pathname === "/api/config")
@@ -233,7 +149,7 @@ test(
                 res.end(
                   await s.transformIndexHtml(
                     u.pathname,
-                    '<html lang="es"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module">import React from "react";import{createRoot}from"react-dom/client";import App from"/src/App.jsx";import"/src/style.css";sessionStorage.setItem("v3_token","fixture");createRoot(document.getElementById("root")).render(React.createElement(App));</script></html>',
+                    '<html lang="es"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module">import React from "react";import{createRoot}from"react-dom/client";import App from"/src/App.jsx";import"/src/style.css";createRoot(document.getElementById("root")).render(React.createElement(App));</script></html>',
                   ),
                 );
                 return;
@@ -287,7 +203,7 @@ test(
           expression,
           returnByValue: true,
         });
-        if (r.exceptionDetails) throw Error(r.exceptionDetails.text);
+        if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
         return r.result.value;
       };
       const until = async (expression) => {
@@ -310,15 +226,16 @@ test(
         "/markets",
         "/opportunities",
         "/configuration",
-        "/market-making",
-        "/market-making/markets",
-        "/market-making/activity",
-        "/market-making/configuration",
+        "/connections",
       ]) {
         await call("Page.navigate", { url: origin + route });
-        await until('document.querySelectorAll(".sidebar nav a").length===9');
+        await until('document.querySelectorAll(".sidebar nav a").length===6');
         await pause(500);
-        await until('document.querySelectorAll(".sidebar nav a").length===9');
+        if(['/configuration','/connections'].includes(route)) {
+          await until('document.querySelectorAll("details").length>0');
+          await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');
+        }
+        await until('document.querySelectorAll(".sidebar nav a").length===6');
         for (const width of [1920, 1440, 1280, 1024, 768, 390]) {
           await call("Emulation.setDeviceMetricsOverride", {
             width,
@@ -358,6 +275,16 @@ test(
             await pause(250);
             assert.equal(await evaluate('document.querySelector(".sidebar").getBoundingClientRect().right<=1'),true,'mobile drawer closes');
           }
+          if (['/','/opportunities'].includes(route)) {
+            await until('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Detalle")');
+            await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Detalle").click()');
+            await until('document.querySelector("[role=dialog]")?.innerText.includes("Apalancamiento")');
+            assert.equal(await evaluate('document.querySelector("[role=dialog]").scrollWidth<=document.querySelector("[role=dialog]").clientWidth+2'),true,route+' detail overflow '+width);
+            assert.equal(await evaluate('document.querySelector("[role=dialog]").innerText.includes("Apalancamiento")'),true,'leverage visible');
+            if(process.env.QA_SCREENSHOT_DIR && [1440,390].includes(width)){const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});await writeFile(path.join(process.env.QA_SCREENSHOT_DIR,(route==='/'?'position':'opportunity')+'-detail-'+width+'.png'),Buffer.from(shot.data,'base64'));}
+            await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
+            await until('!document.querySelector("[role=dialog]")');
+          }
           if (process.env.QA_SCREENSHOT_DIR && [1440, 390].includes(width)) {
             const shot = await call("Page.captureScreenshot", {
               format: "png",
@@ -372,20 +299,6 @@ test(
             );
           }
         }
-        if (route === "/market-making/activity" || route === "/market-making") {
-          await evaluate(route.endsWith('/activity') ? '[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Detalle").click()' : '[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="PLAY").click()');
-          await until('!!document.querySelector("[role=dialog]")');
-          assert.equal(await evaluate('document.querySelector("[role=dialog]").scrollWidth<=document.querySelector("[role=dialog]").clientWidth+2'),true,'Market Making modal fits mobile');
-          await evaluate('document.querySelector("[aria-label=\\"Cerrar\\"]").click()');
-          await until('!document.querySelector("[role=dialog]")');
-        }
-        if (route === "/market-making/configuration")
-          assert.equal(
-            await evaluate(
-              '[...document.querySelectorAll("button")].find(b=>b.textContent.includes("LIVE · Bloqueado")).disabled',
-            ),
-            true,
-          );
         if (route === "/markets")
           assert.equal(
             await evaluate('document.querySelector(".markets-table a").href'),
@@ -406,8 +319,9 @@ test(
       );
       assert.deepEqual(errors, []);
       assert.ok(requests.includes("/api/scanner"));
+      assert.ok(requests.every(x=>known.has(x)),"No unknown API polling");
       console.log(
-        "QA PASS: 9 pages x 6 widths, independent modes, PAPER confirmation, public contract links",
+        "QA PASS: 6 pages x 6 widths, current configured mode, PAPER confirmation, public contract links",
       );
     } finally {
       if (call) await call("Browser.close").catch(() => {});

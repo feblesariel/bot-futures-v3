@@ -1,15 +1,12 @@
 import axios from "axios";
-export const api = axios.create({ baseURL: "/api", timeout: 120000 });
+export const api = axios.create({ baseURL: "/api", timeout: 120000, withCredentials:true, headers:{"X-Requested-With":"TradingBotV3"} });
 export { isSessionFailure } from "./session";
 api.interceptors.request.use((config) => {
   if (
     api.mode &&
-    !config.url.startsWith('/market-making/') &&
     !["/config", "/dashboard", "/overview", "/login"].includes(config.url)
   )
     config.params = { ...config.params, mode: api.mode };
-  const token = sessionStorage.getItem("v3_token");
-  if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 api.interceptors.response.use(

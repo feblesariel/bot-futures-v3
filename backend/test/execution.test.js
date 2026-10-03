@@ -108,7 +108,7 @@ test('concurrent entry paths cannot exceed configured max positions',async()=>{
 test('PAPER balance is read under transaction lock, inside accounting queue',async()=>{
   let balance=1000,lockedReads=0,id=0;
   resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{async findOne(options){assert.equal(options.lock,'UPDATE');lockedReads++;return {mode:'PAPER',state:'RUNNING',paperBalance:balance,async update(next){balance=next.paperBalance;}};}},Order:{async create(v){return {id:++id,...v};}},Fill:{async create(){}}});
-  const execution=new Execution(noNetwork,events,telegram),policy=mergePolicy(),plan={quantity:1,leverage:1},op={direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104]};
+  const execution=new Execution(noNetwork,events,telegram),policy=mergePolicy({paperFeePct:.04}),plan={quantity:1,leverage:1},op={direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104]};
   await Promise.all([1,2].map(id=>execution.openPaper(row({id,symbol:'TEST'+id,settlementAsset:'USDT',thesis:{}}),op,plan,policy,{entry:100,slippagePct:0})));
   assert.equal(lockedReads,2);assert.ok(Math.abs(balance-999.92)<1e-9);
 });
