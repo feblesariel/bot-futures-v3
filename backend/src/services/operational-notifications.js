@@ -5,7 +5,7 @@ const { projectPositionHistory, historicalSize } = require('./position-history')
 const plain = row => row?.toJSON ? row.toJSON() : row;
 const keyed = key => where(json('metadata.key'), key);
 const positionEvents = new Set(['POSITION_OPENED','POSITION_CLOSED','POSITION_PARTIAL','STOP_UPDATED','STRATEGY_COOLDOWN']);
-const criticalEvents = new Set(['UNPROTECTED_AUTO_CLOSE','UNPROTECTED_CLOSE_FAILED','LIVE_OWNERSHIP_CONFLICT','LIVE_ORDER_ERROR','PROTECTION_FAILED']);
+const criticalEvents = new Set(['UNPROTECTED_AUTO_CLOSE','UNPROTECTED_CLOSE_FAILED','LIVE_OWNERSHIP_CONFLICT','LIVE_ORDER_ERROR','PROTECTION_FAILED','SAFETY_POSITION_CLOSED']);
 
 class OperationalNotifications {
   constructor(engine, telegram, { now = () => Date.now(), trailingIntervalMs = 60000 } = {}) {
@@ -62,7 +62,7 @@ class OperationalNotifications {
     });
   }
   async deliver(key, type, data, options={}) {
-    const category = ({START:'engine',STOPPED:'engine',PAUSE:'engine',RECOVERY:'engine',ENTRY:'entry',PARTIAL:'partial',STOP:'protection',CLOSE:'close',RISK_LOCK:'risk',DEGRADED:'incident',CRITICAL:'incident'})[type];
+    const category = ({START:'engine',STOPPED:'engine',PAUSE:'engine',RECOVERY:'engine',ENTRY:'entry',PARTIAL:'partial',STOP:'protection',CLOSE:'close',SAFETY_CLOSED:'incident',RISK_LOCK:'risk',DEGRADED:'incident',CRITICAL:'incident'})[type];
     const config=await db.TelegramConfiguration.findOne();
     if(category && config?.notificationPreferences?.[category] === false) return {disabled:true};
     const message=formatNotification(type,data);
@@ -96,7 +96,7 @@ class OperationalNotifications {
     if (criticalEvents.has(event.type)) {
       const p=meta.positionId?await db.Position.findByPk(meta.positionId):null;
       Object.assign(data,{symbol:p?.symbol,reason:event.type==='UNPROTECTED_CLOSE_FAILED'?'SAFETY_CLOSE_FAILED':meta.reason||p?.thesis?.safetyClose?.reason||(event.type==='LIVE_OWNERSHIP_CONFLICT'?event.type:'EXECUTION_FAILED'),safetyCloseRequested:event.type==='UNPROTECTED_AUTO_CLOSE',safetyCloseFailed:event.type==='UNPROTECTED_CLOSE_FAILED',state:event.type==='UNPROTECTED_CLOSE_FAILED'?'RECONCILING':p?.status||data.state});
-      type='CRITICAL';
+      type=event.type==='SAFETY_POSITION_CLOSED'?'SAFETY_CLOSED':'CRITICAL';
     } else if (meta.to==='RUNNING' && meta.reason==='AUTO_RECOVERY') {
       const incident=await db.Event.findOne({where:{mode:event.mode,type:'ENGINE_STATE_CHANGED',id:{[Op.lt]:event.id},[Op.and]:where(json('metadata.to'),'DEGRADED')},order:[['id','DESC']]});
       Object.assign(data,{reason:incident?.metadata?.reason,durationSeconds:incident?(new Date(event.createdAt)-new Date(incident.createdAt))/1000:null,healthy:true});

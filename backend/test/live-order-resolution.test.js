@@ -83,6 +83,13 @@ test('unknown timeout remains uncertain without inventing a rejection or resendi
   assert.equal(f.posts.length,1);
 });
 
+test('failed post-timeout lookups retain original POST uncertainty and never resend',async()=>{
+  const f=transport({postResult:Object.assign(Error('timeout'),{code:'ETIMEDOUT'})});let reads=0;
+  f.b.orderByClientId=async()=>{if(reads++===0)return null;throw Object.assign(Error('read connection reset'),{code:'ECONNRESET'});};
+  await assert.rejects(f.b.submit(f.params,f.context),{code:'ORDER_UNCERTAIN',binanceCode:'ETIMEDOUT'});
+  assert.equal(f.posts.length,1);assert.equal(reads,4);assert.equal(f.events.at(-1)[3].errorCode,'ETIMEDOUT');
+});
+
 test('accepted ENTRY persists Binance order ID before fill polling can time out',async()=>{
   const local=row({id:1,status:'SUBMITTING',clientOrderId:'BOTV3_1_ENTRY'});
   resetModels({Order:{findOrCreate:async()=>[local,true]}});
@@ -110,8 +117,8 @@ test('concurrent reconciliation callers share one pass so an older callback cann
 test('backend START preflight refuses MANUAL_REVIEW_REQUIRED even when Binance is flat',async()=>{
   const cfg=require('../src/config'),old=cfg.liveEnabled;cfg.liveEnabled=true;
   try{
-    resetModels({Position:{count:async()=>1}});
-    const e=Object.create(Engine.prototype);e.liveReadiness=async()=>({ready:true});e.reconcileLive=async()=>{};
+    resetModels({Position:{count:async()=>1,findAll:async()=>[{managedByBot:true,status:'MANUAL_REVIEW_REQUIRED'}]},Order:{findAll:async()=>[]}});
+    const e=Object.create(Engine.prototype);e.execution={};e.liveReadiness=async()=>({ready:true,checks:[]});e.reconcileLive=async()=>{};
     await assert.rejects(e.livePreflight(true,{marginMode:'ISOLATED'}),{code:'LIVE_RECONCILIATION_REQUIRED'});
   }finally{cfg.liveEnabled=old;}
 });

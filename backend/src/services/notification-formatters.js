@@ -16,6 +16,8 @@ const reasons = {
  RECONCILIATION_FAILED:'No se pudo completar la reconciliación LIVE',EXECUTION_STATE_UNKNOWN:'Estado de ejecución pendiente de confirmar',ORDER_UNCERTAIN:'Orden pendiente de confirmación',BINANCE_FILL_UNKNOWN:'Fills Binance pendientes de confirmación',EXECUTION_FAILED:'Incidente de ejecución',TRANSIENT_DATABASE_ERROR:'Interrupción temporal de base de datos',LIVE_OWNERSHIP_CONFLICT:'Exposición Binance incompatible con la posición propia'
 };
 const states = {RECONCILING:'Reconciliando con Binance',DEGRADED:'Motor degradado',OPEN_PROTECTED:'Protección confirmada',MANUAL_REVIEW_REQUIRED:'Revisión manual requerida',PAUSED:'Entradas pausadas',STOPPED:'Motor detenido',RUNNING:'En marcha',RISK_LOCKED:'Entradas bloqueadas por riesgo'};
+reasons.STOP_REPLACE_FAILED='No pudo confirmarse el nuevo Stop Loss; cierre de emergencia iniciado';
+reasons.SAFETY_CLOSE_STOP_REPLACE='Cierre de seguridad por fallo de reemplazo del Stop Loss';
 reasons.SAFETY_CLOSE_FAILED='No se pudo confirmar el cierre de seguridad';
 reasons.PROTECTION_UNCONFIRMED='No se pudo confirmar la protección inicial';
 reasons.PROTECTION_CONFIRMATION_TIMEOUT='La confirmación de protección excedió el tiempo permitido';
@@ -103,5 +105,7 @@ function render(type, data) {
  if(type==='TEST')return `✓ TELEGRAM CONECTADO\n\n${PRODUCT_DISPLAY_NAME} · mensaje de prueba.`;
  return null;
 }
-function formatNotification(type,data={}) {try{return render(type,data)?.slice(0,3500)||null;}catch{return null;}}
+function formatNotification(type,data={}) {try{
+ if(type==='SAFETY_CLOSED')return join('Posición cerrada por seguridad',line('Símbolo',data.symbol&&/^[A-Z0-9]{3,24}$/.test(data.symbol)?data.symbol:null),'La posición fue cerrada automáticamente porque no pudo restablecerse un Stop Loss válido.',context(data));
+ return render(type,data)?.slice(0,3500)||null;}catch{return null;}}
 module.exports={formatNotification,entryExplanation,management,number,money,price,percent,r,duration,reason,isKnownReason,state,side,version};

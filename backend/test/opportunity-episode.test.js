@@ -70,6 +70,14 @@ test('NIGHTUSDT TP LONG: A, transient reset, B and score updates share one episo
   assert.equal(first.opportunityKey.includes(':signal:'), false);
 });
 
+test('LIVE sort-memory regression selects only IDs while sorting and then loads complete evidence by PK',async()=>{
+  const f=fixture(),model=require('../src/models').Opportunity,find=model.findOne;let sorts=0;
+  model.findOne=async options=>{if(options.order){assert.deepEqual(options.attributes,['id']);sorts++;}return find(options);};
+  await f.engine.persistOpportunity(f.signal('A',61),'WATCHING');
+  await f.engine.persistOpportunity(f.signal('A',62),'WATCHING');
+  assert.ok(sorts>=2);assert.equal(f.records.length,1);assert.equal(f.records[0].score,62);
+});
+
 test('concurrent persistence is context-scoped, terminal episodes cannot resurrect without a real reset', async () => {
   const f = fixture(), a = f.signal('A'), b = f.signal('B');
   await Promise.all([f.engine.persistOpportunity(a, 'DETECTED'), f.engine.persistOpportunity(b, 'DETECTED')]);

@@ -4,6 +4,7 @@ const { paperExecutionPrice } = require('./paper-costs');
 const {valueCommissions,pendingMessage} = require('./commissions');
 const {randomUUID}=require('node:crypto');
 const {orderClientId,protectiveOrders}=require('./live-orders');
+const liveExecutionState=require('./live-execution-state');
 const active = [
   "PENDING_ENTRY",
   "OPEN_UNPROTECTED",
@@ -38,12 +39,13 @@ class ExecutionService {
     return turn;
   }
   async exclusive(fn) {
-    if (this.lock)
+    if (this.lock || this.reconciling || this.recoveryGate)
       throw Object.assign(Error("Existe una ejecución en curso."), {
         code: "EXECUTION_LOCKED",
         status: 409,
       });
     this.lock = true;
+    this.revision=(this.revision||0)+1;
     try {
       return await fn();
     } finally {
@@ -51,6 +53,15 @@ class ExecutionService {
     }
   }
   async order(position, kind, params, unique = "") {
+    const started=Date.now();
+    try { return await this.orderOnce(position,kind,params,unique); }
+    catch(error){
+      Object.assign(error,{positionIds:[position.id],clientOrderId:orderClientId(position,kind,unique),operation:kind,executionRevision:this.revision||0});
+      if(['ORDER_UNCERTAIN','EXECUTION_STATE_UNKNOWN'].includes(error.code))await this.events?.add('EXECUTION_UNCERTAIN','Ejecución pendiente de verificación con Binance.','ERROR',{positionId:position.id,symbol:position.symbol,operation:kind,clientOrderId:error.clientOrderId,localStatus:error.localStatus||'UNKNOWN',binanceStatus:'UNKNOWN',uncertaintyReason:error.binanceCode||error.code,reconciliationAttempts:0,durationMs:Date.now()-started});
+      throw error;
+    }
+  }
+  async orderOnce(position, kind, params, unique = "") {
     const clientOrderId = orderClientId(position,kind,unique),
       algo = kind.startsWith("SL") || kind.startsWith("TP");
     let [local, created] = await db.Order.findOrCreate({
@@ -77,7 +88,7 @@ class ExecutionService {
         Error(
           "Orden de estado incierto. Reconciliación requerida; no se reenvía.",
         ),
-        { code: "ORDER_UNCERTAIN" },
+        { code: "ORDER_UNCERTAIN",localStatus:local.status },
       );
     if (!remote)
       try {
@@ -94,16 +105,22 @@ class ExecutionService {
         );
       } catch (error) {
         if (error.code === 'BINANCE_ORDER_REJECTED') await local.update({status:'REJECTED',filledQuantity:0});
+        // These guards fail before POST. Preserve the intent without claiming an
+        // ambiguous network response was a rejection.
+        if (['LIVE_POSITION_FLAT','LIVE_OWNERSHIP_CONFLICT','DATABASE_LEASE_LOST','LIVE_TRADING_GUARD','EXCHANGE_FILTER','EXTERNAL_POSITION_CONFLICT'].includes(error.code))
+          await local.update({status:'NOT_SENT',filledQuantity:0});
+        Object.assign(error,{positionIds:[position.id],clientOrderId,operation:kind});
+        error.localStatus=local.status;
         throw error;
       }
     if (algo && remote.status && !['NEW','WORKING'].includes(remote.status)) throw Object.assign(Error('La protección Binance no está activa.'),{code:'PROTECTION_FAILED',clientOrderId,exchangeOrderId:remote.orderId});
     if(remote?.orderId)await local.update({exchangeOrderId:String(remote.orderId),status:remote.status,filledQuantity:remote.executedQty,averagePrice:remote.avgPrice});
-    remote = await this.binance.poll(
+    try { remote = await this.binance.poll(
       position.symbol,
       remote.orderId,
       clientOrderId,
       algo,
-    );
+    ); } catch(error){error.localStatus=local.status;throw error;}
     await local.update({
       exchangeOrderId: remote.orderId,
       status: remote.status,
@@ -119,6 +136,8 @@ class ExecutionService {
   async open(op, plan, policy, mode, exchange, riskContext = {}) {
     if(policy.strategyEngineVersion&&policy.strategyEngineVersion!=='3.1'||op.strategyEngineVersion&&op.strategyEngineVersion!=='3.1')throw Object.assign(Error('Futures ejecuta exclusivamente V3 Pro.'),{code:'REJECTED_ENGINE_VERSION'});
     return this.exclusive(async () => {
+      if(mode==='LIVE' && (await db.Order.findAll({where:liveExecutionState.pendingWhere,attributes:['kind','status']})).some(liveExecutionState.unresolved))
+        throw Object.assign(Error('Hay una orden propia pendiente de reconciliación; no se envía otra entrada.'),{code:'REJECTED_ENTRY_GUARD'});
       if(this.entriesPausedByCloseAll)throw Object.assign(Error('Entradas pausadas por cierre conjunto.'),{code:'REJECTED_ENTRY_GUARD'});
       // Serialized with all entry paths. The engine's portfolio may have been
       // read before another caller completed an opening; enforce persisted slots.
@@ -235,7 +254,7 @@ class ExecutionService {
         }
         await position.update({
           status: mode === "LIVE" ? "RECONCILING" : "ERROR",
-          thesis: { ...position.thesis, executionFailure: {code:error.code || 'UNKNOWN', message:error.message, at:new Date().toISOString()} },
+          thesis: { ...position.thesis, executionFailure: {...position.thesis?.executionFailure,code:error.code || 'UNKNOWN', message:error.message, at:new Date().toISOString()} },
         });
         throw error;
       }
@@ -632,66 +651,32 @@ class ExecutionService {
       this.closing.delete(position.id);
     }
   }
-  async replaceLiveStop(position, newStop, reason = 'PROTECTED_STOP') {
-    return this.exclusive(async () => {
-      const current = await db.Position.findByPk(position.id);
-      if (!current?.managedByBot)
-        throw Error("Posición importada: sólo lectura.");
-      if (current.status !== 'OPEN_PROTECTED') return false;
-      newStop = await this.binance.qPrice(current.symbol, newStop);
-      const revision = Date.now().toString(36),
-        long = current.side === "LONG";
-      await this.order(
-        current,
-        "SL_REPLACE",
-        {
-          type: "STOP_MARKET",
-          side: long ? "SELL" : "BUY",
-          positionSide: "BOTH",
-          closePosition: true,
-          stopPrice: newStop,
-          workingType: "MARK_PRICE",
-        },
-        revision,
-      );
-      const open = await this.binance.openOrders(current.symbol),
-        replacement = open.find(
-          (x) =>
-            x.clientOrderId ===
-            orderClientId(current,'SL_REPLACE',revision),
-        );
-      if (!replacement)
-        throw Error(
-          "El stop reemplazante no fue confirmado; se conserva el anterior.",
-        );
-      const row = (await this.binance.positions()).find(p => p.symbol === current.symbol && Math.abs(n(p.positionAmt)) > 0);
-      if (!require('./live-orders').protectiveOrders(row || {}, [replacement], current).stop) throw Error('El nuevo stop no cubre la posición. Se conserva la protección anterior.');
-      for (const old of open.filter(
-        (x) =>
-          x.clientOrderId?.startsWith(`BOTV3_${current.id}_SL`) &&
-          x.clientOrderId !== replacement.clientOrderId,
-      ))
-        await this.binance.cancel(old, current);
-      await current.update({
-        currentStop: newStop,
-        plannedRiskUsd: Math.max(0, (n(current.entryPrice) - newStop) * (long ? 1 : -1)) * n(current.remainingQuantity),
-        exitState: {
-          ...(current.exitState || {}),
-          stopUpdates: [
-            ...((current.exitState || {}).stopUpdates || []),
-            { price: newStop, reason, at: new Date().toISOString() },
-          ],
-        },
-      });
-      return true;
+  async replaceLiveStop(position,newStop,reason='PROTECTED_STOP') {
+    return this.exclusive(async()=>{
+      const current=await db.Position.findByPk(position.id);
+      if(!current?.managedByBot||current.mode!=='LIVE')throw Object.assign(Error('Posición ajena: sólo lectura.'),{code:'LIVE_OWNERSHIP_CONFLICT'});
+      if(current.status!=='OPEN_PROTECTED')return false;
+      if((await db.Order.findAll({where:{...liveExecutionState.pendingWhere,positionId:current.id},attributes:['kind','status']})).some(liveExecutionState.unresolved))return false;
+      return new (require('./stop-replacement').StopReplacement)(this).replace(current,newStop,reason);
     });
+  }
+  async recoverStopReplacements() {
+    const positions=await db.Position.findAll({where:{mode:'LIVE',managedByBot:true,status:active}});
+    const errors=[];
+    for(const p of positions)if(require('./stop-replacement').active(p.thesis?.stopReplacement)){
+      this.revision=(this.revision||0)+1;
+      try{await new (require('./stop-replacement').StopReplacement)(this).recover(p);}
+      catch(error){errors.push(error);}
+    }
+    return errors;
   }
   async closeLiveFraction(position, fraction, reason = "PARTIAL") {
     return this.exclusive(async () => {
       const current = await db.Position.findByPk(position.id);
       if (!current?.managedByBot)
         throw Error("Posición importada: sólo lectura.");
-      if (current.partialTaken || current.status !== 'OPEN_PROTECTED') return false;
+      if (current.partialTaken || current.status !== 'OPEN_PROTECTED' || require('./stop-replacement').active(current.thesis?.stopReplacement)) return false;
+      if((await db.Order.findAll({where:{...liveExecutionState.pendingWhere,positionId:current.id},attributes:['kind','status']})).some(liveExecutionState.unresolved))return false;
       const qty = await this.binance.qQty(
         current.symbol,
         n(current.remainingQuantity) * fraction,
@@ -723,8 +708,13 @@ class ExecutionService {
   }
   async closeLive(position, reason = "MANUAL", unique = Date.now().toString(36)) {
     return this.exclusive(async () => {
+      position=await db.Position.findByPk(position.id);
+      if(!position||['CLOSED','ENTRY_FAILED'].includes(position.status)||require('./stop-replacement').active(position.thesis?.stopReplacement))return false;
       if (!position.managedByBot)
         throw Error("Posición importada: sólo lectura.");
+      // A previous market close owns this position until reconciliation. The
+      // next tick/manual callback must not allocate a second closing intent.
+      if(await db.Order.findOne({where:{mode:'LIVE',positionId:position.id,kind:'CLOSE',[require('sequelize').Op.or]:[{status:null},{status:{[require('sequelize').Op.notIn]:['CANCELED','CANCELLED','REJECTED','EXPIRED','NOT_SENT']}}]}}))return false;
       await this.binance.assertTrading(position, "CLOSE");
       const remote = (await this.binance.positions()).find(
         (x) => x.symbol === position.symbol && Math.abs(n(x.positionAmt)) > 0,

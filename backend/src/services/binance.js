@@ -3,7 +3,7 @@ const axios=require('axios');
 const db=require('../models');
 const {observe}=require('./connection-diagnostics');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const deadline=async promise=>{let timer;try{return await Promise.race([promise,new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('Binance request timeout'),{code:'ETIMEDOUT'})),12000);})]);}finally{clearTimeout(timer);}};
+const deadline=async (promise,ms=12000)=>{let timer;try{return await Promise.race([promise,new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('Binance request timeout'),{code:'ETIMEDOUT'})),ms);})]);}finally{clearTimeout(timer);}};
 const fail=(message,code,status=409)=>Object.assign(Error(message),{code,status});
 const truth=value=>value===true||value==='true';
 
@@ -116,11 +116,26 @@ class BinanceService{
     try{const response=normalizeOrder(await deadline((await this.get()).futuresOrder({...orderParams,...(algo?{clientAlgoId:id}:{}),recvWindow:5000})),algo);await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,orderId:response.orderId,status:response.status,elapsedMs:Date.now()-started});return response;}
     catch(error){
       // Never POST again after an ambiguous response; the persisted intent survives restart.
-      for(let i=0;i<3;i++){await wait(500*(i+1));const found=await this.orderByClientId(params.symbol,id,algo);if(found){await this.auditWrite(purpose,{endpoint:algo?'GET /fapi/v1/algoOrder':'GET /fapi/v1/order',symbol:params.symbol,clientOrderId:id,orderId:found.orderId,status:found.status,elapsedMs:Date.now()-started,retryCount:i+1});return found;}}
+      if(Number(error.code)===-4130){
+        await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,status:'REJECTED',elapsedMs:Date.now()-started,errorCode:'-4130'});
+        throw Object.assign(fail('Binance rechazó otra protección close-position del mismo tipo. Se deben verificar las protecciones y la exposición propias.','BINANCE_ORDER_REJECTED',409),{binanceCode:-4130,clientOrderId:id,positionIds:[context.id],operation:purpose});
+      }
+      await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,status:'UNCERTAIN',elapsedMs:Date.now()-started,errorCode:String(error.code||'BINANCE_RESPONSE_UNKNOWN')});
+      for(let i=0;i<3;i++){
+        await wait(500*(i+1));
+        let found;
+        try{found=await this.orderByClientId(params.symbol,id,algo);}
+        catch(lookupError){
+          // A failed read cannot replace the original ambiguous POST evidence.
+          // Identity conflicts still require explicit intervention.
+          if(lookupError.code==='BINANCE_ORDER_IDENTITY_MISMATCH')throw lookupError;
+        }
+        if(found){await this.auditWrite(purpose,{endpoint:algo?'GET /fapi/v1/algoOrder':'GET /fapi/v1/order',symbol:params.symbol,clientOrderId:id,orderId:found.orderId,status:found.status,elapsedMs:Date.now()-started,retryCount:i+1});return found;}
+      }
       const definitelyRejected=Number(error.code)===-1111;
       await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,status:definitelyRejected?'REJECTED':'ERROR',elapsedMs:Date.now()-started,retryCount:3,errorCode:String(error.code||'BINANCE_RESPONSE_UNKNOWN')});
       if(definitelyRejected)throw Object.assign(fail('Binance rechazó la orden por precisión de cantidad o precio; no hubo aceptación de este POST.','BINANCE_ORDER_REJECTED',409),{binanceCode:-1111,clientOrderId:id});
-      throw fail('No se pudo confirmar la orden. Se bloquean nuevas entradas hasta reconciliar.','ORDER_UNCERTAIN',503);
+      throw Object.assign(fail('No se pudo confirmar la orden. Se bloquean nuevas entradas hasta reconciliar.','ORDER_UNCERTAIN',503),{binanceCode:error.code||null,clientOrderId:id,positionIds:[context.id],operation:purpose});
     }
   }
   async poll(symbol,id,clientId,algo=false){for(let i=0;i<30;i++){const order=await this.orderByClientId(symbol,clientId,algo);if(order&&(algo||['FILLED','CANCELED','REJECTED','EXPIRED'].includes(order.status)))return order;await wait(require('../config').orderPoll);}throw fail('Confirmación de orden pendiente.','ORDER_UNCERTAIN',503);}
@@ -145,6 +160,43 @@ class BinanceService{
     if(!after||Math.abs(Number(after.positionAmt))>0||String(after.marginType).toUpperCase()!==marginMode||Number(after.leverage)!==leverage)throw fail('Binance no confirmó margen y leverage solicitados.','MARGIN_CONFIGURATION_UNCONFIRMED',503);
   }
   async cancel(order,context){await this.assertTrading(context,'CANCEL_PROTECTION');if(order.symbol!==context.symbol||!order.clientOrderId?.startsWith(`BOTV3_${context.id}_`)||!await db.Order.findOne({where:{positionId:context.id,mode:'LIVE',symbol:context.symbol,clientOrderId:order.clientOrderId}}))throw fail('Sólo se cancelan órdenes persistidas de esta posición del bot.','ORDER_OWNERSHIP');await this.assertPositionExposure(context,'CANCEL_PROTECTION');return (await this.get()).futuresCancelOrder(order.algo?{clientAlgoId:order.clientOrderId}:{symbol:order.symbol,origClientOrderId:order.clientOrderId});}
+  // Safety mutations use a single bounded request. No transport retry and no
+  // hidden read retry after removing the hard STOP. The 3s resolution budget
+  // reuses the existing 500 + 1000 + 1500ms ambiguity backoff envelope.
+  async safetyRead(method,args={},ms=3000){
+    const client=await this.get();
+    try{return await deadline(client[method](args),ms);}
+    catch(error){if([-2011,-2013].includes(Number(error.code)))return null;throw error;}
+  }
+  async safetyLookup(symbol,id,algo,ms=3000){
+    const raw=await this.safetyRead(algo?'futuresGetAlgoOrder':'futuresGetOrder',algo?{clientAlgoId:id}:{symbol,origClientOrderId:id},ms);
+    if(!raw)return null;
+    const order=normalizeOrder(raw,algo);
+    if(order.symbol!==symbol||order.clientOrderId!==id)throw fail('Identidad Binance incompatible.','BINANCE_ORDER_IDENTITY_MISMATCH');
+    return order;
+  }
+  async safetyWrite(params,context,purpose){
+    await this.assertTrading(context,purpose);
+    const id=params.newClientOrderId,algo=['STOP_MARKET','TAKE_PROFIT_MARKET'].includes(params.type);
+    if(!id?.startsWith(`BOTV3_${context.id}_`)||params.symbol!==context.symbol||!await db.Order.findOne({where:{positionId:context.id,clientOrderId:id,mode:'LIVE',status:'SUBMITTING'}}))throw fail('Intent propio no persistido.','ORDER_OWNERSHIP');
+    if(algo&&(params.closePosition!==true||params.quantity!=null||params.reduceOnly!=null||params.workingType!=='MARK_PRICE'||params.positionSide!=='BOTH'))throw fail('Protección insegura.','UNSAFE_PROTECTION');
+    if(!algo&&(params.type!=='MARKET'||params.reduceOnly!==true||params.positionSide!=='BOTH'||!(Number(params.quantity)>0)))throw fail('Cierre inseguro.','UNSAFE_CLOSE');
+    const started=Date.now();
+    await this.auditWrite(purpose,{symbol:params.symbol,clientOrderId:id,status:'SUBMITTING'});
+    try{
+      const response=normalizeOrder(await deadline((await this.get()).futuresOrder({...params,...(algo?{clientAlgoId:id}:{}),recvWindow:5000}),3000),algo);
+      await this.auditWrite(purpose,{symbol:params.symbol,clientOrderId:id,orderId:response.orderId,status:response.status,elapsedMs:Date.now()-started});return response;
+    }catch(error){
+      const rejected=[-1111,-1013,-1100,-1102,-4001,-4006,-4014,-4024,-4130,-2021,-2022].includes(Number(error.code));
+      await this.auditWrite(purpose,{symbol:params.symbol,clientOrderId:id,status:rejected?'REJECTED':'UNCERTAIN',errorCode:String(error.code||'UNKNOWN'),elapsedMs:Date.now()-started});
+      throw Object.assign(fail('Resultado de orden de seguridad pendiente de confirmar.',rejected?'BINANCE_ORDER_REJECTED':'ORDER_UNCERTAIN',503),{binanceCode:error.code,clientOrderId:id});
+    }
+  }
+  async safetyCancel(order,context){
+    await this.assertTrading(context,'CANCEL_PROTECTION');
+    if(order.symbol!==context.symbol||!order.clientOrderId?.startsWith(`BOTV3_${context.id}_`)||!await db.Order.findOne({where:{positionId:context.id,clientOrderId:order.clientOrderId,mode:'LIVE'}}))throw fail('STOP ajeno.','ORDER_OWNERSHIP');
+    return deadline((await this.get()).futuresCancelOrder(order.algo?{clientAlgoId:order.clientOrderId,recvWindow:5000}:{symbol:context.symbol,origClientOrderId:order.clientOrderId,recvWindow:5000}),3000);
+  }
   async exchange(symbol){
     if(this.filters.has(symbol)&&Date.now()-(this.filtersUpdatedAt||0)<300000)return this.filters.get(symbol);
     const info=await this.read('futuresExchangeInfo',{},true);

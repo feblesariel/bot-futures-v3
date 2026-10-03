@@ -40,7 +40,7 @@ async function ask(label,defaultValue='',hidden=false){
   });
 }
 
-function section(number,title){step=`[${number}/8] ${title}`;console.log(`\n${step}`);}
+function section(number,title){step=title;}
 function configured(value){return Boolean(value)&&!['change_me','base64_32_byte_key_here','replace_with_long_random_secret'].includes(value);}
 
 async function appConnection(config){
@@ -75,7 +75,7 @@ async function verifyStoredSecrets(config){
 async function prepareMySql(config){
   if(configured(config.DB_PASSWORD)&&config.DB_HOST&&config.DB_PORT&&config.DB_NAME&&config.DB_USER?.toLowerCase()!=='root'){
     try{const connection=await appConnection(config);await connection.end();console.log('Application database connection already works - OK');return config;}
-    catch(error){console.log(`Existing application connection needs repair: ${h.mysqlError(error)}`);}
+    catch(error){if(['ECONNREFUSED','ENOTFOUND','EHOSTUNREACH','ETIMEDOUT'].includes(error.code))throw Error(h.mysqlError(error));console.log(`Existing application connection needs repair: ${h.mysqlError(error)}`);}
   }
   const host=nonInteractive?(process.env.DB_HOST||config.DB_HOST):await ask('MySQL host',config.DB_HOST||'localhost');
   const port=h.validPort(nonInteractive?(process.env.DB_PORT||config.DB_PORT):await ask('MySQL port',config.DB_PORT||'3306'));
@@ -149,36 +149,40 @@ async function prepareMySql(config){
 }
 
 async function main(){
-  section(1,'Checking environment...');
+  console.log('Trading Bot V3 — Setup');
+  section(1,'Node');
   if(!h.nodeOk())throw Error(`Node.js 20+ is required (found ${process.version}).`);
   if(!fs.existsSync(h.examplePath))throw Error('backend/.env.example is missing.');
-  console.log(`Node.js ${process.version} - OK`);
+  h.runNpm(['--version'],{quiet:true});
+  console.log(`✓ Node ${process.version} / npm`);
 
-  section(2,'Installing dependencies...');
+  section(2,'Backend dependencies');
   const rootPackage=require('../package.json');
   if(Object.keys({...rootPackage.dependencies,...rootPackage.devDependencies}).length)h.ensureDependencies(h.root);
-  h.ensureDependencies(h.backend);
-  h.ensureDependencies(h.frontend);
+  const back=h.ensureDependencies(h.backend);console.log(`✓ Backend dependencies${back.installed?' (installed)':' (current)'}`);
+  section(2,'Frontend dependencies');
+  const front=h.ensureDependencies(h.frontend);console.log(`✓ Frontend dependencies${front.installed?' (installed)':' (current)'}`);
 
-  section(3,'Preparing configuration...');
+  section(3,'Environment');
   if(!fs.existsSync(h.envPath)){fs.copyFileSync(h.examplePath,h.envPath);console.log('Created backend/.env from example.');}
   const env=h.readEnv(),secrets={};
   if(!configured(env.APP_MASTER_KEY)){secrets.APP_MASTER_KEY=require('crypto').randomBytes(32).toString('base64');console.log('Generated APP_MASTER_KEY.');}
   else if(Buffer.from(env.APP_MASTER_KEY,'base64').length!==32)throw Error('Existing APP_MASTER_KEY is invalid. It was not replaced; restore the original 32-byte base64 key.');
   if(!configured(env.SESSION_SECRET)){secrets.SESSION_SECRET=h.secureRandom(48);console.log('Generated SESSION_SECRET.');}
   if(Object.keys(secrets).length)h.upsertEnv(secrets);
-  console.log('Existing secrets preserved.');
+  console.log('✓ Environment');
 
-  section(4,'Preparing MySQL...');
+  section(4,'MySQL');
   const databaseConfig=await prepareMySql(h.readEnv());
   h.upsertEnv({DB_HOST:databaseConfig.DB_HOST,DB_PORT:databaseConfig.DB_PORT,DB_NAME:databaseConfig.DB_NAME,DB_USER:databaseConfig.DB_USER,DB_PASSWORD:databaseConfig.DB_PASSWORD});
   for(const [key,value] of Object.entries(h.readEnv()))process.env[key]=String(value);
   await verifyStoredSecrets(h.readEnv());
+  console.log('✓ MySQL');
 
-  section(5,'Initializing schema...');
-  h.runNpm(['run','db:init']);
+  section(5,'Database');
+  h.runNpm(['run','db:init'],{quiet:true});
 
-  section(6,'Creating administrator...');
+  section(6,'Database owner');
   const db=require('../backend/src/models');
   try{
     await db.sequelize.authenticate();
@@ -194,15 +198,18 @@ async function main(){
       console.log('Administrator created.');
     }
   }finally{await db.sequelize.close();}
+  console.log('✓ Database');
 
-  section(7,'Building frontend...');
-  h.runNpm(['run','build'],{env:{...process.env,NODE_ENV:'production'}});
+  section(7,'Frontend build');
+  h.runNpm(['run','build'],{quiet:true,env:{...process.env,NODE_ENV:'production'}});
+  console.log('✓ Frontend build');
 
-  section(8,'Final verification...');
-  h.runNpm(['run','doctor']);
+  section(8,'Doctor');
+  h.runNpm(['run','doctor'],{quiet:true});
+  console.log('✓ Doctor');
   const port=h.readEnv().PORT||'3003';
-  console.log(`\nSetup complete. Run npm start and open http://localhost:${port}`);
+  console.log(`\nSetup completado.\n\nPara iniciar:\nnpm start\n\nhttp://localhost:${port}`);
 }
 
-if(require.main===module)main().catch(error=>{console.error(`\nSetup failed at ${step}: ${error.message}`);process.exitCode=1;}).finally(()=>prompt?.close());
+if(require.main===module)main().catch(error=>{console.error(`\n✗ ${step}\n${error.message}`);process.exitCode=1;}).finally(()=>prompt?.close());
 module.exports={prepareMySql};

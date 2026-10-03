@@ -68,8 +68,11 @@ export function CommandCenter({ navigate }) {
             utiliza datos públicos.
           </p>
         )}
-        {f.state === "DEGRADED" && (
-          <ErrorState error={{ code: f.degradedReason || "MARKET_WS_STALE" }} />
+        {f.stopReplacements?.length>0 && (
+          <ErrorState error={{code:f.stopReplacements.some(p=>p.manualReview)?"SAFETY_CLOSE_FAILED":"SL_REPLACE_ACTIVE"}} />
+        )}
+        {(f.state === "DEGRADED" || f.executionState === "RECONCILIATION_REQUIRED") && !f.stopReplacements?.length && (
+          <ErrorState error={{ code: f.recoveryBlocker || f.degradedReason || "MARKET_WS_STALE" }} />
         )}
       </Card>
       <div className="summary-heading">

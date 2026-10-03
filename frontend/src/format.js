@@ -262,6 +262,7 @@ const labels = {
   PAPER_TEST: "Prueba PAPER",
   TAKE_PROFIT: "Objetivo de beneficio",
   STOP_LOSS: "Límite de pérdida",
+  SAFETY_CLOSE_STOP_REPLACE: "Cierre de seguridad: fallo de Stop Loss",
   SAFETY_FLATTEN_PROTECTION_UNCONFIRMED:
     "Cierre de seguridad: no se pudo confirmar la protección SL/TP en Binance.",
   SAFETY_FLATTEN_POST_FILL_RISK:

@@ -47,22 +47,38 @@ function validName(name,label){if(!/^[A-Za-z][A-Za-z0-9_]{0,62}$/.test(name||'')
 function validPort(value){const p=Number(value);if(!Number.isInteger(p)||p<1||p>65535)throw Error('Port must be an integer from 1 to 65535.');return p;}
 function nodeOk(){return Number(process.versions.node.split('.')[0])>=20;}
 
-function runNpm(args,{cwd=root,env=process.env}={}){
+function runNpm(args,{cwd=root,env=process.env,quiet=false}={}){
   const cli=process.env.npm_execpath;
   const command=cli&&fs.existsSync(cli)?process.execPath:process.platform==='win32'?'npm.cmd':'npm';
   const commandArgs=command===process.execPath?[cli,...args]:args;
-  const result=spawnSync(command,commandArgs,{cwd,stdio:'inherit',shell:command==='npm.cmd',env});
+  const result=spawnSync(command,commandArgs,{cwd,stdio:quiet?'pipe':'inherit',encoding:'utf8',shell:command==='npm.cmd',env});
   if(result.error)throw result.error;
-  if(result.status!==0)throw Error(`npm ${args.join(' ')} failed (exit ${result.status}).`);
+  if(result.status!==0)throw Error(`npm ${args.join(' ')} failed (exit ${result.status}).${quiet?'\n'+(result.stderr||result.stdout||'').trim():''}`);
+  return result.stdout;
 }
 
-function ensureDependencies(dir){
-  const packageJson=require(path.join(dir,'package.json'));
-  const needed=Object.keys({...packageJson.dependencies,...packageJson.devDependencies});
-  const missing=needed.filter(name=>{const file=path.join(dir,'node_modules',name,'package.json');if(!fs.existsSync(file))return true;const wanted=packageJson.dependencies?.[name]||packageJson.devDependencies?.[name];return /^\d+\.\d+\.\d+$/.test(wanted)&&JSON.parse(fs.readFileSync(file,'utf8')).version!==wanted;});
-  if(missing.length===0){console.log(`${path.basename(dir)} dependencies already present - OK`);return;}
-  console.log(`Installing ${path.basename(dir)} dependencies...`);
-  runNpm([fs.existsSync(path.join(dir,'package-lock.json'))?'ci':'install'],{cwd:dir});
+function ensureDependencies(dir,{run=runNpm}={}){
+  const manifest=path.join(dir,'package.json'),lock=path.join(dir,'package-lock.json'),stamp=path.join(dir,'node_modules','.v3-install-state');
+  const packageJson=JSON.parse(fs.readFileSync(manifest,'utf8'));
+  if(!Object.keys({...packageJson.dependencies,...packageJson.devDependencies}).length)return {installed:false,empty:true};
+  const installedLock=path.join(dir,'node_modules','.package-lock.json');
+  const fingerprint=()=>crypto.createHash('sha256').update(fs.readFileSync(manifest)).update(fs.existsSync(lock)?fs.readFileSync(lock):'NO_LOCK').update(fs.existsSync(installedLock)?fs.readFileSync(installedLock):'NO_INSTALLED_LOCK').update(`${process.versions.node.split('.')[0]}:${process.platform}:${process.arch}`).digest('hex');
+  let ready=fs.existsSync(stamp)&&fs.readFileSync(stamp,'utf8')===fingerprint();
+  if(ready)for(const name of Object.keys({...packageJson.dependencies,...packageJson.devDependencies})){
+    try{
+      const location=path.join(dir,'node_modules',name),info=JSON.parse(fs.readFileSync(path.join(location,'package.json'),'utf8'));
+      if(info.main||info.exports)require.resolve(name,{paths:[dir]});
+      for(const [bin,file] of Object.entries(typeof info.bin==='string'?{[name.split('/').at(-1)]:info.bin}:info.bin||{})){
+        if(!fs.existsSync(path.join(location,file))||!fs.existsSync(path.join(dir,'node_modules','.bin',bin+(process.platform==='win32'?'.cmd':''))))ready=false;
+      }
+    }catch{ready=false;}
+  }
+  if(ready){try{run(['ls','--all','--json'],{cwd:dir,quiet:true});}catch{ready=false;}}
+  if(ready)return {installed:false};
+  run([fs.existsSync(lock)?'ci':'install','--include=dev','--no-audit','--no-fund'],{cwd:dir,quiet:true,env:{...process.env,NODE_ENV:'development'}});
+  // Do not record a successful installation if the dependency tree is broken.
+  run(['ls','--all','--json'],{cwd:dir,quiet:true});
+  fs.writeFileSync(stamp,fingerprint());return {installed:true};
 }
 
 function mysql(){const modulePath=path.join(backend,'node_modules','mysql2','promise');return require(modulePath);}

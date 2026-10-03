@@ -6,31 +6,22 @@ Sistema exclusivo de Binance USD-M Futures: contexto válido, setup real, trigge
 
 Ejecutá los comandos desde la raíz del proyecto. Necesitás **Node.js 20 o superior**, npm y MySQL instalado y en ejecución.
 
-### 1. Instalar dependencias
-
-```bash
-npm install
-```
-
-El comando instala también las dependencias de backend y frontend.
-
-### 2. Preparar la base de datos y la configuración
+### 1. Primera instalación / después de actualizar
 
 ```bash
 npm run setup
 ```
 
-Seguí las indicaciones en una terminal interactiva. Setup crea `backend/.env` si falta, genera los secretos iniciales, prepara la base y el usuario técnico MySQL, inicializa directamente el esquema final, compila el frontend y ejecuta la verificación final. Para crear la base y otorgar permisos puede pedir credenciales de un administrador MySQL.
+Seguí las indicaciones en una terminal interactiva. Setup verifica Node/npm, instala las dependencias de backend/frontend cuando faltan, cambian los manifests/locks o el árbol está incompleto, crea `backend/.env` si falta, genera los secretos iniciales, prepara MySQL, ejecuta `db:init`, compila el frontend y ejecuta doctor. Para crear la base y otorgar permisos puede pedir credenciales de un administrador MySQL. Conserva secretos, usuarios e historial existentes. `npm install` no ejecuta setup ni instalaciones anidadas mediante postinstall.
 
 ### 3. Crear el usuario inicial
 
 El mismo `setup` solicita usuario/email y contraseña de la aplicación si todavía no existe un usuario. La contraseña debe tener **al menos 12 caracteres**. Si ya existe, conserva el acceso y omite su creación. Este usuario de login es distinto del usuario técnico MySQL.
 
-Si la instalación ya tiene configuración y usuario, podés aplicar el esquema y recompilar con:
+El comando habitual después de actualizar sigue siendo:
 
 ```bash
-npm run db:init
-npm run build
+npm run setup
 ```
 
 ### 4. Iniciar Trading Bot V3
@@ -472,7 +463,11 @@ Parcial ocurre una sola vez respetando filtros. BE lleva stop hacia entrada más
 
 Trailing ATR sigue máximo favorable LONG o mínimo SHORT con ATR15m. SWING requiere estructura **actual** y buffer 0,25 ATR; sin ella mantiene stop. También existe R_BASED configurable para proteger escalones de R.
 
-**Stop sólo mejora, nunca empeora:** sube LONG, baja SHORT. LIVE confirma protección nueva antes de retirar anteriores.
+**Stop sólo mejora, nunca empeora:** sube LONG, baja SHORT. Binance no admite dos STOP close-position del mismo tipo. LIVE valida y cuantiza el reemplazo completo, confirma ownership/cantidad/trigger MARK_PRICE y persiste identidades estables antes de cancelar exclusivamente el STOP propio anterior. Confirma su cancelación por identidad, envía el nuevo STOP y verifica que esté activo. Una cancelación incierta conserva el mismo intent y bloquea otras mutaciones.
+
+Si el STOP anterior ya no está activo y el nuevo es rechazado o no puede confirmarse, inicia inmediatamente un cierre MARKET reduce-only de la cantidad propia restante. No restaura el STOP anterior ni repite un POST ambiguo. El transporte de seguridad tiene un límite de 3 segundos por solicitud y la resolución del mismo identificador un presupuesto total de 3 segundos (derivado del backoff existente 500/1000/1500 ms); la ventana total también incluye persistencia, firma y verificación. Auditoría registra `protectionGapMs`: no es una garantía de latencia bajo fallas de DB/red. Si no puede demostrar fill y flat, queda `MANUAL_REVIEW_REQUIRED`, bloquea entradas y solicita intervención.
+
+Los estados persistentes son PREPARED → OLD_STOP_CANCEL_PENDING → OLD_STOP_CANCELLED → NEW_STOP_SUBMITTING → NEW_STOP_CONFIRMED; fallos pasan por EMERGENCY_CLOSE_REQUIRED → EMERGENCY_CLOSE_SUBMITTING → EMERGENCY_CLOSE_CONFIRMED o MANUAL_REVIEW_REQUIRED. Reconciliation y ejecución comparten un gate exclusivo. Un restart consulta las mismas identidades, nunca repite intents SUBMITTING; si encuentra exposición propia sin hard STOP confirmado prioriza el cierre. `OPEN_PROTECTED` requiere conciliación de posición, STOP, TP y accounting. Health expone `stopReplacements`, la ausencia temporal de STOP y los intents pendientes. Eventos/Actividad y Telegram operativo informan ajustes y fallos sin payloads sensibles.
 
 Modo de fábrica **HARD_TARGET**: TP final. PAPER lo comprueba antes de parcial/BE/trailing; Mean Reversion alcanza target y activación de trailing en 2R, por lo que normalmente cierra por target antes de activar ese trailing.
 
@@ -617,7 +612,7 @@ Los detalles muestran cantidad, nocional, margen y leverage disponibles; antes d
 
 | Comando | Uso |
 | --- | --- |
-| npm install | Dependencias de ambos proyectos |
+| npm install | Sólo dependencias root si existen; sin postinstall |
 | npm run setup | Configuración inicial, DB, propietario, build y doctor |
 | npm run db:init | Esquema final sobre una DB vacía o compatible |
 | npm start / npm run dev | Backend y frontend previamente compilado |

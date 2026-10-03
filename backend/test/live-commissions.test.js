@@ -43,7 +43,7 @@ function executionFixture({asset='BNB',resolver,entryStatus='FILLED',qty='0.37',
   const positions=[],intents=[],fills=[],sent=[],records=[],remotes=new Map();
   resetModels({
     Position:{count:async({where})=>positions.filter(p=>where.status.includes(p.status)&&(!where.symbol||where.symbol===p.symbol)).length,create:async values=>{const p=row({id:5,...values});positions.push(p);return p;}},
-    Order:{findOrCreate:async({where,defaults})=>{const existing=intents.find(o=>o.clientOrderId===where.clientOrderId);if(existing)return[existing,false];const o=row({id:seq++,...defaults,clientOrderId:where.clientOrderId});intents.push(o);return[o,true];}},
+    Order:{findAll:async()=>intents,findOrCreate:async({where,defaults})=>{const existing=intents.find(o=>o.clientOrderId===where.clientOrderId);if(existing)return[existing,false];const o=row({id:seq++,...defaults,clientOrderId:where.clientOrderId});intents.push(o);return[o,true];}},
     Fill:{findOrCreate:async({where,defaults})=>{const existing=fills.find(f=>f.exchangeTradeId===where.exchangeTradeId);if(existing)return[existing,false];const f=row({...defaults});fills.push(f);return[f,true];}},
   });
   const protective=()=>[...remotes.values()].filter(o=>o.type==='STOP_MARKET'||o.type==='TAKE_PROFIT_MARKET');
@@ -111,7 +111,7 @@ test('fresh execution service after error recovers persisted entry with zero dup
 function reconciliationFixture({trades=[trade(),{...trade(),id:413590692,orderId:14264418977,side:'BUY',realizedPnl:'-0.0037',time:time+10110}],entryStatus='FILLED',missingEntry=false,noIntent=false,remoteOpen=false,resolver,auditCode=null}={}) {
   const p=row({id:5,mode:'LIVE',symbol:'SOLUSDC',settlementAsset:'USDC',side:'SHORT',strategy:'MEAN_REVERSION',managedByBot:true,status:'RECONCILING',quantity:0.37,remainingQuantity:0.37,margin:44.9994,notional:44.9994,plannedRiskUsd:0.2368,initialRiskUsd:0.2368,entryPrice:121.62,openedAt:new Date(time-3000),thesis:{},exchangeSnapshot:{},policySnapshot:{}});
   const intents=noIntent?[]:[row({id:15,kind:'ENTRY',mode:'LIVE',positionId:5,clientOrderId:'BOTV3_5_ENTRY',exchangeOrderId:missingEntry?null:'14264412616',status:missingEntry?'SUBMITTING':'FILLED'})];
-  if(trades.some(t=>t.side==='BUY'))intents.push(row({id:18,kind:'CLOSE',positionId:5,clientOrderId:'BOTV3_5_CLOSE_1790773327488',exchangeOrderId:'14264418977'}));
+  if(trades.some(t=>t.side==='BUY'))intents.push(row({id:18,kind:'CLOSE',positionId:5,clientOrderId:'BOTV3_5_CLOSE_1790773327488',exchangeOrderId:'14264418977',status:'FILLED'}));
   const persisted=[],records=[],transitions=[];
   resetModels({Position:{findAll:async()=>p.status==='ENTRY_FAILED'?[]:[p]},Order:{findAll:async()=>intents},Event:{findAll:async()=>auditCode?[{id:18,metadata:{clientOrderId:'BOTV3_5_ENTRY',errorCode:String(auditCode)}}]:[]},Fill:{findOrCreate:async({where,defaults})=>{const found=persisted.find(f=>f.exchangeTradeId===where.exchangeTradeId);if(found)return[found,false];const f=row({...defaults});persisted.push(f);return[f,true];}}});
   const remote={symbol:'SOLUSDC',positionSide:'BOTH',positionAmt:'-0.37',entryPrice:'121.62',markPrice:'121.62',leverage:1};
@@ -124,6 +124,35 @@ test('incident replay: balanced native BNB fills finalize flat position before a
   const f=reconciliationFixture();await f.engine.reconcileLive();assert.equal(f.p.status,'CLOSED');assert.equal(f.p.quantity,0.37);assert.equal(f.p.remainingQuantity,0);assert.equal(f.p.margin,0);assert.equal(f.p.notional,0);assert.equal(f.p.plannedRiskUsd,0);assert.equal(f.p.grossPnl,-0.0037);assert.equal(f.p.netPnl,null);assert.equal(f.persisted.length,2);assert.equal(f.engine.accountingWarnings[0].exposure,'NONE');assert.equal(f.transitions.length,0);
   await f.engine.reconcileLive();assert.equal(f.records.filter(e=>e[0]==='CLOSED').length,1);assert.equal(f.persisted.length,2);
   assert.equal(f.p.thesis.executionState.orderResolutionState,'CLOSE_CONFIRMED');assert.equal(f.p.thesis.executionState.historicalFillState,'CONFIRMED');assert.deepEqual(f.engine.executionIncidents,[]);
+});
+
+test('A: accepted ENTRY whose POST times out is found by the same ID and reaches SL then TP with one fill/accounting application',async()=>{
+  const f=executionFixture({asset:'USDC'}),b=f.execution.binance,originalSubmit=b.submit;
+  const transport=new (service('binance'))({}, {add:async()=>{}});
+  Object.assign(transport,{assertTrading:async()=>{},assertPositionExposure:async()=>{},qQty:b.qQty,orderByClientId:b.orderByClientId,
+    get:async()=>({futuresOrder:async params=>{await originalSubmit(params,{id:5},'ENTRY');throw Object.assign(Error('response timeout after accepted POST'),{code:'ETIMEDOUT'});}})});
+  require('../src/models').Order.findOne=async({where})=>f.intents.find(o=>o.clientOrderId===where.clientOrderId);
+  b.submit=(params,position,purpose)=>purpose==='ENTRY'?transport.submit(params,position,purpose):originalSubmit(params,position,purpose);
+  const p=await f.open();assert.equal(p.status,'OPEN_PROTECTED');assert.equal(f.positions.length,1);assert.equal(f.fills.length,1);
+  assert.deepEqual(f.sent,['ENTRY','SL','TP']);assert.equal(p.thesis.commissionAccounting.status,'VALUED');
+  const restarted=new Execution(b);await restarted.order(p,'ENTRY',{type:'MARKET',side:'SELL',quantity:'0.37'});
+  b.income=async()=>[];const accounting=Object.create(Engine.prototype);Object.assign(accounting,{binance:b,execution:f.execution,events:{add:async()=>{}}});
+  await accounting.syncLiveAccounting(p);const fees=p.fees;await accounting.syncLiveAccounting(p);
+  assert.equal(f.sent.filter(kind=>kind==='ENTRY').length,1);assert.equal(f.fills.length,1);assert.equal(p.fees,fees);
+});
+
+test('session -4130 replay resolves only audited protective rejections once, preserving unknown orphan intents',async()=>{
+  const f=reconciliationFixture({resolver:quote});
+  const rejected=row({id:20,positionId:5,symbol:'SOLUSDC',kind:'SL_REPLACE',status:'SUBMITTING',clientOrderId:'BOTV3_5_SL_REPLACE_A',createdAt:new Date(time)});
+  const unknown=row({id:21,positionId:5,symbol:'SOLUSDC',kind:'SL_REPLACE',status:'SUBMITTING',clientOrderId:'BOTV3_5_SL_REPLACE_B',createdAt:new Date(time)});
+  f.intents.push(rejected,unknown);
+  const lookup=f.engine.binance.orderByClientId;
+  f.engine.binance.orderByClientId=async(s,id,algo)=>algo?null:lookup(s,id);
+  // Explicitly match Sequelize's JSON predicate without reading a real DB.
+  require('../src/models').Event.findOne=async({where})=>where[require('sequelize').Op.and].logic===rejected.clientOrderId?{id:99,metadata:{errorCode:'-4130'}}:null;
+  await f.engine.reconcileLive();assert.equal(rejected.status,'REJECTED');assert.equal(unknown.status,'SUBMITTING');assert.equal(f.p.status,'CLOSED');
+  assert.equal(f.engine.unresolvedExecutionOrders.some(o=>o.id===21),true);
+  await f.engine.reconcileLive();assert.equal(f.records.filter(e=>e[0]==='EXECUTION_INTENT_RESOLVED').length,1);assert.equal(f.persisted.length,2);
 });
 
 test('resolved execution failure pauses without START, even while BNB accounting remains pending',async()=>{
@@ -240,4 +269,15 @@ test('START after missing fill evidence blocks before timers or a new MARKET',as
   resetModels({Position:{findAll:async()=>[f.p],count:async()=>0},Order:{findAll:async()=>f.intents},Fill:{findOrCreate:async({defaults})=>[row(defaults),true]}});
   await assert.rejects(engine.start(true),{code:'BINANCE_FILL_UNKNOWN'});
   assert.equal(engine.scanTimer,undefined);assert.equal(f.p.status,'CLOSED');assert.equal(engine.starting,false);assert.equal(f.bot.state,'DEGRADED');
+});
+test('restart emergency close: negative point lookup falls back to allOrders, attributes owned fills once and finalizes accounting',async()=>{
+  const source=[{...trade(),commissionAsset:'USDC',commission:'0.022'},{...trade(),id:413590692,orderId:14264418977,side:'BUY',realizedPnl:'-0.0037',commissionAsset:'USDC',commission:'0.022',time:time+10110}];
+  const f=reconciliationFixture({trades:source}),close=f.intents.find(o=>o.kind==='CLOSE');
+  await close.update({exchangeOrderId:null,status:'SUBMITTING'});
+  f.p.thesis.stopReplacement={version:2,state:'EXCHANGE_FLAT_ACCOUNTING_PENDING',at:new Date(time-3000).toISOString(),clientOrderId:'BOTV3_5_SL_REPLACE',closeClientOrderId:close.clientOrderId};f.p.closeReason='SAFETY_CLOSE_STOP_REPLACE';
+  f.engine.binance.orderByClientId=async(_s,id)=>id==='BOTV3_5_ENTRY'?{status:'FILLED',orderId:'14264412616',executedQty:'.37'}:null;
+  f.engine.binance.allOrders=async()=>[{symbol:'SOLUSDC',clientOrderId:close.clientOrderId,orderId:'14264418977',status:'FILLED',executedQty:'.37',avgPrice:'121.62'}];
+  f.engine.execution.events=f.engine.events;
+  await f.engine.reconcileLive();assert.equal(f.p.status,'CLOSED');assert.equal(f.p.thesis.stopReplacement.state,'EMERGENCY_CLOSE_CONFIRMED');assert.equal(f.p.thesis.commissionAccounting.status,'VALUED');assert.equal(f.persisted.length,2);
+  const fees=f.p.fees;await f.engine.reconcileLive();assert.equal(f.persisted.length,2);assert.equal(f.p.fees,fees);assert.equal(f.records.filter(e=>e[0]==='SAFETY_POSITION_CLOSED').length,1);
 });

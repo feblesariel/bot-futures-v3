@@ -1,4 +1,23 @@
 const messages = {
+  SL_REPLACE_ACTIVE: ['Actualizando protección', 'El bot está verificando el reemplazo del Stop Loss con Binance. Nuevas entradas bloqueadas durante la operación.'],
+  SAFETY_CLOSE_FAILED: ['Intervención requerida', 'No pudo confirmarse el cierre de seguridad. Se bloquearon nuevas operaciones hasta reconciliar Binance. Revisá la posición directamente en Binance; no repitas la orden.'],
+  STOP_REPLACE_FAILED: ['Fallo al actualizar protección', 'No fue posible confirmar el nuevo Stop Loss. Trading Bot V3 inició un cierre de emergencia para evitar exposición sin protección.'],
+  EXECUTION_STATE_UNKNOWN: [
+    'Operación pausada por seguridad',
+    'Verificando una ejecución con Binance. No se abrirán nuevas posiciones hasta confirmar órdenes, fills y protecciones. No realices un nuevo intento manual sobre la misma operación.',
+  ],
+  ORDER_UNCERTAIN: [
+    'Operación pausada por seguridad',
+    'Hay una orden pendiente de verificar con Binance. No realices un nuevo intento manual sobre la misma operación.',
+  ],
+  EXECUTION_RECONCILED: [
+    'Estado financiero verificado',
+    'Para continuar las entradas, iniciá nuevamente el motor. El inicio volverá a comprobar las condiciones de seguridad.',
+  ],
+  STOP_REPLACEMENT_CONFLICT: [
+    'El reemplazo del STOP requiere atención',
+    'Binance rechazó el reemplazo. Se conserva la protección anterior y se bloquean nuevas entradas. El ajuste del STOP requiere revisión.',
+  ],
   DATABASE_LEASE_LOST: [
     "La conexión con la base necesita recuperarse",
     "Se bloquearon nuevas operaciones hasta confirmar una conexión segura. Las órdenes pendientes se conservan para su conciliación.",

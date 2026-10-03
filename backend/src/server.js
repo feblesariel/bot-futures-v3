@@ -154,6 +154,7 @@ async function main() {
           db: leaseReady ? "CONNECTED" : "DEGRADED",
           engine: snapshot.state,
           systemHealth: snapshot.systemHealth,
+          stopReplacements: snapshot.stopReplacements || [],
           ...engine.recoveryStatus(bot, market),
           engineState: snapshot.engineState,
           lease: lock.snapshot(),
