@@ -317,10 +317,9 @@ export function FuturesSettings({ connections }) {
       <Card title="Riesgo">
         <FormField
           label="Perfil de riesgo"
-          description="Aplica los límites de un perfil operativo existente. Revisá los valores antes de guardar."
+          description="Para guardar el perfil, usá STOP y esperá a que el motor esté Detenido; PAUSE no alcanza. Las posiciones abiertas conservan su policy de entrada: no se recalculan tamaño, leverage, SL/TP ni reglas de salida. El perfil nuevo se aplica a nuevas entradas y a los límites de exposición, contando las posiciones existentes."
           unit="perfil"
           defaultValue="Moderado"
-          effect="Cambiarlo actualiza los límites de riesgo del perfil elegido."
         >
           <select
             disabled={disabled}

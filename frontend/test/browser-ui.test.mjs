@@ -109,6 +109,7 @@ test(
                     strategyLimits:require("../../backend/src/services/policy-validation").strategyLimits,
                     mode: f.mode,
                     state: f.state,
+                    configurationAccess: { editable: f.state === 'STOPPED', reason: f.state === 'STOPPED' ? null : 'Usá STOP para editar; PAUSE no alcanza.' },
                     settlementAsset: "USDT",
                     policy: f.policy,
                     factoryPolicy: p,
@@ -400,6 +401,16 @@ test(
           );
       }
 
+      for (const state of ['RUNNING', 'PAUSED', 'STOPPED']) {
+        f.state = state;
+        await call('Page.navigate', { url: origin + '/configuration' });
+        const profileSelect = '[...document.querySelectorAll("select")].find(e=>e.getAttribute("aria-label")==="Perfil de riesgo")';
+        await until('!!(' + profileSelect + ')');
+        assert.equal(await evaluate('(' + profileSelect + ').disabled'), state !== 'STOPPED', 'profile edit requires STOPPED, including with open positions');
+        assert.equal(await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Guardar cambios").matches(":disabled")'), state !== 'STOPPED');
+        assert.equal(await evaluate('document.body.innerText.includes("PAUSE no alcanza")'), true);
+        assert.equal(await evaluate('document.body.innerText.includes("Las posiciones abiertas conservan su policy de entrada")'), true);
+      }
       connectionsConfigured=true;
       await call('Page.navigate',{url:origin+'/connections'});
       await until('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Verificar conexión")');

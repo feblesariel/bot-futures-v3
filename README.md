@@ -76,6 +76,19 @@ El **lease** garantiza que un solo proceso tenga ownership operativo de la base.
 
 STOP detiene nuevas entradas; **no cierra por sí mismo las posiciones existentes**.
 
+### Cambios de perfil con posiciones abiertas
+
+Para cambiar el perfil de riesgo, usá **STOP → Configuración → elegir perfil → Guardar → PLAY**. Guardar policy requiere **STOPPED (Detenido)** y ninguna transición en curso; **PAUSED (Pausado) no alcanza**. PAUSE suspende entradas y conserva scanner/seguimiento; STOP detiene el scanner periódico, descarta oportunidades runtime y mantiene suscritos los símbolos de posiciones propias protegidas. Ambos mantienen su gestión con mercado fresco y ownership válido; no cierran posiciones por sí mismos. STOP no apaga el servidor.
+
+Cada posición conserva en DB su **`policySnapshot` de entrada**, también tras un restart. Cambiar el perfil no recalcula entrada, cantidad inicial/restante, nocional, margen, leverage, riesgo inicial, `plannedRiskUsd`/riesgo actual, SL inicial/actual ni TP. ExitManager usa el snapshot de esa posición para parcial, break-even, trailing y time stop, no la policy global nueva. Estos valores pueden seguir evolucionando por la gestión normal y los precios recibidos mientras el motor está detenido; no se congelan hasta PLAY.
+
+El nuevo perfil define admisión, sizing y techo de leverage de **futuras entradas**, que guardan su propio snapshot. Las posiciones existentes siguen contando frente a los límites actuales: cantidad, margen y riesgo abierto (`plannedRiskUsd`, actualizado por parciales/protección; no se vuelve a calcular como porcentaje del nuevo preset).
+
+- **Moderado → Agresivo:** tres posiciones conservan sus condiciones y pasan a consumir capacidad bajo el máximo de cuatro posiciones y riesgo total del 3% (antes tres y 1,5%). Puede admitirse una cuarta sólo si cumple todos los controles; PLAY no la crea automáticamente ni fuerza leverage 5×.
+- **Agresivo → Moderado:** no se liquidan, redimensionan ni mueven stops automáticamente para cumplir el nuevo perfil. Si el riesgo total alcanza/supera el nuevo presupuesto, Risk bloquea todas las nuevas entradas. El máximo de posiciones también impide agregar otra al alcanzarlo. Dirección, estrategia y correlación se comprueban **para cada candidata**: bloquean entradas que consuman un presupuesto agotado, sin imponer necesariamente un bloqueo global a otros grupos con capacidad. Un perfil más restrictivo también puede activar límites de pérdidas/drawdown.
+
+En **PAPER**, PLAY puede dejar el motor RUNNING con entradas bloqueadas por Risk, manteniendo la gestión existente. En **LIVE**, un bloqueo global `RISK_LOCKED` hace fallar el preflight de PLAY (`RISK_UNLOCKED`); las posiciones protegidas siguen gestionadas con el backend activo, aunque el motor continúe detenido para entradas. Cambiar perfil y reiniciar el proceso son operaciones distintas: el recovery conserva snapshots y aplica las precauciones de downtime descritas en la sección 22.
+
 ## 3. Universo y scanner
 
 El universo incluye contratos **PERPETUAL**, en estado **TRADING**, cuyo quote asset y margin asset coincidan con la stablecoin elegida. El volumen es el volumen cotizado de las últimas 24 horas.

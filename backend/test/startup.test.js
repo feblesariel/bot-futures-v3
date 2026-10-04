@@ -10,6 +10,12 @@ test("startup initializes one engine, holds ownership and exposes current status
   const futures = {
     mode: "PAPER",
     state: "STOPPED",
+    settlementAsset: 'USDT',
+    paperInitialEquity: 1000,
+    paperBalance: 1000,
+    revision: 1,
+    policy: require('../src/services/policy').mergePolicy({ allocatedCapital: 1000 }),
+    async update(values) { Object.assign(this, values); },
     market: { state: "CONNECTED" },
     capital: { botEquity: 1000 },
   };
@@ -20,14 +26,20 @@ test("startup initializes one engine, holds ownership and exposes current status
     frontendUrl: "http://localhost",
   };
   const db = {
-    sequelize: { authenticate: async () => {}, close: async () => {} },
+    sequelize: { authenticate: async () => {}, close: async () => {}, transaction: async work => work({}) },
     User: { findOne: async () => ({id:1,email:'qa@example.test',passwordHash:await require('bcryptjs').hash('qa-password',4)}) },
     Event: { findAll: async () => [] },
     ExchangeCredential: { findOne: async () => null },
+    // Configuration must not mutate existing financial rows or query them to
+    // forbid a profile-only change. Any such access fails the integration test.
+    Position: new Proxy({}, { get() { throw Error('Profile save touched positions'); } }),
+    Order: new Proxy({}, { get() { throw Error('Profile save touched orders'); } }),
+    Fill: new Proxy({}, { get() { throw Error('Profile save touched fills'); } }),
   };
   class Engine {
     constructor() {
       this.market = { snapshot: () => futures.market };
+      this.closeAll = { busy: false };
     }
     async initialize() {
       calls.initialize++;
@@ -40,6 +52,9 @@ test("startup initializes one engine, holds ownership and exposes current status
     }
     recoveryStatus() {
       return {};
+    }
+    validatePolicy(policy, options) {
+      require('../src/services/policy-validation').validateRiskPolicy(policy, options);
     }
     async shutdown() {
       calls.shutdown++;
@@ -80,6 +95,8 @@ test("startup initializes one engine, holds ownership and exposes current status
     if (name === "./services/dashboard")
       return require("../src/services/dashboard");
     if (name === "./services/product") return { PRODUCT_DISPLAY_NAME: "Test" };
+    if (['./services/policy', './services/policy-context', './services/risk-profiles'].includes(name))
+      return require('../src/' + name.slice(2));
     if (
       [
         "./services/events",
@@ -121,6 +138,21 @@ test("startup initializes one engine, holds ownership and exposes current status
     const headers = {
       cookie: cookie.split(';')[0],
     };
+    const writeHeaders = { ...headers, 'content-type': 'application/json', 'x-requested-with': 'TradingBotV3' };
+    const saveProfile = name => fetch(url + '/api/config', { method: 'PUT', headers: writeHeaders, body: JSON.stringify({ revision: futures.revision, applyRiskProfile: name }) });
+    for (const state of ['RUNNING', 'PAUSED']) {
+      futures.state = state;
+      const rejected = await saveProfile('AGGRESSIVE');
+      assert.equal(rejected.status, 409); assert.equal((await rejected.json()).code, 'ENGINE_MUST_STOP');
+      assert.equal(futures.policy.riskProfile, 'BALANCED'); assert.equal(futures.revision, 1);
+    }
+    futures.state = 'STOPPED';
+    for (const name of ['AGGRESSIVE', 'BALANCED']) {
+      const saved = await saveProfile(name);
+      assert.equal(saved.status, 200); assert.equal((await saved.json()).policy.riskProfile, name);
+      assert.equal(futures.policy.riskProfile, name); assert.equal(futures.paperBalance, 1000);
+    }
+    assert.equal(futures.revision, 3);
     const health = await fetch(url + "/health");
     assert.equal(health.status, 200);
     const healthBody = await health.json();
