@@ -2029,13 +2029,24 @@ td:first-child {
 
 @media(max-width:600px){.opportunity-quality .metric{display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px;padding:14px}.opportunity-quality .metric>strong{font-size:17px;margin:0}.opportunity-quality .metric>span{font-size:12px}.opportunity-quality{gap:8px}}
 
-.scanner-last-scan{font-size:12px}
-.performance-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px 24px;margin:0}
-.performance-metrics dt{color:var(--muted);font-size:12px}
-.performance-metrics dd{margin:8px 0 0;font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.scanner-last-scan{font-size:12px;margin-top:var(--space-5);margin-bottom:0}
+.positions-card .card-heading-row>.button{margin-left:auto}
+.position-actions-cell .position-actions{justify-content:flex-end;flex-wrap:nowrap}
+.performance-card .card-heading-row{flex-wrap:wrap;gap:8px 16px}
+.performance-updated{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.performance-metrics{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;margin:0}
+.performance-metrics>div{grid-column:span 3;min-width:0;padding:18px;border:1px solid var(--border);border-radius:9px;background:var(--bg)}
+.performance-metrics dt{color:var(--muted);font-size:12px;line-height:1.5}
+.performance-metrics dd{margin:10px 0 0;font-size:19px;line-height:1.4;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.performance-metrics>.performance-feature{grid-column:span 6;padding:22px;background:var(--raised);border-top-width:2px}
+.performance-feature:has(.positive){border-top-color:var(--positive)}
+.performance-feature:has(.negative){border-top-color:var(--negative)}
+.performance-metrics>.performance-feature dd{font-size:30px;letter-spacing:-.6px}
+.performance-feature>small{display:block;margin-top:10px;color:var(--muted);font-size:11px}
+@media(min-width:601px){td.position-actions-cell{width:1%;text-align:right}}
 @media(min-width:601px){.history-card .table-wrap{overflow-x:auto}.history-card table{min-width:1100px}}
-@media(max-width:1100px){.performance-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:600px){.performance-metrics{gap:20px 12px}.performance-metrics dd{font-size:16px}}
+@media(max-width:1100px){.performance-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.performance-metrics>div,.performance-metrics>.performance-feature{grid-column:span 1}.performance-metrics>.performance-feature dd{font-size:25px}}
+@media(max-width:600px){.performance-metrics{gap:12px}.performance-metrics>div{padding:14px}.performance-metrics dd{font-size:16px}.performance-metrics>.performance-feature{grid-column:span 2;padding:18px}.performance-metrics>.performance-feature dd{font-size:27px}}
 :root .workspace-data {
   border: 0;
   margin: 0;

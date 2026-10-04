@@ -323,7 +323,7 @@ test(
           if(route==='/connections'&&width>1100)assert.equal(await evaluate('Math.abs(document.querySelectorAll(".connection-card")[0].getBoundingClientRect().height-document.querySelectorAll(".connection-card")[1].getBoundingClientRect().height)<1'),true,'equal connection card heights');
           if(route==='/') {
             assert.equal(await evaluate('[...document.querySelectorAll("main h2")].filter(x=>x.textContent==="Posiciones abiertas").length'),1);
-            for(const label of ['Patrimonio del bot','Capital disponible','Margen reservado','PnL no realizado','Neto de fills · hoy UTC','PnL neto realizado','PnL acumulado','Drawdown / límite'])assert.equal(await evaluate('([...document.querySelectorAll(".metric>span,dl dt")].filter(x=>x.textContent==='+JSON.stringify(label)+')).length'),1,'unique metric '+label);
+            for(const label of ['Patrimonio del bot','Capital disponible','Margen reservado','PnL no realizado','PnL realizado · hoy UTC','PnL neto realizado','PnL acumulado','Drawdown / límite'])assert.equal(await evaluate('([...document.querySelectorAll(".metric>span,dl dt")].filter(x=>x.textContent==='+JSON.stringify(label)+')).length'),1,'unique metric '+label);
             assert.equal(await evaluate('document.querySelector(".history-card").innerText.includes("Objetivo de beneficio")'),true,'history close reason');
             assert.equal(await evaluate('document.body.innerText.includes("Muestra insuficiente")&&document.body.innerText.includes("Muestra disponible")'),true,'strategy samples');
             assert.equal(await evaluate('document.querySelectorAll(".history-card tbody tr").length'),1,'server page only');
@@ -369,7 +369,7 @@ test(
             assert.ok(finances['PnL neto realizado'].includes('0,27'), 'net comes from shared overview');
             assert.ok(finances['Comisiones acumuladas'].includes('0,27'), 'fees come from overview, not independent portfolio response');
             assert.ok(finances['PnL acumulado'].includes('2,73'));
-            assert.equal(await evaluate('document.body.innerText.includes("Neto de fills · hoy UTC")'), true);
+            assert.equal(await evaluate('document.body.innerText.includes("PnL realizado · hoy UTC")'), true);
             assert.equal(await evaluate('document.body.innerText.includes("Generación PAPER 1")'), true);
           }
           if (['/','/opportunities'].includes(route)) {

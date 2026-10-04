@@ -108,8 +108,8 @@ export function Positions({ positions = [] }) {
               <small>TP {price(p.targetPrice, p.tickSize)}</small>
               {p.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED' && <small className="system-status-warning">Revisión PAPER requerida: secuencia durante desconexión desconocida. Gestión automática suspendida.</small>}
             </td>
-            <td>
-              <div className="button-group">
+            <td className="position-actions-cell">
+              <div className="button-group position-actions">
                 <Button variant="ghost small" onClick={() => setSelected(p.id)}>
                   Detalle
                 </Button>

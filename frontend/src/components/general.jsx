@@ -26,8 +26,8 @@ function CapitalMetrics({ data }) {
     <MetricCard label="Patrimonio del bot" value={money(c.botEquity, asset)} sub={data.mode === "PAPER" ? "Fondos simulados" : "Capital propio del bot"} />
     <MetricCard label="Capital disponible" value={money(c.cashFreeCapital ?? c.freeCapital, asset)} sub="Fondos realizados libres de reservas" help="Capital realizado autorizado menos margen reservado. No incluye ganancias flotantes." />
     <MetricCard label="Margen reservado" value={money(c.reservedMargin ?? c.usedMargin, asset)} sub="Incluido en el patrimonio" />
-    <MetricCard tone={pnlTone(c.unrealizedPnl)} label="PnL no realizado" value={signedMoney(c.unrealizedPnl, asset)} />
-    <MetricCard tone={pnlTone(dayPnl)} label="Neto de fills · hoy UTC" value={signedMoney(dayPnl, asset)} sub="Incluye comisiones; excluye funding" help="PnL bruto de fills de hoy menos sus comisiones. Incluye costos de entrada y parciales; no es la variación patrimonial usada por Risk." />
+    <MetricCard tone={pnlTone(c.unrealizedPnl)} label="PnL no realizado" value={signedMoney(c.unrealizedPnl, asset)} sub="Resultado flotante" />
+    <MetricCard tone={pnlTone(dayPnl)} label="PnL realizado · hoy UTC" value={signedMoney(dayPnl, asset)} sub="Resultado neto de ejecución" help="Ejecuciones de hoy UTC, descontadas sus comisiones. Incluye entradas, parciales y cierres; no incluye funding ni PnL flotante." />
   </div>;
 }
 export function CommandCenter({ navigate }) {
@@ -148,7 +148,7 @@ export function CommandCenter({ navigate }) {
           <p className="hint scanner-last-scan">Último escaneo: {date(f.scan?.last)}</p>
         </Card>
       </div>
-      <Card title="Posiciones abiertas" extra={<CloseOwnedPositions />}>
+      <Card title="Posiciones abiertas" className="positions-card" extra={<CloseOwnedPositions />}>
         <Positions positions={f.positions || []} />
       </Card>
       <Performance key={f.mode + "_" + f.settlementAsset} data={f} />
@@ -253,12 +253,12 @@ function Performance({ data }) {
   const report = useApiResource("/portfolio", data.capital?.closedPositionCount), c = data.capital || {};
   const scope = data.mode === 'PAPER' ? `Generación PAPER ${data.paperGeneration ?? 'actual'}` : 'Historial propio LIVE';
   return <>
-    <Card title="Rendimiento" description={scope + ' · Abiertas y cerradas · Actualizado ' + timelineTime(data.asOf || data.at)}>
+    <Card title="Rendimiento" className="performance-card" description={scope + ' · Posiciones abiertas y cerradas'} extra={<span className="performance-updated">Actualizado {timelineTime(data.asOf || data.at)}</span>}>
       <dl className="performance-metrics">
+        <div className="performance-feature"><dt title="Neto realizado más PnL flotante del mismo corte financiero.">PnL acumulado</dt><dd className={pnlTone(c.accumulatedPnl ?? c.netPnl)}>{signedMoney(c.accumulatedPnl ?? c.netPnl, data.settlementAsset)}</dd><small>Realizado + flotante</small></div>
+        <div className="performance-feature"><dt title="Neto de toda la generación/historial propio: bruto de salidas menos todas las comisiones más funding. Incluye parciales y costos de posiciones abiertas.">PnL neto realizado</dt><dd className={pnlTone(c.netPnl)}>{signedMoney(c.netPnl, data.settlementAsset)}</dd><small>Entradas, parciales y cierres</small></div>
         <div><dt title="Capital inicial registrado en la cuenta financiera del bot.">Capital inicial del bot</dt><dd>{money(c.initialEquity, data.settlementAsset)}</dd></div>
         <div><dt title="Fondos realizados dentro del techo autorizado; menos margen reservado da Capital disponible.">Capital realizado</dt><dd>{money(c.realizedCapital, data.settlementAsset)}</dd></div>
-        <div><dt title="Neto de toda la generación/historial propio: bruto de salidas menos todas las comisiones más funding. Incluye parciales y costos de posiciones abiertas.">PnL neto realizado</dt><dd className={pnlTone(c.netPnl)}>{signedMoney(c.netPnl, data.settlementAsset)}</dd></div>
-        <div><dt>PnL acumulado</dt><dd className={pnlTone(c.accumulatedPnl ?? c.netPnl)}>{signedMoney(c.accumulatedPnl ?? c.netPnl, data.settlementAsset)}</dd></div>
         <div><dt title="Todas las comisiones de entrada, parciales y cierre de posiciones propias abiertas y cerradas del período indicado.">Comisiones acumuladas</dt><dd>{c.accountingStatus === 'PARTIALLY_VALUED' ? "Valoración pendiente" : money(c.feesAccumulated, data.settlementAsset)}</dd></div>
         <div><dt title="Funding registrado de posiciones propias abiertas y cerradas del período indicado. Ya está incluido en el PnL neto realizado.">Funding acumulado</dt><dd className={pnlTone(c.fundingAccumulated)}>{signedMoney(c.fundingAccumulated, data.settlementAsset)}</dd></div>
       </dl>
@@ -266,7 +266,7 @@ function Performance({ data }) {
       <Card title="Resultados por estrategia" description={"Ventana de hasta "+(data.policy?.learningWindowTrades ?? 500)+" operaciones cerradas. Estadísticas descriptivas; no prueban rentabilidad futura."}>
         <DataTable loading={report.loading} error={report.error} headers={["Estrategia","Muestra","PnL neto","Win rate","Profit Factor","Expectancy R","Ganadora media","Perdedora media"]} rows={(report.data?.statistics || []).filter(x=>x.key.startsWith("strategy:")).map(x=><tr key={x.key}><td>{status(x.key.split(":")[1])}</td><td>{x.count} operaciones<small>{x.eligibleForAdjustment ? "Muestra disponible" : "Muestra insuficiente"}</small></td><td className={pnlTone(x.netPnl)}>{signedMoney(x.netPnl,data.settlementAsset)}</td><td>{x.eligibleForAdjustment ? percent(x.winRate) : "—"}</td><td>{x.eligibleForAdjustment ? num(x.profitFactor,2) : "—"}</td><td>{x.eligibleForAdjustment ? num(x.expectancyR,2) : "—"}</td><td className={x.eligibleForAdjustment ? pnlTone(x.averageWinner) : ""}>{x.eligibleForAdjustment ? money(x.averageWinner,data.settlementAsset) : "—"}</td><td className={x.eligibleForAdjustment ? pnlTone(x.averageLoser) : ""}>{x.eligibleForAdjustment ? money(x.averageLoser,data.settlementAsset) : "—"}</td></tr>)} empty="Todavía no hay operaciones cerradas suficientes para evaluar resultados."/>
       </Card>
-    <Card title="Historial" className="history-card" description={(data.history?.total ?? '—') + ' operaciones cerradas · Resultado neto con comisiones y funding. El realizado también incluye parciales y costos de posiciones abiertas.'}>
+    <Card title="Historial" className="history-card" description={(data.history?.total ?? '—') + ' cierres · Resultados netos'}>
       <History data={data} />
     </Card>
   </>;
