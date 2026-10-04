@@ -259,6 +259,7 @@ test('restart initializes reconciliation without entering or duplicating MARKET'
   resetModels({ExchangeCredential:{count:async()=>1},Position:{findAll:async({where})=>where.status === 'OPEN_PROTECTED'?[]:[f.p]},Order:{findAll:async()=>f.intents},Fill:{findOrCreate:async({defaults})=>[row(defaults),true]}});
   engine.degrade=async()=>{}; // Production degradation requires RUNNING.
   Object.assign(engine,{restoreCooldowns:async()=>{},market:noNetwork,binance:{...engine.binance,submit:()=>assert.fail('restart must not submit')},stateEpoch:0});
+  engine.exits = { restorePaper() {} };
   await engine.initialize();clearInterval(engine.reconcileTimer);
   assert.equal(f.p.status,'CLOSED');assert.equal(f.p.remainingQuantity,0);assert.equal(f.bot.state,'STOPPED');assert.equal(engine.accountingWarnings[0].exposure,'NONE');
 });

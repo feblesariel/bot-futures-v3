@@ -43,7 +43,13 @@ diagnostics.channel('net.client.socket').subscribe(({ socket }) => {
   socket.on('connectionAttemptTimeout', (address, port) => {
     item.address = safeHost(address); item.port = Number(port) || null; item.state = 'TIMEOUT';
   });
-  socket.once('connect', () => { item.state = 'CONNECTED'; });
+  socket.once('connect', () => {
+    item.state = 'CONNECTED'; item.address = safeHost(socket.remoteAddress); item.port = Number(socket.remotePort) || item.port;
+    if (item.host === 'unknown') item.host = item.address;
+    if (item.component === 'unattributed' && item.port === mysqlTarget?.port) {
+      item.component = 'mysql-pool'; item.host = mysqlTarget.host;
+    }
+  });
 });
 
 function snapshot() {
@@ -53,4 +59,4 @@ function snapshot() {
     .map(({ at, ...item }) => ({ ...item, elapsedMs: now - at }));
 }
 
-module.exports = { configure, observe, snapshot };
+module.exports = { configure, observe, snapshot, currentContext: () => context.getStore() || null };

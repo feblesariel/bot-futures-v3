@@ -64,6 +64,7 @@ test(
       },
     };
     let connectionsConfigured=false, binanceSaves=0, telegramSaves=0;
+    let backendOffline = false;
     const at=new Date().toISOString();
     const position={tickSize:'0.01',id:1,symbol:'BTCUSDT',mode:'PAPER',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,entryPrice:60000,currentPrice:60300,markPrice:60300,quantity:.01,remainingQuantity:.01,notional:600,margin:200,leverage:3,initialRiskUsd:12,plannedRiskUsd:12,stopPrice:58800,currentStop:58800,targetPrice:62640,unrealizedPnl:3,currentR:.25,fees:.27,funding:0,netPnl:-.27,openedAt:at,policySnapshot:p,thesis:{initialExecution:{entryPrice:60000,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12},opportunity:{strategy:'TREND_PULLBACK',regime:'TREND_UP',regimeConfidence:72,score:74,expectedRR:2.2,reasons:['Corrección observada y recuperación de momentum con estructura intacta.']}}};
     f.positions=[position];
@@ -82,6 +83,7 @@ test(
               const u = new URL(req.url, "http://local");
               if (u.pathname.startsWith("/api/")) {
                 requests.push(u.pathname);
+                if (u.pathname === '/api/overview' && backendOffline) { req.socket.destroy(); return; }
                 if(!known.has(u.pathname)){res.statusCode=404;res.end('{}');return;}
                 let value = { rows: [], total: 0, pages: 1 };
                 if(['/api/binance','/api/telegram'].includes(u.pathname)) {
@@ -420,6 +422,19 @@ test(
         true,
       );
       await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
+      f.state = 'RUNNING';
+      await until('document.querySelector(".engine-card").innerText.includes("En marcha")');
+      const capitalBeforeDisconnect = await evaluate('document.querySelector(".metrics").innerText');
+      backendOffline = true;
+      await until('document.querySelector(".engine-card").innerText.includes("Sin conexión")');
+      assert.equal(await evaluate('document.querySelector(".engine-card").innerText.includes("Último estado conocido: En marcha")'), true);
+      assert.equal(await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="STOP").matches(":disabled")'), true);
+      assert.equal(await evaluate('document.querySelector(".metrics").innerText'), capitalBeforeDisconnect);
+      assert.equal(await evaluate('document.body.innerText.includes("Última actualización:")'), true);
+      f.state = 'STOPPED'; backendOffline = false;
+      await until('!document.querySelector("fieldset.workspace-data").disabled');
+      assert.equal(await evaluate('document.querySelector(".engine-card").innerText.includes("Detenido")'), true);
+      assert.equal(await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").matches(":disabled")'), false);
       await evaluate('[...document.querySelectorAll(".sidebar button")].find(b=>b.textContent.trim()==="Salir").click()');
       await until('!!document.querySelector(".login-form")');
       for(const width of [1920,1440,1280,1024,768,390]){

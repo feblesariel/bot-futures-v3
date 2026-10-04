@@ -4,7 +4,7 @@ import { useTrading } from "../trading-context";
 import { money, num } from "../format";
 import { Button, Modal, Alert, ErrorState, Icon } from "./ui";
 export function EngineControls({ navigate, compact = false }) {
-  const { data, refresh } = useTrading(),
+  const { data, refresh, stale } = useTrading(),
     f = data,
     [modal, setModal] = useState(false),
     [busy, setBusy] = useState(false),
@@ -29,14 +29,14 @@ export function EngineControls({ navigate, compact = false }) {
     <>
       <div className="button-group">
         {f.state === "RUNNING" ? (
-          <Button variant="stop" loading={busy} onClick={() => perform(false)}>
+          <Button variant="stop" disabled={stale} loading={busy} onClick={() => perform(false)}>
             <Icon name="stop" />
             STOP
           </Button>
         ) : f.configured ? (
           <Button
             variant="primary"
-            disabled={busy || ["STARTING", "STOPPING"].includes(f.state)}
+            disabled={stale || busy || ["STARTING", "STOPPING"].includes(f.state)}
             onClick={() => {
               setAccepted(false);
               setError(null);
@@ -103,7 +103,7 @@ export function EngineControls({ navigate, compact = false }) {
             <Button
               variant="primary"
               loading={busy}
-              disabled={f.mode === "LIVE" && !accepted}
+              disabled={stale || (f.mode === "LIVE" && !accepted)}
               onClick={() => perform(true)}
             >
               Iniciar Futuros {f.mode}

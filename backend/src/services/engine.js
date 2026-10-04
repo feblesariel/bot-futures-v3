@@ -5,6 +5,8 @@ const opportunityLifecycle = require('./opportunity-lifecycle');
 const decisionObservation = require('./decision-observability');
 const { activeDecisions } = require('./decision-view');
 const cfg = require("../config");
+const { taskBoundary, safeException } = require('./runtime-safety');
+const fatalTask = error => { setImmediate(() => { throw error; }); };
 const UniverseService = require("./universe");
 const MarketService = require("./market");
 const MarketScanner = require("./scanner");
@@ -197,6 +199,7 @@ class AutonomousEngine {
     const watched = [
       ...new Set([...paper.map((x) => x.symbol)]),
     ];
+    this.exits.restorePaper(paper);
     if (watched.length) {
       try {
         // One ExchangeInfo read primes formatting metadata for all symbols,
@@ -216,7 +219,7 @@ class AutonomousEngine {
     }
     clearInterval(this.reconcileTimer);
     this.reconcileTimer = setInterval(
-      () => void this.maintenance().catch((error) => this.fail(error, 'MAINTENANCE')),
+      taskBoundary(() => this.maintenance(), error => this.fail(error, 'MAINTENANCE'), fatalTask),
       cfg.reconcileMs,
     );
   }
@@ -570,6 +573,7 @@ class AutonomousEngine {
           "MARKET_DEGRADED",
           `Datos de mercado ${state}: ${reason || ""}`,
           "WARN",
+          { component: 'MARKET_WS', operation: state, ...(error ? { error: safeException(error) } : {}) },
         )
         .catch(() => {});
       this.marketDegradePromise = this.marketDegradePromise.then(async () => {
@@ -702,7 +706,7 @@ class AutonomousEngine {
         );
       clearInterval(this.scanTimer);
       this.scanTimer = setInterval(
-        () => { this.nextScanAt=Date.now()+scanIntervalMs(policy);void this.scan().catch((error) => this.fail(error, 'SCANNER')); },
+        taskBoundary(() => { this.nextScanAt=Date.now()+scanIntervalMs(policy); return this.scan(); }, error => this.fail(error, 'SCANNER'), fatalTask),
         scanIntervalMs(policy),
       );
       this.nextScanAt=Date.now()+scanIntervalMs(policy);
@@ -1212,7 +1216,10 @@ class AutonomousEngine {
       if (!asset) throw Object.assign(Error(`Binance no devuelve saldo ${bot.settlementAsset}.`), { code: 'SETTLEMENT_BALANCE_UNAVAILABLE' });
       account = { walletBalance: n(asset.walletBalance), accountEquity: n(asset.marginBalance ?? n(asset.walletBalance) + n(asset.unrealizedProfit)), accountAvailable: n(asset.availableBalance) };
     }
-    return this.accounting.snapshot(bot, account, views);
+    const financial = await this.accounting.snapshot(bot, account, views);
+    this.lastFinancialState = { at: new Date().toISOString(), mode: bot.mode, state: bot.state, settlementAsset: bot.settlementAsset,
+      account, financial, positions: views.map(p => ({ id: p.id, symbol: p.symbol, status: p.status, remainingQuantity: p.remainingQuantity, margin: p.margin, currentStop: p.currentStop, targetPrice: p.targetPrice, recovery: p.exitState?.recovery })) };
+    return financial;
   }
   async decide(explicit = null) {
     if (this.decisionBusy) {
@@ -2406,7 +2413,7 @@ class AutonomousEngine {
       await this.events.add('COMMISSION_VALUATION_PENDING',require('./commissions').pendingMessage,'WARN',{component:'ACCOUNTING',positionIds:error.positionIds||[]});return;
     }
     this.lastError = error.message;
-    await this.events.add("ENGINE_ERROR", error.message, "ERROR", {code:error.code || null,component:source,positionIds:error.positionIds || [],stackFrames:String(error.stack || '').split('\n').slice(1).filter(line=>/^\s*at /.test(line)).map(line=>line.replace(/(?:https?|wss?):\/\/[^\s)]+/gi,'[URL_REDACTED]'))});
+    await this.events.add("ENGINE_ERROR", safeException(error).message, "ERROR", {code:error.code || null,component:source,positionIds:error.positionIds || [],error:safeException(error)});
     if (String(error.code || '').startsWith('REJECTED_')) return;
     const code = String(error.code || error.original?.code || error.parent?.code || 'UNKNOWN');
     const databaseTransient = ['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT', '1213', '1205'].includes(code) || /Deadlock found when trying to get lock/i.test(error.message);

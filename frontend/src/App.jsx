@@ -77,7 +77,7 @@ function Workspace({ logout }) {
     ),
     [drawer, setDrawer] = useState(false),
 
-    { data, error, loading, refresh } = useTrading();
+    { data, error, loading, refresh, stale, lastUpdatedAt } = useTrading();
   function navigate(next, params) {
     const query = params ? "?" + new URLSearchParams(params) : "";
     window.history.pushState(null, "", pagePath(next) + query);
@@ -170,11 +170,11 @@ function Workspace({ logout }) {
           </div>
           <div className="topbar-tools">
             <Badge
-              tone={data?.system.state === "OPERATIONAL" ? "good" : "warn"}
+              tone={!stale && data?.system.state === "OPERATIONAL" ? "good" : "warn"}
             >
               <i className="status-dot" />
-              {error
-                ? "Sistema: atención"
+              {stale
+                ? "Sin conexión · Estado desconocido"
                 : data?.system.state === "OPERATIONAL"
                   ? "Sistema: operativo"
                   : "Sistema: atención"}
@@ -189,12 +189,14 @@ function Workspace({ logout }) {
             <ErrorState error={error} retry={refresh} />
           ) : (
             <>
-              {error && (
+              {stale && (
                 <Alert>
                   No se pudo actualizar. Se conservan los últimos datos; el
                   sistema volverá a intentarlo.
+                  {' '}Última actualización: {lastUpdatedAt ? new Date(lastUpdatedAt).toLocaleTimeString('es-AR') : 'Sin datos'}. Acciones operativas deshabilitadas.
                 </Alert>
               )}
+              <fieldset className="workspace-data" disabled={stale}>
               {page === "center" && <CommandCenter navigate={navigate} />}{" "}
               {page === "connections" && <Connections />}
               {page === "scanner" && <Markets />}{" "}
@@ -202,6 +204,7 @@ function Workspace({ logout }) {
               {page === "settings" && (
                 <FuturesSettings connections={() => navigate("connections")} />
               )}{" "}
+              </fieldset>
 
             </>
           )}

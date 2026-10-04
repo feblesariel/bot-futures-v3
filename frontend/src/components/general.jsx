@@ -31,7 +31,7 @@ function CapitalMetrics({ data }) {
   </div>;
 }
 export function CommandCenter({ navigate }) {
-  const { data: f, error } = useTrading(),
+  const { data: f, error, stale, lastUpdatedAt } = useTrading(),
     c = f.capital || {},
     counters = f.scan?.counters || {};
   return (
@@ -47,21 +47,22 @@ export function CommandCenter({ navigate }) {
         description="Contratos perpetuos · Binance USD-M Futures"
         extra={
           <div className="button-group">
-            <StatusBadge state={f.state} configured={f.configured} />
+            {stale ? <Badge tone="warn">Sin conexión</Badge> : <StatusBadge state={f.state} configured={f.configured} />}
             <Badge tone={f.mode === "LIVE" ? "live" : "paper"}>{f.mode}</Badge>
             <Badge>{f.settlementAsset}</Badge>
           </div>
         }
       >
         <div className="engine-operation">
-          <ActivityStatus state={f.state}>
-            {f.activity?.[0]?.message ||
+          <ActivityStatus state={stale ? 'UNKNOWN' : f.state}>
+            {stale ? 'Estado desconocido. Los datos mostrados son de la última actualización.' : f.activity?.[0]?.message ||
               (f.state === "RUNNING"
                 ? "Buscando oportunidades dentro de los límites configurados."
                 : "El motor está detenido. No busca nuevas entradas.")}
           </ActivityStatus>
           <EngineControls navigate={navigate} compact />
         </div>
+        {stale && <p className="hint">Último estado conocido: {status(f.state)} · Última actualización: {lastUpdatedAt ? new Date(lastUpdatedAt).toLocaleTimeString('es-AR') : 'Sin datos'}</p>}
         {!f.configured && (
           <p className="hint">
             Asigná capital y revisá la configuración antes de comenzar. PAPER
@@ -195,7 +196,7 @@ export function CommandCenter({ navigate }) {
             </p>
           )}
           <div className="system-status-list">
-            {systemStatusRows(f).map(({ label, text, detail, tone }) => (
+            {systemStatusRows(f, stale).map(({ label, text, detail, tone }) => (
               <div className="system-status-row" key={label}>
                 <div>
                   <strong>{label}</strong>

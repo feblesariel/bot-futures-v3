@@ -7,12 +7,15 @@ import React, {
   useState,
 } from "react";
 import { api, isSessionFailure } from "./api";
+import { dataIsStale } from './data-freshness.mjs';
 const Context = createContext();
 export const useTrading = () => useContext(Context);
 export function TradingProvider({ children, onLogout }) {
   const [data, setData] = useState(null),
     [error, setError] = useState(null),
     [loading, setLoading] = useState(true),
+    [lastUpdatedAt, setLastUpdatedAt] = useState(null),
+    [now, setNow] = useState(Date.now()),
     flight = useRef(null),
     mounted = useRef(true);
   const refresh = useCallback(() => {
@@ -24,11 +27,14 @@ export function TradingProvider({ children, onLogout }) {
           setData(result);
           api.mode = result.mode;
           setError(null);
+          const at = Date.now();
+          setLastUpdatedAt(at); setNow(at);
+          api.lastOverviewAt = at; api.overviewFailed = false;
         }
         return result;
       } catch (e) {
         if (isSessionFailure(e)) onLogout();
-        else if (mounted.current) setError(e);
+        else if (mounted.current) { setError(e); api.overviewFailed = true; }
         throw e;
       } finally {
         if (mounted.current) setLoading(false);
@@ -42,13 +48,15 @@ export function TradingProvider({ children, onLogout }) {
     mounted.current = true;
     void refresh().catch(() => {});
     const timer = setInterval(() => void refresh().catch(() => {}), 4000);
+    const freshnessTimer = setInterval(() => setNow(Date.now()), 1000);
     return () => {
       mounted.current = false;
       clearInterval(timer);
+      clearInterval(freshnessTimer);
     };
   }, [refresh]);
   return (
-    <Context.Provider value={{ data, error, loading, refresh }}>
+    <Context.Provider value={{ data, error, loading, refresh, lastUpdatedAt, stale: dataIsStale(lastUpdatedAt, Boolean(error), now) }}>
       {children}
     </Context.Provider>
   );

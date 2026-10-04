@@ -40,7 +40,7 @@ class BinanceService{
     }
   }
   candles(args){return this.read('futuresCandles',args,true);}
-  candlesWs(symbol,interval,callback){return observe('binance-ws','futuresCandles','fstream.binance.com',()=>this.publicClient.ws.futuresCandles(symbol,interval,callback));}
+  candlesWs(symbol,interval,callback,onError){return observe('binance-ws','futuresCandles','fstream.binance.com',()=>require('./candle-stream')(symbol,interval,callback,onError));}
   async publicRest(path){for(let attempt=0;attempt<3;attempt++){if(this.cooldownUntil>Date.now())throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);try{const result=await observe('binance-rest','publicRest','fapi.binance.com',async()=>(await axios.get(`https://fapi.binance.com${path}`,{timeout:12000})).data,attempt);this.publicReadHealth={ok:true,at:new Date().toISOString()};return result;}catch(error){this.publicReadHealth={ok:false,at:new Date().toISOString()};const status=error.response?.status;if(status===429||status===418){this.cooldownUntil=Date.now()+60000;throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);}if(attempt===2||!(status>=500||['ETIMEDOUT','ECONNRESET','EAI_AGAIN'].includes(error.code)))throw fail('No se pudieron obtener datos públicos de Binance.','BINANCE_PUBLIC_ERROR',503);await wait(400*2**attempt);}}}
   exchangeInfo(){return this.read('futuresExchangeInfo',{},true);}
   tickerBulk(){return this.publicRest('/fapi/v1/ticker/24hr');}

@@ -105,6 +105,7 @@ export function Positions({ positions = [] }) {
                 SL {price(p.currentStop ?? p.stopPrice, p.tickSize)}
               </span>
               <small>TP {price(p.targetPrice, p.tickSize)}</small>
+              {p.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED' && <small className="system-status-warning">Revisión PAPER requerida: secuencia durante desconexión desconocida. Gestión automática suspendida.</small>}
             </td>
             <td>
               <div className="button-group">

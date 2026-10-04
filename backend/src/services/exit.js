@@ -12,6 +12,32 @@ class ExitManager {
     Object.assign(this, { execution, events, onClosed });
     this.busy = new Set();
     this.checkpoints = new Map();
+    this.recovered = new Set();
+  }
+  restorePaper(positions) {
+    for (const position of positions) if (position.mode === 'PAPER') this.recovered.add(position.id);
+  }
+  async recoveryGate(position, price, now) {
+    if (position.mode !== 'PAPER') return false;
+    if (position.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED') return true;
+    if (!this.recovered.has(position.id)) return false;
+    const entry = n(position.entryPrice), stop = n(position.currentStop) || n(position.stopPrice),
+      target = n(position.targetPrice), long = position.side === 'LONG',
+      rules = position.policySnapshot?.strategyPolicies?.[position.strategy] || position.policySnapshot?.exitRules?.[position.strategy] || {},
+      unit = Math.abs(entry - n(position.stopPrice)), r = unit ? (price - entry) * (long ? 1 : -1) / unit : 0;
+    const crossed = (long ? price <= stop || price >= target : price >= stop || price <= target) ||
+      (rules.partialAtR && !position.partialTaken && r >= n(rules.partialAtR)) ||
+      (rules.breakEvenAtR && r >= n(rules.breakEvenAtR) && (stop - entry) * (long ? 1 : -1) < 0) ||
+      (rules.trailingAtR && r >= n(rules.trailingAtR)) ||
+      (rules.timeStopHours && now - new Date(position.openedAt).getTime() > n(rules.timeStopHours) * 3600000 && r < 0.25);
+    const recovery = { status: crossed ? 'MANUAL_REVIEW_REQUIRED' : 'RESUMED', reason: crossed ? 'DOWNTIME_SEQUENCE_UNKNOWN' : 'FRESH_PRICE_BASELINE',
+      at: new Date(now).toISOString(), price, lastPersistedAt: position.updatedAt, fillsInferred: false };
+    const funding = position.fundingState || {}, next = n(funding.nextFundingTime), interval = Math.max(1, n(funding.intervalHours || 8)) * 3600000;
+    const fundingState = next && next <= now ? { ...funding, skippedDuringDowntime: { from: next, until: now }, nextFundingTime: next + (Math.floor((now - next) / interval) + 1) * interval } : funding;
+    await position.update({ exitState: { ...position.exitState, recovery }, fundingState });
+    this.recovered.delete(position.id);
+    await this.events.add('PAPER_PRICE_RECOVERY', `${position.symbol}: ${recovery.reason}.`, crossed ? 'WARN' : 'INFO', { positionId: position.id, symbol: position.symbol, ...recovery });
+    return true;
   }
   async applyFunding(position, price, now) {
     const state = position.fundingState || {},
@@ -135,8 +161,8 @@ class ExitManager {
   async flush(position) {
     const point = this.checkpoints.get(position.id);
     if (!point) return;
-    const latest=point.excursion?await db.Position.findByPk(position.id):position;
-    await position.update({...point.values,...(point.excursion?{exitState:{...latest.exitState,excursion:point.excursion}}:{})});
+    const latest=await db.Position.findByPk(position.id);
+    await position.update({...point.values,exitState:{...latest.exitState,...point.observation,...(point.excursion?{excursion:point.excursion}:{})}});
     point.at = Date.now();
   }
   async flushAll() {
@@ -164,6 +190,7 @@ class ExitManager {
         where: { mode: (await db.Configuration.findOne({ where: { singletonKey: 1 }, attributes: ["mode"] })).mode, symbol, status: "OPEN_PROTECTED", managedByBot: true },
       });
       for (let position of positions) {
+        if (await this.recoveryGate(position, n(price), now)) continue;
         position = await this.applyFunding(position, price, now);
         if (!position || position.status !== 'OPEN_PROTECTED') continue;
         const cached = this.checkpoints.get(position.id);
@@ -193,7 +220,7 @@ class ExitManager {
         };
         position.set(values);
         const excursion=position.policySnapshot?.strategyEngineVersion==='3.1'?require('./trade-analytics').observeExcursion(cached?.excursion||position.exitState?.excursion,{price:n(price),entry,stop:n(position.stopPrice),openedAt:new Date(position.openedAt).getTime(),at:now,partial:position.partialTaken,target:n(position.targetPrice)}):null;
-        this.checkpoints.set(position.id, { values, excursion, at: cached?.at || now });
+        this.checkpoints.set(position.id, { values, excursion, observation: { lastObservedPrice: n(price), lastObservedAt: new Date(now).toISOString() }, at: cached?.at || now });
         if (!cached || now - cached.at >= 30000) await this.flush(position);
         const rules =
             position.policySnapshot?.strategyPolicies?.[position.strategy] ||

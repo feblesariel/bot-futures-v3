@@ -25,3 +25,9 @@ test('market prices use observed market freshness',()=>{
   data.market.state='RECONNECTING';assert.equal(systemStatusRows(data)[3].text,'Reconectando');
   data.market.state='CONNECTED';assert.equal(systemStatusRows(data)[3].text,'Datos actuales');
 });
+test('stale overview labels every infrastructure value as last known and backend as offline', () => {
+  const rows = systemStatusRows({ system: { backend: 'CONNECTED', database: 'CONNECTED' }, market: { state: 'CONNECTED' } }, true);
+  assert.equal(rows.find(row => row.label === 'Backend').text, 'Sin conexión');
+  assert.match(rows.find(row => row.label === 'Base de datos').text, /^Último dato:/);
+  assert.ok(rows.every(row => row.tone === 'warn'));
+});

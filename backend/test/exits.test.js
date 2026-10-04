@@ -62,3 +62,12 @@ test('funding and queued manual close re-read position under lock and preserve b
   await Promise.all([funding,closing]);
   assert.equal(stored.funding,-1);assert.ok(Math.abs(stored.netPnl+1.4)<1e-9);assert.ok(Math.abs(balance-998.6)<1e-9);assert.equal(stored.remainingQuantity,0);
 });
+test('shutdown checkpoint preserves a partial and stop adjustment made after the observed price', async () => {
+  const { manager, p } = setup({ trailingAtR: 0, timeStopHours: 0 });
+  await manager.onPrice(p.symbol, 102, 1000);
+  const stop = p.currentStop, updates = structuredClone(p.exitState.stopUpdates);
+  await manager.flushAll();
+  assert.equal(p.currentStop, stop); assert.equal(p.partialTaken, true);
+  assert.deepEqual(p.exitState.stopUpdates, updates);
+  assert.equal(p.exitState.lastObservedPrice, 102);
+});

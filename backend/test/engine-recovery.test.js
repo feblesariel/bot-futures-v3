@@ -260,6 +260,7 @@ test('restart restores each persisted open PAPER position once and keeps one mai
   db.Position.findAll = async () => positions;
   let watched = [];
   engine.restoreCooldowns = async () => {};
+  engine.exits = { restorePaper() {} };
   engine.binance = { exchange: async () => ({}) };
   engine.market.watch = async symbols => { watched = symbols; };
   try {

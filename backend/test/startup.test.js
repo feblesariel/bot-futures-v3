@@ -63,7 +63,8 @@ test("startup initializes one engine, holds ownership and exposes current status
     if (name === "./models") return db;
     if (name === "./config") return cfg;
     if (name === "pino")
-      return () => ({ info() {}, warn() {}, error() {}, fatal() {} });
+      return Object.assign(() => ({ info() {}, warn() {}, error() {}, fatal() {} }), { multistream() {}, destination() {} });
+    if (name === './services/runtime-safety') return { ...require('../src/services/runtime-safety'), journal: () => ({ last: () => null, record() {} }) };
     if (name === "./services/engine") return Engine;
     if (name === "./services/schema") return {verify: async () => {}};
     if (name === "./services/session") return require("../src/services/session");
@@ -101,6 +102,7 @@ test("startup initializes one engine, holds ownership and exposes current status
       process: { env: {}, on() {}, uptime: () => 0 },
       console: { log() {} },
       setTimeout,
+      clearTimeout,
     },
   );
   const runtime = await module.exports();
@@ -121,7 +123,11 @@ test("startup initializes one engine, holds ownership and exposes current status
     };
     const health = await fetch(url + "/health");
     assert.equal(health.status, 200);
-    assert.equal((await health.json()).db, "CONNECTED");
+    const healthBody = await health.json();
+    assert.equal(healthBody.db, 'CONNECTED');
+    assert.equal(healthBody.backend, 'ALIVE');
+    assert.ok(Date.parse(healthBody.processStartedAt));
+    assert.equal(healthBody.uptimeSeconds, 0);
     const overview = await fetch(url + "/api/overview", { headers });
     assert.equal(overview.status, 200);
     const body = await overview.json();

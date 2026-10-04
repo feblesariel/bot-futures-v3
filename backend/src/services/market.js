@@ -1,5 +1,7 @@
 const {calculate,normalize}=require('./features');
 const cfg=require('../config');
+const {taskBoundary}=require('./runtime-safety');
+const fatalTask=error=>{setImmediate(()=>{throw error;});};
 const intervals=['5m','15m','1h','4h'];
 class MarketService{
   constructor(binance,onTick,onStatus){Object.assign(this,{binance,onTick,onStatus});this.books=new Map();this.frameUpdated=new Map();this.streams=new Map();this.subscriptions=new Map();this.recoverySymbols=new Set();this.last=new Map();this.started=new Map();this.reconnects=0;this.watchdog=null;this.recycle=null;this.generation=0;this.stopToken=0;this.active=false;this.initialized=false;this.lock=false;this.connected=false;this.nextRetryAt=0;this.failureCount=0;this.lastReconnectReason=null;}
@@ -20,8 +22,8 @@ class MarketService{
       const generation=this.generation;
       // Keep recovery active even when initial hydration fails. The lock keeps
       // watchdog callbacks from racing subscription changes.
-      if(!this.watchdog)this.watchdog=setInterval(()=>{void this.check().catch(error=>this.onStatus?.('ERROR',error.message));},1000);
-      if(!this.recycle&&cfg.recycleMs>0)this.recycle=setInterval(()=>{void this.reconnect('SCHEDULED').catch(error=>this.onStatus?.('ERROR',error.message));},Math.max(60000,cfg.recycleMs));
+      if(!this.watchdog)this.watchdog=setInterval(taskBoundary(()=>this.check(),error=>this.onStatus?.('ERROR',error.message,error),fatalTask),1000);
+      if(!this.recycle&&cfg.recycleMs>0)this.recycle=setInterval(taskBoundary(()=>this.reconnect('SCHEDULED'),error=>this.onStatus?.('ERROR',error.message,error),fatalTask),Math.max(60000,cfg.recycleMs));
       for(const [symbol,close] of this.streams)if(!target.has(symbol)){this.subscriptions.delete(symbol);close();this.streams.delete(symbol);this.last.delete(symbol);this.started.delete(symbol);}
       for(const symbol of target)if(!this.streams.has(symbol)){
         if(!this.books.has(symbol)||!this.timeframeFresh(symbol))await this.hydrate(symbol);
@@ -37,9 +39,13 @@ class MarketService{
     return this.binance.candlesWs(symbol,'5m',candle=>{
       if(!this.active||this.generation!==generation||this.subscriptions.get(symbol)!==token)return;
       this.update(symbol,candle);
+    },error=>{
+      if(!this.active||this.generation!==generation||this.subscriptions.get(symbol)!==token)return;
+      this.connected=false;this.last.delete(symbol);
+      this.onStatus?.('ERROR',`${symbol}: ${error.message}`,error);
     });
   }
-  update(symbol,candle){const frames=this.books.get(symbol);if(!frames)return;const row={openTime:Number(candle.startTime??candle.openTime),open:Number(candle.open),high:Number(candle.high),low:Number(candle.low),close:Number(candle.close),volume:Number(candle.volume)};if(!row.openTime||row.close<=0)return;const rows=frames['5m'],last=rows.at(-1);if(last?.openTime===row.openTime)rows[rows.length-1]=row;else if(!last||row.openTime>last.openTime)rows.push(row);else return;if(rows.length>200)rows.shift();const now=Date.now();this.last.set(symbol,now);this.frameUpdated.set(symbol,{...(this.frameUpdated.get(symbol)||{}),'5m':now});if(!this.connected&&!this.lock&&!this.recoverySymbols.size&&this.streams.size>0&&[...this.streams.keys()].every(s=>this.fresh(s))){this.connected=true;this.failureCount=0;this.nextRetryAt=0;this.onStatus?.('CONNECTED','Datos actuales recibidos por todos los streams.');}void Promise.resolve().then(()=>this.onTick?.(symbol,row)).catch(error=>this.onStatus?.('TICK_ERROR',error.message,error));}
+  update(symbol,candle){const frames=this.books.get(symbol);if(!frames)return;const row={openTime:Number(candle.startTime??candle.openTime),open:Number(candle.open),high:Number(candle.high),low:Number(candle.low),close:Number(candle.close),volume:Number(candle.volume)};if(!Object.values(row).every(Number.isFinite)||!row.openTime||row.close<=0||(candle.eventTime&&Date.now()-Number(candle.eventTime)>cfg.staleMs))return;const rows=frames['5m'],last=rows.at(-1);if(last?.openTime===row.openTime)rows[rows.length-1]=row;else if(!last||row.openTime>last.openTime)rows.push(row);else return;if(rows.length>200)rows.shift();const now=Date.now();this.last.set(symbol,now);this.frameUpdated.set(symbol,{...(this.frameUpdated.get(symbol)||{}),'5m':now});if(!this.connected&&!this.lock&&!this.recoverySymbols.size&&this.streams.size>0&&[...this.streams.keys()].every(s=>this.fresh(s))){this.connected=true;this.failureCount=0;this.nextRetryAt=0;this.onStatus?.('CONNECTED','Datos actuales recibidos por todos los streams.');}void Promise.resolve().then(()=>this.onTick?.(symbol,row)).catch(error=>this.onStatus?.('TICK_ERROR',error.message,error));}
   fresh(symbol){const last=this.last.get(symbol);return Boolean(last&&Date.now()-last<cfg.staleMs);}
   async check(){if(!this.active||this.lock||Date.now()<this.nextRetryAt)return;if(this.recoverySymbols.size){await this.reconnect('RECOVERY');return;}for(const symbol of this.streams.keys()){const reference=this.last.get(symbol)||this.started.get(symbol)||Date.now();if(Date.now()-reference>cfg.staleMs||!this.timeframeFresh(symbol)){this.connected=false;this.onStatus?.('STALE',symbol);await this.reconnect('STALE');return;}}}
   async reconnect(reason){

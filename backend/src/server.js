@@ -18,12 +18,11 @@ const { opportunitiesCounts, opportunitiesPage, opportunityDetail } = require('.
 const { initializePaper, hasPaperActivity, transferPaperSettlement } = require('./services/accounting');
 const { scannerView } = require('./services/scanner-view');
 const connectionDiagnostics = require('./services/connection-diagnostics');
-const safeException = error => ({
-  name: /^[A-Za-z0-9_]{1,64}$/.test(String(error?.name || '')) ? error.name : 'Error',
-  code: /^[A-Za-z0-9_-]{1,64}$/.test(String(error?.code || error?.original?.code || '')) ? (error.code || error.original.code) : null,
-  stackFrames: String(error?.stack || '').split('\n').slice(1).filter(line => /^\s*at /.test(line))
-    .map(line => line.replace(/(?:https?|wss?):\/\/[^\s)]+/gi, '[URL_REDACTED]')),
-});
+const { safeException, installProcessHandlers, journal } = require('./services/runtime-safety');
+const processStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString();
+const logDirectory = path.resolve(__dirname, '../logs');
+const incidents = journal(logDirectory);
+const previousProcessIncident = incidents.last();
 const logger = pino({
     level: "info",
     redact: {
@@ -37,7 +36,7 @@ const logger = pino({
       ],
       remove: true,
     },
-  }),
+  }, pino.multistream([{ stream: process.stdout }, { stream: pino.destination({ dest: path.join(logDirectory, 'backend.jsonl'), sync: true }) }])),
   active = [
     "PENDING_ENTRY",
     "OPEN_UNPROTECTED",
@@ -143,6 +142,10 @@ async function main() {
   app.get(
     "/health",
     wrap(async (req, res) => {
+      const processHealth = { processStartedAt, uptimeSeconds: Math.floor(process.uptime()), previousProcessIncident, backend: 'ALIVE' };
+      // Included for all health outcomes, including lease loss and DB failure.
+      const json = res.json.bind(res);
+      res.json = body => json({ ...processHealth, ...body });
       if (!leaseReady) return res.status(503).json({ api: 'OK', db: 'DEGRADED', databaseState: 'DEGRADED', engine: 'DEGRADED', engineState: 'DEGRADED', systemHealth: 'UNSAFE', degradedReason: 'LEASE_LOST', degradedSince: engine.degradation?.since || lock.lastChangeAt || null, degradedComponent: 'DATABASE_LEASE', leaseStatus: 'LOST', ownershipStatus: 'UNCONFIRMED', lease: lock.snapshot(), marketState: engine.market.snapshot().state, marketFresh: false, requiresManualStart: true, manualStartReason: 'LEASE_LOST', infrastructureRecovered: false, recoveryState: 'WAITING_FOR_MANUAL_START', recoveryPending: true, retryAfterMs: engine.market.snapshot().retryAfterMs, lastHealthyAt: engine.lastHealthyAt, lastRunningAt: engine.lastRunningAt, lastRecoveryAt: engine.lastRecoveryAt, lastError: { code: lock.lastCode, message: 'LEASE_LOST' }, code: 'DATABASE_LEASE_LOST' });
       try {
         await db.sequelize.authenticate();
@@ -161,6 +164,12 @@ async function main() {
           market,
           lastScan: engine.lastScan,
           lastReconciliation: engine.lastReconciliation,
+          accountingState: snapshot.accountingState || (bot.mode === 'PAPER' ? 'PAPER' : null),
+          executionState: snapshot.executionState,
+          positions: (snapshot.positions || []).map(p => ({ id: p.id, symbol: p.symbol, status: p.status, recovery: p.exitState?.recovery || null })),
+          positionRecoveryState: snapshot.positions?.some(p => p.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED') ? 'MANUAL_REVIEW_REQUIRED' :
+            engine.exits?.recovered?.size ? 'WAITING_FRESH_PRICE' : snapshot.positions?.some(p => p.exitState?.recovery?.status === 'RESUMED') ? 'RESUMED' : 'NOT_REQUIRED',
+          lastPositionRecoveryAt: (snapshot.positions || []).map(p => p.exitState?.recovery?.at).filter(Boolean).sort().at(-1) || null,
           uptimeSeconds: Math.round(process.uptime()),
         });
       } catch (error) {
@@ -723,9 +732,17 @@ async function main() {
     if (closing) return;
     closing = true;
     logger.warn({ reason }, "shutdown started");
+    const watchdog = setTimeout(() => {
+      const details = { reason: 'SHUTDOWN_TIMEOUT', trigger: reason, requests };
+      incidents.record(details); logger.fatal(details, 'shutdown deadline exceeded');
+      server.closeAllConnections(); process.exit(1);
+    }, 30000);
+    watchdog.unref();
+    server.close();
+    try {
     operationalNotifications.stop();
     await engine.shutdown();
-    server.close();
+    await operationalNotifications.queue;
     const deadline = Date.now() + 30000;
     while (requests && Date.now() < deadline) await wait(100);
     if (requests) {
@@ -735,28 +752,28 @@ async function main() {
     await lock.stop();
     await db.sequelize.close();
     logger.info("shutdown complete");
+    } catch (error) {
+      server.closeAllConnections();
+      await Promise.allSettled([lock.stop(), db.sequelize.close()]);
+      throw error;
+    } finally { clearTimeout(watchdog); }
   };
-  process.on("SIGINT", () => void shutdown("SIGINT"));
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
-  process.on("unhandledRejection", (error) => {
-    logger.error({ error: safeException(error), recentConnections: connectionDiagnostics.snapshot() }, "unhandled rejection");
-    void engine
-      .fail(error instanceof Error ? error : Error(String(error)))
-      .catch(() => {});
-  });
-  process.on("uncaughtException", (error) => {
-    logger.fatal(
-      { error: safeException(error), recentConnections: connectionDiagnostics.snapshot() },
-      "uncaught exception",
-    );
-    void shutdown("uncaughtException");
-  });
+  installProcessHandlers({ logger, shutdown, record: incidents.record, context: () => ({
+    component: 'PROCESS', asynchronousOperation: connectionDiagnostics.currentContext?.(), processStartedAt, recentConnections: connectionDiagnostics.snapshot(),
+    market: engine.market.snapshot(), lastScan: engine.lastScan, lastReconciliation: engine.lastReconciliation,
+    lastError: engine.lastError, stopping: engine.stopping, databaseLease: lock.snapshot(),
+    financialState: engine.lastFinancialState,
+    activeSymbols: [...(engine.tickBusy || [])], executionLocked: engine.execution?.lock,
+    closingPositionIds: [...(engine.execution?.closing || [])],
+    positionCheckpoints: [...(engine.exits?.checkpoints || [])].map(([positionId, point]) => ({ positionId, ...point })),
+  }) });
   return {server, engine, databaseLease:lock, shutdown};
 }
 const n = (value) => Number(value || 0),
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   randomId = () => require("node:crypto").randomUUID();
 if (require.main === module) main().catch(async (error) => {
+  incidents.record({ reason: 'STARTUP_FAILED', error: safeException(error), context: { component: 'STARTUP', processStartedAt } });
   logger.fatal(
     { error: safeException(error), recentConnections: connectionDiagnostics.snapshot() },
     "startup failed",

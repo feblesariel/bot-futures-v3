@@ -516,12 +516,20 @@ La única consulta Spot pertenece a la valoración contable de comisiones LIVE e
 | Candidato RSI / traza Pullback | Runtime: requiere nueva observación/reset/confirmación; no reconstruye retroceso válido sólo desde historial |
 | Posición propia abierta | Recupera y sigue símbolo; LIVE contrasta Binance, PAPER retoma con precio fresco |
 | SL/TP LIVE | Siguen en Binance; verifica identidad/protección; ausencia/ambigüedad bloquean entradas |
-| SL/TP PAPER | Registros simulados; evalúa precios actuales, sin fills inventados del período apagado |
+| SL/TP PAPER | Conserva registros simulados; el primer precio fresco establece una referencia sin ejecutar fills. Si ya cruza un nivel, suspende gestión automática para revisión de la secuencia desconocida |
 | Trailing / parcial / BE | Retoma stop, ajustes, parcial y extremos persistidos; SWING necesita estructura fresca |
 | Cooldown | Restaura desde cierres/policy; además controla cooldown general al decidir |
 | Execution intent | Consulta órdenes/fills por identidad; no reemplaza incertidumbre con otra entrada |
 
 Vuelve **STOPPED para entradas**, requiere PLAY. Posiciones propias protegidas siguen bajo gestión. Checkpoints de excursiones se guardan normalmente cada 30 segundos; corte abrupto puede perder observaciones aún no persistidas.
+
+En PAPER se restauran cantidad restante, stop actual, target, parcial, BE/trailing y MFE/MAE persistidos antes de suscribirse a los símbolos. El primer precio WS fresco no produce cierres, parciales, ajustes ni funding retroactivo. Un nivel ya cruzado (incluido un disparador de gestión o time stop) queda como `MANUAL_REVIEW_REQUIRED` dentro de `exitState.recovery`, manteniendo exposición y contabilidad; requiere revisión y, si corresponde, cierre manual explícito. Cuando el primer precio está dentro de los niveles pendientes, la gestión continúa con observaciones posteriores. Los períodos de funding vencidos durante el apagado se registran como omitidos, sin valuarlos con el precio actual.
+
+El transporte de velas usa el socket `ws` con timeout de handshake y listener de error conservado hasta cerrar; watchdog/reconnect pertenecen a MarketService. Los errores de transporte y payload se manejan localmente; fallos inesperados de aplicación conservan su diagnóstico. Una excepción global o rejection sin boundary registra clase, mensaje y stack sanitizados, contexto de mercado/ownership y último estado financiero disponible; inicia un único shutdown con salida de error. No se continúa ejecución financiera después de ese fallo.
+
+`backend/logs/backend.jsonl` conserva logs del proceso; `backend/logs/process-incidents.jsonl` registra fallos globales de manera síncrona sin depender de MySQL. `/health` incluye `processStartedAt`, `uptimeSeconds` y el último incidente de proceso anterior, además de engine, mercado, DB, lease, accounting, execution y posiciones. Los logs no reconstruyen incidentes anteriores a su activación.
+
+Si la actualización del dashboard falla o pasan 15 segundos sin respuesta válida, el frontend conserva los últimos datos pero muestra **Sin conexión / Estado desconocido**, último estado conocido y hora de actualización. Bloquea controles y solicitudes operativas hasta recuperar una respuesta actual, sin asumir RUNNING ni STOPPED.
 
 Recuperar datos/base no prueba ejecución LIVE resuelta: exige ownership, cuenta, fills, protección y contabilidad confirmados. Incidentes financieros pueden requerir intervención y nuevo inicio manual.
 
