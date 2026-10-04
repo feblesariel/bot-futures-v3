@@ -9,6 +9,7 @@ import {
   LoadingState,
   ErrorState,
   Alert,
+  DataTimestamp,
 } from "./components/ui";
 import { CommandCenter } from "./components/general";
 import {
@@ -77,7 +78,7 @@ function Workspace({ logout }) {
     ),
     [drawer, setDrawer] = useState(false),
 
-    { data, error, loading, refresh, stale, lastUpdatedAt } = useTrading();
+    { data, error, loading, refresh, stale } = useTrading();
   function navigate(next, params) {
     const query = params ? "?" + new URLSearchParams(params) : "";
     window.history.pushState(null, "", pagePath(next) + query);
@@ -193,7 +194,7 @@ function Workspace({ logout }) {
                 <Alert>
                   No se pudo actualizar. Se conservan los últimos datos; el
                   sistema volverá a intentarlo.
-                  {' '}Última actualización: {lastUpdatedAt ? new Date(lastUpdatedAt).toLocaleTimeString('es-AR') : 'Sin datos'}. Acciones operativas deshabilitadas.
+                  {' '}<DataTimestamp timestamp={data.asOf} />{' '}Acciones operativas deshabilitadas.
                 </Alert>
               )}
               <fieldset className="workspace-data" disabled={stale}>

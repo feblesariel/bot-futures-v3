@@ -50,6 +50,8 @@ export const timelineTime = (value, timeZone) =>
         ...(timeZone ? { timeZone } : {}),
       }).format(new Date(value))
     : "—";
+export const dataTimestamp = (value, timeZone) =>
+  validDate(value) ? `Actualizado ${timelineTime(value, timeZone)}` : null;
 export const compactNumber = (value) => {
   if (missing(value) || !Number.isFinite(Number(value))) return "—";
   const amount = Number(value),

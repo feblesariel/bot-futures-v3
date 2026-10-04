@@ -5,6 +5,14 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../src/format.js', import.meta.url), 'utf8');
 const format = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
+test('freshness timestamp uses HH:mm:ss locally, consistent timezone overrides and no invented date',()=>{
+  const at='2026-10-04T05:03:24.000Z';
+  assert.equal(format.dataTimestamp(at,'UTC'),'Actualizado 05:03:24');
+  assert.equal(format.dataTimestamp(at,'America/Buenos_Aires'),'Actualizado 02:03:24');
+  assert.equal(format.dataTimestamp(at),'Actualizado '+new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date(at)));
+  for(const value of [undefined,null,'','invalid'])assert.equal(format.dataTimestamp(value),null);
+});
+
 test('opportunity score distinguishes pending active evaluation from finalized unscored signals', () => {
   assert.equal(format.opportunityScore({ active: true, score: null }), 'En evaluación');
   assert.equal(format.opportunityScore({ active: false, score: null }), 'No calculada');

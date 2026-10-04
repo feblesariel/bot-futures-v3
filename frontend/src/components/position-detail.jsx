@@ -15,7 +15,8 @@ import {
   formatEntryReason,
   timelineTime,
 } from "../format";
-import { Modal, MetricCard as Metric, Badge, BadgeGroup } from "./ui";
+import { Modal, MetricCard as Metric, Badge, BadgeGroup, DataTimestamp } from "./ui";
+import { positionTimelineEvents } from '../position-timeline.mjs';
 import { CommissionLine, commissionSummary } from "./commissions";
 
 const available = (value, formatter) =>
@@ -164,9 +165,7 @@ const titles = {
   RECOVERY_RECONCILIATION: "Estado recuperado y verificado",
 };
 function PositionTimeline({ position, pending }) {
-  const events = (position.managementTimeline || []).filter(
-    (event) => titles[event.type],
-  );
+  const events = positionTimelineEvents(position.managementTimeline).filter(event => titles[event.type]);
   const cash = (value) =>
       available(value, (v) => signedMoney(v, position.settlementAsset)),
     level = (value) => available(value, (v) => price(v, position.tickSize));
@@ -194,8 +193,8 @@ function PositionTimeline({ position, pending }) {
   };
   return events.length ? (
     <ol className="position-timeline">
-      {events.map((event, index) => (
-        <li key={event.id || index}>
+      {events.map((event) => (
+        <li key={event.id}>
           <time title={date(event.at)} dateTime={event.at || undefined}>
             {timelineTime(event.at)}
           </time>
@@ -339,7 +338,7 @@ export default function PositionDetail({ position, close }) {
           {status(position.status)}
         </span>
       </header>
-      {position.asOf && <p className="hint">Actualizado {timelineTime(position.asOf)}</p>}
+      <DataTimestamp timestamp={position.asOf} />
       <div className="position-headline metrics">
         <Metric
           label={

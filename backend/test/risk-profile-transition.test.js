@@ -21,7 +21,9 @@ function fixture(profile = 'BALANCED', risks = [20, 20, 20]) {
     Order: { create: async values => { const order = { id: orders.length + 1, ...values }; orders.push(order); return order; }, update: async () => {} },
     Fill: { create: async values => fills.push(values) },
   });
-  const exits = new ExitManager({ closePaper: async (p, price, reason, fraction) => { closes.push({ id: p.id, reason, fraction }); await p.update({ partialTaken: fraction < 1, remainingQuantity: p.remainingQuantity * (1 - fraction) }); } }, events);
+  const exitExecution = new Execution(noNetwork, events, noNetwork);
+  exitExecution.closePaper = async (p, price, reason, fraction) => { closes.push({ id: p.id, reason, fraction }); await p.update({ partialTaken: fraction < 1, remainingQuantity: p.remainingQuantity * (1 - fraction) }); };
+  const exits = new ExitManager(exitExecution, events);
   const engine = Object.create(Engine.prototype);
   Object.assign(engine, { config: async () => bot, events, exits, binance: {}, opportunities: new Map(), stateEpoch: 0, execution: {}, market: { connected: true, watch: async symbols => watched.push(symbols), fresh: () => true, features: () => ({ '5m': {} }), stop: () => assert.fail('positions must remain subscribed') }, scan: async () => {}, snapshot: async () => ({ state: bot.state }), watchRows: [], restoreCooldowns: async () => {} });
   const risk = new PortfolioRiskEngine();

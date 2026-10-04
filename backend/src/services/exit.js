@@ -1,4 +1,5 @@
 const db = require("../models");
+const { improvedStop, breakEvenApplied } = require('./stop-improvement');
 const n = (value) => Number(value || 0);
 function stopCloseReason(position) {
   const last = position.exitState?.stopUpdates?.at(-1)?.reason || '';
@@ -102,27 +103,34 @@ class ExitManager {
     return db.Position.findByPk(position.id);
   }
   async updatePaperStop(position, next, reason) {
-    const stop = n(position.currentStop) || n(position.stopPrice),
-      better = position.side === "LONG" ? next > stop : next < stop;
-    if (!better) return false;
-    const updates = [
-      ...((position.exitState || {}).stopUpdates || []),
-      { price: next, reason, at: new Date().toISOString() },
-    ];
-    await position.update({
-      currentStop: next,
-      plannedRiskUsd: Math.max(0, (n(position.entryPrice)-next)*(position.side==='LONG'?1:-1))*n(position.remainingQuantity),
-      exitState: { ...(position.exitState || {}), stopUpdates: updates },
+    if (reason === 'BREAK_EVEN' && breakEvenApplied(position)) return false;
+    if (improvedStop(position, next) === null) return false;
+    const change = await this.execution.paperTransaction(async transaction => {
+      const current = await db.Position.findByPk(position.id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!current || current.mode !== 'PAPER' || !current.managedByBot || current.status !== 'OPEN_PROTECTED') return null;
+      if (reason === 'BREAK_EVEN' && breakEvenApplied(current)) return null;
+      const price = improvedStop(current, next);
+      if (price === null) return null;
+      const previousStop = n(current.currentStop) || n(current.stopPrice);
+      const at = new Date().toISOString(), values = {
+        currentStop: price,
+        plannedRiskUsd: Math.max(0, (n(current.entryPrice)-price)*(current.side==='LONG'?1:-1))*n(current.remainingQuantity),
+        exitState: { ...current.exitState,
+          ...(reason === 'BREAK_EVEN' ? { breakEven: { applied: true, stopPrice: price, at } } : {}),
+          stopUpdates: [...(current.exitState?.stopUpdates || []), { price, reason, at }],
+        },
+      };
+      await current.update(values, { transaction });
+      await db.Order.update({ stopPrice: price }, { where: { positionId: current.id, kind: 'SL', status: 'ACTIVE' }, transaction });
+      return { values, previousStop };
     });
-    await db.Order.update(
-      { stopPrice: next },
-      { where: { positionId: position.id, kind: "SL", status: "ACTIVE" } },
-    );
+    if (!change) return false;
+    position.set(change.values);
     await this.events.add(
       "STOP_UPDATED",
       `${position.symbol}: stop PAPER actualizado por ${reason}.`,
       "INFO",
-      { positionId: position.id },
+      { positionId: position.id, symbol: position.symbol, mode: 'PAPER', reason, previousStop: change.previousStop, price: change.values.currentStop },
     );
     return true;
   }
@@ -161,8 +169,18 @@ class ExitManager {
   async flush(position) {
     const point = this.checkpoints.get(position.id);
     if (!point) return;
-    const latest=await db.Position.findByPk(position.id);
-    await position.update({...point.values,exitState:{...latest.exitState,...point.observation,...(point.excursion?{excursion:point.excursion}:{})}});
+    const save = async (latest, options) => {
+      if (!latest || !latest.managedByBot || latest.status !== 'OPEN_PROTECTED') return;
+      const values = {...point.values,exitState:{...latest.exitState,...point.observation,...(point.excursion?{excursion:point.excursion}:{})}};
+      if (Object.keys(point.values).some(key => n(latest[key]) !== n(point.values[key])) || JSON.stringify(latest.exitState) !== JSON.stringify(values.exitState)) await latest.update(values, options);
+      position.set(values);
+    };
+    if (position.mode === 'PAPER') {
+      await this.execution.paperTransaction(async transaction => {
+        const latest = await db.Position.findByPk(position.id, { transaction, lock: transaction.LOCK.UPDATE });
+        await save(latest, { transaction });
+      });
+    } else await save(await db.Position.findByPk(position.id));
     point.at = Date.now();
   }
   async flushAll() {
@@ -257,7 +275,7 @@ class ExitManager {
             position = await db.Position.findByPk(position.id);
             await this.observePartial(position, price, now);
           }
-          if (rules.breakEvenAtR && r >= n(rules.breakEvenAtR)) {
+          if (rules.breakEvenAtR && r >= n(rules.breakEvenAtR) && !breakEvenApplied(position)) {
             const buffer =
                 ((entry * n(position.policySnapshot?.paperFeePct)) / 100) * 2,
               next = long ? entry + buffer : entry - buffer;
@@ -300,7 +318,7 @@ class ExitManager {
             await this.observePartial(position, price, now);
             continue;
           }
-          if (rules.breakEvenAtR && r >= n(rules.breakEvenAtR)) {
+          if (rules.breakEvenAtR && r >= n(rules.breakEvenAtR) && !breakEvenApplied(position)) {
             const buffer = require('./live-fees').breakEvenBuffer(position);
             if (buffer === null) throw Object.assign(Error('No se puede estimar el buffer de comisiones LIVE.'),{code:'LIVE_FEE_ESTIMATE_INVALID'});
             const next = long ? entry + buffer : entry - buffer;

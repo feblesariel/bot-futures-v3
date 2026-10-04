@@ -2,6 +2,7 @@ const db=require('../models');
 const {randomUUID}=require('node:crypto');
 const {orderClientId,protectiveOrders}=require('./live-orders');
 const {quantize}=require('./binance');
+const {improvedStop,breakEvenApplied}=require('./stop-improvement');
 const terminal=new Set(['NEW_STOP_CONFIRMED','REPLACE_REJECTED','EMERGENCY_CLOSE_CONFIRMED','EXCHANGE_FLAT_ACCOUNTING_PENDING','NOT_SENT','CONFIRMED']);
 const active=intent=>Boolean(intent?.version===2&&!terminal.has(intent.state));
 const failure=(p,code='SAFETY_CLOSE_FAILED')=>Object.assign(Error('La protección o el cierre de seguridad requieren verificación con Binance.'),{code,positionIds:[p.id],operation:'SL_REPLACE'});
@@ -83,6 +84,8 @@ class StopReplacement {
   async replace(p,value,reason){
     if(active(p.thesis?.stopReplacement))return false;
     if(p.thesis?.stopReplacement?.state==='REPLACE_REJECTED'&&p.thesis.stopReplacement.errorCode!=='RESTART_BEFORE_CANCEL')return false;
+    if(reason==='BREAK_EVEN'&&breakEvenApplied(p))return false;
+    if(improvedStop(p,value,(await this.binance.exchange(p.symbol)).tick)===null)return false;
     const old=await this.prepare(p,value,reason);
     // Recheck exposure immediately before cancel; no calculation after cancel.
     await this.binance.assertPositionExposure(p,'CANCEL_PROTECTION');

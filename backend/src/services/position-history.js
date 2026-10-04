@@ -1,3 +1,4 @@
+const { improvedStop } = require('./stop-improvement');
 const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value)) ? Number(value) : null;
 const positive = value => finite(value) > 0 ? Number(value) : null;
 const iso = value => value && Number.isFinite(new Date(value).getTime()) ? new Date(value).toISOString() : null;
@@ -130,10 +131,18 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     formula: p.mode === 'LIVE' ? 'Binance mark PnL for remaining quantity' : '(currentPrice - entryPrice) x remainingQuantity x side',
   };
 
-  const stopUpdates = [...new Map([...(p.exitState?.stopUpdates || [])]
+  const recordedUpdates = [...new Map([...(p.exitState?.stopUpdates || [])]
     .filter(update => positive(update.price) && iso(update.at))
     .map(update => [`${iso(update.at)}:${Number(update.price)}:${update.reason || ''}`, update])).values()]
     .sort((a, b) => new Date(a.at) - new Date(b.at));
+  // Keep historical evidence untouched in DB; the management timeline describes
+  // actual tick improvements, not repeated no-op writes from older runtimes.
+  const protection = { ...p, currentStop: initialStop };
+  const stopUpdates = recordedUpdates.filter(update => {
+    if (Number(protection.currentStop) > 0 && improvedStop(protection, update.price) === null) return false;
+    protection.currentStop = Number(update.price);
+    return true;
+  });
   const quantityReduced = p.partialTaken === true || orders.some(order => order.kind === 'PARTIAL');
   const stopImproved = initialStop != null && currentStop != null && (p.side === 'LONG' ? currentStop > initialStop : currentStop < initialStop);
   const calculatedCurrentRisk = historical.entryPrice != null && currentStop != null && remainingQuantity != null
@@ -235,7 +244,7 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     const update = stopUpdates[index], trailing = String(update.reason || '').includes('TRAILING');
     const type = update.reason === 'BREAK_EVEN' ? 'BREAK_EVEN_ACTIVATED' : trailing && !trailingActivated ? 'TRAILING_ACTIVATED' : 'STOP_MOVED';
     timeline.push({
-      id: `stop:${index}:${update.at}`, type, at: iso(update.at), reason: update.reason || 'STOP_MOVED',
+      id: `stop:${iso(update.at)}:${Number(update.price)}:${update.reason || 'STOP_MOVED'}`, type, at: iso(update.at), reason: update.reason || 'STOP_MOVED',
       data: { previousStop, newStop: Number(update.price), triggerR: update.reason === 'BREAK_EVEN' ? positive(rules.breakEvenAtR) : trailing ? positive(rules.trailingAtR) : null },
     });
     previousStop = Number(update.price);

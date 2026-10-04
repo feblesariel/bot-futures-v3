@@ -7,8 +7,10 @@ const events={async add(){}},telegram={async send(){}};
 function setup(rules={}) {
   const policy=mergePolicy({paperFeePct:.04,strategyPolicies:{MEAN_REVERSION:rules}}),calls=[];
   const p=row({id:1,symbol:'TESTUSDT',mode:'PAPER',managedByBot:true,status:'OPEN_PROTECTED',strategy:'MEAN_REVERSION',side:'LONG',entryPrice:100,quantity:10,remainingQuantity:10,stopPrice:98,currentStop:98,targetPrice:110,plannedRiskUsd:20,initialRiskUsd:20,highestPrice:100,lowestPrice:100,openedAt:new Date(0),policySnapshot:policy,thesis:{},exitState:{}});
-  resetModels({Configuration:{async findOne(){return {mode:'PAPER'};}},Position:{async findAll(){return p.status==='OPEN_PROTECTED'?[p]:[];},async findByPk(){return p;}},Order:{async update(){}}});
-  const manager=new ExitManager({async closePaper(position,price,reason,fraction){calls.push({price,reason,fraction});position.remainingQuantity*=1-fraction;position.partialTaken ||= fraction<1;position.status=position.remainingQuantity>0?'OPEN_PROTECTED':'CLOSED';}},events);
+  resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{async findOne(){return {mode:'PAPER'};}},Position:{async findAll(){return p.status==='OPEN_PROTECTED'?[p]:[];},async findByPk(){return p;}},Order:{async update(){}}});
+  const execution=new Execution(noNetwork,events,telegram);
+  execution.closePaper=async(position,price,reason,fraction)=>{calls.push({price,reason,fraction});position.remainingQuantity*=1-fraction;position.partialTaken ||= fraction<1;position.status=position.remainingQuantity>0?'OPEN_PROTECTED':'CLOSED';};
+  const manager=new ExitManager(execution,events);
   return {manager,p,calls};
 }
 test('production PAPER partial runs once, BE includes fees and MFE keeps initial quantity',async()=>{
