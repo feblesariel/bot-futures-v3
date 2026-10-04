@@ -21,6 +21,7 @@ import {
   MetricCard,
   StatusBadge,
   Badge,
+  DirectionBadge,
   ActivityStatus,
   Button,
   DataTable,
@@ -92,16 +93,14 @@ export function Positions({ positions = [] }) {
               </small>
             </td>
             <td>
-              <Badge tone={p.side === "LONG" ? "good" : "danger"}>
-                {p.side}
-              </Badge>
+              <DirectionBadge side={p.side} />
             </td>
-            <td><div className="financial-cell"><strong>{p.leverage != null ? p.leverage + "×" : "—"}</strong><small>{money(p.notional, p.settlementAsset)} nocional</small><small>{money(p.margin, p.settlementAsset)} margen</small><small>{num(p.remainingQuantity ?? p.quantity, 8)} cantidad</small></div></td>
+            <td><div className="financial-cell"><strong>{p.leverage != null ? p.leverage + "×" : "—"}</strong><small>{money(p.notional, p.settlementAsset)} nocional</small><small>{money(p.margin, p.settlementAsset)} margen</small></div></td>
             <td><div className="financial-cell">{price(p.entryPrice,p.tickSize)}<small>{price(p.markPrice ?? p.currentPrice,p.tickSize)}</small></div></td>
             <td
               className={pnlTone(p.unrealizedPnl)}
             >
-              <div className="financial-cell">{signedMoney(p.unrealizedPnl, p.settlementAsset)}<small>{num(p.currentR, 2)} R · Riesgo {money(p.currentRiskUsd ?? p.plannedRiskUsd, p.settlementAsset)}</small></div>
+              <div className="financial-cell">{signedMoney(p.unrealizedPnl, p.settlementAsset)}<small>{num(p.currentR, 2, 2)} R · Riesgo {money(p.currentRiskUsd ?? p.plannedRiskUsd, p.settlementAsset)}</small></div>
             </td>
             <td>
               <span className="table-primary">

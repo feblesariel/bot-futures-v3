@@ -550,6 +550,11 @@ details > summary::-webkit-details-marker {
   background: #1b332f;
   border-color: #2d5149;
 }
+.direction-badge {
+  width: 56px;
+  justify-content: center;
+  flex-shrink: 0;
+}
 .badge.warn {
   color: var(--warning);
   background: #342d22;

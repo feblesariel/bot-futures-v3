@@ -1,7 +1,7 @@
 import React,{useEffect,useState} from 'react';
 import {useTrading,useApiResource} from '../trading-context';
 import {pnlTone,signedMoney,num,price,status} from '../format';
-import {PageHeader,Card,Badge,Button,DataTable,Pagination,DataTimestamp,DataMetadata,EventTimestamp} from './ui';
+import {PageHeader,Card,Badge,DirectionBadge,Button,DataTable,Pagination,DataTimestamp,DataMetadata,EventTimestamp} from './ui';
 import ContractLink from './contract-link';
 import {PositionView} from './futures';
 
@@ -40,9 +40,9 @@ function HistoryResults({url,data,filtered,setPage,setOptions,children}){
       empty={filtered?'No se encontraron operaciones con los filtros seleccionados.':'No hay operaciones cerradas.'}
       rows={(history?.rows||[]).map(position=><tr key={position.id}>
         <td><EventTimestamp timestamp={position.closedAt}/></td><td><ContractLink symbol={position.symbol}/></td><td>{status(position.strategy)}</td>
-        <td><Badge tone={position.side==='LONG'?'good':'warn'}>{position.side}</Badge></td>
+        <td><DirectionBadge side={position.side}/></td>
         <td>{price(position.entryPrice,position.tickSize)}</td><td>{price(position.exitPrice,position.tickSize)}</td><td>{position.initialExposure?.leverage??position.leverage??'—'}×</td>
-        <td className={pnlTone(position.netPnl)}>{signedMoney(position.netPnl,position.settlementAsset)}</td><td>{num(position.realizedR,2)}</td><td>{status(position.closeReason)}</td>
+        <td className={pnlTone(position.netPnl)}>{signedMoney(position.netPnl,position.settlementAsset)}</td><td>{num(position.realizedR,2,2)}</td><td>{status(position.closeReason)}</td>
         <td><Button variant="ghost small" onClick={()=>setSelected(position.id)}>Detalle</Button></td>
       </tr>)}/>
     <Pagination page={history?.page||1} pages={history?.pages||1} setPage={setPage}/>

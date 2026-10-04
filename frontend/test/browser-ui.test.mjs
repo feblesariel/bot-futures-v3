@@ -68,7 +68,7 @@ test(
     let connectionsConfigured=false, binanceSaves=0, telegramSaves=0;
     let backendOffline = false;
     const reviewRequests=[],historyRequests=[];
-    let historyEmpty=false,sessionAuthenticated=true;
+    let historyEmpty=false,sessionAuthenticated=true,historyPresentationProbe=false;
     const at=new Date().toISOString();
     const position={tickSize:'0.01',id:1,symbol:'BTCUSDT',mode:'PAPER',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,entryPrice:60000,currentPrice:60300,markPrice:60300,quantity:.01,remainingQuantity:.01,notional:600,margin:200,leverage:3,initialRiskUsd:12,plannedRiskUsd:12,stopPrice:58800,currentStop:58800,targetPrice:62640,unrealizedPnl:3,currentR:.25,fees:.27,funding:0,netPnl:-.27,openedAt:at,policySnapshot:p,thesis:{initialExecution:{entryPrice:60000,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12},opportunity:{strategy:'TREND_PULLBACK',regime:'TREND_UP',regimeConfidence:72,score:74,expectedRR:2.2,reasons:['Corrección observada y recuperación de momentum con estructura intacta.']}}};
     position.exitState={stopUpdates:[{reason:'BREAK_EVEN',price:60050,at}]}; position.currentStop=60050;
@@ -122,6 +122,7 @@ test(
                 if(u.pathname === '/api/history') {
                   const query=Object.fromEntries(u.searchParams);historyRequests.push(query);
                   let rows=historyEmpty?[]:Array.from({length:21},(_,i)=>({...position,id:i+1,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT',symbol:i===20?'ETHUSDT':'BTCUSDT'}));
+                  if(historyPresentationProbe)rows=rows.map((row,i)=>({...row,side:i%2?'SHORT':'LONG',realizedR:i%2?-.5:.5}));
                   for(const [key,field]of [['symbol','symbol'],['strategy','strategy'],['direction','side'],['closeReason','closeReason']])if(query[key])rows=rows.filter(p=>key==='symbol'?p.symbol.includes(query[key]):p[field]===query[key]);
                   if(query.from)rows=rows.filter(p=>p.closedAt.slice(0,10)>=query.from);if(query.to)rows=rows.filter(p=>p.closedAt.slice(0,10)<=query.to);
                   const total=rows.length,page=Number(query.page||1),pageSize=Number(query.pageSize||20);
@@ -530,6 +531,32 @@ test(
         }
       }
 
+      const savedPositions=f.positions;
+      f.positions=[position,{...position,id:2,side:'SHORT',currentR:-.5}];
+      historyPresentationProbe=true;
+      for(const route of ['/','/history']){
+        await call('Page.navigate',{url:origin+route});
+        const selector=route==='/'?'.positions-card':'.history-card';
+        await until(`document.querySelector('${selector}')?.innerText.includes('SHORT')`);
+        for(const width of [1920,1440,1280,1024,768,390]){
+          await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});await pause(70);
+          const badges=await evaluate(`[...document.querySelectorAll('${selector} .direction-badge')].slice(0,2).map(e=>({text:e.textContent,width:e.getBoundingClientRect().width,color:getComputedStyle(e).color,center:getComputedStyle(e).justifyContent,negative:getComputedStyle(e).getPropertyValue('--negative').trim(),positive:getComputedStyle(e).getPropertyValue('--positive').trim(),danger:e.classList.contains('danger'),good:e.classList.contains('good')}))`);
+          assert.deepEqual(badges.map(e=>e.text),['LONG','SHORT']);assert.equal(badges[0].width,56);assert.equal(badges[1].width,56);
+          assert.equal(badges[0].good,true);assert.equal(badges[1].danger,true);assert.notEqual(badges[0].color,badges[1].color);
+          assert.ok(badges.every(e=>e.center==='center'),'centered direction badges '+route+' '+width);
+          if(route==='/'){
+            assert.equal(await evaluate('document.querySelector(".positions-card").innerText.includes("cantidad")'),false,'quantity removed only from open-position table');
+            assert.equal(await evaluate('[...document.querySelectorAll(".positions-card tbody tr")].every(e=>e.children[2].innerText.includes("nocional")&&e.children[2].innerText.includes("margen"))'),true,'exposure and margin retained');
+            assert.equal(await evaluate('document.querySelectorAll(".positions-card tbody tr")[1].children[4].innerText.includes("-0,50 R")'),true,'open R has exactly two decimals');
+          }else assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,2).map(e=>e.children[8].textContent)'),['0,50','-0,50'],'historical R has exactly two decimals');
+          await checkPageFlow(route,width);
+          if(process.env.QA_SCREENSHOT_DIR&&[1440,390].includes(width)){
+            const clip=await evaluate(`(()=>{const r=document.querySelector('${selector}').getBoundingClientRect();return{x:r.left+scrollX,y:r.top+scrollY,width:r.width,height:Math.min(r.height,1100),scale:1};})()`);
+            const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip});await writeFile(path.join(process.env.QA_SCREENSHOT_DIR,'direction-'+(route==='/'?'positions':'history')+'-'+width+'.png'),Buffer.from(shot.data,'base64'));
+          }
+        }
+      }
+      f.positions=savedPositions;historyPresentationProbe=false;
       const originalFinancialFixture = structuredClone(f);
       const financialCases = [
         {name:'zero-paper',mode:'PAPER',today:0,capital:{initialEquity:1000,realizedCapital:1000,botEquity:1000,cashFreeCapital:1000,reservedMargin:0,netPnl:0,unrealizedPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0}},

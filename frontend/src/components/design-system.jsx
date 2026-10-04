@@ -132,8 +132,11 @@ export function MetricCard({
     </div>
   );
 }
-export function Badge({ children, tone = "", size = "md" }) {
-  return <span className={"badge " + tone + " badge-" + size}>{children}</span>;
+export function Badge({ children, tone = "", size = "md", className = "" }) {
+  return <span className={"badge " + tone + " badge-" + size + " " + className}>{children}</span>;
+}
+export function DirectionBadge({ side }) {
+  return <Badge className="direction-badge" tone={side === "LONG" ? "good" : side === "SHORT" ? "danger" : "neutral"}>{side}</Badge>;
 }
 export function StatusBadge({ state, configured = true }) {
   return (
