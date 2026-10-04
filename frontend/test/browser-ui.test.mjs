@@ -237,6 +237,38 @@ test(
             (await evaluate("document.body.innerText.slice(0,1200)")),
         );
       };
+      async function checkPageFlow(route, width) {
+        const flow = await evaluate(`(() => {
+          const root = document.querySelector('.workspace-data'), page = document.querySelector('.content');
+          const gap = parseFloat(getComputedStyle(page).rowGap);
+          const children = [...root.children].filter(e => e.getBoundingClientRect().height > 0 && !['fixed','absolute'].includes(getComputedStyle(e).position));
+          const bounds = e => { const r = e.getBoundingClientRect(); return { top:r.top, bottom:r.bottom, left:r.left, right:r.right }; };
+          const sections = children.map(e => ({ label:e.querySelector('h1,h2,summary')?.textContent || e.className, ...bounds(e), mt:parseFloat(getComputedStyle(e).marginTop)||0, mb:parseFloat(getComputedStyle(e).marginBottom)||0 }));
+          const spacing = sections.slice(1).map((row,i) => ({ before:sections[i].label, after:row.label, actual:row.top-sections[i].bottom, expected:gap+sections[i].mb+row.mt }));
+          const overlaps = [...root.querySelectorAll('.bottom-grid,.connections-grid,.metrics,.strategy-list,.advanced-body')].flatMap(grid => {
+            const rows=[...grid.children].filter(e=>e.getBoundingClientRect().height>0).map(bounds), result=[];
+            rows.forEach((a,i)=>rows.slice(i+1).forEach(b=>{ if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>1 && Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1) result.push(grid.className); }));
+            return result;
+          });
+          const escapedBadges = [...root.querySelectorAll('.summary-heading .badge')].filter(e => { const a=bounds(e),b=bounds(e.closest('.summary-heading'));return a.top<b.top-1||a.bottom>b.bottom+1||a.left<b.left-1||a.right>b.right+1; }).length;
+          return { spacing, overlaps, escapedBadges };
+        })()`);
+        if (process.env.QA_SCREENSHOT_DIR && [1920,1440,390].includes(width)) {
+          const shot = await call('Page.captureScreenshot', { format:'png', captureBeyondViewport:true });
+          await writeFile(path.join(process.env.QA_SCREENSHOT_DIR, 'flow-'+(route.replaceAll('/','-')||'home')+'-'+width+'.png'), Buffer.from(shot.data,'base64'));
+        }
+        for (const row of flow.spacing) assert.ok(Math.abs(row.actual-row.expected)<1, `${route} ${width}: ${row.before} → ${row.after}: gap ${row.actual}, expected ${row.expected}`);
+        assert.deepEqual(flow.overlaps, [], route+' overlapping grid/accordion children '+width);
+        assert.equal(flow.escapedBadges, 0, route+' badges outside section '+width);
+        // Visit the complete document, including expanded configuration and the
+        // lower dashboard; horizontal overflow is checked throughout the scroll.
+        const height = await evaluate('document.documentElement.scrollHeight');
+        for (let top=0; top<height; top+=850) {
+          await evaluate(`window.scrollTo(0,${top})`); await pause(20);
+          assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'), true, route+' scrolled overflow '+width+' at '+top);
+        }
+        await evaluate('window.scrollTo(0,0)');
+      }
       async function checkConnectionModals(width, configured=false) {
         const before=await evaluate('[...document.querySelectorAll(".connection-card")].map(c=>({width:c.getBoundingClientRect().width,height:c.getBoundingClientRect().height}))');
         assert.equal(await evaluate('document.querySelectorAll(".connection-card input,.connection-card details").length'),0,'status cards never contain forms');
@@ -327,6 +359,7 @@ test(
             await pause(250);
             assert.equal(await evaluate('document.querySelector(".sidebar").getBoundingClientRect().right<=1'),true,'mobile drawer closes');
           }
+          await checkPageFlow(route, width);
           if (['/','/opportunities'].includes(route)) {
             await until('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Detalle")');
             await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Detalle").click()');
