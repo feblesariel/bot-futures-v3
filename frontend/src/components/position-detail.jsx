@@ -339,6 +339,7 @@ export default function PositionDetail({ position, close }) {
           {status(position.status)}
         </span>
       </header>
+      {position.asOf && <p className="hint">Actualizado {timelineTime(position.asOf)}</p>}
       <div className="position-headline metrics">
         <Metric
           label={

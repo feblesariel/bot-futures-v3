@@ -61,14 +61,14 @@ export function TradingProvider({ children, onLogout }) {
     </Context.Provider>
   );
 }
-export function useApiResource(url) {
+export function useApiResource(url, refreshKey = null) {
   const [data, setData] = useState(null),
     [error, setError] = useState(null),
     [loading, setLoading] = useState(true),
     epoch = useRef(0);
-  const reload = useCallback(async () => {
+  const reload = useCallback(async ({ background = false } = {}) => {
     const current = ++epoch.current;
-    setLoading(true);
+    if (!background) setLoading(true);
     try {
       const result = await api.get(url);
       if (epoch.current === current) {
@@ -89,5 +89,11 @@ export function useApiResource(url) {
       epoch.current++;
     };
   }, [reload]);
+  const previousRefreshKey = useRef(refreshKey);
+  useEffect(() => {
+    if (previousRefreshKey.current === refreshKey) return;
+    previousRefreshKey.current = refreshKey;
+    void reload({ background: true }).catch(() => {});
+  }, [refreshKey, reload]);
   return { data, error, loading, reload, setData };
 }

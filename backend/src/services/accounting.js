@@ -68,22 +68,40 @@ async function initializePaper(bot, capital, transaction, reset = false) {
 }
 
 class AccountingService {
+  async presentationInput() {
+    // Non-locking consistent DB read. Financial mutations continue normally;
+    // marks are frozen once by the caller after this transaction completes.
+    return db.sequelize.transaction({ isolationLevel: 'REPEATABLE READ', readOnly: true }, async transaction => {
+      const bot = await db.Configuration.findOne({ where: { singletonKey: 1 }, transaction });
+      const scope = { mode: bot.mode, settlementAsset: bot.settlementAsset, ...(bot.mode === 'PAPER' ? { paperGeneration: n(bot.paperGeneration) } : {}) };
+      const positions = await db.Position.findAll({ where: { ...scope, status: ['PENDING_ENTRY','OPEN_UNPROTECTED','OPEN_PROTECTED','CLOSING','RECONCILING','MANUAL_REVIEW_REQUIRED'] }, include: [{ model:db.Order,where:{mode:bot.mode},required:false }], order: [['id','DESC']], transaction });
+      const history = await db.Position.findAll({ where: { ...scope, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } }, transaction });
+      const now = new Date(), { day } = periodKeys(now);
+      const fills = await db.Fill.findAll({ where: { mode: bot.mode, executedAt: { [Op.gte]: day, [Op.lte]: now } },
+        include: [{ model: db.Position, attributes: ['id','symbol','settlementAsset','closeReason','thesis'], required: true,
+          where: { mode: bot.mode, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' }, ...(bot.mode === 'PAPER' ? { paperGeneration: n(bot.paperGeneration) } : {}) } }],
+        order: [['executedAt','ASC'],['id','ASC']], transaction });
+      const ids = [...new Set(fills.map(f => f.orderId).filter(Boolean))];
+      const orders = ids.length ? await db.Order.findAll({ where: { id: { [Op.in]: ids }, mode: bot.mode }, attributes: ['id','kind'], transaction }) : [];
+      return { bot, positions, history, fills, orders, now };
+    });
+  }
   // Read-only UI semantics, independent of sizing, risk baselines and Learning.
   // Realized today = execution PnL - commissions booked today, UTC; includes
   // entry costs and partial exits. Funding is separate because historical PAPER
   // funding has no durable, exact per-payment timestamp/amount ledger.
-  async presentation(bot, financial, assets, now = new Date()) {
+  async presentation(bot, financial, assets, now = new Date(), frozen = {}) {
     const { day } = periodKeys(now);
     const own = { mode: bot.mode, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } };
     if (bot.mode === 'PAPER') own.paperGeneration = n(bot.paperGeneration);
-    const fills = await db.Fill.findAll({
+    const fills = frozen.fills ?? await db.Fill.findAll({
       attributes: ['id', 'positionId', 'orderId', 'symbol', 'exchangeTradeId', 'commissionAsset', 'realizedPnl', 'commission', 'executedAt'],
       where: { mode: bot.mode, executedAt: { [Op.gte]: day, [Op.lte]: now } },
       include: [{ model: db.Position, attributes: ['id', 'symbol', 'settlementAsset', 'closeReason','thesis'], required: true, where: own }],
       order: [['executedAt', 'ASC'], ['id', 'ASC']],
     });
     const orderIds = [...new Set(fills.map(fill => fill.orderId).filter(Boolean))];
-    const orders = orderIds.length ? await db.Order.findAll({ where: { id: { [Op.in]: orderIds }, mode: bot.mode }, attributes: ['id', 'kind'] }) : [];
+    const orders = frozen.orders ?? (orderIds.length ? await db.Order.findAll({ where: { id: { [Op.in]: orderIds }, mode: bot.mode }, attributes: ['id', 'kind'] }) : []);
     const kinds = new Map(orders.map(order => [String(order.id), order.kind]));
     const daily = new Map();
     const grouped = new Map();
@@ -130,7 +148,7 @@ class AccountingService {
         valuationPending:!realized.valid,realizedMovementsToday: realized.movements };
     });
     const selected = balances.find(a => a.asset === bot.settlementAsset) || null;
-    return { assets: balances, selected, timezone: 'UTC',
+    return { assets: balances, selected, timezone: 'UTC', asOf: now.toISOString(),
       fundingAccumulated: financial?.fundingAccumulated ?? null,
       summary: { unit: 'USD', estimated: bot.mode === 'LIVE',
         // Supported stablecoins only; this is a stated 1:1 approximation.
@@ -140,7 +158,7 @@ class AccountingService {
         realizedMovementsToday: balances.flatMap(a => a.realizedMovementsToday || []).sort((a, b) => new Date(a.at) - new Date(b.at)) },
     };
   }
-  async snapshot(bot, account, positions, now = new Date()) {
+  async snapshot(bot, account, positions, now = new Date(), frozen = {}) {
     const asset = bot.settlementAsset || 'USDT';
     const managed = positions.filter(p => p.managedByBot !== false && p.strategy !== 'IMPORTED' && p.settlementAsset === asset);
     const unrealized = managed.reduce((sum, p) => sum + n(p.unrealizedPnl), 0);
@@ -154,7 +172,7 @@ class AccountingService {
     }, 0);
     const where = { mode: bot.mode, settlementAsset: asset, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } };
     if (bot.mode === 'PAPER') where.paperGeneration = n(bot.paperGeneration);
-    const history = await db.Position.findAll({ where, attributes: ['id', 'netPnl', 'grossPnl', 'funding', 'closedAt', 'openedAt','thesis'] });
+    const history = frozen.history ?? await db.Position.findAll({ where, attributes: ['id', 'netPnl', 'grossPnl', 'fees', 'funding', 'closedAt', 'openedAt','thesis'] });
     const pending = history.filter(p=>['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status));
     const valuationPending=bot.mode==='LIVE'&&pending.length>0;
     const netPnl = history.reduce((sum, p) => sum + (bot.mode==='LIVE'?riskNet(p):n(p.netPnl)), 0);
@@ -187,7 +205,7 @@ class AccountingService {
       changes.dailyLocked = Boolean(changes.dailyLocked ?? ledger.dailyLocked) || metrics.dailyLossPct >= n(bot.policy.maxDailyLossPct);
       changes.weeklyLocked = Boolean(changes.weeklyLocked ?? ledger.weeklyLocked) || metrics.weeklyLossPct >= n(bot.policy.maxWeeklyLossPct);
       await ledger.update(changes, { transaction });
-      return { ...metrics, ...reinvestment,accountingStatus:valuationPending?'PARTIALLY_VALUED':'VALUED',botEquityEstimated:valuationPending,exactBotEquity:valuationPending?null:metrics.botEquity,estimatedNetPnl:valuationPending?netPnl:null,commissionReserve:feeReserve,pendingCommissionPositions:pending.map(p=>p.id),netPnl:valuationPending?null:netPnl,fundingAccumulated: history.reduce((sum, p) => sum + n(p.funding), 0), operatingCapital: metrics.capital, realizedPnl: valuationPending?null:netPnl, accumulatedPnl: valuationPending?null:netPnl + unrealized, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
+      return { ...metrics, ...reinvestment, asOf: now.toISOString(), grossRealizedPnl: history.reduce((sum,p)=>sum+n(p.grossPnl),0), feesAccumulated: valuationPending ? null : history.reduce((sum,p)=>sum+n(p.fees),0), closedNetPnl: valuationPending ? null : history.filter(p=>p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), openNetPnl: valuationPending ? null : history.filter(p=>!p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), closedPositionCount: history.filter(p=>p.closedAt).length, accountingStatus:valuationPending?'PARTIALLY_VALUED':'VALUED',botEquityEstimated:valuationPending,exactBotEquity:valuationPending?null:metrics.botEquity,estimatedNetPnl:valuationPending?netPnl:null,commissionReserve:feeReserve,pendingCommissionPositions:pending.map(p=>p.id),netPnl:valuationPending?null:netPnl,fundingAccumulated: history.reduce((sum, p) => sum + n(p.funding), 0), operatingCapital: metrics.capital, realizedPnl: valuationPending?null:netPnl, accumulatedPnl: valuationPending?null:netPnl + unrealized, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
     });
   }
 }

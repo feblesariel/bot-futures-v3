@@ -572,14 +572,8 @@ async function main() {
   app.get(
     "/api/positions",
     wrap(async (req, res) => {
-      const bot = await engine.config();
-      res.json(
-        (await db.Position.findAll({
-          where: { ...scope(bot), status: active },
-          include: [{model:db.Order,where:{mode:bot.mode},required:false}],
-          order: [["id", "DESC"]],
-        })).map(p => engine.positionView(p)),
-      );
+      const snapshot = await engine.snapshot();
+      res.set('X-Financial-As-Of', snapshot.asOf).json(snapshot.positions);
     }),
   );
   app.get(
@@ -594,17 +588,19 @@ async function main() {
   app.post('/api/positions/close-all',wrap(async(req,res)=>res.json(await engine.closeAll.run(req.body))));
   app.get('/api/positions/close-all/:requestId',wrap(async(req,res)=>res.json(await engine.closeAll.get(req.params.requestId))));
   app.get('/api/positions/:id', wrap(async (req, res) => {
-    const bot = await engine.config();
+    const result = await db.sequelize.transaction({ isolationLevel: 'REPEATABLE READ', readOnly: true }, async transaction => {
+    const bot = await db.Configuration.findOne({ where: { singletonKey: 1 }, transaction });
     // LIVE portfolio displays both account assets. Detail is read-only and
     // stays mode-scoped, including external positions in the other stablecoin.
-    const position = await db.Position.findOne({ where: { id: req.params.id, mode: bot.mode, ...(bot.mode === 'PAPER' ? { settlementAsset: bot.settlementAsset } : {}) } });
+    const position = await db.Position.findOne({ where: { id: req.params.id, mode: bot.mode, ...(bot.mode === 'PAPER' ? { settlementAsset: bot.settlementAsset, paperGeneration: bot.paperGeneration } : {}) }, transaction });
     if (!position) throw fault('Posición no encontrada.', 'NOT_FOUND', 404);
     const [orders, fills, operationalEvents] = await Promise.all([
-      db.Order.findAll({ where: { positionId: position.id, mode: bot.mode }, order: [['createdAt', 'ASC'], ['id', 'ASC']] }),
-      db.Fill.findAll({ where: { positionId: position.id, mode: bot.mode }, order: [['executedAt', 'ASC'], ['id', 'ASC']] }),
+      db.Order.findAll({ where: { positionId: position.id, mode: bot.mode }, order: [['createdAt', 'ASC'], ['id', 'ASC']], transaction }),
+      db.Fill.findAll({ where: { positionId: position.id, mode: bot.mode }, order: [['executedAt', 'ASC'], ['id', 'ASC']], transaction }),
       db.Event.findAll({
         where: { mode: position.mode, [Op.and]: db.sequelize.where(db.sequelize.json('metadata.positionId'), Number(position.id)) },
         order: [['createdAt', 'ASC'], ['id', 'ASC']],
+        transaction,
       }),
     ]);
     let entryContext = null;
@@ -614,7 +610,7 @@ async function main() {
       if (!saved.opportunity) {
         // Only an executed entry snapshot is valid evidence. Never reconstruct
         // entry from today's market or a still-evolving opportunity record.
-        const decision = await db.Decision.findOne({ where: { positionId: position.id, mode: position.mode, settlementAsset: position.settlementAsset, status: 'EXECUTED' }, attributes: ['proposal', 'portfolio'], order: [['id', 'ASC']] });
+        const decision = await db.Decision.findOne({ where: { positionId: position.id, mode: position.mode, settlementAsset: position.settlementAsset, status: 'EXECUTED' }, attributes: ['proposal', 'portfolio'], order: [['id', 'ASC']], transaction });
         if (decision) entryContext = { opportunity: decision.proposal, allocation: decision.portfolio?.plan || decision.portfolio?.allocation || null };
       }
     }
@@ -622,14 +618,17 @@ async function main() {
     const view = { ...engine.positionView(position), recordedCloseReason: position.closeReason, closeReason: normalizedCloseReason };
     const history = require('./services/position-history');
     const audit = history.projectPositionHistory(view, orders, fills, operationalEvents);
-    res.json({ ...view, ...audit, historicalSize: history.historicalSize(position, orders, fills), entryContext: entryContext ? { ...entryContext, postFillRisk: position.thesis?.postFillRisk || null, initialExecution: position.thesis?.initialExecution || null } : null, Orders: orders, Fills: fills });
+    return { ...view, ...audit, asOf:new Date().toISOString(), historicalSize: history.historicalSize(position, orders, fills), entryContext: entryContext ? { ...entryContext, postFillRisk: position.thesis?.postFillRisk || null, initialExecution: position.thesis?.initialExecution || null } : null, Orders: orders, Fills: fills };
+    });
+    res.json(result);
   }));
   app.get(
     "/api/portfolio",
     wrap(async (req, res) => {
       const snapshot = await engine.snapshot();
-      const positions = snapshot.mode === 'LIVE' ? (await db.Position.findAll({ where: { mode: 'LIVE', status: active }, order: [['id', 'DESC']] })).map(p => engine.positionView(p)) : snapshot.positions;
+      const positions = snapshot.mode === 'LIVE' ? (await db.Position.findAll({ where: { mode: 'LIVE', status: active }, order: [['id', 'DESC']] })).map(p => snapshot.positions.find(view=>view.id===p.id) || { ...engine.positionView(p), asOf:new Date().toISOString() }) : snapshot.positions;
       res.json({
+        asOf: snapshot.asOf,
         mode: snapshot.mode,
         settlementAsset: snapshot.settlementAsset,
         capital: snapshot.capital,
@@ -638,7 +637,7 @@ async function main() {
         assets: snapshot.accountAssets,
         finances: snapshot.finances,
         statistics: await engine.learning.stats(snapshot.policy.minimumSampleSize, {...snapshot.policy,mode:snapshot.mode,settlementAsset:snapshot.settlementAsset}),
-        costs: await (async()=>{const bot=await engine.config();const where={mode:bot.mode,settlementAsset:bot.settlementAsset,managedByBot:true,...(bot.mode==='PAPER'?{paperGeneration:bot.paperGeneration}:{})};const [rows]=await db.sequelize.query('SELECT SUM(fees) AS fees, SUM(funding) AS funding, SUM(CASE WHEN netPnl IS NULL THEN 1 ELSE 0 END) AS pending FROM Positions WHERE mode=:mode AND settlementAsset=:asset AND managedByBot=1'+(bot.mode==='PAPER'?' AND paperGeneration=:generation':''),{replacements:{mode:bot.mode,asset:bot.settlementAsset,generation:bot.paperGeneration}});return rows[0];})(),
+        costs: snapshot.costs,
         watchlist: snapshot.scan.watchlist,
         systemHealth: snapshot.systemHealth,
       });

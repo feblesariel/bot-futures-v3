@@ -34,7 +34,8 @@ import {
 } from "./ui";
 import PositionDetail from "./position-detail";
 export function PositionView({ id, close }) {
-  const r = useApiResource("/positions/" + id);
+  const { data } = useTrading();
+  const r = useApiResource("/positions/" + id, data?.asOf);
   return r.data ? (
     <PositionDetail position={r.data} close={close} />
   ) : (

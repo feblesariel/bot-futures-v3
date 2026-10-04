@@ -1202,8 +1202,8 @@ class AutonomousEngine {
     const audit = projectPositionHistory(enriched);
     return audit ? { ...enriched, initialExposure: audit.initialExposure, currentExposure: audit.currentExposure, realizedResult: audit.realizedResult, unrealizedResult: audit.unrealizedResult, riskEvolution: audit.riskEvolution, stopEvolution: audit.stopEvolution, managementState: audit.managementState } : enriched;
   }
-  async financial(bot, positions) {
-    const views = positions.map(p => this.positionView(p));
+  async financial(bot, positions, presentation = {}) {
+    const views = presentation.positionViews || positions.map(p => this.positionView(p));
     let account;
     if (bot.mode === 'PAPER') {
       const unrealized = views.reduce((sum, p) => sum + n(p.unrealizedPnl), 0);
@@ -1216,7 +1216,8 @@ class AutonomousEngine {
       if (!asset) throw Object.assign(Error(`Binance no devuelve saldo ${bot.settlementAsset}.`), { code: 'SETTLEMENT_BALANCE_UNAVAILABLE' });
       account = { walletBalance: n(asset.walletBalance), accountEquity: n(asset.marginBalance ?? n(asset.walletBalance) + n(asset.unrealizedProfit)), accountAvailable: n(asset.availableBalance) };
     }
-    const financial = await this.accounting.snapshot(bot, account, views);
+    presentation.accountAssets = this.accountAssets;
+    const financial = await this.accounting.snapshot(bot, account, views, presentation.now || new Date(), presentation);
     this.lastFinancialState = { at: new Date().toISOString(), mode: bot.mode, state: bot.state, settlementAsset: bot.settlementAsset,
       account, financial, positions: views.map(p => ({ id: p.id, symbol: p.symbol, status: p.status, remainingQuantity: p.remainingQuantity, margin: p.margin, currentStop: p.currentStop, targetPrice: p.targetPrice, recovery: p.exitState?.recovery })) };
     return financial;
@@ -2426,17 +2427,20 @@ class AutonomousEngine {
       databaseTransient || networkTransient || executionUnknown, valuationPending ? error.message : reason, error.positionIds || [],failureEpoch).catch(() => {});
   }
   async snapshot() {
-    const bot = await this.config();
+    const frozen = await this.accounting.presentationInput(), bot = frozen.bot;
     if(bot.mode==='LIVE')await this.hasUnresolvedLiveOrders();
     const policy = this.policy(bot);
     let policyValidation = { valid: true };
     try { this.validatePolicy(policy, { allowUnallocatedCapital: bot.state === 'STOPPED' }); }
     catch (error) { policyValidation = { valid: false, code: error.code, message: error.message, errors: error.validationErrors || [] }; }
-    const open = await db.Position.findAll({
-      where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
-      order: [["id", "DESC"]],
+    const open = frozen.positions;
+    // Freeze each market valuation once. Never re-read WS marks after awaiting
+    // accounting/risk queries to construct the position rows in this payload.
+    frozen.positionViews = open.map(p => {
+      const priceAt = bot.mode === 'LIVE' ? p.exchangeSnapshot?.lastSync : this.market.last?.get(p.symbol);
+      return { ...this.positionView(p), asOf:frozen.now.toISOString(), priceAsOf:priceAt ? new Date(priceAt).toISOString() : null };
     });
-    const equity = await this.financial(bot, open).catch((error) => { this.lastError = error.message; return null; });
+    const equity = await this.financial(bot, open, frozen).catch((error) => { this.lastError = error.message; return null; });
     const risk =
       equity === null
         ? null
@@ -2444,7 +2448,17 @@ class AutonomousEngine {
             .state(bot.mode, policy, equity, open)
             .catch(() => null);
     const performance = await this.learning.report(bot.mode, equity);
-    const finances = await this.accounting.presentation(bot, equity, this.accountAssets || []);
+    const finances = await this.accounting.presentation(bot, equity, frozen.accountAssets || [], frozen.now, frozen);
+    const closed = frozen.history.filter(p=>p.status==='CLOSED').sort((a,b)=>new Date(b.closedAt)-new Date(a.closedAt)||b.id-a.id);
+    const historyRows = closed.slice(0,20).map(p=>{
+      const view = { ...positionMetrics(p), ...projectPositionHistory(p), recordedCloseReason:p.closeReason,
+        closeReason:p.closeReason==='STOP_LOSS'?require('./exit').stopCloseReason(p):p.closeReason, asOf:frozen.now.toISOString() };
+      // Entry evidence is available through detail; do not duplicate its JSON
+      // payloads in every overview/history row.
+      for(const key of ['thesis','policySnapshot','versionSnapshot','exchangeSnapshot','fundingState']) delete view[key];
+      return view;
+    });
+    const costs = { fees:equity?.feesAccumulated ?? null, funding:equity?.fundingAccumulated ?? null, pending:equity?.pendingCommissionPositions?.length || 0, asOf:frozen.now.toISOString() };
     const learning = await this.learningStatistics(bot, policy)
       .then(cached => this.learning.status({ ...policy, mode: bot.mode }, cached.stats, cached.at))
       .catch(() => ({ state: 'UNAVAILABLE' }));
@@ -2468,6 +2482,8 @@ class AutonomousEngine {
       activeDecisions(bot),
     ]);
     return {
+      asOf: frozen.now.toISOString(),
+      paperGeneration: bot.mode==='PAPER' ? n(bot.paperGeneration) : null,
       mode: bot.mode,
       settlementAsset: bot.settlementAsset || "USDT",
       configured: Number(bot.policy.allocatedCapital)>0 && (bot.mode==='LIVE'||Number(bot.paperInitialEquity)>0),
@@ -2486,7 +2502,7 @@ class AutonomousEngine {
       engineBlockReason: policyValidation.valid ? null : policyValidation.code,
       policy,
       capital: risk,
-      accountAssets: equity ? this.accountAssets || [] : [],
+      accountAssets: equity ? frozen.accountAssets || [] : [],
       activeDecisions: activeDecisionSnapshot,
       opportunityCounts: {
         activeTheses: activeDecisionSnapshot.total,
@@ -2520,7 +2536,9 @@ class AutonomousEngine {
       opportunities: [...this.opportunities.values()].sort(
         (left, right) => right.score - left.score,
       ),
-      positions: open.map(p => this.positionView(p)),
+      positions: frozen.positionViews,
+      costs,
+      history: { rows:historyRows,total:closed.length,page:1,pageSize:20,pages:Math.max(1,Math.ceil(closed.length/20)),asOf:frozen.now.toISOString() },
       performance,
       finances,
       learning,

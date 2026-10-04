@@ -68,6 +68,9 @@ test(
     const at=new Date().toISOString();
     const position={tickSize:'0.01',id:1,symbol:'BTCUSDT',mode:'PAPER',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,entryPrice:60000,currentPrice:60300,markPrice:60300,quantity:.01,remainingQuantity:.01,notional:600,margin:200,leverage:3,initialRiskUsd:12,plannedRiskUsd:12,stopPrice:58800,currentStop:58800,targetPrice:62640,unrealizedPnl:3,currentR:.25,fees:.27,funding:0,netPnl:-.27,openedAt:at,policySnapshot:p,thesis:{initialExecution:{entryPrice:60000,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12},opportunity:{strategy:'TREND_PULLBACK',regime:'TREND_UP',regimeConfidence:72,score:74,expectedRR:2.2,reasons:['Corrección observada y recuperación de momentum con estructura intacta.']}}};
     f.positions=[position];
+    f.asOf=at; f.paperGeneration=1;
+    Object.assign(f.capital,{initialEquity:1000,realizedCapital:999.73,realizedBotEquity:999.73,botEquity:1002.73,netPnl:-.27,unrealizedPnl:3,accumulatedPnl:2.73,feesAccumulated:.27,fundingAccumulated:0,closedPositionCount:1,cashFreeCapital:799.73,reservedMargin:200});
+    f.history={rows:[{...position,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT'}],total:21,pages:2};
     const op={id:7,symbol:'BTCUSDT',strategy:'TREND_PULLBACK',direction:'LONG',status:'EXECUTED',statusLabel:'Ejecutada',score:74,scoreMin:60,detectedAt:at,positionId:1,mode:'PAPER',settlementAsset:'USDT'};
     const opDetail={...op,tickSize:"0.01",participation:.83,conclusion:'Entrada ejecutada y protegida.',regime:{name:'TREND_UP',confidence:72},setupExplanation:position.thesis.opportunity.reasons,checklist:['regime','setup','structure','momentum','volume','confirmation','capital','spread'].map(key=>({key,label:key,state:'PASS'})),tradePlan:{entry:60000,stop:58800,target:62640,rewardRisk:2.2,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12,riskPct:.24},timeline:[{type:'OPPORTUNITY_CREATED',key:'detected',title:'Tesis detectada',at},{type:'CONFIRMATION_CONFIRMED',key:'confirmed',title:'Confirmación conseguida',at},{type:'OPPORTUNITY_EXECUTED',key:'entry',title:'Entrada ejecutada',at}],technical:{code:'EXECUTED'}};
     const known=new Set(['/api/binance','/api/telegram','/api/logout','/api/session','/api/overview','/api/config','/api/scanner','/api/decision-opportunities/counts','/api/decision-opportunities','/api/decision-opportunities/7','/api/positions/1','/api/portfolio','/api/history','/api/engine/start','/api/engine/stop']);
@@ -97,7 +100,7 @@ test(
                 if(u.pathname === '/api/decision-opportunities') value={rows:[op],total:1,pages:1};
                 if(u.pathname === '/api/decision-opportunities/7') value=opDetail;
                 if(u.pathname === '/api/history') value={rows:[{...position,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT',symbol:u.searchParams.get('page')==='2'?'ETHUSDT':'BTCUSDT'}],total:21,pages:2};
-                if(u.pathname === '/api/portfolio') value={costs:{fees:.27,funding:0,pending:0},statistics:[{key:'strategy:TREND_PULLBACK',count:8,eligibleForAdjustment:false,netPnl:2.7},{key:'strategy:BREAKOUT',count:100,eligibleForAdjustment:true,netPnl:8,winRate:52,profitFactor:1.2,expectancyR:.08,averageWinner:4,averageLoser:-3}]};
+                if(u.pathname === '/api/portfolio') value={costs:{fees:99,funding:7,pending:0},statistics:[{key:'strategy:TREND_PULLBACK',count:8,eligibleForAdjustment:false,netPnl:2.7},{key:'strategy:BREAKOUT',count:100,eligibleForAdjustment:true,netPnl:8,winRate:52,profitFactor:1.2,expectancyR:.08,averageWinner:4,averageLoser:-3}]};
                 if (u.pathname === "/api/session") value = {ok:true};
                 if (u.pathname === "/api/overview")
                   value = { ...f, at: new Date().toISOString() };
@@ -320,14 +323,14 @@ test(
           if(route==='/connections'&&width>1100)assert.equal(await evaluate('Math.abs(document.querySelectorAll(".connection-card")[0].getBoundingClientRect().height-document.querySelectorAll(".connection-card")[1].getBoundingClientRect().height)<1'),true,'equal connection card heights');
           if(route==='/') {
             assert.equal(await evaluate('[...document.querySelectorAll("main h2")].filter(x=>x.textContent==="Posiciones abiertas").length'),1);
-            for(const label of ['Patrimonio del bot','Capital disponible','Margen reservado','PnL no realizado','PnL del día','PnL realizado','PnL acumulado','Drawdown / límite'])assert.equal(await evaluate('([...document.querySelectorAll(".metric>span,dl dt")].filter(x=>x.textContent==='+JSON.stringify(label)+')).length'),1,'unique metric '+label);
+            for(const label of ['Patrimonio del bot','Capital disponible','Margen reservado','PnL no realizado','Neto de fills · hoy UTC','PnL neto realizado','PnL acumulado','Drawdown / límite'])assert.equal(await evaluate('([...document.querySelectorAll(".metric>span,dl dt")].filter(x=>x.textContent==='+JSON.stringify(label)+')).length'),1,'unique metric '+label);
             assert.equal(await evaluate('document.querySelector(".history-card").innerText.includes("Objetivo de beneficio")'),true,'history close reason');
             assert.equal(await evaluate('document.body.innerText.includes("Muestra insuficiente")&&document.body.innerText.includes("Muestra disponible")'),true,'strategy samples');
             assert.equal(await evaluate('document.querySelectorAll(".history-card tbody tr").length'),1,'server page only');
             if(width===390)assert.equal(await evaluate('document.querySelector(".history-card table").getBoundingClientRect().width<=document.querySelector(".history-card").clientWidth'),true,'history uses mobile rows');
             if(width>1100)assert.equal(await evaluate('Math.abs(document.querySelectorAll(".bottom-grid")[0].querySelectorAll("h2")[0].getBoundingClientRect().top-document.querySelectorAll(".bottom-grid")[0].querySelectorAll("h2")[1].getBoundingClientRect().top)<1'),true,'risk/scanner headers aligned');
           }
-          if(route==='/')assert.equal(await evaluate('[...document.querySelectorAll(".metric")].find(x=>x.textContent.includes("PnL no realizado")).classList.contains("negative")'),true);
+          if(route==='/')assert.equal(await evaluate('[...document.querySelectorAll(".metric")].find(x=>x.textContent.includes("PnL no realizado")).classList.contains("positive")'),true);
 
           assert.equal(
             await evaluate(
@@ -361,6 +364,14 @@ test(
             assert.equal(await evaluate('document.querySelector(".sidebar").getBoundingClientRect().right<=1'),true,'mobile drawer closes');
           }
           await checkPageFlow(route, width);
+          if (route === '/') {
+            const finances = await evaluate('Object.fromEntries([...document.querySelectorAll(".performance-metrics > div")].map(e=>[e.querySelector("dt").textContent,e.querySelector("dd").textContent]))');
+            assert.ok(finances['PnL neto realizado'].includes('0,27'), 'net comes from shared overview');
+            assert.ok(finances['Comisiones acumuladas'].includes('0,27'), 'fees come from overview, not independent portfolio response');
+            assert.ok(finances['PnL acumulado'].includes('2,73'));
+            assert.equal(await evaluate('document.body.innerText.includes("Neto de fills · hoy UTC")'), true);
+            assert.equal(await evaluate('document.body.innerText.includes("Generación PAPER 1")'), true);
+          }
           if (['/','/opportunities'].includes(route)) {
             await until('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Detalle")');
             await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Detalle").click()');
