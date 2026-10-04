@@ -67,7 +67,8 @@ test(
     };
     let connectionsConfigured=false, binanceSaves=0, telegramSaves=0;
     let backendOffline = false;
-    const reviewRequests=[];
+    const reviewRequests=[],historyRequests=[];
+    let historyEmpty=false,sessionAuthenticated=true;
     const at=new Date().toISOString();
     const position={tickSize:'0.01',id:1,symbol:'BTCUSDT',mode:'PAPER',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,entryPrice:60000,currentPrice:60300,markPrice:60300,quantity:.01,remainingQuantity:.01,notional:600,margin:200,leverage:3,initialRiskUsd:12,plannedRiskUsd:12,stopPrice:58800,currentStop:58800,targetPrice:62640,unrealizedPnl:3,currentR:.25,fees:.27,funding:0,netPnl:-.27,openedAt:at,policySnapshot:p,thesis:{initialExecution:{entryPrice:60000,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12},opportunity:{strategy:'TREND_PULLBACK',regime:'TREND_UP',regimeConfidence:72,score:74,expectedRR:2.2,reasons:['Corrección observada y recuperación de momentum con estructura intacta.']}}};
     position.exitState={stopUpdates:[{reason:'BREAK_EVEN',price:60050,at}]}; position.currentStop=60050;
@@ -80,7 +81,7 @@ test(
     f.history={rows:[{...position,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT'}],total:21,pages:2};
     const op={id:7,symbol:'BTCUSDT',strategy:'TREND_PULLBACK',direction:'LONG',status:'EXECUTED',statusLabel:'Ejecutada',score:74,scoreMin:60,detectedAt:at,positionId:1,mode:'PAPER',settlementAsset:'USDT'};
     const opDetail={...op,tickSize:"0.01",participation:.83,conclusion:'Entrada ejecutada y protegida.',regime:{name:'TREND_UP',confidence:72},setupExplanation:position.thesis.opportunity.reasons,checklist:['regime','setup','structure','momentum','volume','confirmation','capital','spread'].map(key=>({key,label:key,state:'PASS'})),tradePlan:{entry:60000,stop:58800,target:62640,rewardRisk:2.2,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12,riskPct:.24},timeline:[{type:'OPPORTUNITY_CREATED',key:'detected',title:'Tesis detectada',at},{type:'CONFIRMATION_CONFIRMED',key:'confirmed',title:'Confirmación conseguida',at},{type:'OPPORTUNITY_EXECUTED',key:'entry',title:'Entrada ejecutada',at}],technical:{code:'EXECUTED'}};
-    const known=new Set(['/api/binance','/api/telegram','/api/logout','/api/session','/api/overview','/api/config','/api/scanner','/api/decision-opportunities/counts','/api/decision-opportunities','/api/decision-opportunities/7','/api/positions/1','/api/positions/1/paper-review','/api/portfolio','/api/history','/api/engine/start','/api/engine/stop']);
+    const known=new Set(['/api/binance','/api/telegram','/api/logout','/api/session','/api/overview','/api/config','/api/scanner','/api/decision-opportunities/counts','/api/decision-opportunities','/api/decision-opportunities/7','/api/positions/1','/api/positions/21','/api/positions/1/paper-review','/api/portfolio','/api/history','/api/engine/start','/api/engine/stop']);
     const server = await createServer({
       root: path.resolve(import.meta.dirname, ".."),
       configFile: false,
@@ -93,6 +94,7 @@ test(
               const u = new URL(req.url, "http://local");
               if (u.pathname.startsWith("/api/")) {
                 requests.push(u.pathname);
+                if(u.pathname==='/api/session'&&!sessionAuthenticated){res.statusCode=401;res.end('{}');return;}
                 if (u.pathname === '/api/overview' && backendOffline) { req.socket.destroy(); return; }
                 if(!known.has(u.pathname)){res.statusCode=404;res.end('{}');return;}
                 let value = { rows: [], total: 0, pages: 1 };
@@ -109,14 +111,22 @@ test(
                   if(u.pathname==='/api/telegram')telegramSaves++;
                   connectionsConfigured=true;value={ok:true};
                 }
-                if(u.pathname === '/api/positions/1') {
+                if(['/api/positions/1','/api/positions/21'].includes(u.pathname)) {
                   value={...position,asOf:f.asOf,paperRecoveryLevels:require('../../backend/src/services/paper-recovery').recoveryLevels(position),...require('../../backend/src/services/position-history').projectPositionHistory(position,[],[],[])};
                   const be=value.managementTimeline.find(e=>e.type==='BREAK_EVEN_ACTIVATED');
                   value.managementTimeline.push({...be}); // Duplicate identity tests frontend defense.
+                  if(u.pathname.endsWith('/21'))value={...value,id:21,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT'};
                 }
                 if(u.pathname === '/api/decision-opportunities') value={rows:[op],total:1,pages:1};
                 if(u.pathname === '/api/decision-opportunities/7') value=opDetail;
-                if(u.pathname === '/api/history') value={rows:[{...position,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT',symbol:u.searchParams.get('page')==='2'?'ETHUSDT':'BTCUSDT'}],total:21,pages:2};
+                if(u.pathname === '/api/history') {
+                  const query=Object.fromEntries(u.searchParams);historyRequests.push(query);
+                  let rows=historyEmpty?[]:Array.from({length:21},(_,i)=>({...position,id:i+1,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT',symbol:i===20?'ETHUSDT':'BTCUSDT'}));
+                  for(const [key,field]of [['symbol','symbol'],['strategy','strategy'],['direction','side'],['closeReason','closeReason']])if(query[key])rows=rows.filter(p=>key==='symbol'?p.symbol.includes(query[key]):p[field]===query[key]);
+                  if(query.from)rows=rows.filter(p=>p.closedAt.slice(0,10)>=query.from);if(query.to)rows=rows.filter(p=>p.closedAt.slice(0,10)<=query.to);
+                  const total=rows.length,page=Number(query.page||1),pageSize=Number(query.pageSize||20);
+                  value={rows:rows.slice((page-1)*pageSize,page*pageSize),total,page,pageSize,pages:Math.max(1,Math.ceil(total/pageSize)),asOf:f.asOf,filterOptions:{strategies:['TREND_PULLBACK'],closeReasons:['TAKE_PROFIT']}};
+                }
                 if(u.pathname === '/api/portfolio') value={costs:{fees:99,funding:7,pending:0},statistics:[{key:'strategy:TREND_PULLBACK',count:8,eligibleForAdjustment:false,netPnl:2.7},{key:'strategy:BREAKOUT',count:100,eligibleForAdjustment:true,netPnl:8,winRate:52,profitFactor:1.2,expectancyR:.08,averageWinner:4,averageLoser:-3}]};
                 if (u.pathname === "/api/session") value = {ok:true};
                 if (u.pathname === "/api/overview")
@@ -331,18 +341,20 @@ test(
         "/",
         "/markets",
         "/opportunities",
+        "/history",
         "/configuration",
         "/connections",
       ]) {
         await call("Page.navigate", { url: origin + route });
-        await until('document.querySelectorAll(".sidebar nav a").length===5');
+        await until('document.querySelectorAll(".sidebar nav a").length===6');
         await pause(500);
-        if(route==='/')await until('document.querySelector(".history-card tbody tr")&&document.body.innerText.includes("Muestra disponible")');
+        if(route==='/')await until('document.body.innerText.includes("Muestra disponible")');
+        if(route==='/history')await until('document.querySelectorAll(".history-card tbody tr").length===20');
         if(route==='/configuration') {
           await until('document.querySelectorAll("details").length>0');
           await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');
         }
-        await until('document.querySelectorAll(".sidebar nav a").length===5');
+        await until('document.querySelectorAll(".sidebar nav a").length===6');
         for (const width of [1920, 1440, 1280, 1024, 768, 390]) {
           await call("Emulation.setDeviceMetricsOverride", {
             width,
@@ -360,10 +372,9 @@ test(
           if(route==='/') {
             assert.equal(await evaluate('[...document.querySelectorAll("main h2")].filter(x=>x.textContent==="Posiciones abiertas").length'),1);
             for(const label of ['Patrimonio del bot','Capital disponible','Margen reservado','PnL no realizado','Neto hoy · UTC','PnL neto realizado','PnL acumulado','Capital inicial','Capital realizado','Comisiones acumuladas','Funding acumulado','Drawdown / límite'])assert.equal(await evaluate('([...document.querySelectorAll(".metric>span,dl dt")].filter(x=>x.textContent==='+JSON.stringify(label)+')).length'),1,'unique metric '+label);
-            assert.equal(await evaluate('document.querySelector(".history-card").innerText.includes("Objetivo de beneficio")'),true,'history close reason');
+            assert.equal(await evaluate('document.querySelector(".history-card")===null'),true,'history moved out of command center');
+            assert.equal(await evaluate('document.body.innerText.includes("Capital operativo")||document.body.innerText.includes("Fin del barrido de mercado. El capital se actualiza por separado.")'),false,'removed financial heading and scanner caption');
             assert.equal(await evaluate('document.body.innerText.includes("Muestra insuficiente")&&document.body.innerText.includes("Muestra disponible")'),true,'strategy samples');
-            assert.equal(await evaluate('document.querySelectorAll(".history-card tbody tr").length'),1,'server page only');
-            if(width===390)assert.equal(await evaluate('document.querySelector(".history-card table").getBoundingClientRect().width<=document.querySelector(".history-card").clientWidth'),true,'history uses mobile rows');
             if(width>1100)assert.equal(await evaluate('Math.abs(document.querySelectorAll(".bottom-grid")[0].querySelectorAll("h2")[0].getBoundingClientRect().top-document.querySelectorAll(".bottom-grid")[0].querySelectorAll("h2")[1].getBoundingClientRect().top)<1'),true,'risk/scanner headers aligned');
           }
           if(route==='/')assert.equal(await evaluate('[...document.querySelectorAll(".metric")].find(x=>x.textContent.includes("PnL no realizado")).classList.contains("positive")'),true);
@@ -398,6 +409,12 @@ test(
             );
             await pause(250);
             assert.equal(await evaluate('document.querySelector(".sidebar").getBoundingClientRect().right<=1'),true,'mobile drawer closes');
+          }
+          if(route==='/history'){
+            assert.equal(await evaluate('document.querySelectorAll(".history-card tbody tr").length'),20,'bounded server page');
+            assert.equal(await evaluate('document.querySelector(".history-card").innerText.includes("Objetivo de beneficio")'),true);
+            if(width===390)assert.equal(await evaluate('document.querySelector(".history-card table").getBoundingClientRect().width<=document.querySelector(".history-card").clientWidth'),true,'history mobile cards');
+            assert.equal(await evaluate('[...document.querySelectorAll(".sidebar nav a")].map(a=>a.textContent.trim()).join("|")'),'Centro de mando|Mercados|Oportunidades|Historial|Configuración|Conexiones');
           }
           await checkPageFlow(route, width);
           if (route === '/') {
@@ -450,12 +467,23 @@ test(
             );
           }
         }
-        if(route==='/') {
+        if(route==='/history') {
           await evaluate('[...document.querySelectorAll(".history-card button")].find(b=>b.textContent.trim()==="Siguiente").click()');
           await until('document.querySelector(".history-card").innerText.includes("ETHUSDT")');
           await evaluate('[...document.querySelectorAll(".history-card button")].find(b=>b.textContent.trim()==="Detalle").click()');
           await until('!!document.querySelector("[role=dialog]")');
           await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
+          assert.equal(historyRequests.at(-1).page,'2');assert.equal(historyRequests.at(-1).pageSize,'20');
+          const change=async(label,value)=>evaluate(`(()=>{const e=document.querySelector('[aria-label="${label}"]');Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));})()`);
+          await change('Estrategia','TREND_PULLBACK');await until('document.querySelectorAll(".history-card tbody tr").length===20');assert.equal(historyRequests.at(-1).page,'1');
+          await change('Dirección','LONG');await change('Motivo de cierre','TAKE_PROFIT');await change('Período','7d');
+          await until('!!document.querySelector(".history-card tbody")');
+          await pause(300);assert.equal(historyRequests.at(-1).strategy,'TREND_PULLBACK');assert.equal(historyRequests.at(-1).direction,'LONG');assert.equal(historyRequests.at(-1).closeReason,'TAKE_PROFIT');assert.equal(historyRequests.at(-1).period,'7d');
+          await change('Período','custom');await until('!!document.querySelector("[aria-label=Desde]")');await change('Desde','2027-01-01');await until('document.body.innerText.includes("No se encontraron operaciones con los filtros seleccionados.")');
+          await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Limpiar filtros").click()');await until('document.querySelectorAll(".history-card tbody tr").length===20');
+          await evaluate('(()=>{const e=document.querySelector("[aria-label=\\"Buscar contrato\\"]");e.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"ZZZ");e.dispatchEvent(new Event("input",{bubbles:true}));})()');
+          await until('document.body.innerText.includes("No se encontraron operaciones con los filtros seleccionados.")');assert.equal(historyRequests.at(-1).symbol,'ZZZ');assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'),'Buscar contrato','search retains focus after debounce');
+          historyEmpty=true;await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Limpiar filtros").click()');await until('document.body.innerText.includes("No hay operaciones cerradas.")');historyEmpty=false;
         }
         if (route === "/markets")
           assert.equal(
@@ -582,7 +610,9 @@ test(
         assert.equal(await evaluate('document.querySelector(".scanner-last-scan .data-timestamp").textContent'),dataTimestamp(f.scan.last),'Scanner uses the same visible update format');
         assert.ok(await evaluate('document.querySelector(".scanner-last-scan .data-timestamp").title.includes("Último escaneo completado")'),'scan source remains available in tooltip');
         assert.equal(await evaluate('document.querySelector(".system-status-list .data-timestamp").textContent'),dataTimestamp(f.system.publicRest.at),'REST check uses standard format with its own timestamp');
-        assert.equal(await evaluate('document.querySelector(".scanner-last-scan .metadata-caption").textContent'), 'Fin del barrido de mercado. El capital se actualiza por separado.');
+        assert.equal(await evaluate('document.querySelector(".scanner-last-scan .metadata-caption")===null'),true,'scanner caption removed without replacement');
+        assert.equal(await evaluate('document.querySelector(".financial-operating h3")===null'),true,'operating title removed without replacement');
+        assert.equal(await evaluate('(()=>{const rows=[...document.querySelectorAll(".financial-operating .metric")];return rows.every(e=>Math.abs(e.querySelector("span").getBoundingClientRect().left-rows[0].querySelector("span").getBoundingClientRect().left)<1&&Math.abs(e.querySelector("strong").getBoundingClientRect().right-rows[0].querySelector("strong").getBoundingClientRect().right)<1);})()'),true,'operating values and labels aligned '+width);
         assert.equal(await evaluate('getComputedStyle(document.querySelector(".data-metadata")).gap'),'12px','shared badge/timestamp spacing');
         const timestamps=await evaluate('[...document.querySelectorAll(".data-timestamp")].map(e=>({text:e.textContent,fontSize:getComputedStyle(e).fontSize,fontWeight:getComputedStyle(e).fontWeight,lineHeight:getComputedStyle(e).lineHeight,color:getComputedStyle(e).color}))');
         for(const timestamp of timestamps) {
@@ -679,6 +709,7 @@ test(
       assert.equal(await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").matches(":disabled")'), false);
       await evaluate('[...document.querySelectorAll(".sidebar button")].find(b=>b.textContent.trim()==="Salir").click()');
       await until('!!document.querySelector(".login-form")');
+      sessionAuthenticated=false;const protectedHistoryRequests=historyRequests.length;await call('Page.navigate',{url:origin+'/history'});await until('!!document.querySelector(".login-form")');assert.equal(historyRequests.length,protectedHistoryRequests,'history is protected by session');
       for(const width of [1920,1440,1280,1024,768,390]){
         await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});await pause(70);
         assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),true,'login '+width);
@@ -690,7 +721,7 @@ test(
       assert.ok(requests.includes("/api/scanner"));
       assert.ok(requests.every(x=>known.has(x)),"No unknown API polling");
       console.log(
-        "QA PASS: 5 pages x 6 widths, current configured mode, PAPER confirmation, public contract links",
+        "QA PASS: 6 pages x 6 widths, history filters/pagination, protected session, PAPER confirmation, public contract links",
       );
     } finally {
       if (call) await call("Browser.close").catch(() => {});

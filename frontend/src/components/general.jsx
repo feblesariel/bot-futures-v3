@@ -1,8 +1,7 @@
-import ContractLink from './contract-link';
-import React, { useState } from "react";
+import React from "react";
 import { useTrading, useApiResource } from "../trading-context";
 import { systemStatusRows } from "../system-status.mjs";
-import { pnlTone, money, signedMoney, percent, num, price, status } from "../format";
+import { pnlTone, money, signedMoney, percent, num, status } from "../format";
 import {
   PageHeader,
   Card,
@@ -14,14 +13,13 @@ import {
   Icon,
   EmptyState,
   DataTable,
-  Pagination,
   ErrorState,
   DataTimestamp,
   DataMetadata,
   EventTimestamp,
 } from "./ui";
 import { EngineControls } from "./engine-controls";
-import { Positions, PositionView, CloseOwnedPositions } from "./futures";
+import { Positions, CloseOwnedPositions } from "./futures";
 function CapitalAndPerformance({ data }) {
   const c = data.capital || {}, asset = data.settlementAsset;
   const dayPnl = data.finances?.selected?.realizedPnlToday;
@@ -39,14 +37,13 @@ function CapitalAndPerformance({ data }) {
         <MetricCard className={"financial-hero" + (equity.length > 20 ? " financial-hero-long" : "")} label="Patrimonio del bot"
           value={unitAt < 0 ? equity : <>{equity.slice(0, unitAt)}{" "}<span className="financial-unit">{equity.slice(unitAt + 1)}</span></>}
           sub="Neto realizado y flotante incluidos" help="Capital inicial más PnL neto realizado y PnL no realizado." />
-        <section className="financial-operating" aria-labelledby="financial-operating-title">
-          <h3 id="financial-operating-title">Capital operativo</h3>
+        <div className="financial-operating">
           <div className="financial-operating-stats">
             <MetricCard label="Capital disponible" value={money(c.cashFreeCapital, asset)} help="Capital realizado autorizado menos margen reservado. No incluye ganancias flotantes." />
             <MetricCard label="Margen reservado" value={money(c.reservedMargin, asset)} help="Reserva de las posiciones propias abiertas. No es un costo ni una pérdida." />
             <MetricCard tone={pnlTone(c.unrealizedPnl)} label="PnL no realizado" value={signedMoney(c.unrealizedPnl, asset)} help="Resultado flotante de la exposición propia restante." />
           </div>
-        </section>
+        </div>
       </div>
       <section className="financial-result" aria-labelledby="financial-result-title">
         <h3 id="financial-result-title">Resultado</h3>
@@ -180,16 +177,15 @@ export function CommandCenter({ navigate }) {
               </div>
             ))}
           </div>
-          <div className="scanner-last-scan">
+          {f.scan?.last&&<div className="scanner-last-scan">
             <DataTimestamp timestamp={f.scan?.last} source="Último escaneo completado" />
-            <p className="metadata-caption">Fin del barrido de mercado. El capital se actualiza por separado.</p>
-          </div>
+          </div>}
         </Card>
       </div>
       <Card title="Posiciones abiertas" className="positions-card" extra={<CloseOwnedPositions />}>
         <Positions positions={f.positions || []} />
       </Card>
-      <ResultsAndHistory key={f.mode + "_" + f.settlementAsset} data={f} />
+      <StrategyResults key={f.mode + "_" + f.settlementAsset} data={f} />
       <div className="bottom-grid">
         <Card
           title="Actividad reciente"
@@ -252,49 +248,11 @@ export function CommandCenter({ navigate }) {
     </>
   );
 }
-function History({ data }) {
-  const [selected, setSelected] = useState(null),
-    [page, setPage] = useState(1),
-    r = useApiResource("/history?page=" + page + "&pageSize=20", page > 1 ? data.asOf : null);
-  const history = page === 1 && data.history ? data.history : r.data;
-  return (
-    <>
-      <DataTable
-        headers={["Fecha", "Contrato", "Estrategia", "Dirección", "Entrada", "Salida", "Apalancamiento", "Resultado", "R", "Motivo de cierre", ""]}
-        loading={!history && r.loading}
-        error={page === 1 && data.history ? null : r.error}
-        rows={(history?.rows || []).map((p) => (
-          <tr key={p.id}>
-            <td><EventTimestamp timestamp={p.closedAt} /></td>
-            <td><ContractLink symbol={p.symbol} /></td>
-            <td>{status(p.strategy)}</td>
-            <td><Badge tone={p.side === "LONG" ? "good" : "warn"}>{p.side}</Badge></td>
-            <td>{price(p.entryPrice, p.tickSize)}</td>
-            <td>{price(p.exitPrice, p.tickSize)}</td>
-            <td>{p.initialExposure?.leverage ?? p.leverage ?? "—"}×</td>
-            <td className={pnlTone(p.netPnl)}>{signedMoney(p.netPnl, p.settlementAsset)}</td>
-            <td>{num(p.realizedR, 2)}</td>
-            <td>{status(p.closeReason)}</td>
-            <td><Button variant="ghost small" onClick={() => setSelected(p.id)}>Detalle</Button></td>
-          </tr>
-        ))}
-        empty="Todavía no hay operaciones cerradas."
-      />
-      <Pagination page={page} pages={history?.pages || 1} setPage={setPage} />
-      {selected && (
-        <PositionView id={selected} close={() => setSelected(null)} />
-      )}
-    </>
-  );
-}
-function ResultsAndHistory({ data }) {
+function StrategyResults({ data }) {
   const report = useApiResource("/portfolio", data.capital?.closedPositionCount);
   return <>
       <Card title="Resultados por estrategia" description={"Ventana de hasta "+(data.policy?.learningWindowTrades ?? 500)+" operaciones cerradas. Estadísticas descriptivas; no prueban rentabilidad futura."}>
         <DataTable loading={report.loading} error={report.error} headers={["Estrategia","Muestra","PnL neto","Win rate","Profit Factor","Expectancy R","Ganadora media","Perdedora media"]} rows={(report.data?.statistics || []).filter(x=>x.key.startsWith("strategy:")).map(x=><tr key={x.key}><td>{status(x.key.split(":")[1])}</td><td>{x.count} operaciones<small>{x.eligibleForAdjustment ? "Muestra disponible" : "Muestra insuficiente"}</small></td><td className={pnlTone(x.netPnl)}>{signedMoney(x.netPnl,data.settlementAsset)}</td><td>{x.eligibleForAdjustment ? percent(x.winRate) : "—"}</td><td>{x.eligibleForAdjustment ? num(x.profitFactor,2) : "—"}</td><td>{x.eligibleForAdjustment ? num(x.expectancyR,2) : "—"}</td><td className={x.eligibleForAdjustment ? pnlTone(x.averageWinner) : ""}>{x.eligibleForAdjustment ? money(x.averageWinner,data.settlementAsset) : "—"}</td><td className={x.eligibleForAdjustment ? pnlTone(x.averageLoser) : ""}>{x.eligibleForAdjustment ? money(x.averageLoser,data.settlementAsset) : "—"}</td></tr>)} empty="Todavía no hay operaciones cerradas suficientes para evaluar resultados."/>
       </Card>
-    <Card title="Historial" className="history-card" description={(data.history?.total ?? '—') + ' cierres · Resultados netos'}>
-      <History data={data} />
-    </Card>
   </>;
 }

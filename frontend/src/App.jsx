@@ -12,6 +12,7 @@ import {
   DataTimestamp,
 } from "./components/ui";
 import { CommandCenter } from "./components/general";
+import HistoryPage from './components/history';
 import {
   Markets,
   FuturesOpportunities,
@@ -202,6 +203,7 @@ function Workspace({ logout }) {
               {page === "connections" && <Connections />}
               {page === "scanner" && <Markets />}{" "}
               {page === "decisions" && <FuturesOpportunities />}{" "}
+              {page === "history" && <HistoryPage key={data.mode+'_'+data.settlementAsset+'_'+data.paperGeneration} />}
               {page === "settings" && (
                 <FuturesSettings connections={() => navigate("connections")} />
               )}{" "}

@@ -16,6 +16,7 @@ export function Icon({ name = "grid", size = 20 }) {
         <path d="M3 20h18M4 16l5-6 4 3 7-9" />
       </>
     ),
+    history: <><path d="M3 11a9 9 0 1 1 2.7 7M3 4v7h7M12 7v5l3 2" /></>,
     market: (
       <>
         <path d="M6 3v18M12 3v18M18 3v18" />

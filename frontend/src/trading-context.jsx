@@ -63,6 +63,7 @@ export function TradingProvider({ children, onLogout }) {
 }
 export function useApiResource(url, refreshKey = null) {
   const [data, setData] = useState(null),
+    [dataUrl,setDataUrl]=useState(null),
     [error, setError] = useState(null),
     [loading, setLoading] = useState(true),
     epoch = useRef(0);
@@ -73,6 +74,7 @@ export function useApiResource(url, refreshKey = null) {
       const result = await api.get(url);
       if (epoch.current === current) {
         setData(result);
+        setDataUrl(url);
         setError(null);
       }
       return result;
@@ -95,5 +97,5 @@ export function useApiResource(url, refreshKey = null) {
     previousRefreshKey.current = refreshKey;
     void reload({ background: true }).catch(() => {});
   }, [refreshKey, reload]);
-  return { data, error, loading, reload, setData };
+  return { data, dataUrl, error, loading, reload, setData };
 }

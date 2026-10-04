@@ -36,6 +36,8 @@ Dejá esa terminal abierta. El servidor sirve la API y la interfaz compilada; in
 
 Abrí **http://localhost:3003** e iniciá sesión con el usuario creado. Si cambiaste `PORT` en `backend/.env`, utilizá ese puerto.
 
+La navegación principal es: **Centro de mando → Mercados → Oportunidades → Historial → Configuración → Conexiones**. Historial concentra las operaciones propias cerradas del contexto actual; permite buscar contrato y filtrar estrategia, dirección, motivo de cierre y fecha/período UTC. Consulta 20 filas por página, con los cierres más recientes primero y el mismo detalle de posición. Su resumen cuenta los cierres que coinciden con los filtros; no representa el PnL realizado de posiciones abiertas o parciales.
+
 ### 6. Ejecutar checks básicos
 
 Desde otra terminal en la raíz:
@@ -525,7 +527,7 @@ La única consulta Spot pertenece a la valoración contable de comisiones LIVE e
 
 ### Métricas financieras: fuente y corte temporal
 
-El Centro de mando obtiene **un solo corte financiero** de `/api/overview` (equivalente a `/api/dashboard`), cada **4 segundos**, con `asOf`. AccountingService lee configuración, posiciones y fills en una transacción **REPEATABLE READ sin locks de escritura**; Engine congela una sola valoración por posición y reutiliza esas mismas filas para resumen y detalle de exposición. Las cotizaciones no ocurren simultáneamente en el exchange: cada fila conserva `priceAsOf` cuando está disponible. `asOf` identifica el corte lógico, no un precio histórico reconstruido. Posiciones, comisiones, funding y primera página de Historial usan ese mismo payload. Los campos financieros de `/api/portfolio` también provienen de ese corte; páginas adicionales de Historial y el modal tienen su propio `asOf` y se actualizan al recibir un nuevo corte. Sin conexión, se conserva e identifica el último corte conocido.
+El Centro de mando obtiene **un solo corte financiero** de `/api/overview` (equivalente a `/api/dashboard`), cada **4 segundos**, con `asOf`. AccountingService lee configuración, posiciones y fills en una transacción **REPEATABLE READ sin locks de escritura**; Engine congela una sola valoración por posición y reutiliza esas mismas filas para resumen y detalle de exposición. Las cotizaciones no ocurren simultáneamente en el exchange: cada fila conserva `priceAsOf` cuando está disponible. `asOf` identifica el corte lógico, no un precio histórico reconstruido. Posiciones, comisiones y funding usan ese mismo payload. Los campos financieros de `/api/portfolio` también provienen de ese corte. La pantalla Historial consulta `/api/history` con filtros y paginación; su total y filas comparten una lectura REPEATABLE READ y `asOf` propios. Se actualiza al recibir un nuevo corte del overview, igual que el modal de posición. Sin conexión, se conserva e identifica el último corte conocido.
 
 Los indicadores de última actualización usan el componente `DataTimestamp`: **Actualizado HH:mm:ss**, con hora local del navegador; si falta un timestamp válido no inventan una hora. Capital usa `asOf`; Scanner, Mercados y Conexiones conservan la hora real de su último escaneo o verificación, identificada en el tooltip. Las fechas de entrada, cierre y eventos del historial conservan sus labels de negocio. “Neto hoy · UTC” mantiene su período contable UTC.
 
@@ -573,7 +575,7 @@ La base `riskBasis` es capital operativo cuando reinversión está ON; con OFF s
 | Riesgo USD / SL / TP / leverage | plannedRiskUsd/currentStop/stopPrice/targetPrice/leverage persistidos; SL inicial separado del actual | Filas y detalle; corte 4 s / gestión confirmada |
 | R actual mostrado | `(Position.netPnl + flotante) / initialRiskUsd` | `currentR`; **resultado económico con costos/parciales**, no R de activación de gestión |
 | R de gestión | Movimiento favorable del precio / distancia inicial entry–stop | ExitManager; reglas del snapshot de entrada, cada tick fresco; sin cambios de estrategia |
-| Historial: resultado / R | Position.netPnl; `netPnl / initialRiskUsd` persistido | `history.rows` primera página; `/api/history` para otras, refresco 4 s con asOf propio |
+| Historial: resultado / R | Position.netPnl; `netPnl / initialRiskUsd` persistido | `/api/history`, 20 filas por página y filtros en DB; refresco por corte del overview, con asOf propio |
 | Historial: entry / exit | Entrada confirmada; salida final. Media ponderada de salidas/parciales disponible por separado en detalle | Positions.entryPrice/exitPrice, Fills.price/quantity; filas cerradas |
 | Historial: fees / funding / motivo / leverage | Totales de toda la posición, closeReason normalizado según último stop; leverage inicial de thesis.initialExecution cuando disponible | Detalle `/api/positions/:id`: mismo corte DB para Position/Orders/Fills/Events; se refresca cada corte del overview |
 

@@ -1,6 +1,33 @@
 const db = require('../models');
-const {literal}=require('sequelize');
+const {literal,Op,where:sqlWhere}=require('sequelize');
 const { scope } = require('./environment');
+// Same presentation classification as ExitManager.stopCloseReason; only used
+// for read filters so a displayed BE/trailing close can be found by its label.
+const lastStopReason="JSON_UNQUOTE(JSON_EXTRACT(`exitState`, '$.stopUpdates[last].reason'))";
+const closeReasonSql=`CASE WHEN \`closeReason\` = 'STOP_LOSS' THEN CASE WHEN ${lastStopReason} LIKE '%TRAILING%' THEN 'TRAILING_STOP' WHEN ${lastStopReason} = 'BREAK_EVEN' THEN 'BREAK_EVEN' WHEN COALESCE(\`currentStop\`,0) <> COALESCE(\`stopPrice\`,0) THEN 'PROTECTED_STOP' ELSE 'STOP_LOSS' END ELSE \`closeReason\` END`;
+const invalid=message=>Object.assign(Error(message),{code:'INVALID_HISTORY_FILTER',status:400});
+function historyWhere(bot,query={},now=Date.now()) {
+  const base={...scope(bot),managedByBot:true,status:'CLOSED'};
+  if(bot.mode==='PAPER')base.paperGeneration=Number(bot.paperGeneration);
+  const filtered={...base},symbol=String(query.symbol||'').trim().toUpperCase();
+  if(symbol){if(!/^[A-Z0-9]{1,32}$/.test(symbol))throw invalid('Ingrese un contrato válido.');filtered.symbol={[Op.like]:`%${symbol}%`};}
+  if(query.strategy){if(!/^[A-Z0-9_]{1,64}$/.test(query.strategy))throw invalid('Seleccione una estrategia válida.');filtered.strategy=query.strategy;}
+  if(query.direction){if(!['LONG','SHORT'].includes(query.direction))throw invalid('Seleccione una dirección válida.');filtered.side=query.direction;}
+  if(query.closeReason){if(!/^[A-Z0-9_]{1,64}$/.test(query.closeReason))throw invalid('Seleccione un motivo válido.');filtered[Op.and]=[sqlWhere(literal(closeReasonSql),query.closeReason)];}
+  const period=query.period||'all';
+  if(!['all','today','7d','30d','custom'].includes(period))throw invalid('Seleccione un período válido.');
+  let from=query.from,to=query.to;
+  if(['today','7d','30d'].includes(period)) {
+    const end=new Date(now);end.setUTCHours(0,0,0,0);const start=new Date(end);
+    start.setUTCDate(start.getUTCDate()-({today:0,'7d':6,'30d':29})[period]);
+    from=start.toISOString().slice(0,10);to=end.toISOString().slice(0,10);
+  }
+  const parse=value=>{const date=new Date(`${value}T00:00:00Z`);if(!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==value)throw invalid('Seleccione fechas válidas.');return date;};
+  const start=from?parse(from):null,end=to?parse(to):null;
+  if(start&&end&&start>end)throw invalid('La fecha inicial no puede ser posterior a la final.');
+  if(start||end){if(end)end.setUTCDate(end.getUTCDate()+1);filtered.closedAt={...(start?{[Op.gte]:start}:{}),...(end?{[Op.lt]:end}:{})};}
+  return {base,filtered};
+}
 
 // Sort only narrow IDs, never position JSON blobs or a join product of fills
 // and orders. Details are loaded on demand by /positions/:id.
@@ -9,14 +36,20 @@ async function historyPage(bot, query = {}) {
 }
 async function historyPageRead(bot, query, transaction) {
   const asOf = new Date().toISOString();
-  const page = Math.max(1, parseInt(query.page, 10) || 1);
+  const requestedPage = Math.max(1, parseInt(query.page, 10) || 1);
   const pageSize = Math.min(100, Math.max(1, parseInt(query.pageSize, 10) || 20));
-  const where = { ...scope(bot), managedByBot: true, status: 'CLOSED' };
-  if (bot.mode === 'PAPER') where.paperGeneration = Number(bot.paperGeneration);
+  const {base,filtered:where}=historyWhere(bot,query,new Date(asOf).getTime());
   const total = await db.Position.count({ where, transaction });
+  const pages=Math.max(1,Math.ceil(total/pageSize)),page=Math.min(requestedPage,pages);
   const ids = await db.Position.findAll({ attributes: ['id'], where, order: [['closedAt', 'DESC'], ['id', 'DESC']], offset: (page - 1) * pageSize, limit: pageSize, raw: true, transaction });
   const found = ids.length ? await db.Position.findAll({ where: { ...where, id: ids.map(p => p.id) }, attributes: { exclude: ['thesis', 'policySnapshot', 'versionSnapshot', 'exchangeSnapshot', 'fundingState'], include: ['margin','notional','quantity'].map(field=>[literal("JSON_UNQUOTE(JSON_EXTRACT(`thesis`, '$.initialExecution."+field+"'))"),'initial'+field[0].toUpperCase()+field.slice(1)]) }, transaction }) : [];
   const byId = new Map(found.map(p => [p.id, p]));
-  return { rows: ids.map(p => byId.get(p.id)).filter(Boolean), total, page, pageSize, pages: Math.max(1, Math.ceil(total / pageSize)), asOf };
+  let filterOptions;
+  if(query.includeFilters==='1'){
+    const strategies=await db.Position.findAll({attributes:['strategy'],where:base,group:['strategy'],order:[['strategy','ASC']],raw:true,transaction});
+    const reasons=await db.Position.findAll({attributes:[[literal(closeReasonSql),'reason']],where:base,group:[literal(closeReasonSql)],raw:true,transaction});
+    filterOptions={strategies:strategies.map(p=>p.strategy).filter(Boolean),closeReasons:reasons.map(p=>p.reason).filter(Boolean).sort()};
+  }
+  return { rows: ids.map(p => byId.get(p.id)).filter(Boolean), total, page, pageSize, pages, asOf, ...(filterOptions?{filterOptions}:{}) };
 }
-module.exports = { historyPage };
+module.exports = { historyPage,historyWhere };

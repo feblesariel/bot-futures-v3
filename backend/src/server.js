@@ -580,7 +580,7 @@ async function main() {
     "/api/history",
     wrap(async (req, res) => {
       const bot = await engine.config();
-      const result = await require('./services/history').historyPage(bot, req.query.page ? req.query : { pageSize: 100 });
+      const result = await require('./services/history').historyPage(bot, req.query.page ? req.query : { ...req.query,pageSize: 100 });
       result.rows = result.rows.map(p => ({ ...engine.positionView(p), recordedCloseReason: p.closeReason, closeReason: p.closeReason === 'STOP_LOSS' ? require('./services/exit').stopCloseReason(p) : p.closeReason }));
       res.json(req.query.page ? result : result.rows);
     }),
