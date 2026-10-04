@@ -337,6 +337,30 @@ test(
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".connection-card")].map(c=>({width:c.getBoundingClientRect().width,height:c.getBoundingClientRect().height}))'),before,'close preserves cards');
         }
       }
+      const sharedChromeByWidth=new Map();
+      const pageTitles={'/':'Trading Bot V3','/markets':'Mercados','/opportunities':'Oportunidades','/history':'Historial','/configuration':'Configuración','/connections':'Conexiones'};
+      async function checkSharedChrome(route,width){
+        const chrome=await evaluate(`(()=>{
+          const header=document.querySelector('.page-header'),copy=header.querySelector('.page-header-copy'),h1=header.querySelector('h1'),description=header.querySelector('p'),content=document.querySelector('.content');
+          const hs=getComputedStyle(h1),ds=getComputedStyle(description),cs=getComputedStyle(content),bounds=header.getBoundingClientRect();
+          return{title:h1.textContent,copyTags:[...copy.children].map(e=>e.tagName),headingCount:document.querySelectorAll('main h1').length,
+            emptyActions:!!header.querySelector('.page-actions:empty'),hasActions:!!header.querySelector('.page-actions'),
+            h1:{fontSize:hs.fontSize,fontWeight:hs.fontWeight,lineHeight:hs.lineHeight,letterSpacing:hs.letterSpacing},
+            description:{fontSize:ds.fontSize,lineHeight:ds.lineHeight,color:ds.color},maxWidth:cs.maxWidth,padding:cs.padding,
+            subtitleGap:description.getBoundingClientRect().top-h1.getBoundingClientRect().bottom,
+            initialGap:header.nextElementSibling.getBoundingClientRect().top-bounds.bottom,pageGap:parseFloat(cs.rowGap),topInset:bounds.top-content.getBoundingClientRect().top,
+            cards:[...document.querySelectorAll('.workspace-data .card')].map(e=>{const s=getComputedStyle(e),head=e.querySelector('.card-head'),row=e.querySelector('.card-heading-row'),title=e.querySelector('.card-head h2');return{padding:s.padding,radius:s.borderRadius,border:s.borderTopWidth,headerGap:head?getComputedStyle(head).marginBottom:null,titleSize:title?getComputedStyle(title).fontSize:null,rowGap:row?getComputedStyle(row).columnGap:null};}),
+            nav:[...document.querySelectorAll('.sidebar .nav-item')].map(e=>{const s=getComputedStyle(e),r=e.querySelector('svg').getBoundingClientRect();return{height:s.height,padding:s.padding,gap:s.columnGap,iconWidth:r.width,iconHeight:r.height};})};
+        })()`);
+        assert.equal(chrome.title,pageTitles[route]);assert.deepEqual(chrome.copyTags,['H1','P'],'only title and description '+route);
+        assert.equal(chrome.headingCount,1);assert.equal(chrome.emptyActions,false);assert.equal(chrome.hasActions,route==='/markets');
+        assert.ok(Math.abs(chrome.subtitleGap-8)<1,'shared title/description spacing '+route+' '+width);
+        assert.ok(Math.abs(chrome.initialGap-chrome.pageGap)<1,'shared header/content spacing '+route+' '+width);
+        const reference={h1:chrome.h1,description:chrome.description,maxWidth:chrome.maxWidth,padding:chrome.padding,topInset:chrome.topInset};
+        if(sharedChromeByWidth.has(width))assert.deepEqual(reference,sharedChromeByWidth.get(width),'common page header styles '+route+' '+width);else sharedChromeByWidth.set(width,reference);
+        for(const card of chrome.cards){assert.deepEqual(card,chrome.cards[0],'shared primary card styles '+route+' '+width);assert.equal(card.headerGap,'24px');}
+        for(const item of chrome.nav){assert.deepEqual(item,chrome.nav[0],'common sidebar geometry');assert.equal(item.iconWidth,20);assert.equal(item.iconHeight,20);}
+      }
       for (const route of [
         "/",
         "/markets",
@@ -364,6 +388,7 @@ test(
           });
           await pause(70);
           assert.equal(await evaluate('document.querySelector(".topbar [aria-label=Conexiones]")===null'),true);
+          await checkSharedChrome(route,width);
           if(route==='/configuration') {await until('!!document.querySelector(".field-limits")');assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Mercados a analizar").getAttribute("max")'), '50');}
           assert.equal(await evaluate('[...document.querySelectorAll(".sidebar nav a")].some(a=>a.textContent.includes("Portafolio"))'),false);
           if(route==='/configuration')assert.equal(await evaluate('[...document.querySelectorAll(".form-field")].filter(x=>x.querySelector("select,input[type=checkbox],input[type=radio]")).every(x=>!x.querySelector(".field-limits"))'),true,'no limits on choice controls');
@@ -411,6 +436,10 @@ test(
             assert.equal(await evaluate('document.querySelector(".sidebar").getBoundingClientRect().right<=1'),true,'mobile drawer closes');
           }
           if(route==='/history'){
+            assert.equal(await evaluate('document.querySelector(".history-overview,.history-count,.history-scope")===null'),true,'history summary removed');
+            assert.equal(await evaluate('document.querySelector(".history-card").innerText.includes("Generación PAPER")||document.querySelector(".history-card").innerText.includes("Resultado neto por operación")||document.querySelector(".history-card").innerText.includes("20 filas por página")'),false,'no replacement technical summary');
+            assert.equal(await evaluate('document.querySelector(".history-card .card-head").nextElementSibling.classList.contains("history-filters")'),true,'filters immediately follow card header');
+            assert.equal(await evaluate('new Set([...document.querySelectorAll(".history-filters input,.history-filters select")].map(e=>e.getBoundingClientRect().height)).size'),1,'history control heights match');
             assert.equal(await evaluate('document.querySelectorAll(".history-card tbody tr").length'),20,'bounded server page');
             assert.equal(await evaluate('document.querySelector(".history-card").innerText.includes("Objetivo de beneficio")'),true);
             if(width===390)assert.equal(await evaluate('document.querySelector(".history-card table").getBoundingClientRect().width<=document.querySelector(".history-card").clientWidth'),true,'history mobile cards');

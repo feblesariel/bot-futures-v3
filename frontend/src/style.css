@@ -22,6 +22,11 @@
   --space-5: 24px;
   --space-6: 32px;
   --radius: 12px;
+  --page-max-width: 1512px;
+  --page-padding: var(--space-6);
+  --page-gap: var(--space-5);
+  --card-padding: var(--space-5);
+  --card-header-gap: var(--space-5);
   --input-height: 42px;
   color-scheme: dark;
 }
@@ -314,21 +319,22 @@ details > summary::-webkit-details-marker {
   gap: 12px;
 }
 .content {
-  max-width: 1512px;
+  max-width: var(--page-max-width);
   margin: auto;
-  padding: 32px;
+  padding: var(--page-padding);
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: var(--page-gap);
 }
 .page-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 4px;
+  gap: var(--space-5);
+  margin: 0;
 }
-.eyebrow {
+.page-header-copy { flex: 1; min-width: 0; }
+.fatal-card > .eyebrow {
   display: block;
   font-size: 10px;
   text-transform: uppercase;
@@ -339,13 +345,14 @@ details > summary::-webkit-details-marker {
 .page-header p {
   color: var(--muted);
   font-size: 13px;
-  margin-top: 8px;
+  margin-top: var(--space-2);
+  line-height: 1.6;
   max-width: 680px;
 }
 .page-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-3);
   flex-shrink: 0;
   flex-wrap: wrap;
 }
@@ -357,15 +364,16 @@ details > summary::-webkit-details-marker {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 24px;
+  padding: var(--card-padding);
   min-width: 0;
 }
-.card-head { margin-bottom: 22px; }
+.card-head { margin-bottom: var(--card-header-gap); }
 .card-heading-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
+  gap: var(--space-4);
+  flex-wrap: wrap;
   min-height: 34px;
 }
 .card-head p {
@@ -1538,18 +1546,17 @@ td:first-child {
   justify-content: space-between;
   min-height: 44px;
 }
-.login-form > .eyebrow {
-  margin-bottom: -12px;
-}
 @media (min-width: 1700px) {
-  .content {
-    padding-top: 40px;
-  }
   .metric > strong {
     font-size: 28px;
   }
 }
 @media (max-width: 1280px) {
+  :root {
+    --page-padding: var(--space-5);
+    --page-gap: 20px;
+    --card-padding: 20px;
+  }
   .sidebar {
     width: 220px;
   }
@@ -1557,18 +1564,11 @@ td:first-child {
     margin-left: 220px;
     width: calc(100% - 220px);
   }
-  .content {
-    padding: 26px;
-    gap: 20px;
-  }
   .topbar {
     padding: 0 26px;
   }
   .bottom-grid {
     gap: 20px;
-  }
-  .card {
-    padding: 20px;
   }
   .metric {
     padding: 17px;
@@ -1578,9 +1578,6 @@ td:first-child {
   }
   .metrics.five {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .page-header {
-    align-items: flex-start;
   }
   .page-actions {
     justify-content: flex-end;
@@ -1617,9 +1614,6 @@ td:first-child {
     border: 0;
     z-index: 29;
   }
-  .content {
-    padding: 28px;
-  }
   .topbar {
     padding: 0 28px;
   }
@@ -1631,10 +1625,6 @@ td:first-child {
   }
 }
 @media (max-width: 768px) {
-  .content {
-    padding: 24px;
-    gap: 20px;
-  }
   .topbar {
     padding: 0 20px;
     height: 60px;
@@ -1653,7 +1643,7 @@ td:first-child {
   }
   .page-header {
     flex-direction: column;
-    gap: 18px;
+    gap: var(--space-4);
   }
   .page-actions {
     max-width: none;
@@ -1687,8 +1677,6 @@ td:first-child {
   }
   .card-heading-row {
     align-items: flex-start;
-    flex-wrap: wrap;
-    gap: 14px;
   }
   .card-head h2 {
     font-size: 16px;
@@ -1731,9 +1719,10 @@ td:first-child {
   }
 }
 @media (max-width: 540px) {
-  .content {
-    padding: 20px 16px;
-    gap: 18px;
+  :root {
+    --page-padding: 20px 16px;
+    --page-gap: 18px;
+    --card-padding: 18px;
   }
   .topbar {
     padding: 0 12px;
@@ -1749,9 +1738,6 @@ td:first-child {
   }
   .topbar-tools .badge {
     padding: 4px 6px;
-  }
-  .card {
-    padding: 18px;
   }
   .metric {
     padding: 15px;
@@ -1947,7 +1933,7 @@ td:first-child {
     gap: 6px;
   }
   .page-actions {
-    gap: 8px;
+    gap: var(--space-2);
   }
   .form-field > label {
     font-size: 12px;
@@ -1957,9 +1943,6 @@ td:first-child {
   }
   .error-state {
     padding: 14px;
-  }
-  .page-header p {
-    line-height: 1.6;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2008,7 +1991,7 @@ td:first-child {
 
 .login-brand{padding:0;margin-bottom:8px}.login-form>.button{justify-content:center;gap:10px}
 .connections-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;align-items:stretch}
-.connection-card{min-width:0;height:100%;display:flex;flex-direction:column}.connection-card .card-heading-row{align-items:center;flex-wrap:wrap;gap:14px}
+.connection-card{min-width:0;height:100%;display:flex;flex-direction:column}
 .connection-facts>div{gap:24px;align-items:flex-start}.connection-facts dd{max-width:65%;text-align:right;overflow-wrap:anywhere}
 .connection-card>.hint{margin-top:20px;margin-bottom:0}.connection-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:auto;padding-top:24px}
 .connection-form{display:grid;gap:20px}.connection-modal{max-width:520px}.connection-modal .advanced-section{margin:0}
@@ -2028,13 +2011,7 @@ td:first-child {
 @media(max-width:600px){.opportunity-quality .metric{display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px;padding:14px}.opportunity-quality .metric>strong{font-size:17px;margin:0}.opportunity-quality .metric>span{font-size:12px}.opportunity-quality{gap:8px}}
 
 .scanner-last-scan{font-size:12px;margin-top:var(--space-5);margin-bottom:0}
-.history-overview{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-4);padding-bottom:var(--space-5)}
-.history-count{display:flex;align-items:baseline;gap:var(--space-3)}
-.history-count>strong{font-size:32px;line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:-.7px}
-.history-count>span,.history-scope{font-size:12px;color:var(--muted)}
-.history-scope{margin:0;text-align:right;line-height:1.6}
-.history-scope>small{display:block;font-size:11px}
-.history-filters{display:grid;grid-template-columns:minmax(150px,1.25fr) repeat(4,minmax(0,1fr));align-items:end;gap:var(--space-3);padding:var(--space-4) 0 var(--space-5);border-top:1px solid var(--border)}
+.history-filters{display:grid;grid-template-columns:minmax(150px,1.25fr) repeat(4,minmax(0,1fr));align-items:end;gap:var(--space-3);padding:0 0 var(--space-5)}
 .history-filters label{display:flex;flex-direction:column;gap:var(--space-2);min-width:0}
 .history-filters label>span{font-size:11px;color:var(--muted)}
 .history-filters input,.history-filters select{height:38px;font-size:12px;padding:8px 10px}
@@ -2042,7 +2019,7 @@ td:first-child {
 .history-clear{justify-self:start;align-self:end}
 @media(max-width:1280px){.history-filters{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:900px){.history-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.history-search{grid-column:1/-1}}
-@media(max-width:600px){.history-overview{align-items:flex-start}.history-count{flex-wrap:wrap;gap:var(--space-2)}.history-scope{text-align:left}.history-filters{gap:var(--space-4) var(--space-3)}.history-filters label>span{font-size:12px}.history-filters select{padding-right:24px}.history-card td:last-child .button{width:100%}.history-date-range{grid-column:1/-1}}
+@media(max-width:600px){.history-filters{gap:var(--space-4) var(--space-3)}.history-filters label>span{font-size:12px}.history-filters select{padding-right:24px}.history-card td:last-child .button{width:100%}.history-date-range{grid-column:1/-1}}
 .paper-review-intro{margin:18px 0;color:var(--muted)}
 .paper-review-facts{margin-bottom:24px}
 .paper-review-facts dd{overflow-wrap:anywhere}
@@ -2066,8 +2043,6 @@ td:first-child {
 .metadata-caption{font-size:11px;font-weight:400;line-height:1.5;color:var(--muted);margin-top:6px}
 .position-detail>.data-timestamp{margin-bottom:16px}
 .financial-card{background:radial-gradient(ellipse at top left,color-mix(in srgb,var(--accent) 5%,transparent),transparent 60%),var(--surface)}
-.financial-card .card-head{margin-bottom:24px}
-.financial-card .card-heading-row{flex-wrap:wrap;gap:10px 20px}
 .financial-overview{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:40px;align-items:center}
 .financial-card .metric{background:transparent;border:0;border-radius:0;padding:0}
 .financial-card .financial-hero{gap:12px}

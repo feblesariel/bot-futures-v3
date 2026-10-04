@@ -74,7 +74,6 @@ export function CommandCenter({ navigate }) {
     <>
       <PageHeader
         title="Trading Bot V3"
-        eyebrow="Centro de mando"
         description="Operación, capital y control de Binance Futures."
       />
       <Card

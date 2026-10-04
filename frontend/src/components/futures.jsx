@@ -348,7 +348,6 @@ export function Markets() {
     <>
       <PageHeader
         title="Mercados"
-        eyebrow="Futuros"
         description="Universo de contratos y condiciones observadas en el último escaneo."
       >
         <Button variant="ghost" loading={busy} onClick={scan}>
@@ -454,7 +453,6 @@ export function FuturesOpportunities() {
     <>
       <PageHeader
         title="Oportunidades"
-        eyebrow="Futuros"
         description="Señales observadas y el resultado de sus controles de entrada."
       />
       <Card

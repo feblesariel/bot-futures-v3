@@ -16,7 +16,7 @@ export default function HistoryPage(){
   for(const [key,value]of Object.entries(filters))if(value)query.set(key,value);
   const url='/history?'+query.toString();
   return <>
-    <PageHeader eyebrow="Historial" title="Historial" description="Operaciones cerradas y resultado de ejecución."/>
+    <PageHeader title="Historial" description="Operaciones cerradas y resultado de ejecución."/>
     <HistoryResults url={url} data={data} filtered={active} setPage={setPage} setOptions={setOptions}>
       <form className="history-filters" aria-label="Filtros de historial" onSubmit={event=>event.preventDefault()}>
         <label className="history-search"><span>Contrato</span><input aria-label="Buscar contrato" type="search" placeholder="Buscar contrato" maxLength={32} value={symbol} onChange={event=>setSymbol(event.target.value)}/></label>
@@ -34,10 +34,6 @@ function HistoryResults({url,data,filtered,setPage,setOptions,children}){
   const [selected,setSelected]=useState(null),resource=useApiResource(url,data.asOf),history=resource.dataUrl===url?resource.data:null;
   useEffect(()=>{if(history?.filterOptions)setOptions(history.filterOptions);},[history?.filterOptions,setOptions]);
   return <Card className="history-card" title="Operaciones cerradas" extra={<DataMetadata><Badge tone={data.mode==='LIVE'?'live':'paper'}>{data.mode}</Badge><DataTimestamp timestamp={history?.asOf}/></DataMetadata>}>
-    <div className="history-overview">
-      <div className="history-count"><strong>{history?.total??'—'}</strong><span>{filtered?'Cierres con los filtros actuales':'Operaciones cerradas'}</span></div>
-      <p className="history-scope">{data.mode==='PAPER'?`Generación PAPER ${data.paperGeneration??'actual'}`:'Operaciones propias LIVE'} · {data.settlementAsset}<small>Resultado neto por operación · 20 filas por página</small></p>
-    </div>
     {children}
     <DataTable headers={['Fecha de cierre','Contrato','Estrategia','Dirección','Entrada','Salida','Apalancamiento','Resultado','R','Motivo de cierre','']}
       loading={!history&&resource.loading} error={resource.error}

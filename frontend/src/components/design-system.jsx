@@ -73,15 +73,14 @@ export function Icon({ name = "grid", size = 20 }) {
     </svg>
   );
 }
-export function PageHeader({ title, description, eyebrow, children }) {
+export function PageHeader({ title, description, children }) {
   return (
     <header className="page-header">
-      <div>
-        {eyebrow && <span className="eyebrow">{eyebrow}</span>}
+      <div className="page-header-copy">
         <h1>{title}</h1>
         {description && <p>{description}</p>}
       </div>
-      <div className="page-actions">{children}</div>
+      {children && <div className="page-actions">{children}</div>}
     </header>
   );
 }
