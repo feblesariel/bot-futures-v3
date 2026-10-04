@@ -431,13 +431,14 @@ export function FuturesOpportunities() {
     [detail, setDetail] = useState(null),
     [positionId, setPositionId] = useState(null),
     [detailError, setDetailError] = useState(null),
-    counts = useApiResource("/decision-opportunities/counts"),
+    counts = useApiResource("/decision-opportunities/counts", data?.asOf),
     r = useApiResource(
       "/decision-opportunities?status=" +
         filter +
         "&page=" +
         page +
         "&pageSize=20",
+      data?.asOf,
     );
   async function open(id) {
     try {

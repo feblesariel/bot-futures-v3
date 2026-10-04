@@ -160,9 +160,16 @@ test("startup initializes one engine, holds ownership and exposes current status
     assert.equal(healthBody.backend, 'ALIVE');
     assert.ok(Date.parse(healthBody.processStartedAt));
     assert.equal(healthBody.uptimeSeconds, 0);
+    futures.state = 'RUNNING'; futures.systemHealth = 'DEGRADED';
+    futures.decisionPersistence = { state: 'DEGRADED', incidents: [{ operation: 'OBSERVE_DETECTION', symbol: 'ETHUSDT', dbCode: 'ER_LOCK_DEADLOCK' }] };
+    const persistenceHealth = await (await fetch(url + '/health')).json();
+    assert.equal(persistenceHealth.db, 'CONNECTED');
+    assert.equal(persistenceHealth.systemHealth, 'DEGRADED');
+    assert.equal(persistenceHealth.decisionPersistence.incidents[0].dbCode, 'ER_LOCK_DEADLOCK');
     const overview = await fetch(url + "/api/overview", { headers });
     assert.equal(overview.status, 200);
     const body = await overview.json();
+    assert.equal(body.system.state, 'ATTENTION');
     assert.equal(body.system.marketData, "CONNECTED");
     assert.equal(body.system.credentials.credentialsConfigured, false);
     assert.equal((await fetch(url+'/api/session')).status,401);

@@ -69,7 +69,7 @@ async function main() {
     secrets = new Secrets(),
     binance = new Binance(secrets, events),
     telegram = new Telegram(events);
-  engine = new Engine(binance, events, telegram);
+  engine = new Engine(binance, events, telegram, logger);
   try {
     await engine.initialize();
   } catch (error) { await lock.stop(); throw error; }
@@ -157,6 +157,7 @@ async function main() {
           db: leaseReady ? "CONNECTED" : "DEGRADED",
           engine: snapshot.state,
           systemHealth: snapshot.systemHealth,
+          decisionPersistence: snapshot.decisionPersistence,
           stopReplacements: snapshot.stopReplacements || [],
           ...engine.recoveryStatus(bot, market),
           engineState: snapshot.engineState,

@@ -18,38 +18,67 @@ function episodeStructure(op) {
   if (op.strategy === 'TREND_PULLBACK') return { regime: op.regime, trend: trace?.trendDetectedAt, pullback: trace?.pullbackStartedAt };
   if (op.strategy === 'MEAN_REVERSION') return { regime: op.regime, candidate: (op.meanReversionEvidence || f.meanReversionEvidence)?.candidateId };
   const breakout = op.breakoutEvidence || f.breakoutEvidence;
-  return { regime: op.regime, level: breakout?.level, contextAt: op.regimeTransition?.at };
+  return { regime: op.regime, level: breakout?.level, rangeHigh: breakout?.rangeHigh, rangeLow: breakout?.rangeLow };
+}
+function episodeTick(op) {
+  const f = op.featuresSnapshot || op.features || {};
+  return op.tickSize || f.exchangeFilters?.find(item => item.filterType === 'PRICE_FILTER')?.tickSize;
+}
+function canonicalStructure(op, tick = episodeTick(op)) {
+  const structure = { ...episodeStructure(op), ...(op.decisionHistory?.episode?.structure || {}) };
+  if (op.strategy !== 'BREAKOUT') return structure;
+  // A process-start timestamp is not evidence of a new market regime. Preserve
+  // it in detector evidence, but exclude it from the structural identity.
+  delete structure.contextAt;
+  for (const key of ['level', 'rangeHigh', 'rangeLow']) if (structure[key] != null) {
+    structure[key] = tick ? Number(require('./binance').quantize(structure[key], tick, 'round')) : Number(Number(structure[key]).toPrecision(12));
+  }
+  return structure;
 }
 function sameEpisodeStructure(record, op) {
-  const stored = record.decisionHistory?.episode?.structure || episodeStructure(record);
-  const current = episodeStructure(op);
+  const tick = episodeTick(op) || episodeTick(record);
+  const stored = canonicalStructure(record, tick), current = canonicalStructure(op, tick);
   // Old rows do not persist the regime-transition timestamp.
   return Object.keys(stored).filter(key => stored[key] !== undefined).every(key => stored[key] === current[key]);
 }
-const transientCodes = new Set(['MOMENTUM_LOST', 'VOLUME_CONDITION_LOST', 'PRICE_RECOVERY_LOST', 'RSI_RECOVERY_LOST', 'CONDITION_VALID_SINCE_RESET', 'FEATURES_INCOMPLETE', 'FEATURES_INVALID', 'VOLUME_INVALID', 'BREAKOUT_FEATURES_INCOMPLETE']);
+function permitsNewEpisode(record, op) {
+  if (!sameEpisodeStructure(record, op)) return true;
+  const episode = record.decisionHistory?.episode;
+  // Old intrabar resets are evidence, not permission to duplicate the thesis.
+  return episode?.resetComplete === true && (record.strategy !== 'BREAKOUT' ||
+    episode.resetCode !== 'BREAKOUT_RETURNED_INSIDE_RANGE' &&
+    (episode.resetCode !== 'BREAKOUT_CLOSED_INSIDE_RANGE' || Number.isFinite(episode.resetEvidence?.closedAt)));
+}
+function episodeKey(context, op, predecessor = null) {
+  const fingerprint = require('./score-snapshot').fingerprint({ structure: canonicalStructure(op), predecessor: predecessor?.id || null, resetAt: predecessor?.decisionHistory?.episode?.resetAt || null });
+  return `${identity(context, op)}:episode:${fingerprint}`;
+}
+const transientCodes = new Set(['MOMENTUM_LOST', 'VOLUME_CONDITION_LOST', 'PRICE_RECOVERY_LOST', 'RSI_RECOVERY_LOST', 'CONDITION_VALID_SINCE_RESET', 'FEATURES_INCOMPLETE', 'FEATURES_INVALID', 'VOLUME_INVALID', 'BREAKOUT_FEATURES_INCOMPLETE', 'BREAKOUT_RETURNED_INSIDE_RANGE', 'BREAKOUT_EXTENSION_INVALID']);
 function transientReset(event) {
   return (event.evidence?.failures || [{ code: event.code }]).every(item => transientCodes.has(item.code));
 }
-function transientRejection(reason) {
+function transientRejection(reason, op) {
   // Match complete detector reasons, including reasons containing semicolons.
   const codes = require('./decision-observability').reasonCodes;
   const matched = Object.keys(codes).filter(text => String(reason || '').includes(text));
   const remainder = matched.reduce((text, item) => text.replace(item, ''), String(reason || '')).replace(/[;\s]/g, '');
-  return matched.length > 0 && !remainder && matched.every(text => transientCodes.has(codes[text]));
+  return matched.length > 0 && !remainder && matched.every(text => transientCodes.has(codes[text]) && (codes[text] !== 'BREAKOUT_EXTENSION_INVALID' || op?.strategy === 'BREAKOUT'));
 }
-function episodeResetReason(record, strategies, result, features) {
+function episodeResetReason(record, strategies, result, features, now = Date.now()) {
   const outcome = result.outcomes.find(item => item.strategy === record.strategy);
   if (outcome?.eligible === false || outcome?.status === 'DISABLED') return 'REGIME_NO_LONGER_ELIGIBLE';
   if (outcome?.direction && outcome.direction !== record.direction) return 'CONTEXT_DIRECTION_LOST';
-  const sign = record.direction === 'LONG' ? 1 : -1, price = features?.['5m']?.close;
+  const sign = record.direction === 'LONG' ? 1 : -1;
   if (outcome?.reason?.includes('Invalidación atravesada')) return 'STRUCTURE_INVALIDATED';
   if (record.strategy === 'TREND_PULLBACK') {
     const trace = strategies.pullbackTrace?.states.get(record.symbol), stored = record.decisionHistory?.episode?.structure || episodeStructure(record);
     if (!trace || trace.direction !== record.direction || trace.trendDetectedAt !== stored.trend || trace.pullbackStartedAt !== stored.pullback) return 'STRATEGY_EPISODE_RESET';
   } else if (record.strategy === 'BREAKOUT') {
-    const stored = record.decisionHistory?.episode?.structure || episodeStructure(record), s = features?.['15m'];
-    if (s && (record.direction === 'LONG' ? s.rangeHigh : s.rangeLow) !== stored.level) return 'BREAKOUT_LEVEL_CHANGED';
-    if (Number.isFinite(price) && (price - stored.level) * sign <= 0) return 'BREAKOUT_RETURNED_INSIDE_RANGE';
+    const stored = canonicalStructure(record), s = features?.['15m'];
+    if (s && !sameEpisodeStructure(record, { strategy: record.strategy, regime: record.regime, breakoutEvidence: { level: record.direction === 'LONG' ? s.rangeHigh : s.rangeLow, rangeHigh: s.rangeHigh, rangeLow: s.rangeLow }, featuresSnapshot: record.features })) return 'BREAKOUT_LEVEL_CHANGED';
+    const closed = features?.['5mClosed'], closedAt = Number(closed?.openTime) + 300000;
+    if (Number.isFinite(closed?.close) && Number.isFinite(closedAt) && closedAt <= now && closedAt > new Date(record.detectedAt).getTime() &&
+        (closed.close - Number(stored.level)) * sign <= 0) return 'BREAKOUT_CLOSED_INSIDE_RANGE';
   } else if (record.strategy === 'MEAN_REVERSION') {
     const state = strategies.contexts?.get(record.symbol), stored = record.decisionHistory?.episode?.structure || episodeStructure(record);
     if (!state || ['WAITING_RESET', 'IDLE', 'EXTREME_EXPIRED_WAITING_RESET', 'COOLDOWN', 'POSITION_OPEN'].includes(state.status) || state.candidate && state.candidate.candidateId !== stored.candidate) return 'RSI_CANDIDATE_RESET';
@@ -82,4 +111,4 @@ function policyEvidence(policy, strategy) {
   const keys = ['strategyEngineVersion', 'minScore', 'opportunityTtlMinutes', 'maxSpreadPct', 'maxFundingAbs', 'symbolCooldownMinutes', 'maxOpenPositions', 'maxRiskPerTradePct', 'maxTotalOpenRiskPct', 'maxDirectionalRiskPct', 'maxStrategyRiskPct', 'maxCorrelatedRiskPct', 'correlationThreshold', 'minimumEffectiveRiskFraction', 'maxLeverage'];
   return { ...Object.fromEntries(keys.filter(key => policy[key] !== undefined).map(key => [key, policy[key]])), strategy: { ...(policy.strategyPolicies?.[strategy] || {}) } };
 }
-module.exports = { ACTIVE_OPPORTUNITY_STATUSES, isActiveOpportunity, activeOpportunityWhere, appendLifecycle, appendStatus, policyEvidence, identity, isPro, isTerminal, episodeStructure, sameEpisodeStructure, transientReset, transientRejection, episodeResetReason };
+module.exports = { ACTIVE_OPPORTUNITY_STATUSES, isActiveOpportunity, activeOpportunityWhere, appendLifecycle, appendStatus, policyEvidence, identity, isPro, isTerminal, episodeStructure, canonicalStructure, episodeKey, permitsNewEpisode, sameEpisodeStructure, transientReset, transientRejection, episodeResetReason };

@@ -25,7 +25,7 @@ test(
     assert.ok(binary, "Local Edge/Chromium required");
     const dir = await mkdtemp(path.join(os.tmpdir(), "v3-ui-")),
       errors = [],
-      requests = [];
+      requests = [], opportunityRequests = [];
     const p = require("../../backend/src/services/policy").factoryPolicy();
     const f = {
       mode: "PAPER",
@@ -117,7 +117,10 @@ test(
                   value.managementTimeline.push({...be}); // Duplicate identity tests frontend defense.
                   if(u.pathname.endsWith('/21'))value={...value,id:21,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT'};
                 }
-                if(u.pathname === '/api/decision-opportunities') value={rows:[op],total:1,pages:1};
+                if(u.pathname === '/api/decision-opportunities') {
+                  opportunityRequests.push(Object.fromEntries(u.searchParams));
+                  value={rows:[{...op,status:({active:'WATCHING',executed:'EXECUTED',notExecuted:'COOLDOWN'})[u.searchParams.get('status')]}],total:1,pages:1};
+                }
                 if(u.pathname === '/api/decision-opportunities/7') value=opDetail;
                 if(u.pathname === '/api/history') {
                   const query=Object.fromEntries(u.searchParams);historyRequests.push(query);
@@ -375,6 +378,21 @@ test(
         await pause(500);
         if(route==='/')await until('document.body.innerText.includes("Muestra disponible")');
         if(route==='/history')await until('document.querySelectorAll(".history-card tbody tr").length===20');
+        if(route==='/opportunities') {
+          await until('document.querySelectorAll("main tbody tr").length===1');
+          const previousRequests=opportunityRequests.length;
+          f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();
+          for(let i=0;i<100&&opportunityRequests.length===previousRequests;i++)await pause(100);
+          assert.ok(opportunityRequests.length>previousRequests,'overview freshness refetches Opportunities');
+          assert.equal(await evaluate('document.querySelectorAll("main tbody tr").length'),1,'refetch replaces rows, never appends them');
+          for(const [label,status] of [['Ejecutadas','executed'],['No ejecutadas','notExecuted'],['Activas','active']]) {
+            const beforeRequests=opportunityRequests.length;
+            await evaluate('[...document.querySelectorAll(".segmented button")].find(b=>b.textContent.startsWith('+JSON.stringify(label)+')).click()');
+            for(let i=0;i<100&&opportunityRequests.length===beforeRequests;i++)await pause(100);
+            assert.equal(opportunityRequests.at(-1).status,status,'tab uses server lifecycle');
+            await until('document.querySelectorAll("main tbody tr").length===1');
+          }
+        }
         if(route==='/configuration') {
           await until('document.querySelectorAll("details").length>0');
           await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');

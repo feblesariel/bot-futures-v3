@@ -114,7 +114,7 @@ test('strategy episode boundaries use pullback trace, breakout range and RSI res
   const f = fixture(), result = { outcomes: [{ strategy: 'BREAKOUT', eligible: true }] };
   const breakout = { symbol: 'NIGHTUSDT', strategy: 'BREAKOUT', direction: 'LONG', features: { breakoutEvidence: { level: 10, rangeHigh: 10, rangeLow: 5 } } };
   assert.equal(lifecycle.episodeResetReason(breakout, f.engine.strategies, result, { '5m': { close: 11 }, '15m': { rangeHigh: 10, rangeLow: 5 } }), null);
-  assert.equal(lifecycle.episodeResetReason(breakout, f.engine.strategies, result, { '5m': { close: 9 }, '15m': { rangeHigh: 10, rangeLow: 5 } }), 'BREAKOUT_RETURNED_INSIDE_RANGE');
+  assert.equal(lifecycle.episodeResetReason(breakout, f.engine.strategies, result, { '5m': { close: 9 }, '15m': { rangeHigh: 10, rangeLow: 5 } }), null, 'intrabar return only resets confirmation');
   f.engine.strategies.contexts.set('NIGHTUSDT', { status: 'WAITING_RESET' });
   assert.equal(lifecycle.episodeResetReason({ symbol: 'NIGHTUSDT', strategy: 'MEAN_REVERSION', direction: 'LONG' }, f.engine.strategies, { outcomes: [] }, {}), 'RSI_CANDIDATE_RESET');
   assert.equal(lifecycle.transientRejection('Recovery de momentum no vigente; Volume pace insuficiente o todavía no fiable', f.signal('A')), true);

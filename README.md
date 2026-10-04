@@ -283,7 +283,7 @@ Rompe un rango comprimido **a favor de tendencia 1h/4h**, con participación y m
 | Stop | Nivel roto ∓ 0,60 × ATR15m |
 | Target | 2,3R |
 
-El nivel roto debe seguir vigente durante confirmación/revalidación. Volver dentro del rango o cambiar el nivel termina el episodio. Participación bajo el piso o momentum contrario pueden reiniciar confirmación. Expansión ATR y fuerza de vela sólo modifican calidad si el trigger sigue vigente.
+El nivel roto debe seguir vigente durante confirmación/revalidación. Volver dentro del rango intrabar, perder participación/momentum o exceder la extensión permitida reinicia confirmación; no habilita una entrada mientras esas condiciones fallen y no termina por sí solo la tesis. Un rango/nivel nuevo, invalidación estructural o cierre 5m confirmado de regreso al rango después de la detección sí permiten terminar el episodio. Expansión ATR y fuerza de vela sólo modifican calidad si el trigger sigue vigente.
 
 ## 10. Opportunity / episodio
 
@@ -292,6 +292,10 @@ Una **Opportunity representa una tesis de trading**, separada de sus evaluacione
 Su identidad distingue entorno, stablecoin, contrato, estrategia y dirección. Su estructura distingue tendencia/retroceso en Pullback, candidato RSI en Mean Reversion y nivel/contexto en Breakout.
 
 En el mismo episodio **no crea nuevas filas aunque cambien UUID de señal o cycleId**. Puede perder confirmación, rearmarse, cambiar score y revalidarse conservando la fila. Mantiene detección, ciclo y vencimiento originales: rearmar no concede otros cinco minutos.
+
+En Breakout la estructura canónica es **régimen + dirección + nivel roto + límites del rango 15m**, normalizados al tick del contrato. El timestamp de inicialización del régimen al reiniciar Node, UUID, cycleId y score no crean estructura nueva. Un cierre 5m de regreso al rango sólo prueba reset si su hora de cierre es posterior a la detección y ya ocurrió; una vela vieja o todavía abierta no sirve. La clave de episodio es determinista y usa el índice único existente, con serialización por tesis y por fila: reintentar un INSERT cuyo resultado fue incierto no genera otra Opportunity.
+
+**Una observación no es una Opportunity nueva.** Cooldown sigue siendo un control de admisión: puede dejar un único resultado terminal de una tesis real, pero siguientes observaciones del mismo episodio no generan filas ni rechazos repetidos. Una fila terminal nunca revive; un episodio estructuralmente nuevo crea otra fila y su propio TTL.
 
 | Estado activo | Significado |
 | --- | --- |
@@ -607,6 +611,8 @@ Una revisión PAPER pausa **sólo la posición afectada**: sigue visible como `O
 El transporte de velas usa el socket `ws` con timeout de handshake y listener de error conservado hasta cerrar; watchdog/reconnect pertenecen a MarketService. Los errores de transporte y payload se manejan localmente; fallos inesperados de aplicación conservan su diagnóstico. Una excepción global o rejection sin boundary registra clase, mensaje y stack sanitizados, contexto de mercado/ownership y último estado financiero disponible; inicia un único shutdown con salida de error. No se continúa ejecución financiera después de ese fallo.
 
 `backend/logs/backend.jsonl` conserva logs del proceso; `backend/logs/process-incidents.jsonl` registra fallos globales de manera síncrona sin depender de MySQL. `/health` incluye `processStartedAt`, `uptimeSeconds` y el último incidente de proceso anterior, además de engine, mercado, DB, lease, accounting, execution y posiciones. Los logs no reconstruyen incidentes anteriores a su activación.
+
+`decisionPersistence` distingue conectividad MySQL de persistencia de trazabilidad. Un fallo de lectura/transición autoritativa de Opportunity o Decision marca `DEGRADED` inmediatamente; no se crea una tesis usando un caché como reemplazo de una lectura fallida. Un fallo aislado de timeline opcional marca `WARNING`; otra escritura fallida antes de recuperarse demuestra indisponibilidad y marca `DEGRADED`. La observación fallida impide nuevas entradas de ese símbolo en esa evaluación; la gestión de posiciones continúa. Cada operación sólo se recupera al completarse correctamente en el mismo contexto. El primer error registra excepción/stack, entidad, operación, símbolo, estrategia, ID, código DB y retryability; repeticiones equivalentes se cuentan con un resumen cada 30 segundos y una recuperación explícita, sin imprimir SQL ni payloads completos. `systemHealth` y el resumen de sistema exponen la degradación aunque MySQL siga `CONNECTED` y Engine `RUNNING`.
 
 Si la actualización del dashboard falla o pasan 15 segundos sin respuesta válida, el frontend conserva los últimos datos pero muestra **Sin conexión / Estado desconocido**, último estado conocido y hora de actualización. Bloquea controles y solicitudes operativas hasta recuperar una respuesta actual, sin asumir RUNNING ni STOPPED.
 
