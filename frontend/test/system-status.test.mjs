@@ -12,6 +12,13 @@ test('idle market is neutral while public access remains available',()=>{
   assert.equal(rows[3].text,'En espera');assert.equal(rows[3].tone,'neutral');
   assert.equal(rows[2].text,'Datos públicos');
 });
+test('REST attempt exposes the original business time separately from data freshness',()=>{
+  const data=fixture();data.asOf='2026-10-04T08:37:13Z';data.system.publicRest={ok:true,at:'2026-10-04T08:33:46Z'};
+  const row=systemStatusRows(data).find(row=>row.label==='Binance Futures REST');
+  assert.deepEqual(row.eventTimestamp,{label:'Último intento',at:data.system.publicRest.at});
+  assert.equal(row.detail,'Último intento');
+  assert.equal(systemStatusRows(data,true).find(row=>row.label==='Binance Futures REST').eventTimestamp,undefined);
+});
 test('configured credentials are green and identified for LIVE without claiming verification',()=>{
   const paper=systemStatusRows(fixture(true));
   assert.equal(paper[2].text,'Acceso configurado');assert.match(paper[2].detail,/PAPER utiliza datos públicos/);

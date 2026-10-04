@@ -25,7 +25,7 @@ export function systemStatusRows(data, stale = false) {
     ['Binance Futures · acceso', ...access],
     ['Precios de mercado · Futuros', ...market],
     ...(system.lease ? [['Ownership de la base',system.lease.status === 'HELD' ? 'Confirmado' : 'Sin confirmar','Sólo un proceso puede admitir entradas.',system.lease.status === 'HELD' ? 'good' : 'warn']] : []),
-    ...(system.publicRest ? [['Binance Futures REST',system.publicRest.ok ? 'Última lectura correcta' : 'Error de lectura','Último intento: '+new Date(system.publicRest.at).toLocaleString('es-AR'),system.publicRest.ok ? 'good' : 'warn']] : []),
+    ...(system.publicRest ? [['Binance Futures REST',system.publicRest.ok ? 'Última lectura correcta' : 'Error de lectura','Último intento',system.publicRest.ok ? 'good' : 'warn',{label:'Último intento',at:system.publicRest.at}]] : []),
     ...(system.reconciliation ? [['Conciliación',system.reconciliation==='NOT_REQUIRED'?'PAPER · sin cuenta real':system.reconciliation==='VERIFIED'?'Verificada':'Pendiente',system.reconciliation==='NOT_REQUIRED'?'Contabilidad simulada independiente.':'Órdenes, fills y protecciones propias.',system.reconciliation==='NOT_REQUIRED'?'neutral':system.reconciliation==='VERIFIED'?'good':'warn']] : []),
-  ].map(([label, text, detail, tone]) => stale ? ({ label, text: label === 'Backend' ? 'Sin conexión' : `Último dato: ${text}`, detail: 'Estado actual desconocido. Se conserva la última respuesta.', tone: 'warn' }) : ({label, text, detail, tone}));
+  ].map(([label, text, detail, tone, eventTimestamp]) => stale ? ({ label, text: label === 'Backend' ? 'Sin conexión' : `Último dato: ${text}`, detail: 'Estado actual desconocido. Se conserva la última respuesta.', tone: 'warn' }) : ({label, text, detail, tone,...(eventTimestamp ? {eventTimestamp} : {})}));
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from "react";
-import { status, dataTimestamp } from "../format";
+import { status, dataTimestamp, timestampDateTime, date, timelineTime } from "../format";
 import { presentError } from "../errors";
 export function Icon({ name = "grid", size = 20 }) {
   const paths = {
@@ -103,7 +103,18 @@ export function Card({ title, description, children, extra, className = "" }) {
 export const Section = Card;
 export function DataTimestamp({ timestamp }) {
   const text = dataTimestamp(timestamp);
-  return text ? <time className="data-timestamp" dateTime={new Date(timestamp).toISOString()}>{text}</time> : null;
+  return text ? <time className="data-timestamp" dateTime={timestampDateTime(timestamp)} title={`Corte de datos · ${date(timestamp)} · hora local`}>{text}</time> : null;
+}
+export function DataMetadata({ children }) {
+  return <div className="data-metadata">{children}</div>;
+}
+export function EventTimestamp({ timestamp, label, compact = false }) {
+  const dateTime = timestampDateTime(timestamp);
+  const text = dateTime ? compact ? timelineTime(timestamp) : date(timestamp) : "Sin registro";
+  const content = <>{label && `${label}: `}{text}</>;
+  return dateTime
+    ? <time className="event-timestamp" dateTime={dateTime} title={`${label || 'Evento'} · ${date(timestamp)} · hora local`}>{content}</time>
+    : <span className="event-timestamp">{content}</span>;
 }
 export function MetricCard({
   label,

@@ -72,6 +72,8 @@ test(
     position.exitState={stopUpdates:[{reason:'BREAK_EVEN',price:60050,at}]}; position.currentStop=60050;
     f.positions=[position];
     f.asOf=at; f.paperGeneration=1;
+    f.scan.last=new Date(new Date(at).getTime()-300000).toISOString();
+    f.system.publicRest={ok:true,at:new Date(new Date(at).getTime()-15000).toISOString()};
     Object.assign(f.capital,{initialEquity:1000,realizedCapital:999.73,realizedBotEquity:999.73,botEquity:1002.73,netPnl:-.27,unrealizedPnl:3,accumulatedPnl:2.73,feesAccumulated:.27,fundingAccumulated:0,closedPositionCount:1,cashFreeCapital:799.73,reservedMargin:200});
     f.finances.selected.realizedPnlToday = -.27;
     f.history={rows:[{...position,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT'}],total:21,pages:2};
@@ -114,8 +116,8 @@ test(
                   value = { ...f, at: new Date().toISOString() };
                 if (u.pathname === "/api/config")
                   value = {
-                    binance:connectionsConfigured?{credentialsConfigured:true,status:'CONNECTED',apiKeyMasked:'••••TEST',verification:{canTrade:true,positionMode:'ONE_WAY',assets:['USDT']}}:{credentialsConfigured:false},
-                    telegram:connectionsConfigured?{credentialsConfigured:true,enabled:true,chatIdMasked:'••••1234'}:{credentialsConfigured:false},
+                    binance:connectionsConfigured?{credentialsConfigured:true,status:'CONNECTED',apiKeyMasked:'••••TEST',lastVerifiedAt:at,verification:{canTrade:true,positionMode:'ONE_WAY',assets:['USDT']}}:{credentialsConfigured:false},
+                    telegram:connectionsConfigured?{credentialsConfigured:true,enabled:true,chatIdMasked:'••••1234',lastVerifiedAt:at}:{credentialsConfigured:false},
                     policyLimits:require("../../backend/src/services/policy-validation").policyLimits,
                     strategyLimits:require("../../backend/src/services/policy-validation").strategyLimits,
                     mode: f.mode,
@@ -135,7 +137,7 @@ test(
                 if (u.pathname === "/api/scanner")
                   value = {
                     counters: f.scan.counters,
-                    last: new Date(),
+                    last: f.scan.last,
                     regimes: { BTCUSDT: { name: "TREND_UP" } },
                     rows: [
                       {
@@ -249,7 +251,22 @@ test(
             (await evaluate("document.body.innerText.slice(0,1200)")),
         );
       };
+      async function checkTimestamps(context) {
+        const timestamps = await evaluate(`([...document.querySelectorAll('.data-timestamp,.event-timestamp')].map(e=>{
+          const style=getComputedStyle(e), localTime=e.dateTime?new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date(e.dateTime)):null;
+          return {kind:e.className,text:e.textContent,dateTime:e.dateTime,size:style.fontSize,weight:style.fontWeight,lineHeight:style.lineHeight,color:style.color,expectedColor:getComputedStyle(document.documentElement).getPropertyValue('--muted').trim(),localTime};
+        }))`);
+        for(const item of timestamps) {
+          assert.equal(item.size,'12px',context+' timestamp size');
+          assert.equal(item.weight,'400',context+' timestamp weight');
+          assert.equal(item.lineHeight,'18px',context+' timestamp line height');
+          if(item.kind==='data-timestamp')assert.equal(item.text,'Actualizado '+item.localTime,context+' exact local freshness time');
+          if(!item.dateTime)assert.ok(item.text.includes('Sin registro'),context+' absent event has no invented date');
+        }
+        assert.ok(new Set(timestamps.map(item=>item.color)).size<=1,context+' metadata colors match');
+      }
       async function checkPageFlow(route, width) {
+        await checkTimestamps(route+' '+width);
         const flow = await evaluate(`(() => {
           const root = document.querySelector('.workspace-data'), page = document.querySelector('.content');
           const gap = parseFloat(getComputedStyle(page).rowGap);
@@ -257,12 +274,12 @@ test(
           const bounds = e => { const r = e.getBoundingClientRect(); return { top:r.top, bottom:r.bottom, left:r.left, right:r.right }; };
           const sections = children.map(e => ({ label:e.querySelector('h1,h2,summary')?.textContent || e.className, ...bounds(e), mt:parseFloat(getComputedStyle(e).marginTop)||0, mb:parseFloat(getComputedStyle(e).marginBottom)||0 }));
           const spacing = sections.slice(1).map((row,i) => ({ before:sections[i].label, after:row.label, actual:row.top-sections[i].bottom, expected:gap+sections[i].mb+row.mt }));
-          const overlaps = [...root.querySelectorAll('.bottom-grid,.connections-grid,.metrics,.financial-results,.financial-support,.financial-secondary,.strategy-list,.advanced-body')].flatMap(grid => {
+          const overlaps = [...root.querySelectorAll('.bottom-grid,.connections-grid,.metrics,.financial-overview,.financial-operating-stats,.financial-results,.financial-footer,.financial-secondary,.strategy-list,.advanced-body')].flatMap(grid => {
             const rows=[...grid.children].filter(e=>e.getBoundingClientRect().height>0).map(bounds), result=[];
             rows.forEach((a,i)=>rows.slice(i+1).forEach(b=>{ if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>1 && Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1) result.push(grid.className); }));
             return result;
           });
-          const escapedBadges = [...root.querySelectorAll('.financial-meta .badge')].filter(e => { const a=bounds(e),b=bounds(e.closest('.card-heading-row'));return a.top<b.top-1||a.bottom>b.bottom+1||a.left<b.left-1||a.right>b.right+1; }).length;
+          const escapedBadges = [...root.querySelectorAll('.data-metadata .badge')].filter(e => { const a=bounds(e),b=bounds(e.closest('.card-heading-row'));return a.top<b.top-1||a.bottom>b.bottom+1||a.left<b.left-1||a.right>b.right+1; }).length;
           return { spacing, overlaps, escapedBadges };
         })()`);
         if (process.env.QA_SCREENSHOT_DIR && [1920,1440,390].includes(width)) {
@@ -385,6 +402,7 @@ test(
             await until('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Detalle")');
             await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Detalle").click()');
             await until('document.querySelector("[role=dialog]")?.innerText.includes("Apalancamiento")');
+            await checkTimestamps(route+' detail '+width);
             assert.equal(await evaluate('document.querySelector("[role=dialog]").scrollWidth<=document.querySelector("[role=dialog]").clientWidth+2'),true,route+' detail overflow '+width);
             assert.equal(await evaluate('document.querySelector("[role=dialog]").innerText.includes("Apalancamiento")'),true,'leverage visible');
             assert.equal(await evaluate('document.querySelector("[role=dialog] .contract-link").target'), '_blank');
@@ -433,6 +451,15 @@ test(
             await evaluate('document.querySelector(".markets-table a").href'),
             "https://www.binance.com/es-AR/futures/BTCUSDT",
           );
+        if(route==='/markets') {
+          const scannerRequests=requests.filter(p=>p==='/api/scanner').length;
+          f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();
+          await pause(4300);
+          assert.equal(requests.filter(p=>p==='/api/scanner').length,scannerRequests,'financial refresh does not invent a completed scan');
+          f.scan.last=new Date(new Date(f.scan.last).getTime()+60000).toISOString();
+          await until('document.querySelector(".metrics.four .event-timestamp")?.dateTime==='+JSON.stringify(f.scan.last));
+          assert.ok(requests.filter(p=>p==='/api/scanner').length>scannerRequests,'Markets refetches after completed scan');
+        }
       }
 
       const originalFinancialFixture = structuredClone(f);
@@ -476,17 +503,26 @@ test(
           const metrics=Object.fromEntries([...card.querySelectorAll('.metric')].map(e=>[e.querySelector('span').textContent,{value:e.querySelector('strong').textContent,tone:e.className}]));
           const stats=Object.fromEntries([...card.querySelectorAll('dl>div')].map(e=>[e.querySelector('dt').textContent,{value:e.querySelector('dd').textContent,tone:e.querySelector('dd').className}]));
           return {metrics,stats,title:card.querySelector('h2').textContent,description:card.querySelector('.card-head p').textContent,asOf:card.querySelector('time')?.dateTime||null,time:card.querySelector('time')?.textContent||null,
-            columns:getComputedStyle(card.querySelector('.financial-primary')).gridTemplateColumns.split(' ').length,
+            columns:getComputedStyle(card.querySelector('.financial-overview')).gridTemplateColumns.split(' ').length,
+            heroSize:parseFloat(getComputedStyle(card.querySelector('.financial-hero>strong')).fontSize),operatingSize:parseFloat(getComputedStyle(card.querySelector('.financial-operating .metric>strong')).fontSize),
+            operatingCount:card.querySelectorAll('.financial-operating .metric').length,
+            heroIsSeparate:card.querySelector('.financial-overview').firstElementChild.classList.contains('financial-hero'),
             previousTitles:[...document.querySelectorAll('main h2')].filter(e=>['Capital y resultado','Rendimiento'].includes(e.textContent)).length,
             overflow:[card,...card.querySelectorAll('.metric,dl>div')].some(e=>e.scrollWidth>e.clientWidth+2)};
         })()`);
         const c=f.capital, asset=f.settlementAsset;
         assert.equal(rendered.title,'Capital y rendimiento');
         assert.equal(rendered.previousTitles,0,'replaced both financial sections');
-        assert.equal(rendered.columns,width>1100?4:width>600?2:1,'financial primary columns '+width);
+        assert.equal(rendered.columns,width>700?2:1,'hero and operating composition '+width);
+        assert.equal(rendered.heroIsSeparate,true,'equity is a standalone hero, not a fourth peer stat');
+        assert.equal(rendered.operatingCount,3);
+        assert.ok(rendered.heroSize>rendered.operatingSize*1.35,'equity typography dominates '+width);
         assert.equal(rendered.overflow,false,'financial values fit '+width);
         assert.equal(rendered.asOf,f.asOf,'uses financial asOf, not response time');
         assert.equal(rendered.time,dataTimestamp(f.asOf));
+        assert.equal(await evaluate('document.querySelector(".scanner-last-scan .event-timestamp").dateTime'),f.scan.last,'scan has its own business clock');
+        assert.equal(await evaluate('document.querySelector(".scanner-last-scan .metadata-caption").textContent'), 'Fin del barrido de mercado. El capital se actualiza por separado.');
+        assert.equal(await evaluate('getComputedStyle(document.querySelector(".data-metadata")).gap'),'12px','shared badge/timestamp spacing');
         const timestamps=await evaluate('[...document.querySelectorAll(".data-timestamp")].map(e=>({text:e.textContent,fontSize:getComputedStyle(e).fontSize,fontWeight:getComputedStyle(e).fontWeight,lineHeight:getComputedStyle(e).lineHeight,color:getComputedStyle(e).color}))');
         for(const timestamp of timestamps) {
           assert.match(timestamp.text,/^Actualizado \d{2}:\d{2}:\d{2}$/);
@@ -569,12 +605,12 @@ test(
       await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
       f.state = 'RUNNING';
       await until('document.querySelector(".engine-card").innerText.includes("En marcha")');
-      const capitalBeforeDisconnect = await evaluate('document.querySelector(".metrics").innerText');
+      const capitalBeforeDisconnect = await evaluate('document.querySelector(".financial-card").innerText');
       backendOffline = true;
       await until('document.querySelector(".engine-card").innerText.includes("Sin conexión")');
       assert.equal(await evaluate('document.querySelector(".engine-card").innerText.includes("Último estado conocido: En marcha")'), true);
       assert.equal(await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="STOP").matches(":disabled")'), true);
-      assert.equal(await evaluate('document.querySelector(".metrics").innerText'), capitalBeforeDisconnect);
+      assert.equal(await evaluate('document.querySelector(".financial-card").innerText'), capitalBeforeDisconnect);
       assert.equal(await evaluate('document.querySelector(".engine-card .data-timestamp").textContent'), dataTimestamp(f.asOf));
       f.state = 'STOPPED'; backendOffline = false;
       await until('!document.querySelector("fieldset.workspace-data").disabled');

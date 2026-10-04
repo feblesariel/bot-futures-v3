@@ -11,6 +11,8 @@ test('freshness timestamp uses HH:mm:ss locally, consistent timezone overrides a
   assert.equal(format.dataTimestamp(at,'America/Buenos_Aires'),'Actualizado 02:03:24');
   assert.equal(format.dataTimestamp(at),'Actualizado '+new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date(at)));
   for(const value of [undefined,null,'','invalid'])assert.equal(format.dataTimestamp(value),null);
+  for(const value of [undefined,null,'','invalid'])assert.equal(format.timestampDateTime(value),undefined);
+  assert.equal(format.timestampDateTime('2026-10-04T05:03:24-03:00'),'2026-10-04T08:03:24.000Z');
 });
 
 test('opportunity score distinguishes pending active evaluation from finalized unscored signals', () => {

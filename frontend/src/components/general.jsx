@@ -2,7 +2,7 @@ import ContractLink from './contract-link';
 import React, { useState } from "react";
 import { useTrading, useApiResource } from "../trading-context";
 import { systemStatusRows } from "../system-status.mjs";
-import { pnlTone, money, signedMoney, percent, date, num, price, status } from "../format";
+import { pnlTone, money, signedMoney, percent, num, price, status } from "../format";
 import {
   PageHeader,
   Card,
@@ -17,26 +17,36 @@ import {
   Pagination,
   ErrorState,
   DataTimestamp,
+  DataMetadata,
+  EventTimestamp,
 } from "./ui";
 import { EngineControls } from "./engine-controls";
 import { Positions, PositionView, CloseOwnedPositions } from "./futures";
 function CapitalAndPerformance({ data }) {
   const c = data.capital || {}, asset = data.settlementAsset;
   const dayPnl = data.finances?.selected?.realizedPnlToday;
+  const equity = money(c.botEquity, asset), unitAt = equity.lastIndexOf(' ');
   return (
     <Card
       title="Capital y rendimiento"
       className="financial-card"
       description={data.mode === "PAPER"
-        ? `Estado financiero y resultado de la generación PAPER ${data.paperGeneration ?? 'actual'}.`
-        : "Estado financiero y resultado propio de Trading Bot V3."}
-      extra={<div className="financial-meta"><Badge tone={data.mode === "LIVE" ? "live" : "paper"}>{data.mode}</Badge><DataTimestamp timestamp={data.asOf} /></div>}
+        ? `Estado financiero actual y resultado de la generación PAPER ${data.paperGeneration ?? 'actual'}.`
+        : "Estado financiero actual y resultado propio de Trading Bot V3."}
+      extra={<DataMetadata><Badge tone={data.mode === "LIVE" ? "live" : "paper"}>{data.mode}</Badge><DataTimestamp timestamp={data.asOf} /></DataMetadata>}
     >
-      <div className="metrics financial-primary">
-        <MetricCard className="financial-hero" label="Patrimonio del bot" value={money(c.botEquity, asset)} sub="Estado actual" help="Capital inicial más PnL neto realizado y PnL no realizado." />
-        <MetricCard label="Capital disponible" value={money(c.cashFreeCapital, asset)} sub="Fondos libres de reservas" help="Capital realizado autorizado menos margen reservado. No incluye ganancias flotantes." />
-        <MetricCard label="Margen reservado" value={money(c.reservedMargin, asset)} sub="Capital comprometido" help="Reserva de las posiciones propias abiertas. No es un costo ni una pérdida." />
-        <MetricCard tone={pnlTone(c.unrealizedPnl)} label="PnL no realizado" value={signedMoney(c.unrealizedPnl, asset)} sub="Resultado flotante" />
+      <div className="financial-overview">
+        <MetricCard className={"financial-hero" + (equity.length > 20 ? " financial-hero-long" : "")} label="Patrimonio del bot"
+          value={unitAt < 0 ? equity : <>{equity.slice(0, unitAt)}{" "}<span className="financial-unit">{equity.slice(unitAt + 1)}</span></>}
+          sub="Neto realizado y flotante incluidos" help="Capital inicial más PnL neto realizado y PnL no realizado." />
+        <section className="financial-operating" aria-labelledby="financial-operating-title">
+          <h3 id="financial-operating-title">Capital operativo</h3>
+          <div className="financial-operating-stats">
+            <MetricCard label="Capital disponible" value={money(c.cashFreeCapital, asset)} help="Capital realizado autorizado menos margen reservado. No incluye ganancias flotantes." />
+            <MetricCard label="Margen reservado" value={money(c.reservedMargin, asset)} help="Reserva de las posiciones propias abiertas. No es un costo ni una pérdida." />
+            <MetricCard tone={pnlTone(c.unrealizedPnl)} label="PnL no realizado" value={signedMoney(c.unrealizedPnl, asset)} help="Resultado flotante de la exposición propia restante." />
+          </div>
+        </section>
       </div>
       <div className="financial-result">
         <h3>Resultado</h3>
@@ -46,12 +56,16 @@ function CapitalAndPerformance({ data }) {
           <div><dt title="Bruto de fills de hoy UTC menos sus comisiones. Incluye entradas, parciales y cierres; excluye funding y PnL flotante.">Neto hoy · UTC</dt><dd className={pnlTone(dayPnl)}>{signedMoney(dayPnl, asset)}</dd></div>
         </dl>
       </div>
-      <dl className="financial-secondary">
+      <footer className="financial-footer">
+        <dl className="financial-secondary financial-base" aria-label="Base del capital">
         <div><dt title="Capital inicial registrado en la cuenta financiera del bot.">Capital inicial</dt><dd>{money(c.initialEquity, asset)}</dd></div>
         <div><dt title="Fondos realizados dentro del techo autorizado; menos margen reservado da Capital disponible.">Capital realizado</dt><dd>{money(c.realizedCapital, asset)}</dd></div>
+        </dl>
+        <dl className="financial-secondary financial-costs" aria-label="Costos acumulados">
         <div><dt title="Todas las comisiones de entrada, parciales y cierre de posiciones propias abiertas y cerradas del período indicado.">Comisiones acumuladas</dt><dd>{c.accountingStatus === 'PARTIALLY_VALUED' ? "Valoración pendiente" : money(c.feesAccumulated, asset)}</dd></div>
         <div><dt title="Pagos y cobros de funding registrados con su signo. Ya están incluidos en el PnL neto realizado.">Funding acumulado</dt><dd>{signedMoney(c.fundingAccumulated, asset)}</dd></div>
-      </dl>
+        </dl>
+      </footer>
     </Card>
   );
 }
@@ -166,7 +180,10 @@ export function CommandCenter({ navigate }) {
               </div>
             ))}
           </div>
-          <p className="hint scanner-last-scan">Último escaneo: {date(f.scan?.last)}</p>
+          <div className="scanner-last-scan">
+            <EventTimestamp label="Último escaneo" timestamp={f.scan?.last} />
+            <p className="metadata-caption">Fin del barrido de mercado. El capital se actualiza por separado.</p>
+          </div>
         </Card>
       </div>
       <Card title="Posiciones abiertas" className="positions-card" extra={<CloseOwnedPositions />}>
@@ -188,7 +205,7 @@ export function CommandCenter({ navigate }) {
                   <div>
                     <strong>{e.message}</strong>
                     <small>
-                      {date(e.at)} · {e.mode}
+                      <EventTimestamp timestamp={e.at} /> · {e.mode}
                     </small>
                   </div>
                 </li>
@@ -217,11 +234,11 @@ export function CommandCenter({ navigate }) {
             </p>
           )}
           <div className="system-status-list">
-            {systemStatusRows(f, stale).map(({ label, text, detail, tone }) => (
+            {systemStatusRows(f, stale).map(({ label, text, detail, tone, eventTimestamp }) => (
               <div className="system-status-row" key={label}>
                 <div>
                   <strong>{label}</strong>
-                  <p>{detail}</p>
+                  <p>{eventTimestamp ? <EventTimestamp label={eventTimestamp.label} timestamp={eventTimestamp.at} /> : detail}</p>
                 </div>
                 <Badge tone={tone}>{text}</Badge>
               </div>
@@ -248,7 +265,7 @@ function History({ data }) {
         error={page === 1 && data.history ? null : r.error}
         rows={(history?.rows || []).map((p) => (
           <tr key={p.id}>
-            <td>{date(p.closedAt)}</td>
+            <td><EventTimestamp timestamp={p.closedAt} /></td>
             <td><ContractLink symbol={p.symbol} /></td>
             <td>{status(p.strategy)}</td>
             <td><Badge tone={p.side === "LONG" ? "good" : "warn"}>{p.side}</Badge></td>

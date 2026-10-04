@@ -13,7 +13,6 @@ import {
   percent,
   compactMoney,
   opportunityScore,
-  date,
   status,
 } from "../format";
 import {
@@ -31,6 +30,7 @@ import {
   ConfirmModal,
   Pagination,
   Icon,
+  EventTimestamp,
 } from "./ui";
 import PositionDetail from "./position-detail";
 export function PositionView({ id, close }) {
@@ -316,7 +316,7 @@ export function CloseOwnedPositions() {
 }
 export function Markets() {
   const { data } = useTrading(),
-    r = useApiResource("/scanner"),
+    r = useApiResource("/scanner", data?.scan?.last),
     [busy, setBusy] = useState(false),
     [query, setQuery] = useState(""),
     [page, setPage] = useState(1),
@@ -361,7 +361,7 @@ export function Markets() {
         <MetricCard
           label="Analizados en el último escaneo"
           value={r.data?.counters?.analyzed ?? "—"}
-          sub={date(r.data?.last)}
+          sub={<EventTimestamp label="Último escaneo" timestamp={r.data?.last} />}
         />
         <MetricCard label="Seguimiento activo" value={r.data?.counters?.activeWatch ?? "—"} />
       </div>
@@ -500,7 +500,7 @@ export function FuturesOpportunities() {
                 {opportunityScore(o)}
               </td>
               <td>{o.statusLabel || status(o.status)}</td>
-              <td>{date(o.detectedAt)}</td>
+              <td><EventTimestamp timestamp={o.detectedAt} /></td>
               <td>
                 <Button variant="ghost small" onClick={() => open(o.id)}>
                   Detalle

@@ -6,16 +6,14 @@ import {
   signedMoney,
   price,
   percent,
-  date,
   status,
   num,
   quantity,
   formatR,
   formatDuration,
   formatEntryReason,
-  timelineTime,
 } from "../format";
-import { Modal, MetricCard as Metric, Badge, BadgeGroup, DataTimestamp } from "./ui";
+import { Modal, MetricCard as Metric, Badge, BadgeGroup, DataTimestamp, EventTimestamp } from "./ui";
 import { positionTimelineEvents } from '../position-timeline.mjs';
 import { CommissionLine, commissionSummary } from "./commissions";
 
@@ -195,9 +193,7 @@ function PositionTimeline({ position, pending }) {
     <ol className="position-timeline">
       {events.map((event) => (
         <li key={event.id}>
-          <time title={date(event.at)} dateTime={event.at || undefined}>
-            {timelineTime(event.at)}
-          </time>
+          <EventTimestamp timestamp={event.at} compact />
           <div className="timeline-event">
             <h4>
               {String(event.reason || "").startsWith("SAFETY_FLATTEN")
@@ -442,7 +438,7 @@ export default function PositionDetail({ position, close }) {
             </section>
           )}
           <EntryExplanation position={position} />
-          <details className="technical"><summary>Evidencia técnica y ejecución</summary><p>Apalancamiento: {initial.leverage ?? position.leverage ?? "—"}×</p><dl className="compact-details">{(position.Fills||[]).map((fill,i)=><div key={fill.id||i}><dt>Fill · {date(fill.executedAt)}</dt><dd>{level(fill.price)} · {qty(fill.quantity)}</dd></div>)}</dl><pre>{JSON.stringify({orders:position.Orders,fills:position.Fills,entry:position.entryContext || position.thesis,liquidationPrice:position.liquidationPrice},null,2)}</pre></details>
+          <details className="technical"><summary>Evidencia técnica y ejecución</summary><p>Apalancamiento: {initial.leverage ?? position.leverage ?? "—"}×</p><dl className="compact-details">{(position.Fills||[]).map((fill,i)=><div key={fill.id||i}><dt>Fill · <EventTimestamp timestamp={fill.executedAt} /></dt><dd>{level(fill.price)} · {qty(fill.quantity)}</dd></div>)}</dl><pre>{JSON.stringify({orders:position.Orders,fills:position.Fills,entry:position.entryContext || position.thesis,liquidationPrice:position.liquidationPrice},null,2)}</pre></details>
         </>
       )}
     </Modal>

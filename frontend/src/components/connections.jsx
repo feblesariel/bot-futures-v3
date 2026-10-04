@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { useApiResource } from '../trading-context';
-import { date } from '../format';
-import { PageHeader, Card, Badge, Button, FormField, ErrorState, LoadingState, AdvancedSection, Alert, Modal } from './ui';
+import { PageHeader, Card, Badge, Button, FormField, ErrorState, LoadingState, AdvancedSection, Alert, Modal, EventTimestamp } from './ui';
 
 const notifications = { engine: 'Inicio, detención y recuperación', entry: 'Posición abierta', partial: 'Parcial realizada', protection: 'Stop y protección', close: 'Posición cerrada', risk: 'Bloqueo de riesgo', incident: 'Incidentes importantes' };
 function ConnectionFacts({ rows }) {
@@ -103,7 +102,7 @@ export default function Connections() {
           ['Modo de posición', !bc ? '—' : b.verification?.positionMode === 'ONE_WAY' ? 'Unidireccional' : b.verification?.positionMode === 'HEDGE' ? 'Cobertura' : 'Sin verificar'],
           ['Margen', 'Aislado por contrato · requerido para LIVE'],
           ['Stablecoins', (b.verification?.assets || []).join(' · ') || (bc ? 'Sin verificar' : '—')],
-          ['Última verificación', b.lastVerifiedAt ? date(b.lastVerifiedAt) : '—'],
+          ['Última verificación', <EventTimestamp timestamp={b.lastVerifiedAt} />],
         ]} />
         <p className="hint">PAPER utiliza datos públicos. Las credenciales sólo son necesarias para LIVE.</p>
         <div className="connection-actions">
@@ -114,7 +113,7 @@ export default function Connections() {
         <ConnectionFacts rows={[
           ['Estado', !tc ? 'Pendiente de configuración' : t.enabled ? 'Notificaciones activas' : 'Notificaciones desactivadas'],
           ['Bot', tc ? 'Configurado' : 'Sin configurar'], ['Chat', t.chatIdMasked || 'Sin configurar'],
-          ['Última prueba', t.lastVerifiedAt ? date(t.lastVerifiedAt) : 'Sin prueba registrada'],
+          ['Última prueba', <EventTimestamp timestamp={t.lastVerifiedAt} />],
         ]} />
         <p className="hint">Se notifican únicamente eventos operativos importantes.</p>
         <div className="connection-actions">
