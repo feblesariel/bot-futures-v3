@@ -48,14 +48,14 @@ function CapitalAndPerformance({ data }) {
           </div>
         </section>
       </div>
-      <div className="financial-result">
-        <h3>Resultado</h3>
+      <section className="financial-result" aria-labelledby="financial-result-title">
+        <h3 id="financial-result-title">Resultado</h3>
         <dl className="financial-results">
           <div><dt title="Neto de toda la generación/historial propio: bruto menos comisiones más funding. Incluye parciales y costos de posiciones abiertas.">PnL neto realizado</dt><dd className={pnlTone(c.netPnl)}>{signedMoney(c.netPnl, asset)}</dd></div>
           <div><dt title="Neto realizado más PnL flotante del mismo corte financiero.">PnL acumulado</dt><dd className={pnlTone(c.accumulatedPnl)}>{signedMoney(c.accumulatedPnl, asset)}</dd></div>
           <div><dt title="Bruto de fills de hoy UTC menos sus comisiones. Incluye entradas, parciales y cierres; excluye funding y PnL flotante.">Neto hoy · UTC</dt><dd className={pnlTone(dayPnl)}>{signedMoney(dayPnl, asset)}</dd></div>
         </dl>
-      </div>
+      </section>
       <footer className="financial-footer">
         <dl className="financial-secondary financial-base" aria-label="Base del capital">
         <div><dt title="Capital inicial registrado en la cuenta financiera del bot.">Capital inicial</dt><dd>{money(c.initialEquity, asset)}</dd></div>
@@ -181,7 +181,7 @@ export function CommandCenter({ navigate }) {
             ))}
           </div>
           <div className="scanner-last-scan">
-            <EventTimestamp label="Último escaneo" timestamp={f.scan?.last} />
+            <DataTimestamp timestamp={f.scan?.last} source="Último escaneo completado" />
             <p className="metadata-caption">Fin del barrido de mercado. El capital se actualiza por separado.</p>
           </div>
         </Card>
@@ -238,7 +238,7 @@ export function CommandCenter({ navigate }) {
               <div className="system-status-row" key={label}>
                 <div>
                   <strong>{label}</strong>
-                  <p>{eventTimestamp ? <EventTimestamp label={eventTimestamp.label} timestamp={eventTimestamp.at} /> : detail}</p>
+                  <p>{eventTimestamp ? <DataTimestamp timestamp={eventTimestamp.at} source={eventTimestamp.label} /> : detail}</p>
                 </div>
                 <Badge tone={tone}>{text}</Badge>
               </div>

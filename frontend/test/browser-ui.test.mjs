@@ -67,6 +67,7 @@ test(
     };
     let connectionsConfigured=false, binanceSaves=0, telegramSaves=0;
     let backendOffline = false;
+    const reviewRequests=[];
     const at=new Date().toISOString();
     const position={tickSize:'0.01',id:1,symbol:'BTCUSDT',mode:'PAPER',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,entryPrice:60000,currentPrice:60300,markPrice:60300,quantity:.01,remainingQuantity:.01,notional:600,margin:200,leverage:3,initialRiskUsd:12,plannedRiskUsd:12,stopPrice:58800,currentStop:58800,targetPrice:62640,unrealizedPnl:3,currentR:.25,fees:.27,funding:0,netPnl:-.27,openedAt:at,policySnapshot:p,thesis:{initialExecution:{entryPrice:60000,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12},opportunity:{strategy:'TREND_PULLBACK',regime:'TREND_UP',regimeConfidence:72,score:74,expectedRR:2.2,reasons:['Corrección observada y recuperación de momentum con estructura intacta.']}}};
     position.exitState={stopUpdates:[{reason:'BREAK_EVEN',price:60050,at}]}; position.currentStop=60050;
@@ -79,7 +80,7 @@ test(
     f.history={rows:[{...position,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT'}],total:21,pages:2};
     const op={id:7,symbol:'BTCUSDT',strategy:'TREND_PULLBACK',direction:'LONG',status:'EXECUTED',statusLabel:'Ejecutada',score:74,scoreMin:60,detectedAt:at,positionId:1,mode:'PAPER',settlementAsset:'USDT'};
     const opDetail={...op,tickSize:"0.01",participation:.83,conclusion:'Entrada ejecutada y protegida.',regime:{name:'TREND_UP',confidence:72},setupExplanation:position.thesis.opportunity.reasons,checklist:['regime','setup','structure','momentum','volume','confirmation','capital','spread'].map(key=>({key,label:key,state:'PASS'})),tradePlan:{entry:60000,stop:58800,target:62640,rewardRisk:2.2,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12,riskPct:.24},timeline:[{type:'OPPORTUNITY_CREATED',key:'detected',title:'Tesis detectada',at},{type:'CONFIRMATION_CONFIRMED',key:'confirmed',title:'Confirmación conseguida',at},{type:'OPPORTUNITY_EXECUTED',key:'entry',title:'Entrada ejecutada',at}],technical:{code:'EXECUTED'}};
-    const known=new Set(['/api/binance','/api/telegram','/api/logout','/api/session','/api/overview','/api/config','/api/scanner','/api/decision-opportunities/counts','/api/decision-opportunities','/api/decision-opportunities/7','/api/positions/1','/api/portfolio','/api/history','/api/engine/start','/api/engine/stop']);
+    const known=new Set(['/api/binance','/api/telegram','/api/logout','/api/session','/api/overview','/api/config','/api/scanner','/api/decision-opportunities/counts','/api/decision-opportunities','/api/decision-opportunities/7','/api/positions/1','/api/positions/1/paper-review','/api/portfolio','/api/history','/api/engine/start','/api/engine/stop']);
     const server = await createServer({
       root: path.resolve(import.meta.dirname, ".."),
       configFile: false,
@@ -95,6 +96,12 @@ test(
                 if (u.pathname === '/api/overview' && backendOffline) { req.socket.destroy(); return; }
                 if(!known.has(u.pathname)){res.statusCode=404;res.end('{}');return;}
                 let value = { rows: [], total: 0, pages: 1 };
+                if(u.pathname==='/api/positions/1/paper-review'){
+                  let body='';for await(const chunk of req)body+=chunk;const request=JSON.parse(body);reviewRequests.push(request);await pause(250);
+                  assert.equal(request.expectedRecoveryAt,position.exitState.recovery.at);
+                  position.exitState.recovery={...position.exitState.recovery,status:request.action==='CLOSE'?'CLOSED':'RESUMED'};
+                  if(request.action==='CLOSE')position.status='CLOSED';value={success:true};
+                }
                 if(['/api/binance','/api/telegram'].includes(u.pathname)) {
                   for await (const chunk of req) { /* Consume only synthetic test credentials. */ }
                   await pause(600);
@@ -103,7 +110,7 @@ test(
                   connectionsConfigured=true;value={ok:true};
                 }
                 if(u.pathname === '/api/positions/1') {
-                  value={...position,asOf:f.asOf,...require('../../backend/src/services/position-history').projectPositionHistory(position,[],[],[])};
+                  value={...position,asOf:f.asOf,paperRecoveryLevels:require('../../backend/src/services/paper-recovery').recoveryLevels(position),...require('../../backend/src/services/position-history').projectPositionHistory(position,[],[],[])};
                   const be=value.managementTimeline.find(e=>e.type==='BREAK_EVEN_ACTIVATED');
                   value.managementTimeline.push({...be}); // Duplicate identity tests frontend defense.
                 }
@@ -299,6 +306,10 @@ test(
         await evaluate('window.scrollTo(0,0)');
       }
       async function checkConnectionModals(width, configured=false) {
+        await checkTimestamps('connections '+width);
+        const connectionTimes=await evaluate('[...document.querySelectorAll(".connection-card .data-timestamp")].map(e=>({text:e.textContent,dateTime:e.dateTime,title:e.title}))');
+        assert.equal(connectionTimes.length,configured?2:0,'only recorded connection checks have a timestamp');
+        for(const timestamp of connectionTimes){assert.equal(timestamp.text,dataTimestamp(at));assert.equal(timestamp.dateTime,at);}
         const before=await evaluate('[...document.querySelectorAll(".connection-card")].map(c=>({width:c.getBoundingClientRect().width,height:c.getBoundingClientRect().height}))');
         assert.equal(await evaluate('document.querySelectorAll(".connection-card input,.connection-card details").length'),0,'status cards never contain forms');
         for(const [i,name] of ['Binance','Telegram'].entries()) {
@@ -457,7 +468,7 @@ test(
           await pause(4300);
           assert.equal(requests.filter(p=>p==='/api/scanner').length,scannerRequests,'financial refresh does not invent a completed scan');
           f.scan.last=new Date(new Date(f.scan.last).getTime()+60000).toISOString();
-          await until('document.querySelector(".metrics.four .event-timestamp")?.dateTime==='+JSON.stringify(f.scan.last));
+          await until('document.querySelector(".metrics.four .data-timestamp")?.dateTime==='+JSON.stringify(f.scan.last));
           assert.ok(requests.filter(p=>p==='/api/scanner').length>scannerRequests,'Markets refetches after completed scan');
         }
       }
@@ -487,6 +498,40 @@ test(
       }
       Object.assign(f,originalFinancialFixture);
 
+      const savedExit=structuredClone(position.exitState),savedStatus=position.status;
+      const reviewFixture={status:'MANUAL_REVIEW_REQUIRED',at,price:60300,firstFreshAt:at,firstFreshPrice:60300,lastKnownAt:at,lastKnownPrice:60000,fillsInferred:false};
+      position.exitState={...savedExit,recovery:reviewFixture};f.positions=[position];
+      await call('Page.navigate',{url:origin+'/'});await until('document.body.innerText.includes("Revisión requerida")');
+      for(const width of [1920,1440,1280,1024,768,390]){
+        await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});
+        await evaluate('[...document.querySelectorAll(".positions-card button")].find(e=>e.textContent.trim()==="Detalle").click()');
+        await until('!!document.querySelector(".position-detail .alert button")');
+        assert.equal(await evaluate('(() => {const alert=document.querySelector(".position-detail .alert");return alert.querySelector("button").getBoundingClientRect().top-alert.querySelector("p").getBoundingClientRect().bottom>=12;})()'),true,'review detail action spacing '+width);
+        if(process.env.QA_SCREENSHOT_DIR){const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(path.join(process.env.QA_SCREENSHOT_DIR,'review-notice-'+width+'.png'),Buffer.from(shot.data,'base64'));}
+        await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
+        await evaluate('[...document.querySelectorAll(".positions-card button")].find(e=>e.textContent.trim()==="Resolver revisión").click()');
+        await until('!!document.querySelector(".paper-review-options")');
+        await checkTimestamps('paper review '+width);
+        assert.equal(await evaluate('document.querySelector(".paper-review-modal").scrollWidth<=document.querySelector(".paper-review-modal").clientWidth+2'),true,'review modal fits '+width);
+        assert.equal(await evaluate('[...document.querySelectorAll(".paper-review-options,.paper-review-options>label,.paper-review-modal .modal-body")].every(e=>e.scrollWidth<=e.clientWidth+2)'),true,'review content fits '+width);
+        assert.equal(await evaluate('[...document.querySelectorAll(".paper-review-options input")].every(e=>e.getBoundingClientRect().width<=20)'),true,'review choices retain compact controls '+width);
+        assert.equal(await evaluate('[...document.querySelectorAll(".paper-review-options input")].map(e=>e.value).join(",")'),'CONTINUE,CLOSE');
+        assert.equal(await evaluate('document.querySelector(".paper-review-modal").innerText.includes("sin fills retroactivos")'),true);
+        if(process.env.QA_SCREENSHOT_DIR){const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(path.join(process.env.QA_SCREENSHOT_DIR,'paper-review-'+width+'.png'),Buffer.from(shot.data,'base64'));}
+        await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
+      }
+      for(const action of ['CONTINUE','CLOSE']){
+        position.exitState={...savedExit,recovery:structuredClone(reviewFixture)};position.status='OPEN_PROTECTED';f.positions=[position];f.asOf=new Date().toISOString();
+        await call('Page.navigate',{url:origin+'/'});await until('document.body.innerText.includes("Revisión requerida")');
+        await evaluate('[...document.querySelectorAll(".positions-card button")].find(e=>e.textContent.trim()==="Resolver revisión").click()');await until('!!document.querySelector(".paper-review-options")');
+        await evaluate('document.querySelector(".paper-review-options input[value='+action+']").click()');
+        const before=reviewRequests.length;
+        await evaluate('[...document.querySelectorAll(".paper-review-modal button")].find(e=>e.textContent.startsWith("Confirmar")).click();[...document.querySelectorAll(".paper-review-modal button")].find(e=>e.textContent.startsWith("Confirmar")).click()');
+        await until('!document.querySelector(".paper-review-modal")');assert.equal(reviewRequests.length,before+1,'one explicit resolution request');assert.equal(reviewRequests.at(-1).action,action);
+        assert.equal(position.quantity,.01);assert.equal(position.currentStop,60050);
+      }
+      position.exitState=savedExit;position.status=savedStatus;Object.assign(f,originalFinancialFixture);
+
       for (const state of ['RUNNING', 'PAUSED', 'STOPPED']) {
         f.state = state;
         await call('Page.navigate', { url: origin + '/configuration' });
@@ -507,6 +552,8 @@ test(
             heroSize:parseFloat(getComputedStyle(card.querySelector('.financial-hero>strong')).fontSize),operatingSize:parseFloat(getComputedStyle(card.querySelector('.financial-operating .metric>strong')).fontSize),
             operatingCount:card.querySelectorAll('.financial-operating .metric').length,
             heroIsSeparate:card.querySelector('.financial-overview').firstElementChild.classList.contains('financial-hero'),
+            resultColumns:getComputedStyle(card.querySelector('.financial-results')).gridTemplateColumns.split(' ').length,
+            resultPanels:[...card.querySelectorAll('.financial-results>div')].map(e=>{const s=getComputedStyle(e),box=e.getBoundingClientRect(),label=e.querySelector('dt').getBoundingClientRect(),value=e.querySelector('dd').getBoundingClientRect();return{height:box.height,left:box.left,top:box.top,labelLeft:label.left,valueLeft:value.left,labelBottom:label.bottom,valueTop:value.top,padding:parseFloat(s.paddingLeft),border:s.borderTopWidth,background:s.backgroundColor};}),
             previousTitles:[...document.querySelectorAll('main h2')].filter(e=>['Capital y resultado','Rendimiento'].includes(e.textContent)).length,
             overflow:[card,...card.querySelectorAll('.metric,dl>div')].some(e=>e.scrollWidth>e.clientWidth+2)};
         })()`);
@@ -516,11 +563,25 @@ test(
         assert.equal(rendered.columns,width>700?2:1,'hero and operating composition '+width);
         assert.equal(rendered.heroIsSeparate,true,'equity is a standalone hero, not a fourth peer stat');
         assert.equal(rendered.operatingCount,3);
+        assert.equal(rendered.resultColumns,width>700?3:1,'result panels responsive columns '+width);
+        assert.equal(rendered.resultPanels.length,3,'one contained panel per result metric');
+        for(const panel of rendered.resultPanels){
+          assert.ok(Math.abs(panel.height-rendered.resultPanels[0].height)<1,'result panels equal height '+width);
+          assert.ok(panel.padding>=18,'result panels have internal breathing room');
+          assert.equal(panel.border,'1px','result panels have a subtle boundary');
+          assert.notEqual(panel.background,'rgba(0, 0, 0, 0)','result panels have a contained surface');
+          assert.ok(Math.abs(panel.labelLeft-panel.valueLeft)<1,'result labels and values align');
+          assert.ok(panel.valueTop-panel.labelBottom>=9,'result value appears below its label');
+          if(width>700)assert.ok(Math.abs(panel.top-rendered.resultPanels[0].top)<1,'desktop result panels align');
+        }
         assert.ok(rendered.heroSize>rendered.operatingSize*1.35,'equity typography dominates '+width);
         assert.equal(rendered.overflow,false,'financial values fit '+width);
         assert.equal(rendered.asOf,f.asOf,'uses financial asOf, not response time');
         assert.equal(rendered.time,dataTimestamp(f.asOf));
-        assert.equal(await evaluate('document.querySelector(".scanner-last-scan .event-timestamp").dateTime'),f.scan.last,'scan has its own business clock');
+        assert.equal(await evaluate('document.querySelector(".scanner-last-scan .data-timestamp").dateTime'),f.scan.last,'scan retains its actual completion time');
+        assert.equal(await evaluate('document.querySelector(".scanner-last-scan .data-timestamp").textContent'),dataTimestamp(f.scan.last),'Scanner uses the same visible update format');
+        assert.ok(await evaluate('document.querySelector(".scanner-last-scan .data-timestamp").title.includes("Último escaneo completado")'),'scan source remains available in tooltip');
+        assert.equal(await evaluate('document.querySelector(".system-status-list .data-timestamp").textContent'),dataTimestamp(f.system.publicRest.at),'REST check uses standard format with its own timestamp');
         assert.equal(await evaluate('document.querySelector(".scanner-last-scan .metadata-caption").textContent'), 'Fin del barrido de mercado. El capital se actualiza por separado.');
         assert.equal(await evaluate('getComputedStyle(document.querySelector(".data-metadata")).gap'),'12px','shared badge/timestamp spacing');
         const timestamps=await evaluate('[...document.querySelectorAll(".data-timestamp")].map(e=>({text:e.textContent,fontSize:getComputedStyle(e).fontSize,fontWeight:getComputedStyle(e).fontWeight,lineHeight:getComputedStyle(e).lineHeight,color:getComputedStyle(e).color}))');

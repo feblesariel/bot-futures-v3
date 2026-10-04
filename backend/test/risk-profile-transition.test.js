@@ -97,7 +97,9 @@ test('restart restores each original entry policy independently of current globa
     await f.engine.initialize(); assert.equal(f.bot.state, 'STOPPED');
     assert.deepEqual(f.positions.map(financialSnapshot), before);
     assert.equal(f.engine.exits.recovered.size, 3);
-    await f.engine.exits.onPrice(f.positions[0].symbol, 100.1);
+    const now=Date.now();
+    f.positions[0].exitState={...f.positions[0].exitState,lastObservedAt:new Date(now-1000).toISOString(),lastObservedPrice:100};
+    await f.engine.exits.onPrice(f.positions[0].symbol, 100.1,now,null,null,{openTime:Math.floor(now/300000)*300000,low:100,high:100.1});
     assert.equal(f.positions[0].exitState.recovery.status, 'RESUMED'); assert.equal(f.closes.length, 0);
     assert.equal(f.fills.length, 0); assert.equal(f.bot.policy.riskProfile, 'AGGRESSIVE');
   } finally { clearInterval(f.engine.reconcileTimer); }

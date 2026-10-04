@@ -280,6 +280,7 @@ const labels = {
   PAPER_SETTLEMENT_CHANGE: "Moneda de la cuenta PAPER actualizada",
   PAPER_ACCOUNT_RESET: "Cuenta PAPER restablecida",
   MANUAL: "Cierre manual",
+  PAPER_RECOVERY_MANUAL: "Cierre manual de revisión PAPER",
   regime: "Régimen",
   setup: "Calidad de la señal",
   structure: "Estructura",

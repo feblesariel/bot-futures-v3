@@ -62,8 +62,7 @@ class AutonomousEngine {
       this.portfolio,
     );
     this.exits = new ExitManager(this.execution, events, (position, closedAt) =>
-      this.positionClosed(position, closedAt),
-    );
+      this.positionClosed(position, closedAt), {readCandles:args=>this.binance.candles(args)});
     this.learning = new LearningEngine();
     this.market = new MarketService(
       binance,
@@ -1023,7 +1022,7 @@ class AutonomousEngine {
         if (!this.market.fresh(symbol)) continue;
         const exitMarket = this.universe.get(symbol);
         const executionContext = exitMarket ? { spreadPct: exitMarket.spreadPct, quoteVolume: exitMarket.quoteVolume, volatility: managementFeatures?.['5m']?.atrPct ?? exitMarket.volatility, source: 'LAST_PUBLIC_SCAN_AND_CURRENT_FEATURES' } : null;
-        await this.exits.onPrice(symbol, current.close, Date.now(), managementFeatures, executionContext);
+        await this.exits.onPrice(symbol, current.close, Date.now(), managementFeatures, executionContext, current);
         const bot = await this.config();
         if (
           this.databaseBlocked || cfg.databaseLeaseReady === false ||
@@ -1199,6 +1198,7 @@ class AutonomousEngine {
     const metadata = this.universe.get(position.symbol), filters = metadata?.filters || [];
     const cached = this.binance.filters?.get(position.symbol);
     const enriched = { ...view, ...(this.exits.checkpoints.get(position.id)?.values || {}), ...(isExternal(position) ? { external: true, currentR: null, externalExposure: externalPositionExposure(position) } : {}), tickSize: view.tickSize || cached?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize || position.exchangeSnapshot?.tick || position.exchangeSnapshot?.filters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize || position.thesis?.opportunity?.featuresSnapshot?.exchangeFilters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize, stepSize: view.stepSize || cached?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE' && n(f.stepSize) > 0)?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize };
+    if(position.mode==='PAPER'&&position.exitState?.recovery?.status==='MANUAL_REVIEW_REQUIRED')enriched.paperRecoveryLevels=require('./paper-recovery').recoveryLevels(position);
     const audit = projectPositionHistory(enriched);
     return audit ? { ...enriched, initialExposure: audit.initialExposure, currentExposure: audit.currentExposure, realizedResult: audit.realizedResult, unrealizedResult: audit.unrealizedResult, riskEvolution: audit.riskEvolution, stopEvolution: audit.stopEvolution, managementState: audit.managementState } : enriched;
   }

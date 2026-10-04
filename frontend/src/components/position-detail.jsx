@@ -13,7 +13,8 @@ import {
   formatDuration,
   formatEntryReason,
 } from "../format";
-import { Modal, MetricCard as Metric, Badge, BadgeGroup, DataTimestamp, EventTimestamp } from "./ui";
+import { Modal, MetricCard as Metric, Badge, BadgeGroup, DataTimestamp, EventTimestamp, Button, Alert } from "./ui";
+import {paperReviewDescription} from './paper-review';
 import { positionTimelineEvents } from '../position-timeline.mjs';
 import { CommissionLine, commissionSummary } from "./commissions";
 
@@ -213,7 +214,7 @@ function PositionTimeline({ position, pending }) {
     </p>
   );
 }
-export default function PositionDetail({ position, close }) {
+export default function PositionDetail({ position, close, onReview }) {
   const closed = position.status === "CLOSED",
     external =
       position.external ||
@@ -335,6 +336,10 @@ export default function PositionDetail({ position, close }) {
         </span>
       </header>
       <DataTimestamp timestamp={position.asOf} />
+      {!closed&&position.mode==='PAPER'&&position.exitState?.recovery?.status==='MANUAL_REVIEW_REQUIRED'&&<Alert>
+        <strong>Revisión requerida después de una desconexión</strong><p>{paperReviewDescription}</p>
+        {onReview&&<Button variant="primary" onClick={onReview}>Resolver revisión</Button>}
+      </Alert>}
       <div className="position-headline metrics">
         <Metric
           label={

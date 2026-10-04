@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { useApiResource } from '../trading-context';
-import { PageHeader, Card, Badge, Button, FormField, ErrorState, LoadingState, AdvancedSection, Alert, Modal, EventTimestamp } from './ui';
+import { PageHeader, Card, Badge, Button, FormField, ErrorState, LoadingState, AdvancedSection, Alert, Modal, DataTimestamp } from './ui';
 
 const notifications = { engine: 'Inicio, detención y recuperación', entry: 'Posición abierta', partial: 'Parcial realizada', protection: 'Stop y protección', close: 'Posición cerrada', risk: 'Bloqueo de riesgo', incident: 'Incidentes importantes' };
 function ConnectionFacts({ rows }) {
@@ -102,7 +102,7 @@ export default function Connections() {
           ['Modo de posición', !bc ? '—' : b.verification?.positionMode === 'ONE_WAY' ? 'Unidireccional' : b.verification?.positionMode === 'HEDGE' ? 'Cobertura' : 'Sin verificar'],
           ['Margen', 'Aislado por contrato · requerido para LIVE'],
           ['Stablecoins', (b.verification?.assets || []).join(' · ') || (bc ? 'Sin verificar' : '—')],
-          ['Última verificación', <EventTimestamp timestamp={b.lastVerifiedAt} />],
+          ['Verificación', b.lastVerifiedAt ? <DataTimestamp timestamp={b.lastVerifiedAt} source="Última verificación Binance" /> : 'Sin registro'],
         ]} />
         <p className="hint">PAPER utiliza datos públicos. Las credenciales sólo son necesarias para LIVE.</p>
         <div className="connection-actions">
@@ -113,7 +113,7 @@ export default function Connections() {
         <ConnectionFacts rows={[
           ['Estado', !tc ? 'Pendiente de configuración' : t.enabled ? 'Notificaciones activas' : 'Notificaciones desactivadas'],
           ['Bot', tc ? 'Configurado' : 'Sin configurar'], ['Chat', t.chatIdMasked || 'Sin configurar'],
-          ['Última prueba', <EventTimestamp timestamp={t.lastVerifiedAt} />],
+          ['Prueba', t.lastVerifiedAt ? <DataTimestamp timestamp={t.lastVerifiedAt} source="Última prueba Telegram" /> : 'Sin registro'],
         ]} />
         <p className="hint">Se notifican únicamente eventos operativos importantes.</p>
         <div className="connection-actions">

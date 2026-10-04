@@ -31,13 +31,15 @@ import {
   Pagination,
   Icon,
   EventTimestamp,
+  DataTimestamp,
 } from "./ui";
 import PositionDetail from "./position-detail";
+import PaperReviewModal from './paper-review';
 export function PositionView({ id, close }) {
-  const { data } = useTrading();
+  const { data,refresh } = useTrading(),[reviewing,setReviewing]=useState(false);
   const r = useApiResource("/positions/" + id, data?.asOf);
   return r.data ? (
-    <PositionDetail position={r.data} close={close} />
+    reviewing?<PaperReviewModal position={r.data} close={()=>setReviewing(false)} resolved={async()=>{await refresh();await r.reload({background:true});}}/>:<PositionDetail position={r.data} close={close} onReview={()=>setReviewing(true)}/>
   ) : (
     <Modal title="Detalle de posición" close={close}>
       {r.error ? (
@@ -106,7 +108,7 @@ export function Positions({ positions = [] }) {
                 SL {price(p.currentStop ?? p.stopPrice, p.tickSize)}
               </span>
               <small>TP {price(p.targetPrice, p.tickSize)}</small>
-              {p.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED' && <small className="system-status-warning">Revisión PAPER requerida: secuencia durante desconexión desconocida. Gestión automática suspendida.</small>}
+              {p.mode==='PAPER'&&p.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED' && <small className="system-status-warning position-review-warning" title="Revisión requerida después de una desconexión">Revisión requerida · gestión pausada</small>}
             </td>
             <td className="position-actions-cell">
               <div className="button-group position-actions">
@@ -122,7 +124,7 @@ export function Positions({ positions = [] }) {
                       setError(null);
                     }}
                   >
-                    Cerrar
+                    {p.mode==='PAPER'&&p.exitState?.recovery?.status==='MANUAL_REVIEW_REQUIRED'?'Resolver revisión':'Cerrar'}
                   </Button>
                 )}
               </div>
@@ -134,7 +136,7 @@ export function Positions({ positions = [] }) {
       {selected && (
         <PositionView id={selected} close={() => setSelected(null)} />
       )}{" "}
-      {closing && (
+      {closing?.mode==='PAPER'&&closing?.exitState?.recovery?.status==='MANUAL_REVIEW_REQUIRED'?<PaperReviewView position={closing} close={()=>setClosing(null)} resolved={refresh}/>:closing && (
         <ConfirmModal
           title={"Cerrar " + closing.symbol}
           close={() => setClosing(null)}
@@ -159,6 +161,10 @@ export function Positions({ positions = [] }) {
       )}
     </>
   );
+}
+function PaperReviewView({position,close,resolved}) {
+  const {data}=useTrading(),resource=useApiResource(`/positions/${position.id}`,data?.asOf);
+  return resource.data?<PaperReviewModal position={resource.data} close={close} resolved={resolved}/>:<Modal title="Resolver revisión PAPER" close={close}>{resource.error?<ErrorState error={resource.error} retry={resource.reload}/>:<LoadingState/>}</Modal>;
 }
 export function CloseOwnedPositions() {
   const { data, refresh } = useTrading(),
@@ -361,7 +367,7 @@ export function Markets() {
         <MetricCard
           label="Analizados en el último escaneo"
           value={r.data?.counters?.analyzed ?? "—"}
-          sub={<EventTimestamp label="Último escaneo" timestamp={r.data?.last} />}
+          sub={<DataTimestamp timestamp={r.data?.last} source="Último escaneo completado" />}
         />
         <MetricCard label="Seguimiento activo" value={r.data?.counters?.activeWatch ?? "—"} />
       </div>

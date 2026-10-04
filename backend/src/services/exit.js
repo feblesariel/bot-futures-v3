@@ -9,36 +9,85 @@ function stopCloseReason(position) {
   return 'STOP_LOSS';
 }
 class ExitManager {
-  constructor(execution, events, onClosed = () => {}) {
+  constructor(execution, events, onClosed = () => {}, options = {}) {
     Object.assign(this, { execution, events, onClosed });
     this.busy = new Set();
     this.checkpoints = new Map();
     this.recovered = new Set();
+    this.reviewChecks = new Map();
+    this.paperRecovery = new (require('./paper-recovery').PaperRecovery)(options.readCandles);
   }
   restorePaper(positions) {
     for (const position of positions) if (position.mode === 'PAPER') this.recovered.add(position.id);
   }
-  async recoveryGate(position, price, now) {
+  async recoveryGate(position, price, now, currentCandle) {
     if (position.mode !== 'PAPER') return false;
-    if (position.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED') return true;
-    if (!this.recovered.has(position.id)) return false;
-    const entry = n(position.entryPrice), stop = n(position.currentStop) || n(position.stopPrice),
-      target = n(position.targetPrice), long = position.side === 'LONG',
-      rules = position.policySnapshot?.strategyPolicies?.[position.strategy] || position.policySnapshot?.exitRules?.[position.strategy] || {},
-      unit = Math.abs(entry - n(position.stopPrice)), r = unit ? (price - entry) * (long ? 1 : -1) / unit : 0;
-    const crossed = (long ? price <= stop || price >= target : price >= stop || price <= target) ||
-      (rules.partialAtR && !position.partialTaken && r >= n(rules.partialAtR)) ||
-      (rules.breakEvenAtR && r >= n(rules.breakEvenAtR) && (stop - entry) * (long ? 1 : -1) < 0) ||
-      (rules.trailingAtR && r >= n(rules.trailingAtR)) ||
-      (rules.timeStopHours && now - new Date(position.openedAt).getTime() > n(rules.timeStopHours) * 3600000 && r < 0.25);
-    const recovery = { status: crossed ? 'MANUAL_REVIEW_REQUIRED' : 'RESUMED', reason: crossed ? 'DOWNTIME_SEQUENCE_UNKNOWN' : 'FRESH_PRICE_BASELINE',
-      at: new Date(now).toISOString(), price, lastPersistedAt: position.updatedAt, fillsInferred: false };
+    const previous=position.exitState?.recovery, review=previous?.status==='MANUAL_REVIEW_REQUIRED';
+    if (!review && !this.recovered.has(position.id)) {
+      const observed=this.checkpoints.get(position.id)?.observation?.lastObservedAt || position.exitState?.lastObservedAt;
+      if (observed && now-new Date(observed).getTime()>require('../config').staleMs) this.recovered.add(position.id);
+      else return previous?.resumeAfter ? now<=new Date(previous.resumeAfter).getTime() : false;
+    }
+    if(review && now<(this.reviewChecks.get(position.id)||0))return true;
+    this.reviewChecks.set(position.id,now+60000);
+    const proof=await this.paperRecovery.assess(position,price,now,currentCandle);
+    const recovery={...(review?previous:{}),status:proof.safe?'RESUMED':'MANUAL_REVIEW_REQUIRED',reason:proof.safe?'NO_LEVEL_CROSSED':'DOWNTIME_SEQUENCE_UNKNOWN',
+      at:previous?.status==='MANUAL_REVIEW_REQUIRED'?previous.at:new Date(now).toISOString(),
+      price:previous?.status==='MANUAL_REVIEW_REQUIRED'?previous.price:price,
+      lastPersistedAt:previous?.status==='MANUAL_REVIEW_REQUIRED'?previous.lastPersistedAt:position.updatedAt,
+      lastKnownPrice:position.exitState?.lastObservedPrice ?? null,lastKnownAt:position.exitState?.lastObservedAt ?? null,
+      firstFreshPrice:review?(previous.firstFreshPrice??previous.price):price,firstFreshAt:review?(previous.firstFreshAt??previous.at):new Date(now).toISOString(),
+      lastAssessmentAt:new Date(now).toISOString(),evidence:proof,fillsInferred:false,
+      ...(proof.safe?{resumeAfter:new Date(now).toISOString()}:{}),};
     const funding = position.fundingState || {}, next = n(funding.nextFundingTime), interval = Math.max(1, n(funding.intervalHours || 8)) * 3600000;
     const fundingState = next && next <= now ? { ...funding, skippedDuringDowntime: { from: next, until: now }, nextFundingTime: next + (Math.floor((now - next) / interval) + 1) * interval } : funding;
-    await position.update({ exitState: { ...position.exitState, recovery }, fundingState });
+    const persisted=await this.execution.paperTransaction(async transaction=>{
+      const current=await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE});
+      if(!current||current.mode!=='PAPER'||current.status!=='OPEN_PROTECTED')return false;
+      const exitState={...current.exitState,recovery,...(proof.safe?{lastObservedAt:new Date(now).toISOString(),lastObservedPrice:price}:{})};
+      await current.update({exitState,fundingState},{transaction});position.set({exitState,fundingState});return true;
+    });
     this.recovered.delete(position.id);
-    await this.events.add('PAPER_PRICE_RECOVERY', `${position.symbol}: ${recovery.reason}.`, crossed ? 'WARN' : 'INFO', { positionId: position.id, symbol: position.symbol, ...recovery });
+    if(persisted&&(!review||proof.safe))await this.events.add('PAPER_PRICE_RECOVERY', `${position.symbol}: ${recovery.reason}.`, proof.safe?'INFO':'WARN', { positionId: position.id, symbol: position.symbol, mode:'PAPER', ...recovery });
     return true;
+  }
+  async resolvePaperReview(positionId, action, expectedRecoveryAt, actorId, freshPrice) {
+    const fail=(message,code='PAPER_REVIEW_CONFLICT',status=409)=>Object.assign(Error(message),{code,status});
+    if(!['CONTINUE','CLOSE'].includes(action)||!expectedRecoveryAt)throw fail('Seleccione una resolución PAPER válida.','PAPER_REVIEW_INPUT',400);
+    const bot=await db.Configuration.findOne({where:{singletonKey:1}});
+    if(bot.mode!=='PAPER')throw fail('Esta resolución sólo está disponible en PAPER.','PAPER_REVIEW_NOT_AVAILABLE');
+    let position=await db.Position.findByPk(positionId);
+    if(!position||position.mode!=='PAPER'||!position.managedByBot||position.strategy==='IMPORTED')throw fail('Sólo se resuelven posiciones PAPER propias.','PAPER_REVIEW_NOT_AVAILABLE');
+    if(position.settlementAsset!==bot.settlementAsset||position.paperGeneration!==bot.paperGeneration)throw fail('La posición no pertenece al contexto PAPER actual.','PAPER_REVIEW_NOT_AVAILABLE');
+    if(this.busy.has(position.symbol))throw fail('La posición está procesando un precio. Reintente.','POSITION_BUSY');
+    this.busy.add(position.symbol);
+    try {
+      const recovery=position.exitState?.recovery;
+      if(recovery?.at!==expectedRecoveryAt)throw fail('La revisión cambió. Actualice el detalle antes de resolver.');
+      if(recovery?.resolution?.action===action)return {success:true,alreadyResolved:true};
+      if(recovery?.status!=='MANUAL_REVIEW_REQUIRED'||position.status!=='OPEN_PROTECTED')throw fail('La posición ya no tiene esta revisión pendiente.');
+      const observation=freshPrice(position.symbol),now=Date.now();
+      if(!observation||!Number.isFinite(Number(observation.price))||Number(observation.price)<=0||!Number.isFinite(Number(observation.at))||now-Number(observation.at)>require('../config').staleMs)throw fail('Espere un precio PAPER fresco.','MARKET_STALE');
+      const resolution={action,actorId,at:new Date(now).toISOString(),price:Number(observation.price),priceAsOf:new Date(observation.at).toISOString(),fillsInferred:false};
+      if(action==='CLOSE') {
+        if(!await this.execution.closePaper(position,resolution.price,'PAPER_RECOVERY_MANUAL',1,observation.executionContext))throw fail('El cierre no pudo aplicarse.');
+        await this.onClosed(position,new Date());
+      }
+      await this.execution.paperTransaction(async transaction=>{
+        const bot=await db.Configuration.findOne({where:{singletonKey:1},transaction,lock:transaction.LOCK.UPDATE});
+        const current=await db.Position.findByPk(positionId,{transaction,lock:transaction.LOCK.UPDATE});
+        if(bot.mode!=='PAPER'||current?.exitState?.recovery?.at!==expectedRecoveryAt||
+          (action==='CONTINUE'&&current?.exitState?.recovery?.status!=='MANUAL_REVIEW_REQUIRED'))throw fail('Cambió el contexto PAPER.');
+        const next={...current.exitState,recovery:{...current.exitState.recovery,status:action==='CLOSE'?'CLOSED':'RESUMED',reason:action==='CLOSE'?'USER_CLOSE_CURRENT_PRICE':'USER_CONTINUE_CURRENT_STATE',resolution,
+          ...(action==='CONTINUE'?{resumeAfter:resolution.at}:{})},...(action==='CONTINUE'?{lastObservedAt:resolution.at,lastObservedPrice:resolution.price}:{})};
+        const funding=current.fundingState||{},due=n(funding.nextFundingTime),interval=Math.max(1,n(funding.intervalHours||8))*3600000;
+        const fundingState=due&&due<=now?{...funding,skippedDuringDowntime:{from:due,until:now},nextFundingTime:due+(Math.floor((now-due)/interval)+1)*interval}:funding;
+        await current.update({exitState:next,fundingState},{transaction});
+        await db.Event.create({mode:'PAPER',type:'PAPER_REVIEW_RESOLVED',level:'INFO',message:`${current.symbol}: revisión resuelta desde el estado actual.`,metadata:{positionId:current.id,symbol:current.symbol,recoveryAt:expectedRecoveryAt,...resolution}},{transaction});
+      });
+      this.recovered.delete(positionId);this.checkpoints.delete(positionId);this.reviewChecks.delete(positionId);
+      return {success:true,action};
+    } finally {this.busy.delete(position.symbol);}
   }
   async applyFunding(position, price, now) {
     const state = position.fundingState || {},
@@ -200,7 +249,7 @@ class ExitManager {
     if(position.policySnapshot?.strategyEngineVersion!=='3.1'||rules.exitMode!=='PARTIAL_RUNNER')return true;
     return position.partialTaken===true&&(Number(position.currentStop)-Number(position.entryPrice))*(position.side==='LONG'?1:-1)>=0;
   }
-  async onPrice(symbol, price, now = Date.now(), currentFeatures = null, executionContext = null) {
+  async onPrice(symbol, price, now = Date.now(), currentFeatures = null, executionContext = null, recoveryCandle = null) {
     if (this.busy.has(symbol)) return;
     this.busy.add(symbol);
     try {
@@ -208,7 +257,7 @@ class ExitManager {
         where: { mode: (await db.Configuration.findOne({ where: { singletonKey: 1 }, attributes: ["mode"] })).mode, symbol, status: "OPEN_PROTECTED", managedByBot: true },
       });
       for (let position of positions) {
-        if (await this.recoveryGate(position, n(price), now)) continue;
+        if (await this.recoveryGate(position, n(price), now, recoveryCandle)) continue;
         position = await this.applyFunding(position, price, now);
         if (!position || position.status !== 'OPEN_PROTECTED') continue;
         const cached = this.checkpoints.get(position.id);

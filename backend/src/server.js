@@ -644,6 +644,22 @@ async function main() {
     }),
   );
   app.post(
+    "/api/positions/:id/paper-review",
+    wrap(async(req,res)=>{
+      if(engine.contextBusy||engine.stopping||engine.closeAll.busy)throw fault('Espere a que termine la operación del motor.','CONTEXT_BUSY',409);
+      engine.manualPositionActions++;
+      try {
+        const result=await engine.exits.resolvePaperReview(Number(req.params.id),req.body.action,req.body.expectedRecoveryAt,req.user.id,symbol=>{
+          const candle=engine.market.books.get(symbol)?.['5m']?.at(-1);
+          if(!engine.market.fresh(symbol)||!candle)return null;
+          const market=engine.universe.get(symbol);
+          return {price:candle.close,at:engine.market.last.get(symbol),executionContext:market?{spreadPct:market.spreadPct,quoteVolume:market.quoteVolume,volatility:market.volatility,source:'LAST_PUBLIC_SCAN'}:null};
+        });
+        res.json(result);
+      } finally {engine.manualPositionActions--;}
+    }),
+  );
+  app.post(
     "/api/positions/:id/close",
     wrap(async (req, res) => {
       if(engine.contextBusy || engine.stopping || engine.closeAll.busy)throw fault('Espere a que termine la operación del motor.','CONTEXT_BUSY',409);
