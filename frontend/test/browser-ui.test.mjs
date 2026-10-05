@@ -755,6 +755,49 @@ test(
         assert.equal(await evaluate('document.querySelector("[role=dialog] .button.danger").textContent'),'Eliminar');
         await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(x=>x.textContent==="Cancelar").click()');
       }
+      const priorFinancial = { mode: f.mode, policy: f.policy, capital: f.capital, asOf: f.asOf };
+      const startRequests = requests.filter(x => x === '/api/engine/start').length;
+      // API fixtures only. Open/cancel LIVE confirmation; never submit PLAY.
+      const startCuts = [
+        { name: 'initial', equity: 98, authorization: 98, operating: 98, riskBasis: 98, reserve: 0, available: 98, reinvestmentMode: 'AUTOMATIC' },
+        { name: 'loss-after-stop', equity: 95, authorization: 98, operating: 95, riskBasis: 95, reserve: 0, available: 95, reinvestmentMode: 'AUTOMATIC' },
+        { name: 'profit-on', equity: 105, authorization: 105, operating: 105, riskBasis: 105, reserve: 0, available: 105, reinvestmentMode: 'AUTOMATIC' },
+        { name: 'profit-off', equity: 105, authorization: 98, operating: 98, riskBasis: 98, reserve: 0, available: 98, reinvestmentMode: 'OFF' },
+        { name: 'reserved-margin', equity: 95, authorization: 98, operating: 95, riskBasis: 95, reserve: 20, available: 75, reinvestmentMode: 'AUTOMATIC' },
+        { name: 'backend-account-constraints', equity: 95, authorization: 98, operating: 90, riskBasis: 90, reserve: 20, available: 65, reinvestmentMode: 'AUTOMATIC' },
+        { name: 'estimated-equity', equity: 95, authorization: 98, operating: 95, riskBasis: 95, reserve: 0, available: 95, reinvestmentMode: 'AUTOMATIC', estimated: true },
+        { name: 'unavailable-accounting', missing: true },
+      ];
+      for (const cut of startCuts) {
+        f.mode = 'LIVE'; f.policy = { ...p, allocatedCapital: 98 }; f.asOf = new Date().toISOString();
+        f.capital = cut.missing ? null : { authorizedCapital: cut.authorization, botEquity: cut.equity,
+          operatingCapital: cut.operating, riskBasis: cut.riskBasis, reservedMargin: cut.reserve,
+          availableCapital: cut.available, cashFreeCapital: 75, reinvestmentMode: cut.reinvestmentMode,
+          botEquityEstimated: !!cut.estimated, asOf: f.asOf };
+        await call('Page.navigate', { url: origin + '/' }); await until('!!document.querySelector(".engine-card")');
+        await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").click()');
+        await until('!!document.querySelector("[role=dialog]")');
+        const summary = await evaluate('Object.fromEntries([...document.querySelectorAll("[role=dialog] .confirmation-summary > div")].map(e=>[e.querySelector("span").textContent,e.querySelector("strong").textContent]))');
+        const expected = {
+          'Capital asignado': money(98, 'USDT'), 'Capital autorizado actual': money(cut.authorization, 'USDT'),
+          [cut.estimated ? 'Patrimonio actual del bot (estimado)' : 'Patrimonio actual del bot']: money(cut.equity, 'USDT'),
+          'Capital operativo actual': money(cut.operating, 'USDT'), 'Base actual de riesgo': money(cut.riskBasis, 'USDT'),
+          'Margen reservado': money(cut.reserve, 'USDT'), 'Margen disponible para entradas': money(cut.available, 'USDT'),
+          'Perfil de riesgo': 'Moderado', 'Riesgo máximo por operación': '0,50 %',
+        };
+        assert.deepEqual(summary, expected, cut.name + ' uses backend financial values, without allocation fallback');
+        const copy = await evaluate('document.querySelector("[role=dialog]").innerText');
+        assert.ok(copy.includes('conservan el patrimonio'), cut.name + ' continuation copy');
+        if (cut.missing || cut.estimated) assert.ok(copy.includes('patrimonio exacto está pendiente'), cut.name + ' no invented exact equity');
+        else assert.ok(copy.includes('Reinversión ' + (cut.reinvestmentMode === 'OFF' ? 'OFF' : 'ON')), cut.name + ' existing reinvestment policy');
+        for (const width of [1440, 390]) {
+          await call('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: width < 600 });
+          assert.equal(await evaluate('document.querySelector("[role=dialog]").scrollWidth<=document.querySelector("[role=dialog]").clientWidth+2'), true, cut.name + ' modal width ' + width);
+        }
+        await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');
+      }
+      assert.equal(requests.filter(x => x === '/api/engine/start').length, startRequests, 'LIVE modal QA sends no start requests');
+      Object.assign(f, priorFinancial);
       await call("Page.navigate", { url: origin + "/" });
       await until('!!document.querySelector(".engine-card")');
       await evaluate(

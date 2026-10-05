@@ -10,8 +10,8 @@ const limitEffect =
   "Aumentarlo permite más exposición; reducirlo limita las operaciones admitidas. No garantiza un mejor resultado.";
 export const futuresFields = {
   allocatedCapital: field(
-    "Capital autorizado",
-    "Fondos que Futuros puede utilizar. El resto del saldo de Binance no amplía esta autorización.",
+    "Capital asignado",
+    "Autorización base, no saldo ni depósito. Con reinversión ON se amplía con ganancias netas realizadas y confirmadas. Las pérdidas reducen el capital operativo; el resto del saldo de Binance no amplía el patrimonio propio.",
     "moneda seleccionada",
     "Mayor que 0",
     limitEffect,

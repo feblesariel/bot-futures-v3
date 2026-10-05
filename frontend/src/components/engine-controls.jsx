@@ -2,10 +2,11 @@ import React, { useState } from "react";
 import { api } from "../api";
 import { useTrading } from "../trading-context";
 import { money, num } from "../format";
-import { Button, Modal, Alert, ErrorState, Icon } from "./ui";
+import { Button, Modal, Alert, ErrorState, Icon, DataTimestamp } from "./ui";
 export function EngineControls({ navigate, compact = false }) {
   const { data, refresh, stale } = useTrading(),
     f = data,
+    c = f.capital || {},
     [modal, setModal] = useState(false),
     [busy, setBusy] = useState(false),
     [accepted, setAccepted] = useState(false),
@@ -63,17 +64,41 @@ export function EngineControls({ navigate, compact = false }) {
             autónoma dentro de los límites configurados.
           </p>
           <div className="confirmation-summary">
+            {[
+              ["Capital asignado", f.policy.allocatedCapital, "Autorización base configurada; no es el saldo actual ni un depósito."],
+              ["Capital autorizado actual", c.authorizedCapital, "Autorización base más ganancias realizadas cuya reinversión permite la política."],
+              [c.botEquityEstimated ? "Patrimonio actual del bot (estimado)" : "Patrimonio actual del bot", c.botEquity, "Patrimonio propio realizado y flotante; incluye pérdidas, comisiones y funding."],
+              ["Capital operativo actual", c.operatingCapital, "Capital limitado por autorización, patrimonio propio y respaldo de cuenta. No descuenta el margen reservado."],
+              ["Base actual de riesgo", c.riskBasis, "Base financiera de los porcentajes de riesgo; con reinversión OFF tampoco supera el capital inicial."],
+              ["Margen reservado", c.reservedMargin, "Compromiso de posiciones propias abiertas; no es una pérdida."],
+              ["Margen disponible para entradas", c.availableCapital, "Capacidad tras reservas, margen utilizado y restricciones del patrimonio y Binance."],
+            ].map(([label, value, help]) => (
+              <div key={label}>
+                <span title={help}>{label}</span>
+                <strong>{money(value, f.settlementAsset)}</strong>
+              </div>
+            ))}
             <div>
-              <span>Capital autorizado</span>
-              <strong>
-                {money(f.policy.allocatedCapital, f.settlementAsset)}
-              </strong>
+              <span>Perfil de riesgo</span>
+              <strong>{({ CONSERVATIVE: "Conservador", BALANCED: "Moderado", AGGRESSIVE: "Agresivo" })[f.policy.riskProfile] || "Personalizado"}</strong>
             </div>
             <div>
               <span>Riesgo máximo por operación</span>
               <strong>{num(f.policy.maxRiskPerTradePct, 2, 2)} %</strong>
             </div>
           </div>
+          <DataTimestamp timestamp={c.asOf || f.asOf} />
+          <p className="hint">
+            {c.reinvestmentMode === "AUTOMATIC"
+              ? "Reinversión ON: las ganancias netas realizadas y confirmadas amplían la autorización. Las ganancias flotantes no la amplían."
+              : c.reinvestmentMode === "OFF"
+                ? "Reinversión OFF: las ganancias permanecen en el patrimonio, sin ampliar la autorización ni la base de riesgo."
+                : "La política de reinversión está pendiente de validación."}
+            {" "}STOP, PLAY y reiniciar el backend conservan el patrimonio y el historial financiero.
+          </p>
+          {(!f.capital || c.botEquityEstimated) && (
+            <Alert>El patrimonio exacto está pendiente de validación. Los importes ausentes no se reemplazan por el capital asignado; el inicio comprobará el estado financiero.</Alert>
+          )}
           {f.mode === "LIVE" && (
             <>
               <Alert>
