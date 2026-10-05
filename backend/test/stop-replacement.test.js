@@ -28,7 +28,7 @@ function fixture(options={}){
       }
       assert.equal(params.reduceOnly,true);assert.equal(params.positionSide,'BOTH');assert.equal(params.quantity,'1');
       if(options.closeAbsent)throw Object.assign(Error('timeout'),{code:'ORDER_UNCERTAIN'});
-      const o={...params,clientOrderId:params.newClientOrderId,orderId:'close',status:'FILLED',executedQty:'1',avgPrice:'108'};remote.set(o.clientOrderId,o);remotePosition=null;trades.push({orderId:'close',side:'SELL',qty:'1'});
+      const o={...params,clientOrderId:params.newClientOrderId,orderId:'close',status:'FILLED',executedQty:'1',avgPrice:'108'};remote.set(o.clientOrderId,o);remotePosition=null;trades.push({id:1,symbol:p.symbol,orderId:'close',side:'SELL',qty:'1'});
       if(options.closeTimeout)throw Object.assign(Error('timeout'),{code:'ORDER_UNCERTAIN'});return o;
     },
     safetyRead:async method=>method==='futuresPositionRisk'?(remotePosition?[remotePosition]:[]):method==='futuresUserTrades'?trades:method==='futuresAllOrders'?[...remote.values()].filter(o=>o.orderId==='close'):method==='futuresOpenOrders'?[]:[...remote.values()].filter(o=>o.status==='NEW')};

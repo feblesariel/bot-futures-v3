@@ -27,18 +27,22 @@ function installProcessHandlers({ target = process, logger, shutdown, context = 
     const identifiers = {};
     for (const key of ['component', 'operation', 'symbol', 'positionId', 'orderId', 'clientOrderId'])
       if (error?.[key] != null) identifiers[key] = sanitize(error[key]);
-    const details = { reason, origin, error: safeException(error), context: { ...context(), ...identifiers } };
+    let captured = {};
+    try { captured = context(); } catch { captured = { diagnosticError: 'CONTEXT_UNAVAILABLE' }; }
+    const details = { reason, origin, error: safeException(error), context: { ...captured, ...identifiers } };
     if (error) {
       // Write synchronously before awaiting shutdown or depending on MySQL.
-      record(details);
-      logger.fatal(details, reason === 'unhandledRejection' ? 'unhandled rejection' : 'uncaught exception');
+      try { record(details); } catch { /* Disk failure cannot prevent shutdown. */ }
+      try { logger.fatal(details, reason === 'unhandledRejection' ? 'unhandled rejection' : 'uncaught exception'); } catch {}
       target.exitCode = 1;
     }
     if (terminating) return;
     terminating = true;
     Promise.resolve().then(() => shutdown(reason)).catch(failure => {
       const details = { reason: 'SHUTDOWN_FAILED', error: safeException(failure) };
-      record(details); logger.fatal(details, 'shutdown failed'); target.exitCode = 1;
+      try { record(details); } catch {}
+      try { logger.fatal(details, 'shutdown failed'); } catch {}
+      target.exitCode = 1;
     });
   };
   const handlers = {
@@ -50,21 +54,26 @@ function installProcessHandlers({ target = process, logger, shutdown, context = 
   return () => { for (const [name, handler] of Object.entries(handlers)) target.removeListener(name, handler); };
 }
 function journal(directory) {
-  fs.mkdirSync(directory, { recursive: true });
+  try { fs.mkdirSync(directory, { recursive: true }); } catch { /* Record exposes its own failure status. */ }
   const filename = path.join(directory, 'process-incidents.jsonl');
+  const status = { state: 'CONFIRMED', failures: 0, lastErrorCode: null };
   return {
-    filename,
-    record: details => fs.appendFileSync(filename, JSON.stringify({ at: new Date().toISOString(), pid: process.pid, ...details }) + '\n', { mode: 0o600 }),
+    filename, status,
+    record: details => {
+      try { fs.appendFileSync(filename, JSON.stringify({ at: new Date().toISOString(), pid: process.pid, ...details }) + '\n', { mode: 0o600 }); status.state = 'CONFIRMED'; }
+      catch (error) { Object.assign(status, { state: 'DEGRADED', failures: status.failures + 1, lastErrorCode: error.code || 'JOURNAL_WRITE_FAILED' }); }
+    },
     last: () => {
-      if (!fs.existsSync(filename)) return null;
-      const fd = fs.openSync(filename, 'r');
+      let fd;
       try {
+        if (!fs.existsSync(filename)) return null;
+        fd = fs.openSync(filename, 'r');
         const size = fs.fstatSync(fd).size, buffer = Buffer.alloc(Math.min(size, 65536));
         fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
         const line = buffer.toString().trim().split('\n').at(-1);
         return line ? JSON.parse(line) : null;
       } catch { return { reason: 'INCIDENT_JOURNAL_UNREADABLE' }; }
-      finally { fs.closeSync(fd); }
+      finally { if (fd != null) { try { fs.closeSync(fd); } catch {} } }
     },
   };
 }

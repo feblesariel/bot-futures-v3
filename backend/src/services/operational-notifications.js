@@ -5,7 +5,7 @@ const { projectPositionHistory, historicalSize } = require('./position-history')
 const plain = row => row?.toJSON ? row.toJSON() : row;
 const keyed = key => where(json('metadata.key'), key);
 const positionEvents = new Set(['POSITION_OPENED','POSITION_CLOSED','POSITION_PARTIAL','STOP_UPDATED','STRATEGY_COOLDOWN']);
-const criticalEvents = new Set(['UNPROTECTED_AUTO_CLOSE','UNPROTECTED_CLOSE_FAILED','LIVE_OWNERSHIP_CONFLICT','LIVE_ORDER_ERROR','PROTECTION_FAILED','SAFETY_POSITION_CLOSED']);
+const criticalEvents = new Set(['UNPROTECTED_AUTO_CLOSE','UNPROTECTED_CLOSE_FAILED','LIVE_OWNERSHIP_CONFLICT','LIVE_ORDER_ERROR','PROTECTION_FAILED','SAFETY_POSITION_CLOSED','LEASE_LOST','LIVE_RECONCILIATION_TIMEOUT','BINANCE_AUTH_FAILURE']);
 
 class OperationalNotifications {
   constructor(engine, telegram, { now = () => Date.now(), trailingIntervalMs = 60000 } = {}) {
@@ -96,6 +96,7 @@ class OperationalNotifications {
     if (criticalEvents.has(event.type)) {
       const p=meta.positionId?await db.Position.findByPk(meta.positionId):null;
       Object.assign(data,{symbol:p?.symbol,reason:event.type==='UNPROTECTED_CLOSE_FAILED'?'SAFETY_CLOSE_FAILED':meta.reason||p?.thesis?.safetyClose?.reason||(event.type==='LIVE_OWNERSHIP_CONFLICT'?event.type:'EXECUTION_FAILED'),safetyCloseRequested:event.type==='UNPROTECTED_AUTO_CLOSE',safetyCloseFailed:event.type==='UNPROTECTED_CLOSE_FAILED',state:event.type==='UNPROTECTED_CLOSE_FAILED'?'RECONCILING':p?.status||data.state});
+      if(['LEASE_LOST','LIVE_RECONCILIATION_TIMEOUT','BINANCE_AUTH_FAILURE'].includes(event.type))data.reason=event.type==='LIVE_RECONCILIATION_TIMEOUT'?'RECONCILIATION_TIMEOUT':event.type;
       type=event.type==='SAFETY_POSITION_CLOSED'?'SAFETY_CLOSED':'CRITICAL';
     } else if (meta.to==='RUNNING' && meta.reason==='AUTO_RECOVERY') {
       const incident=await db.Event.findOne({where:{mode:event.mode,type:'ENGINE_STATE_CHANGED',id:{[Op.lt]:event.id},[Op.and]:where(json('metadata.to'),'DEGRADED')},order:[['id','DESC']]});

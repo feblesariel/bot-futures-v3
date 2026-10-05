@@ -259,3 +259,28 @@ test('persistent reconciliation becomes explicit DEGRADED and still recovers whe
   assert.equal(incident.recoveryBlocker, 'ORDER_UNCERTAIN');
   f.orders[0].status = 'REJECTED'; await f.engine.recoverDegraded(); assert.equal(f.bot.state, 'RUNNING');
 });
+
+for(const [code,source] of [['ER_LOCK_DEADLOCK','DATABASE'],['ETIMEDOUT','SCANNER'],['ENETUNREACH','MAINTENANCE'],['BINANCE_RATE_LIMIT','SCANNER']])
+test(`safe ${source}/${code} recovery runs full validation and resumes an authorized session`,async()=>{
+  const f=fixture();await f.engine.fail(Object.assign(Error('transient'),{code}),source);
+  assert.equal(f.engine.degradation.autoRecoverable,true);f.engine.lastScan=new Date(Date.now()+1);
+  await f.engine.recoverDegraded();assert.equal(f.bot.state,'RUNNING');assert.equal(f.engine.degradation,null);
+});
+
+test('transient fault does not resume when accounting/preflight cannot prove safety',async()=>{
+  const f=fixture();await f.engine.fail(Object.assign(Error('deadlock'),{code:'ER_LOCK_DEADLOCK'}),'DATABASE');
+  f.engine.liveReadiness=async()=>({checks:[{code:'ACCOUNT_TRADING',ok:false}]});await f.engine.recoverDegraded();assert.equal(f.bot.state,'DEGRADED');
+});
+
+test('auth failure never becomes automatic LIVE recovery',async()=>{
+  const f=fixture();await f.engine.fail(Object.assign(Error('key revoked'),{code:'-2015'}),'MAINTENANCE');
+  assert.equal(f.engine.degradation.autoRecoverable,false);await f.engine.recoverDegraded();assert.notEqual(f.bot.state,'RUNNING');
+});
+
+test('documented transient POST rejection resumes only after full financial validation; auth rejection stays manual',async()=>{
+  for(const binanceCode of [-1008,'HTTP_503_SERVICE_UNAVAILABLE',-2015]){
+    const f=fixture();await f.engine.fail(Object.assign(Error('rejected'),{code:'BINANCE_ORDER_REJECTED',binanceCode,positionIds:[2]}),'EXECUTION');
+    assert.equal(f.engine.degradation.autoRecoverable,binanceCode!==-2015);f.engine.lastScan=new Date(Date.now()+1);
+    await f.engine.recoverDegraded();assert.equal(f.bot.state==='RUNNING',binanceCode!==-2015);
+  }
+});

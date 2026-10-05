@@ -7,6 +7,8 @@ const jwt = require("jsonwebtoken");
 
 test("startup initializes one engine, holds ownership and exposes current status", async () => {
   const calls = { initialize: 0, shutdown: 0, notifications: 0 };
+  let credentialsPhase = false;
+  const credentialClient = { client: { old: 'read' }, writeClient: { old: 'write' } };
   const futures = {
     mode: "PAPER",
     state: "STOPPED",
@@ -29,16 +31,17 @@ test("startup initializes one engine, holds ownership and exposes current status
     sequelize: { authenticate: async () => {}, close: async () => {}, transaction: async work => work({}) },
     User: { findOne: async () => ({id:1,email:'qa@example.test',passwordHash:await require('bcryptjs').hash('qa-password',4)}) },
     Event: { findAll: async () => [] },
-    ExchangeCredential: { findOne: async () => null },
+    ExchangeCredential: { findOne: async () => null, count: async () => 0, destroy: async () => {} },
     // Configuration must not mutate existing financial rows or query them to
     // forbid a profile-only change. Any such access fails the integration test.
-    Position: new Proxy({}, { get() { throw Error('Profile save touched positions'); } }),
+    Position: new Proxy({}, { get(target, property) { if (credentialsPhase && property === 'count') return async () => 0; throw Error('Profile save touched positions'); } }),
     Order: new Proxy({}, { get() { throw Error('Profile save touched orders'); } }),
     Fill: new Proxy({}, { get() { throw Error('Profile save touched fills'); } }),
   };
   class Engine {
     constructor() {
       this.market = { snapshot: () => futures.market };
+      this.binance = {snapshot:()=>({cooldownUntil:null,lastFailure:null})};
       this.closeAll = { busy: false };
     }
     async initialize() {
@@ -82,9 +85,13 @@ test("startup initializes one engine, holds ownership and exposes current status
     loaded.push(name);
     if (name === "./models") return db;
     if (name === "./config") return cfg;
+    if (name === './services/binance') return class { constructor() { return credentialClient; } };
+    if (name === './services/secrets') return class { async saveBinance(key, secret) { calls.savedCredentials = [key, secret]; } };
     if (name === "pino")
       return Object.assign(() => ({ info() {}, warn() {}, error() {}, fatal() {} }), { multistream() {}, destination() {} });
     if (name === './services/runtime-safety') return { ...require('../src/services/runtime-safety'), journal: () => ({ last: () => null, record() {} }) };
+    if (name === './services/operational-logging') return {resilientDestination:()=>({stream:{write(){}},status:{state:'CONFIRMED'},failed(){}}),resilientLogger:logger=>logger};
+    if (name === './services/runtime-observability') return {runtimeObservability:()=>({snapshot:()=>({memory:{rss:123},eventLoop:{p99Ms:1},databasePool:null}),close(){}})};
     if (name === "./services/engine") return Engine;
     if (name === "./services/schema") return {verify: async () => {}};
     if (name === "./services/session") return require("../src/services/session");
@@ -121,7 +128,7 @@ test("startup initializes one engine, holds ownership and exposes current status
       require: localRequire,
       module,
       __dirname: path.join(__dirname, "../src"),
-      process: { env: {}, on() {}, uptime: () => 0 },
+      process: { env: {}, on() {}, stdout:{on(){}},stderr:{on(){}}, uptime: () => 0 },
       console: { log() {} },
       setTimeout,
       clearTimeout,
@@ -167,6 +174,9 @@ test("startup initializes one engine, holds ownership and exposes current status
     assert.equal(healthBody.uptimeSeconds, 0);
     assert.equal(healthBody.reconciliation.blocker, 'POSITION_UNPROTECTED');
     assert.ok(Date.parse(healthBody.reconciliation.lastAttemptAt));
+    assert.equal(healthBody.runtime.memory.rss,123);
+    assert.equal(healthBody.logging.backend.state,'CONFIRMED');
+    assert.equal(healthBody.binance.cooldownUntil,null);
     futures.state = 'RUNNING'; futures.systemHealth = 'DEGRADED';
     futures.decisionPersistence = { state: 'DEGRADED', incidents: [{ operation: 'OBSERVE_DETECTION', symbol: 'ETHUSDT', dbCode: 'ER_LOCK_DEADLOCK' }] };
     const persistenceHealth = await (await fetch(url + '/health')).json();
@@ -179,6 +189,15 @@ test("startup initializes one engine, holds ownership and exposes current status
     assert.equal(body.system.state, 'ATTENTION');
     assert.equal(body.system.marketData, "CONNECTED");
     assert.equal(body.system.credentials.credentialsConfigured, false);
+    futures.state = 'STOPPED'; credentialsPhase = true;
+    const savedCredentials = await fetch(url + '/api/binance', { method: 'POST', headers: writeHeaders, body: JSON.stringify({ apiKey: 'isolated-key', apiSecret: 'isolated-secret' }) });
+    assert.equal(savedCredentials.status, 200);
+    assert.deepEqual(calls.savedCredentials, ['isolated-key', 'isolated-secret']);
+    assert.equal(credentialClient.client, null);
+    assert.equal(credentialClient.writeClient, null, 'credential rotation must invalidate the client that signs financial writes');
+    credentialClient.client = { old: 'read' }; credentialClient.writeClient = { old: 'write' };
+    assert.equal((await fetch(url + '/api/binance', { method: 'DELETE', headers: writeHeaders })).status, 200);
+    assert.equal(credentialClient.client, null); assert.equal(credentialClient.writeClient, null);
     assert.equal((await fetch(url+'/api/session')).status,401);
     assert.equal((await fetch(url+'/api/logout',{method:'POST',headers})).status,403);
     const logout=await fetch(url+'/api/logout',{method:'POST',headers:{...headers,'x-requested-with':'TradingBotV3'}});

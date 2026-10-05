@@ -481,7 +481,7 @@ class ExecutionService {
     // Do not delay the hard stop for accounting. Once protected, confirm actual
     // entry commissions and recheck the net budget before authorizing entries.
     let fills=[];
-    try {fills=(await this.binance.trades(position.symbol, {startTime:new Date(position.openedAt).getTime() - 60000,limit:1000})).filter(fill => String(fill.orderId) === String(entry.orderId));}
+    try {fills=require('./live-trades').uniqueTrades((await this.binance.trades(position.symbol, {startTime:new Date(position.openedAt).getTime() - 60000,limit:1000})).filter(fill => String(fill.orderId) === String(entry.orderId)));}
     catch(error){await position.update({thesis:{...position.thesis,commissionAccounting:{status:'FILL_UNKNOWN',settlementAsset:position.settlementAsset,commissions:[],pendingReason:'USER_TRADES_READ_FAILED',entryOrderId:String(entry.orderId),readErrorCode:error.code||'BINANCE_REQUEST_FAILED'}}});return;}
     if (Math.abs(fills.reduce((sum, fill) => sum + n(fill.qty), 0) - qty) > 1e-8) {await position.update({thesis:{...position.thesis,commissionAccounting:{status:'FILL_UNKNOWN',settlementAsset:position.settlementAsset,commissions:[],pendingReason:'ENTRY_TRADES_INCOMPLETE',entryOrderId:String(entry.orderId)}}});return;}
     for (const fill of fills) await db.Fill.findOrCreate({where:{mode:'LIVE',symbol:position.symbol,positionId:position.id,exchangeTradeId:String(fill.id)},defaults:{positionId:position.id,orderId:entryResult.local.id,mode:'LIVE',symbol:position.symbol,exchangeTradeId:String(fill.id),side:fill.side,quantity:fill.qty,price:fill.price,commission:fill.commission,commissionAsset:fill.commissionAsset,realizedPnl:fill.realizedPnl,expectedPrice:position.expectedEntryPrice,slippagePct:position.actualSlippagePct,executedAt:new Date(n(fill.time))}});
@@ -502,6 +502,11 @@ class ExecutionService {
     await position.update({ status: "OPEN_PROTECTED" });
   }
   async flattenUnprotected(position) {
+    // A previous emergency MARKET remains authoritative through timeout,
+    // restart and periodic retries. Never allocate a competing CLOSE intent.
+    if (await db.Order.findOne({ where: { mode:'LIVE', positionId:position.id, kind:'CLOSE',
+      status: { [require('sequelize').Op.notIn]: ['CANCELED','CANCELLED','REJECTED','EXPIRED','NOT_SENT'] } } }))
+      throw Object.assign(Error('Cierre de seguridad pendiente de conciliación.'), { code:'ORDER_UNCERTAIN',positionIds:[position.id] });
     const remote = (await this.binance.positions()).find(
       (row) =>
         row.symbol === position.symbol && Math.abs(n(row.positionAmt)) > 0,

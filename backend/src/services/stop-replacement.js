@@ -168,7 +168,7 @@ class StopReplacement {
         const history=await this.binance.safetyRead('futuresAllOrders',{symbol:p.symbol,startTime:new Date(intent.at).getTime(),limit:1000});
         order=history?.find(o=>o.clientOrderId===intent.closeClientOrderId&&o.symbol===p.symbol&&o.status==='FILLED');
       }
-      const trades=await this.binance.safetyRead('futuresUserTrades',{symbol:p.symbol,startTime:new Date(intent.at).getTime(),limit:1000});
+      const trades=require('./live-trades').uniqueTrades(await this.binance.safetyRead('futuresUserTrades',{symbol:p.symbol,startTime:new Date(intent.at).getTime(),limit:1000}));
       const filled=order&&trades.filter(t=>String(t.orderId)===String(order.orderId)&&t.side===params.side).reduce((sum,t)=>sum+Number(t.qty),0);
       if(!order||order.status!=='FILLED'||filled<Number(params.quantity)-1e-8||await this.exposure(p))throw failure(p);
       await local.update({status:'FILLED',exchangeOrderId:String(order.orderId),filledQuantity:filled,averagePrice:order.avgPrice});

@@ -43,6 +43,16 @@ class DatabaseLease {
     } catch (error) { this.lost(error.code || 'DATABASE_UNAVAILABLE'); }
     finally { this.busy = false; if (!this.closed) this.timer = setTimeout(() => void this.tick(), this.interval); }
   }
+  async verify() {
+    const connection = this.connection, owner = this.connectionId;
+    if (this.closed || !this.ready || !connection) return false;
+    try {
+      const [[row]] = await connection.query({ sql: 'SELECT IS_USED_LOCK(?) AS owner', timeout: 5000 }, [this.name]);
+      if (this.closed || this.connection !== connection || !this.ready) return false;
+      if (Number(row.owner) !== owner) { this.lost('DATABASE_LEASE_LOST'); return false; }
+      this.lastHeartbeatAt = new Date(); return true;
+    } catch (error) { if (this.connection === connection) this.lost(error.code || 'DATABASE_UNAVAILABLE'); return false; }
+  }
   async start() { await this.acquire(); this.timer = setTimeout(() => void this.tick(), this.interval); }
   async stop() {
     this.closed = true; clearTimeout(this.timer); this.ready = false;

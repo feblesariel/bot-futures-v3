@@ -43,7 +43,7 @@ function executionFixture({asset='BNB',resolver,entryStatus='FILLED',qty='0.37',
   const positions=[],intents=[],fills=[],sent=[],records=[],remotes=new Map();
   resetModels({
     Position:{count:async({where})=>positions.filter(p=>where.status.includes(p.status)&&(!where.symbol||where.symbol===p.symbol)).length,create:async values=>{const p=row({id:5,...values});positions.push(p);return p;}},
-    Order:{findAll:async()=>intents,findOrCreate:async({where,defaults})=>{const existing=intents.find(o=>o.clientOrderId===where.clientOrderId);if(existing)return[existing,false];const o=row({id:seq++,...defaults,clientOrderId:where.clientOrderId});intents.push(o);return[o,true];}},
+    Order:{findOne:async()=>intents.find(o=>o.kind==='CLOSE'&&!['CANCELED','CANCELLED','REJECTED','EXPIRED','NOT_SENT'].includes(o.status)),findAll:async()=>intents,findOrCreate:async({where,defaults})=>{const existing=intents.find(o=>o.clientOrderId===where.clientOrderId);if(existing)return[existing,false];const o=row({id:seq++,...defaults,clientOrderId:where.clientOrderId});intents.push(o);return[o,true];}},
     Fill:{findOrCreate:async({where,defaults})=>{const existing=fills.find(f=>f.exchangeTradeId===where.exchangeTradeId);if(existing)return[existing,false];const f=row({...defaults});fills.push(f);return[f,true];}},
   });
   const protective=()=>[...remotes.values()].filter(o=>o.type==='STOP_MARKET'||o.type==='TAKE_PROFIT_MARKET');

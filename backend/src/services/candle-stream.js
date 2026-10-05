@@ -23,6 +23,9 @@ function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = We
     // and socket failures are handled locally before invoking application code.
     Promise.resolve().then(() => onCandle(candle)).catch(error => { setImmediate(() => { throw error; }); });
   });
-  return () => { closed = true; socket.close(); };
+  const close = () => { closed = true; socket.close(); };
+  close.diagnostics = () => ({ readyState: socket.readyState,
+    listeners: Object.fromEntries(socket.eventNames().filter(name=>typeof name==='string').map(name=>[name,socket.listenerCount(name)])) });
+  return close;
 }
 module.exports = candleStream;

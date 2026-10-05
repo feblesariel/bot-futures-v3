@@ -41,7 +41,7 @@ test('failed pass clears mutex, exposes Binance error and allows the next retry'
   assert.equal(e.reconciliationStatus().state, 'CONFIRMED');
 });
 
-test('historical TP race: stale exposure with terminal protection triggers safety, then flat confirms closure', async () => {
+test('historical TP race: stale exposure conflicting with terminal fills blocks action, then flat confirms closure', async () => {
   cfg.liveEnabled = true; cfg.databaseLeaseReady = true;
   const bot = row({ state: 'RUNNING', mode: 'LIVE', settlementAsset: 'USDT', policy: {} }), events = [];
   const p = row({ id: 14, mode: 'LIVE', managedByBot: true, symbol: 'BEAMXUSDT', side: 'LONG',
@@ -49,7 +49,7 @@ test('historical TP race: stale exposure with terminal protection triggers safet
   resetModels({ Order: { findAll: async () => [] }, Position: { findAll: async () => [p] } });
   let remote = [{ symbol: p.symbol, positionAmt: '1620', entryPrice: '.002591', markPrice: '.00274', leverage: '3' }];
   const e = Object.create(Engine.prototype);
-  Object.assign(e, { execution: { closing: new Set(), revision: 1 }, config: async () => bot, policy: () => ({}),
+  Object.assign(e, { execution: { closing: new Set(), revision: 1, flattenUnprotected:()=>assert.fail('terminal fills and stale exposure cannot authorize another close') }, config: async () => bot, policy: () => ({}),
     stateEpoch: 0, events: { add: async (...args) => events.push(args) },
     binance: { account: async () => ({ assets: [] }), positions: async () => remote, openOrders: async () => [],
       exchange: async () => ({ marginAsset: 'USDT', step: '1', tick: '.000001' }) },
@@ -58,10 +58,11 @@ test('historical TP race: stale exposure with terminal protection triggers safet
     positionClosed: async () => {},
   });
   await e.reconcileLive(); assert.equal(bot.state, 'RECONCILING');
-  assert.equal(e.reconciliationStatus(bot).blocker, 'POSITION_UNPROTECTED');
+  assert.equal(e.reconciliationStatus(bot).blocker, 'LIVE_EXPOSURE_EVIDENCE_MISMATCH');
   const mismatch = events.find(([type]) => type === 'LIVE_RECONCILIATION_MISMATCH');
   assert.equal(mismatch[3].blockers[0].positionId, 14);
   assert.equal(mismatch[3].blockers[0].binanceQuantity, 1620);
+  assert.equal(mismatch[3].blockers[0].ownedFillQuantity, 0);
   remote = []; await e.reconcileLive(); assert.equal(p.status, 'CLOSED');
   assert.equal(p.thesis.executionState.orderResolutionState, 'CLOSE_CONFIRMED');
   assert.equal(e.reconciliationHealth().snapshot().state, 'CONFIRMED');

@@ -22,6 +22,8 @@ reasons.SAFETY_CLOSE_FAILED='No se pudo confirmar el cierre de seguridad';
 reasons.PROTECTION_UNCONFIRMED='No se pudo confirmar la protección inicial';
 reasons.PROTECTION_CONFIRMATION_TIMEOUT='La confirmación de protección excedió el tiempo permitido';
 reasons.BINANCE_ORDER_REJECTED='Binance rechazó la orden';
+reasons.BINANCE_AUTH_FAILURE='Binance rechazó autenticación o permisos Futures';
+reasons.RECONCILIATION_TIMEOUT='Conciliación excedió el plazo; requiere revisión manual';
 reasons.ACCOUNTING_RISK_UNSAFE='El riesgo posterior al fill no cumple los límites autorizados';
 const isKnownReason = code => Object.hasOwn(reasons,code);
 const reason = code => reasons[code] || 'Incidente pendiente de confirmar';

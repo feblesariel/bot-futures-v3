@@ -23,7 +23,12 @@ const processStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOStr
 const logDirectory = path.resolve(__dirname, '../logs');
 const incidents = journal(logDirectory);
 const previousProcessIncident = incidents.last();
-const logger = pino({
+const { resilientDestination, resilientLogger } = require('./services/operational-logging');
+const logDestination = resilientDestination(path.join(logDirectory, 'backend.jsonl'));
+const runtimeMetrics = require('./services/runtime-observability').runtimeObservability();
+process.stdout.on('error',logDestination.failed);
+process.stderr.on('error',logDestination.failed);
+const logger = resilientLogger(pino({
     level: "info",
     redact: {
       paths: [
@@ -36,7 +41,7 @@ const logger = pino({
       ],
       remove: true,
     },
-  }, pino.multistream([{ stream: process.stdout }, { stream: pino.destination({ dest: path.join(logDirectory, 'backend.jsonl'), sync: true }) }])),
+  }, pino.multistream([{ stream: process.stdout }, { stream: logDestination.stream }])), logDestination.failed),
   active = [
     "PENDING_ENTRY",
     "OPEN_UNPROTECTED",
@@ -65,6 +70,7 @@ async function main() {
     }
   });
   await lock.start();
+  cfg.verifyDatabaseLease = () => lock.verify();
   const events = new Events(),
     secrets = new Secrets(),
     binance = new Binance(secrets, events),
@@ -143,7 +149,10 @@ async function main() {
     "/health",
     wrap(async (req, res) => {
       const processHealth = { processStartedAt, pid: process.pid, uptimeSeconds: Math.floor(process.uptime()), previousProcessIncident, backend: 'ALIVE',
-        reconciliation: engine.reconciliationStatus?.() || null };
+        reconciliation: engine.reconciliationStatus?.() || null,
+        runtime: runtimeMetrics.snapshot(db.sequelize.connectionManager?.pool),
+        logging: { backend: { ...logDestination.status }, processIncidents: { ...incidents.status } },
+        binance: engine.binance.snapshot?.() || null };
       // Included for all health outcomes, including lease loss and DB failure.
       const json = res.json.bind(res);
       res.json = body => json({ ...processHealth, ...body });
@@ -168,6 +177,7 @@ async function main() {
           lastReconciliation: engine.lastReconciliation,
           accountingState: snapshot.accountingState || (bot.mode === 'PAPER' ? 'PAPER' : null),
           executionState: snapshot.executionState,
+          risk: { state: snapshot.capital?.state || 'UNCONFIRMED', lockReason: snapshot.capital?.riskLockReason || null },
           positions: (snapshot.positions || []).map(p => ({ id: p.id, symbol: p.symbol, status: p.status,
             recovery: p.exitState?.recovery || null, remainingQuantity: p.remainingQuantity,
             execution: Object.fromEntries(['orderStatus', 'exposure', 'fillConfirmed', 'protectionsConfirmed',
@@ -422,7 +432,7 @@ async function main() {
       const [positions,orders]=await Promise.all([binance.positions(),binance.openOrders()]);
       if(positions.some(p=>Math.abs(Number(p.positionAmt))>0)||orders.length) throw fault('Binance registra posiciones u órdenes LIVE. No se cambiarán credenciales.', 'LIVE_EXPOSURE_PRESENT',409);
     }
-    await write();binance.client=null;
+    await write();binance.client=null;binance.writeClient=null;
     } finally {engine.contextBusy=false;}
   }
   app.delete('/api/binance',wrap(async(req,res)=>{await editBinanceCredentials(()=>db.ExchangeCredential.destroy({where:{}}));res.json({ok:true});}));
@@ -757,6 +767,7 @@ async function main() {
     ),
   );
   const shutdown = async (reason) => {
+    runtimeMetrics.close();
     if (closing) return;
     closing = true;
     logger.warn({ reason }, "shutdown started");
