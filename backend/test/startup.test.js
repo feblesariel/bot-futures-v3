@@ -53,6 +53,11 @@ test("startup initializes one engine, holds ownership and exposes current status
     recoveryStatus() {
       return {};
     }
+    reconciliationStatus() {
+      return { state: 'BLOCKED', reason: 'POSITION_UNPROTECTED', blocker: 'POSITION_UNPROTECTED',
+        startedAt: '2026-10-05T11:48:06.118Z', lastAttemptAt: '2026-10-05T11:48:06.118Z',
+        lastError: null, retryAt: '2026-10-05T11:48:36.118Z', resolvedAt: null };
+    }
     validatePolicy(policy, options) {
       require('../src/services/policy-validation').validateRiskPolicy(policy, options);
     }
@@ -160,6 +165,8 @@ test("startup initializes one engine, holds ownership and exposes current status
     assert.equal(healthBody.backend, 'ALIVE');
     assert.ok(Date.parse(healthBody.processStartedAt));
     assert.equal(healthBody.uptimeSeconds, 0);
+    assert.equal(healthBody.reconciliation.blocker, 'POSITION_UNPROTECTED');
+    assert.ok(Date.parse(healthBody.reconciliation.lastAttemptAt));
     futures.state = 'RUNNING'; futures.systemHealth = 'DEGRADED';
     futures.decisionPersistence = { state: 'DEGRADED', incidents: [{ operation: 'OBSERVE_DETECTION', symbol: 'ETHUSDT', dbCode: 'ER_LOCK_DEADLOCK' }] };
     const persistenceHealth = await (await fetch(url + '/health')).json();

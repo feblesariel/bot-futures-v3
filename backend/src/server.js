@@ -142,7 +142,8 @@ async function main() {
   app.get(
     "/health",
     wrap(async (req, res) => {
-      const processHealth = { processStartedAt, uptimeSeconds: Math.floor(process.uptime()), previousProcessIncident, backend: 'ALIVE' };
+      const processHealth = { processStartedAt, pid: process.pid, uptimeSeconds: Math.floor(process.uptime()), previousProcessIncident, backend: 'ALIVE',
+        reconciliation: engine.reconciliationStatus?.() || null };
       // Included for all health outcomes, including lease loss and DB failure.
       const json = res.json.bind(res);
       res.json = body => json({ ...processHealth, ...body });

@@ -40,7 +40,8 @@ const LIVE_AUTO_RECOVERY_REASONS = Object.freeze(['MARKET_WS_STALE']);
 function canAutoRecover(mode, reason, component, requested) {
   return requested === true && (mode === 'PAPER' ||
     (mode === 'LIVE' && ((component === 'MARKET_WS' && LIVE_AUTO_RECOVERY_REASONS.includes(reason)) ||
-      (component === 'EXECUTION' && reason === 'EXECUTION_STATE_UNKNOWN'))));
+      (component === 'EXECUTION' && reason === 'EXECUTION_STATE_UNKNOWN') ||
+      (component === 'LIVE_RECONCILIATION' && ['RECONCILIATION_REQUIRED', 'RECONCILIATION_FAILED'].includes(reason)))));
 }
 // Routine diagnostics cover a full weekly cycle; terminal non-trade outcomes
 // cover the monthly review window. Trade/ownership/accounting are never purged.
@@ -293,8 +294,15 @@ class AutonomousEngine {
     if(metadata.expectedEpoch!=null && metadata.expectedEpoch!==this.stateEpoch)return;
     const requestedAutoRecovery = canAutoRecover(bot.mode, metadata.reason, metadata.component, metadata.autoRecoverable) &&
       (bot.mode !== 'LIVE' || !metadata.code ||
+        (metadata.reason === 'RECONCILIATION_FAILED' && metadata.component === 'LIVE_RECONCILIATION' &&
+          ['BINANCE_RATE_LIMIT','BINANCE_READ_ERROR','ETIMEDOUT','ECONNRESET','EAI_AGAIN','ECONNREFUSED',
+            '-1000','-1001','-1007','-1008','LIVE_ORPHAN_PROTECTION_PENDING'].includes(String(metadata.code))) ||
         (metadata.reason === 'EXECUTION_STATE_UNKNOWN' && ['ORDER_UNCERTAIN','EXECUTION_STATE_UNKNOWN'].includes(metadata.code) && metadata.positionIds?.length > 0));
-    const autoRecoverable = requestedAutoRecovery && (bot.mode !== 'LIVE' || (from === 'RUNNING' && value === 'DEGRADED'));
+    const continuingReconciliation = from === 'RECONCILING' && value === 'DEGRADED' &&
+      metadata.expectedIncident === this.degradation && this.degradation?.component === 'LIVE_RECONCILIATION' &&
+      metadata.reason === this.degradation.reason && requestedAutoRecovery === Boolean(this.degradation.autoRecoverable);
+    const autoRecoverable = requestedAutoRecovery && (bot.mode !== 'LIVE' || continuingReconciliation ||
+      (from === 'RUNNING' && ['DEGRADED', 'RECONCILING'].includes(value)));
     const escalating = from === 'DEGRADED' && value === 'DEGRADED' && metadata.replaceAutoIncident &&
       this.degradation?.autoRecoverable && !requestedAutoRecovery;
     if (from === value && !escalating) return;
@@ -319,7 +327,7 @@ class AutonomousEngine {
         this.marketRecoveryPending = false;
         this.lastError = null;
       }
-    } else if (value === 'DEGRADED' || value === 'RECONCILING') {
+    } else if ((value === 'DEGRADED' || value === 'RECONCILING') && !continuingReconciliation) {
       this.degradation = {
         reason: metadata.reason || metadata.code || (value === 'RECONCILING' ? 'RECONCILIATION_REQUIRED' : 'UNKNOWN_ENGINE_FAILURE'),
         component: metadata.component || 'ENGINE', since: now,
@@ -373,6 +381,7 @@ class AutonomousEngine {
       market.watched.every(symbol => this.market.fresh(symbol) && this.market.features(symbol));
     const effectiveReason = d?.reason || (bot.state === 'DEGRADED' ? 'UNKNOWN_PREVIOUS_INCIDENT' : bot.state === 'RUNNING' && !fresh ? 'MARKET_WS_STALE' : null);
     return {
+      reconciliation: this.reconciliationStatus(bot),
       degradedReason: effectiveReason,
       degradedSince: d?.since || (bot.state === 'DEGRADED' ? bot.updatedAt : null),
       degradedComponent: d?.component || null,
@@ -401,7 +410,7 @@ class AutonomousEngine {
   }
   recoveryReady(bot, d, open = [], validationOnly = false) {
     const market = this.market.snapshot();
-    return bot.state === 'DEGRADED' && bot.mode === d.mode && bot.settlementAsset === d.settlementAsset &&
+    return ['DEGRADED', 'RECONCILING'].includes(bot.state) && bot.mode === d.mode && bot.settlementAsset === d.settlementAsset &&
       !this.starting && !this.stopping && !this.contextBusy && !this.databaseBlocked &&
       cfg.databaseLeaseReady === true && !this.leaseLossPending &&
       !this.execution.lock && !this.execution.closing.size && !this.decisionBusy && !this.scanPromise &&
@@ -459,9 +468,10 @@ class AutonomousEngine {
   }
   async blockLiveRecovery(d, blocker) {
     if (this.degradation !== d) return;
+    const bot = await this.config();
     await this.setState('DEGRADED', 'Recuperación LIVE bloqueada: requiere intervención manual.', {
       reason: blocker.reason, component: blocker.component, autoRecoverable: false,
-      replaceAutoIncident: true, expectedFrom: 'DEGRADED', expectedIncident: d,
+      replaceAutoIncident: true, expectedFrom: bot.state, expectedIncident: d,
     });
     this.marketRecoveryPending = false;
   }
@@ -486,6 +496,30 @@ class AutonomousEngine {
     readiness.executionRevision=this.execution.revision||0;
     return readiness;
   }
+  recoveryGateBlocker(bot) {
+    if (this.databaseBlocked || cfg.databaseLeaseReady !== true || this.leaseLossPending) return 'DATABASE_LEASE_LOST';
+    if (this.starting || this.stopping || this.contextBusy) return 'ENGINE_BUSY';
+    if (this.execution.lock || this.execution.closing.size || this.manualPositionActions || this.closeAll?.busy) return 'EXECUTION_BUSY';
+    if (this.liveReconciliationPromise) return 'RECONCILIATION_IN_PROGRESS';
+    if (this.scanPromise || this.decisionBusy) return 'SCANNER_BUSY';
+    if (!this.scanTimer || !this.reconcileTimer || !this.lastScan || !this.watchRows?.length) return 'RECOVERY_TIMERS_NOT_READY';
+    if (Date.now()-new Date(this.lastScan).getTime() > 2*scanIntervalMs(this.policy(bot))) return 'SCAN_STALE';
+    const market = this.market.snapshot();
+    if (!this.watchRows.every(row => market.watched.includes(row.symbol))) return 'WATCHLIST_NOT_READY';
+    if (!this.recoveryStatus(bot, market).marketFresh) return 'MARKET_NOT_READY';
+    if (bot.mode === 'LIVE' && cfg.liveEnabled !== true) return 'SERVER_ENABLED';
+    return 'POSITION_RECOVERY_NOT_READY';
+  }
+  async reconciliationWaiting(d, blocker) {
+    d.recoveryBlocker = blocker;
+    // A continuing discrepancy has an explicit degraded state while keeping
+    // the running session's authorization. It can still recover after proof.
+    if (d.component !== 'LIVE_RECONCILIATION' || !d.autoRecoverable ||
+        Date.now()-new Date(d.since).getTime() < Math.max(120000, 4*cfg.reconcileMs)) return;
+    await this.setState('DEGRADED', 'Conciliación pendiente; se conserva el blocker y se reintenta sin nuevas entradas.',
+      { reason: d.reason, code: d.errorCode, component: d.component, autoRecoverable: true,
+        expectedFrom: 'RECONCILING', expectedIncident: d, blocker });
+  }
   async recoverDegraded() {
     if (this.recoveryBusy || this.starting || this.stopping || this.contextBusy ||
         this.databaseBlocked || cfg.databaseLeaseReady !== true) return;
@@ -496,9 +530,12 @@ class AutonomousEngine {
     const executionRevision=this.execution.revision||0;
     try {
       const bot = await this.config();
-      if (bot.state !== 'DEGRADED' || bot.mode !== d.mode || bot.settlementAsset !== d.settlementAsset) return;
+      if (!['DEGRADED', 'RECONCILING'].includes(bot.state) || bot.mode !== d.mode || bot.settlementAsset !== d.settlementAsset) return;
       if (!this.recoveryReady(bot, d, [], true) ||
-          (d.reason === 'PUBLIC_REST_UNAVAILABLE' && new Date(this.lastScan) <= new Date(d.since))) return;
+          (d.reason === 'PUBLIC_REST_UNAVAILABLE' && new Date(this.lastScan) <= new Date(d.since))) {
+        await this.reconciliationWaiting(d, this.recoveryGateBlocker(bot));
+        return;
+      }
       await db.sequelize.authenticate();
       let open = await db.Position.findAll({ where: { mode: bot.mode,
         ...(bot.mode === 'PAPER' ? { settlementAsset: bot.settlementAsset } : {}), status: activeStatuses } });
@@ -515,6 +552,10 @@ class AutonomousEngine {
         if(!readiness.ready){
           d.infrastructureRecovered=false;
           d.recoveryBlocker=readiness.checks.find(check=>!check.ok)?.code||'RECOVERY_VALIDATION_FAILED';
+          const manual = readiness.checks.find(check => !check.ok &&
+            ['MANUAL_REVIEW_REQUIRED','LIVE_ACCOUNTING_INVALID','STOP_REPLACEMENT_CONFLICT','SAFETY_CLOSE_FAILED'].includes(check.code));
+          if (manual && d.autoRecoverable) await this.blockLiveRecovery(d, { reason: manual.code, component: 'LIVE_RECONCILIATION' });
+          else await this.reconciliationWaiting(d, d.recoveryBlocker);
           return;
         }
       }
@@ -524,7 +565,9 @@ class AutonomousEngine {
       this.validatePolicy(this.policy(bot));
       const equity = await this.financial(bot, open);
       const risk = await this.portfolio.state(bot.mode, this.policy(bot), equity, open);
-      if (risk.state === 'RISK_LOCKED' || (bot.mode === 'LIVE' && !['NORMAL', 'REDUCED_RISK'].includes(risk.state))) return;
+      if (risk.state === 'RISK_LOCKED' || (bot.mode === 'LIVE' && !['NORMAL', 'REDUCED_RISK'].includes(risk.state))) {
+        d.recoveryBlocker = 'RISK_UNLOCKED'; return;
+      }
       const current = await this.config();
       if (epoch !== this.stateEpoch || executionRevision !== (this.execution.revision||0) || this.degradation !== d || !this.recoveryReady(current, d, open, true)) return;
       if (bot.mode === 'LIVE') {
@@ -541,19 +584,23 @@ class AutonomousEngine {
           d.recoveredEventSent = true;
           await this.events.add('ENGINE_RECOVERED_WAITING_FOR_MANUAL_START', 'Infraestructura validada; nuevas entradas requieren START explícito.', 'WARN', { reason: d.reason, component: d.component });
         }
+        if (bot.state === 'RECONCILING') await this.setState('DEGRADED', 'Conciliación confirmada; la policy exige START manual.',
+          { reason: d.reason, code: d.errorCode, component: d.component, autoRecoverable: false,
+            expectedFrom: 'RECONCILING', expectedIncident: d });
         return;
       }
       d.infrastructureRecovered=true;d.recoveryBlocker=null;
       this.execution.recoveryGate=true;
       try {
+        if(d.component==='LIVE_RECONCILIATION')await this.events.add('LIVE_RECONCILIATION_RECOVERED', 'Conciliación y preflight LIVE confirmados; se retoma la autorización vigente.', 'INFO', { positionIds: d.positionIds || [], reason: d.reason, durationMs: Date.now()-new Date(d.since).getTime() });
         if(d.component==='EXECUTION')await this.events.add('EXECUTION_RECONCILED','Estado financiero verificado con Binance.','INFO',{positionIds:d.positionIds||[],reason:d.reason,durationMs:Date.now()-new Date(d.since).getTime()});
         await this.setState('RUNNING', 'Recuperación automática validada.', { reason: 'AUTO_RECOVERY', component: d.component,
-          expectedFrom: 'DEGRADED', expectedIncident: d, expectedExecutionRevision:executionRevision, recoveryPositions: bot.mode === 'LIVE' ? open : undefined });
+          expectedFrom: bot.state, expectedEpoch: epoch, expectedIncident: d, expectedExecutionRevision:executionRevision, recoveryPositions: bot.mode === 'LIVE' ? open : undefined });
       } finally {this.execution.recoveryGate=false;}
     } catch (error) {
       this.lastError = error.message;
       if (d.mode === 'LIVE' && this.degradation === d) {
-        d.recoveryBlocker = 'RECOVERY_VALIDATION_FAILED';
+        d.recoveryBlocker = safeException(error).code || 'RECOVERY_VALIDATION_FAILED';
         await this.fail(error, 'LIVE_RECOVERY').catch(() => {});
       }
     }
@@ -2016,13 +2063,52 @@ class AutonomousEngine {
     };
   }
 
+  reconciliationHealth() {
+    return this.liveReconciliationHealth ||= new (require('./live-reconciliation-health'))({
+      retryMs: cfg.reconcileMs,
+      onTimeout: async () => {
+        const attempt = this.liveReconciliationPromise, epoch = this.stateEpoch, incident = this.degradation;
+        try {
+          await this.events.add('LIVE_RECONCILIATION_TIMEOUT',
+            'Conciliación excedió el plazo; entradas bloqueadas y gate conservado hasta finalizar el intento.', 'ERROR',
+            { lastAttemptAt: this.liveReconciliationHealth.value.lastAttemptAt, blocker: 'RECONCILIATION_TIMEOUT' });
+        } catch (error) { this.logger?.error({ code: safeException(error).code }, 'reconciliation timeout audit failed'); }
+        if (!attempt || this.liveReconciliationPromise !== attempt || epoch !== this.stateEpoch || incident !== this.degradation) return;
+        const bot = await this.config();
+        if (bot.mode === 'LIVE' && (bot.state === 'RUNNING' || bot.state === 'RECONCILING' && incident?.component === 'LIVE_RECONCILIATION'))
+          await this.setState('DEGRADED', 'Conciliación excedió el plazo; revisión manual requerida.',
+            { reason: 'RECONCILIATION_TIMEOUT', component: 'LIVE_RECONCILIATION', code: 'RECONCILIATION_TIMEOUT',
+              expectedFrom: bot.state, expectedIncident: incident, expectedEpoch: epoch });
+      },
+    });
+  }
+  reconciliationStatus(bot) {
+    const result = this.reconciliationHealth().snapshot(), d = this.degradation;
+    if (d?.component === 'LIVE_RECONCILIATION') {
+      result.startedAt = d.since;
+      result.reason ||= d.reason;
+      if (['CONFIRMED', 'NOT_REQUIRED'].includes(result.state)) {
+        result.state = d.infrastructureRecovered ? 'RECOVERED' : 'VALIDATING_RECOVERY';
+        result.blocker = d.recoveryBlocker || (d.requiresManualStart ? 'MANUAL_START_REQUIRED' : 'RECOVERY_VALIDATION_PENDING');
+      }
+    } else if (bot?.state === 'RECONCILING' && result.state === 'NOT_REQUIRED') {
+      result.state = 'MANUAL_REVIEW_REQUIRED'; result.reason = 'UNKNOWN_PREVIOUS_INCIDENT';
+      result.blocker = 'UNKNOWN_PREVIOUS_INCIDENT';
+    }
+    return result;
+  }
   async reconcileLive() {
     if(this.liveReconciliationPromise)return this.liveReconciliationPromise;
     if(this.execution?.lock || this.execution?.closing?.size)return;
     // Hold the execution gate across all REST reads and DB updates, not just
     // at the start: a tick cannot mutate exposure against an older snapshot.
     if(this.execution)this.execution.reconciling=true;
-    this.liveReconciliationPromise=this.reconcileLiveOnce().finally(()=>{if(this.execution)this.execution.reconciling=false;this.liveReconciliationPromise=null;});
+    const health = this.reconciliationHealth(); health.begin();
+    this.latestReconciliationBlockers = [];
+    this.liveReconciliationPromise=this.reconcileLiveOnce().then(result => {
+      health.finish(result ? this.latestReconciliationBlockers : [{ reason: 'RECONCILIATION_NOT_CONFIRMED' }]);
+      return result;
+    }, error => { health.fail(error); throw error; }).finally(()=>{if(this.execution)this.execution.reconciling=false;this.liveReconciliationPromise=null;});
     return this.liveReconciliationPromise;
   }
   async reconcileLiveOnce() {
@@ -2065,6 +2151,11 @@ class AutonomousEngine {
       )
     ).flat();
     let mismatch = false;
+    const blockers = [];
+    const block = (reason, position, details = {}) => {
+      mismatch = true;
+      blockers.push({ reason, positionId: position.id, symbol: position.symbol, ...details });
+    };
     const accountingWarnings = [];
     const rememberAccounting = position => {
       if (position.thesis?.commissionAccounting?.status && position.thesis.commissionAccounting.status !== 'VALUED') accountingWarnings.push({positionId:position.id,symbol:position.symbol,exposure:position.status === 'CLOSED' ? 'NONE' : position.status === 'OPEN_PROTECTED' ? 'PROTECTED' : 'UNKNOWN',valuationStatus:position.thesis.commissionAccounting.status,commissions:position.thesis.commissionAccounting.commissions.filter(item=>item.status === 'PENDING')});
@@ -2094,7 +2185,7 @@ class AutonomousEngine {
         });
       if (position.managedByBot && n(position.remainingQuantity) > 0 && quantity > n(position.remainingQuantity) + Math.max(n(exchange.step), 1e-8)) {
         await position.update({ status: 'RECONCILING', exchangeSnapshot: { ...position.exchangeSnapshot, ownershipConflict: true, lastSync: Date.now(), markPrice: row.markPrice, unrealizedPnl: row.unRealizedProfit } });
-        mismatch = true;
+        block('LIVE_OWNERSHIP_CONFLICT', position, { binanceQuantity: quantity, dbQuantity: n(position.remainingQuantity) });
         await this.events.add('LIVE_OWNERSHIP_CONFLICT', `${row.symbol}: Binance tiene más cantidad que la atribuida a V3. Se requiere revisar el contrato; no se modifican órdenes.`, 'ERROR', { positionId: position.id });
         continue;
       }
@@ -2104,7 +2195,7 @@ class AutonomousEngine {
       if(position.managedByBot&&require('./stop-replacement').active(position.thesis?.stopReplacement)){
         // An unresolved replacement owns status/protection transitions. Still
         // reconcile its fills and continue checking every other position.
-        mismatch=true;
+        block('SL_REPLACE_ACTIVE', position, { state: position.thesis.stopReplacement.state });
         await this.syncLiveAccounting(position);rememberAccounting(position);
         continue;
       }
@@ -2114,7 +2205,9 @@ class AutonomousEngine {
       const risk = sl
         ? Math.max(0, (entry - n(sl.stopPrice))*(side === 'LONG' ? 1 : -1)) * quantity
         : notional * 0.05;
-      if (position.managedByBot && status !== "OPEN_PROTECTED") mismatch = true;
+      if (position.managedByBot && status !== "OPEN_PROTECTED") block('POSITION_UNPROTECTED', position,
+        { binanceQuantity: quantity, dbQuantity: n(position.remainingQuantity), stopConfirmed: Boolean(sl), targetConfirmed: Boolean(tp),
+          observedOrderIds: orders.filter(order => order.symbol === position.symbol).map(order => String(order.orderId)) });
       await position.update({
         settlementAsset: exchange.marginAsset,
         entryPrice: entry,
@@ -2237,7 +2330,7 @@ class AutonomousEngine {
           const bot = await this.config();
           if (!cfg.liveEnabled || bot.mode !== 'LIVE') {
             await position.update({ status: 'RECONCILING', remainingQuantity: 0, margin: 0, plannedRiskUsd: 0 });
-            mismatch = true;
+            block('LIVE_ORPHAN_PROTECTION_PENDING', position, { clientOrderIds: orphaned.map(order => order.clientOrderId) });
             await this.events.add('LIVE_ORPHAN_PROTECTION_PENDING', `${position.symbol}: posición flat con protecciones propias pendientes; LIVE deshabilitado, no se cancelan automáticamente.`, 'WARN', { positionId: position.id });
             continue;
           }
@@ -2273,7 +2366,9 @@ class AutonomousEngine {
         const wasReviewRequired=position.status==='MANUAL_REVIEW_REQUIRED';
         await position.update({ status:reviewRequired?'MANUAL_REVIEW_REQUIRED':'RECONCILING',thesis:{...position.thesis,executionState:{...position.thesis?.executionState,exposure:'UNKNOWN',exchangeCurrentlyFlat:true,exchangeFlatConfirmed:true,historicalFillState:resolutionState?.historicalFillState||'UNKNOWN',orderResolutionState:resolutionState?.state||'TRADES_OR_EXPOSURE_UNRESOLVED',orderStatus:accounting.intents.find(intent=>intent.kind==='ENTRY')?.status || 'UNKNOWN',fillConfirmed:accounting.trades.some(trade=>trade.side === (position.side === 'SHORT'?'SELL':'BUY')),reconciliationAttempts:resolutionState?.attempts||n(position.thesis?.executionState?.reconciliationAttempts),lastReconciliationAttempt:resolutionState?.at||new Date().toISOString(),nextRetryAt:resolutionState?.nextRetryAt||null}} });
         if(reviewRequired&&!wasReviewRequired)await this.events.add('LIVE_MANUAL_REVIEW_REQUIRED',`${position.symbol}: Binance no permite determinar el resultado histórico del intent; no se reenvía la orden ni se libera el riesgo.`, 'ERROR',{positionId:position.id,clientOrderIds:accounting.intents.map(intent=>intent.clientOrderId)});
-        mismatch = true;
+        block(reviewRequired ? 'MANUAL_REVIEW_REQUIRED' : accounting.commissionAccounting.status === 'FILL_UNKNOWN' ? 'BINANCE_FILL_UNKNOWN' : 'TRADES_OR_EXPOSURE_UNRESOLVED',
+          position, { signedQuantity, resolution: resolutionState?.state || 'TRADES_OR_EXPOSURE_UNRESOLVED',
+            clientOrderIds: accounting.intents.map(intent => intent.clientOrderId) });
       }
     }
     this.accountingWarnings = accountingWarnings;
@@ -2296,10 +2391,11 @@ class AutonomousEngine {
     if (mismatch) {
       const bot = await this.config();
       if (bot.mode === "LIVE" && bot.state === "RUNNING")
-        await this.setState('RECONCILING', 'La cuenta LIVE requiere reconciliación.', { reason: 'RECONCILIATION_REQUIRED', component: 'LIVE_RECONCILIATION', expectedFrom: 'RUNNING' });
+        await this.setState('RECONCILING', 'La cuenta LIVE requiere reconciliación.', { reason: 'RECONCILIATION_REQUIRED', component: 'LIVE_RECONCILIATION',
+          autoRecoverable: true, positionIds: [...new Set(blockers.map(item => item.positionId))], blockers, expectedFrom: 'RUNNING' });
       if(!this.lastMismatchEventAt || Date.now()-this.lastMismatchEventAt>300000){
         this.lastMismatchEventAt=Date.now();
-        await this.events.add("LIVE_RECONCILIATION_MISMATCH","La cuenta LIVE requiere revisión.","ERROR");
+        await this.events.add("LIVE_RECONCILIATION_MISMATCH","La cuenta LIVE requiere revisión.","ERROR", { blockers });
       }
     }
     else this.lastMismatchEventAt=null;
@@ -2309,6 +2405,10 @@ class AutonomousEngine {
       await this.degrade(error.code,'ACCOUNTING',error.code,false,error.message);
     }
     this.lastReconciliation = new Date();
+    this.latestReconciliationBlockers = [...blockers,
+      ...this.unresolvedExecutionOrders.map(order => ({ reason: 'ORDER_UNCERTAIN', ...liveExecutionState.incident(order) })),
+      ...accountingWarnings.filter(item => !['VALUED', 'PENDING'].includes(item.valuationStatus)).map(item =>
+        ({ reason: item.valuationStatus === 'FILL_UNKNOWN' ? 'BINANCE_FILL_UNKNOWN' : 'LIVE_ACCOUNTING_INVALID', positionId: item.positionId, symbol: item.symbol }))];
     this.liveAccount = {
       positions: active.length,
       orders: orders.length,
@@ -2355,7 +2455,8 @@ class AutonomousEngine {
       } catch (error) {
         this.lastError = error.message;
         if (bot.mode === "LIVE" && bot.state === "RUNNING")
-          await this.setState('RECONCILING', 'No se pudo reconciliar la cuenta LIVE.', { reason: 'RECONCILIATION_FAILED', component: 'LIVE_RECONCILIATION', code: error.code, expectedFrom: 'RUNNING' });
+          await this.setState('RECONCILING', 'No se pudo reconciliar la cuenta LIVE.', { reason: 'RECONCILIATION_FAILED', component: 'LIVE_RECONCILIATION', code: error.code,
+            autoRecoverable: true, expectedFrom: 'RUNNING' });
       }
     if (this.stopping || this.contextBusy) return;
     const open = await db.Position.findAll({
@@ -2374,7 +2475,7 @@ class AutonomousEngine {
     const now = Date.now();
     await this.expireOpportunities(bot, now);
     await this.pruneDiagnostics(bot.mode, now);
-    if (bot.state === "DEGRADED") await this.recoverDegraded();
+    if (['DEGRADED', 'RECONCILING'].includes(bot.state)) await this.recoverDegraded();
   }
   async pruneDiagnostics(mode, now = Date.now()) {
     if (now - (this.lastRetentionAt.get(mode) || 0) < 3600000) return;

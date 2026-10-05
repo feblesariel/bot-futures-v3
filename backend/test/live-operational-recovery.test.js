@@ -141,3 +141,121 @@ test('another CLOSE is refused after an uncertain prior close, including after r
   resetModels({Position:{findByPk:async()=>({id:2,managedByBot:true})},Order:{findOne:async()=>({kind:'CLOSE',status:'SUBMITTING'})}});
   assert.equal(await new Execution(noNetwork).closeLive({id:2,managedByBot:true}),false);
 });
+
+async function requireReconciliation(f, reason = 'RECONCILIATION_REQUIRED', code) {
+  await f.engine.setState('RECONCILING', 'fixture mismatch', {
+    reason, code, component: 'LIVE_RECONCILIATION', autoRecoverable: true, expectedFrom: 'RUNNING', positionIds: [2],
+  });
+}
+
+test('incident regression: flat Binance and consistent DB leave RECONCILING automatically exactly once', async () => {
+  const f = fixture(); await requireReconciliation(f);
+  assert.equal(f.bot.state, 'RECONCILING'); assert.equal(f.engine.degradation.autoRecoverable, true);
+  await f.engine.recoverDegraded(); assert.equal(f.bot.state, 'RUNNING');
+  assert.equal(f.records.filter(([type]) => type === 'LIVE_RECONCILIATION_RECOVERED').length, 1);
+  await f.engine.recoverDegraded();
+  assert.equal(f.records.filter(([type]) => type === 'LIVE_RECONCILIATION_RECOVERED').length, 1);
+});
+
+test('maintenance actually schedules recovery for RECONCILING after the next verified pass', async () => {
+  const f = fixture(); await requireReconciliation(f);
+  const db = require('../src/models'); db.ExchangeCredential = { count: async () => 1 };
+  f.engine.expireOpportunities = async () => {}; f.engine.pruneDiagnostics = async () => {};
+  await f.engine.performMaintenance(); assert.equal(f.bot.state, 'RUNNING');
+});
+
+test('manual PLAY and automatic recovery accept the same reconciled financial evidence', async () => {
+  const auto = fixture(); await requireReconciliation(auto); await auto.engine.recoverDegraded();
+  assert.equal(auto.bot.state, 'RUNNING');
+  const manual = fixture(); await requireReconciliation(manual);
+  // Legacy incident retained explicit START policy, as in the historical process.
+  manual.engine.degradation.autoRecoverable = false; manual.engine.degradation.requiresManualStart = true;
+  manual.bot.policy.allocatedCapital = 100;
+  require('../src/models').Position.count = async () => 0;
+  Object.assign(manual.engine, { binance: { exchangeWithBrackets: async () => ({}) },
+    scan: async () => {}, snapshot: async () => manual.bot.toJSON() });
+  manual.engine.policy = () => ({ scanMinutes: 5, marginMode: 'ISOLATED', watchN: 1 });
+  manual.engine.market.watch = async () => {}; manual.engine.market.connected = true;
+  try { await manual.engine.start(true); assert.equal(manual.bot.state, 'RUNNING'); }
+  finally { clearInterval(manual.engine.scanTimer); }
+});
+
+for (const condition of ['orphan', 'fill', 'intent', 'external']) test(`RECONCILING refuses both PLAY and auto recovery with unresolved ${condition}`, async () => {
+  const f = fixture(); await requireReconciliation(f);
+  if (condition === 'intent' || condition === 'orphan') f.orders.push(row({ positionId: 2,
+    kind: condition === 'intent' ? 'ENTRY' : 'SL_REPLACE', status: 'SUBMITTING', clientOrderId: 'BOTV3_2_PENDING' }));
+  if (condition === 'fill') f.engine.accountingWarnings = [{ positionId: 2, valuationStatus: 'FILL_UNKNOWN' }];
+  if (condition === 'external') f.engine.liveReadiness = async () => ({ checks: [{ code: 'EXTERNAL_POSITIONS', ok: false }] });
+  await f.engine.recoverDegraded(); assert.equal(f.bot.state, 'RECONCILING');
+  assert.ok(f.engine.degradation.recoveryBlocker);
+  f.engine.policy = () => ({ scanMinutes: 5, marginMode: 'ISOLATED' });
+  await assert.rejects(f.engine.livePreflight(true, f.engine.policy()));
+  f.orders.length = 0; f.engine.accountingWarnings = [];
+  f.engine.liveReadiness = async () => { await f.engine.reconcileLive(); return { checks: [{ code: 'ACCOUNT_TRADING', ok: true }] }; };
+  await f.engine.recoverDegraded(); assert.equal(f.bot.state, 'RUNNING');
+});
+
+test('manual review escalates RECONCILING to DEGRADED and keeps explicit START policy', async () => {
+  const f = fixture(); await requireReconciliation(f);
+  f.positions.push({ ...f.protectedPosition(), status: 'MANUAL_REVIEW_REQUIRED' });
+  await f.engine.recoverDegraded(); assert.equal(f.bot.state, 'DEGRADED');
+  assert.equal(f.engine.degradation.reason, 'MANUAL_REVIEW_REQUIRED');
+  f.positions.length = 0; await f.engine.recoverDegraded(); assert.equal(f.bot.state, 'DEGRADED');
+  assert.equal(f.engine.recoveryStatus(f.bot).requiresManualStart, true);
+});
+
+test('transient read failure is retryable; financial corruption is never auto authorized', async () => {
+  const f = fixture(); await requireReconciliation(f, 'RECONCILIATION_FAILED', 'ETIMEDOUT');
+  assert.equal(f.engine.degradation.autoRecoverable, true);
+  let failed = true;
+  f.engine.reconcileLive = async () => {
+    if (failed) throw Object.assign(Error('timeout'), { code: 'ETIMEDOUT' });
+    f.engine.lastReconciliation = new Date(); f.engine.liveAccount = { updatedAt: f.engine.lastReconciliation };
+    return f.engine.liveAccount;
+  };
+  await f.engine.recoverDegraded(); assert.equal(f.bot.state, 'RECONCILING');
+  assert.equal(f.engine.degradation.recoveryBlocker, 'ETIMEDOUT');
+  failed = false; await f.engine.recoverDegraded(); assert.equal(f.bot.state, 'RUNNING');
+  const corrupt = fixture(); await requireReconciliation(corrupt, 'RECONCILIATION_FAILED', 'LIVE_ACCOUNTING_INVALID');
+  assert.equal(corrupt.engine.degradation.requiresManualStart, true);
+  await corrupt.engine.recoverDegraded(); assert.equal(corrupt.bot.state, 'DEGRADED');
+  assert.equal(corrupt.engine.recoveryStatus(corrupt.bot).recoveryState, 'RECOVERED_WAITING_FOR_MANUAL_START');
+});
+
+test('restart during reconciliation preserves explicit START requirement and never restores RUNNING', async () => {
+  const f = fixture(); f.bot.state = 'RECONCILING';
+  require('../src/models').ExchangeCredential = { count: async () => 1 };
+  f.engine.restoreCooldowns = async () => {}; f.engine.exits = { restorePaper: () => {} };
+  try {
+    await f.engine.initialize(); assert.equal(f.bot.state, 'STOPPED');
+    await f.engine.recoverDegraded(); assert.equal(f.bot.state, 'STOPPED');
+    assert.ok(f.records.some(([type, message]) => type === 'ENGINE_STATE_CHANGED' && message === 'RECONCILING -> STOPPED'));
+  } finally { clearInterval(f.engine.reconcileTimer); }
+});
+
+test('STOP, lost lease, changed revision and stale market cannot be overridden from RECONCILING', async () => {
+  for (const change of [async f => f.engine.setState('STOPPED', 'manual stop'),
+    async () => { cfg.databaseLeaseReady = false; }, async f => { f.engine.market.fresh = () => false; },
+    async f => { f.engine.financial = async () => { f.engine.execution.revision++; return {}; }; }]) {
+    const f = fixture(); await requireReconciliation(f); await change(f);
+    await f.engine.recoverDegraded(); assert.notEqual(f.bot.state, 'RUNNING');
+  }
+});
+
+test('RECONCILING health distinguishes financial confirmation from scanner/recovery gates', async () => {
+  const f = fixture(); await requireReconciliation(f); f.engine.lastScan = new Date(0);
+  await f.engine.recoverDegraded(); const health = f.engine.recoveryStatus(f.bot);
+  assert.equal(health.reconciliation.blocker, 'SCAN_STALE');
+  assert.equal(health.reconciliation.state, 'VALIDATING_RECOVERY');
+  assert.equal(health.reconciliation.startedAt, f.engine.degradation.since);
+});
+
+test('persistent reconciliation becomes explicit DEGRADED and still recovers when its intent resolves', async () => {
+  const f = fixture(); await requireReconciliation(f);
+  const incident = f.engine.degradation; incident.since = new Date(Date.now()-180000);
+  f.orders.push(row({ positionId: 2, kind: 'ENTRY', status: 'SUBMITTING' }));
+  await f.engine.recoverDegraded(); assert.equal(f.bot.state, 'DEGRADED');
+  assert.equal(f.engine.degradation, incident); assert.equal(incident.autoRecoverable, true);
+  assert.equal(incident.recoveryBlocker, 'ORDER_UNCERTAIN');
+  f.orders[0].status = 'REJECTED'; await f.engine.recoverDegraded(); assert.equal(f.bot.state, 'RUNNING');
+});
