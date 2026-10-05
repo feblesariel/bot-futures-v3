@@ -168,7 +168,17 @@ async function main() {
           lastReconciliation: engine.lastReconciliation,
           accountingState: snapshot.accountingState || (bot.mode === 'PAPER' ? 'PAPER' : null),
           executionState: snapshot.executionState,
-          positions: (snapshot.positions || []).map(p => ({ id: p.id, symbol: p.symbol, status: p.status, recovery: p.exitState?.recovery || null })),
+          positions: (snapshot.positions || []).map(p => ({ id: p.id, symbol: p.symbol, status: p.status,
+            recovery: p.exitState?.recovery || null, remainingQuantity: p.remainingQuantity,
+            execution: Object.fromEntries(['orderStatus', 'exposure', 'fillConfirmed', 'protectionsConfirmed',
+              'reconciliationPending', 'entryOrderId', 'historicalFillState', 'orderResolutionState',
+              'exchangeCurrentlyFlat', 'exchangeFlatConfirmed', 'lastReconciliationAttempt', 'nextRetryAt', 'resolvedAt']
+              .map(key => [key, p.thesis?.executionState?.[key] ?? null])
+              .concat([['clientOrderId', engine.safeClientOrderId(p.thesis?.executionState?.clientOrderId)]])),
+            commissionValuationStatus: p.thesis?.commissionAccounting?.status || null,
+            protections: { source: p.exchangeSnapshot?.protectionSource || null,
+              slOrderId: p.exchangeSnapshot?.slOrderId || null, tpOrderId: p.exchangeSnapshot?.tpOrderId || null,
+              lastSync: p.exchangeSnapshot?.lastSync || null } })),
           positionRecoveryState: snapshot.positions?.some(p => p.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED') ? 'MANUAL_REVIEW_REQUIRED' :
             engine.exits?.recovered?.size ? 'WAITING_FRESH_PRICE' : snapshot.positions?.some(p => p.exitState?.recovery?.status === 'RESUMED') ? 'RESUMED' : 'NOT_REQUIRED',
           lastPositionRecoveryAt: (snapshot.positions || []).map(p => p.exitState?.recovery?.at).filter(Boolean).sort().at(-1) || null,

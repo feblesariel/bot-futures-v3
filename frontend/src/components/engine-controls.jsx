@@ -1,8 +1,24 @@
 import React, { useState } from "react";
 import { api } from "../api";
 import { useTrading } from "../trading-context";
-import { money, num } from "../format";
+import { money, num, date } from "../format";
+import { executionSafetyError } from "../execution-safety.mjs";
+import { presentError } from "../errors";
 import { Button, Modal, Alert, ErrorState, Icon, DataTimestamp } from "./ui";
+export function ExecutionSafetyNotice({ error }) {
+  if (!error) return null;
+  if (error.code === 'START_FAILURE_RESOLVED') return <Alert tone="good">{presentError(error).message}</Alert>;
+  const orders = error.details?.orders || [];
+  return <>
+    <ErrorState error={error} />
+    {orders.map(order => <dl className="compact-details" key={order.localOrderId || order.clientOrderId}>
+      <div><dt>Orden pendiente</dt><dd>{order.symbol} · {order.operation} · {order.orderStatus}</dd></div>
+      <div><dt>Identificador</dt><dd>{order.clientOrderId || 'Sin identificación confirmada'}</dd></div>
+      <div><dt>Última consulta Binance</dt><dd>{date(order.lastLookup?.at)} · {order.lastLookup?.state || 'Sin registro'}</dd></div>
+      <div><dt>Próximo intento</dt><dd>{date(order.nextRetryAt)}</dd></div>
+    </dl>)}
+  </>;
+}
 export function EngineControls({ navigate, compact = false }) {
   const { data, refresh, stale } = useTrading(),
     f = data,
@@ -11,6 +27,7 @@ export function EngineControls({ navigate, compact = false }) {
     [busy, setBusy] = useState(false),
     [accepted, setAccepted] = useState(false),
     [error, setError] = useState(null);
+  const visibleError = error ? executionSafetyError(f, error) : null;
   async function perform(start) {
     setBusy(true);
     setError(null);
@@ -22,6 +39,7 @@ export function EngineControls({ navigate, compact = false }) {
       await refresh();
     } catch (e) {
       setError(e);
+      await refresh().catch(() => {});
     } finally {
       setBusy(false);
     }
@@ -53,7 +71,7 @@ export function EngineControls({ navigate, compact = false }) {
           </Button>
         )}
       </div>
-      {error && !modal && <ErrorState error={error} />}{" "}
+      {visibleError && !modal && <ExecutionSafetyNotice error={visibleError} />}{" "}
       {modal && (
         <Modal
           title={"Iniciar Futuros " + f.mode}
@@ -116,7 +134,7 @@ export function EngineControls({ navigate, compact = false }) {
               </label>
             </>
           )}
-          {error && <ErrorState error={error} />}
+          {visibleError && <ExecutionSafetyNotice error={visibleError} />}
           <div className="modal-actions">
             <Button
               variant="ghost"

@@ -1,6 +1,7 @@
 import React from "react";
 import { useTrading, useApiResource } from "../trading-context";
 import { systemStatusRows } from "../system-status.mjs";
+import { executionSafetyError } from "../execution-safety.mjs";
 import { pnlTone, money, signedMoney, percent, num, status } from "../format";
 import {
   PageHeader,
@@ -18,7 +19,7 @@ import {
   DataMetadata,
   EventTimestamp,
 } from "./ui";
-import { EngineControls } from "./engine-controls";
+import { EngineControls, ExecutionSafetyNotice } from "./engine-controls";
 import { Positions, CloseOwnedPositions } from "./futures";
 function CapitalAndPerformance({ data }) {
   const c = data.capital || {}, asset = data.settlementAsset;
@@ -69,7 +70,8 @@ function CapitalAndPerformance({ data }) {
 export function CommandCenter({ navigate }) {
   const { data: f, error, stale } = useTrading(),
     c = f.capital || {},
-    counters = f.scan?.counters || {};
+    counters = f.scan?.counters || {},
+    safetyError = executionSafetyError(f);
   return (
     <>
       <PageHeader
@@ -107,8 +109,8 @@ export function CommandCenter({ navigate }) {
         {f.stopReplacements?.length>0 && (
           <ErrorState error={{code:f.stopReplacements.some(p=>p.manualReview)?"SAFETY_CLOSE_FAILED":"SL_REPLACE_ACTIVE"}} />
         )}
-        {(f.state === "DEGRADED" || f.executionState === "RECONCILIATION_REQUIRED") && !f.stopReplacements?.length && (
-          <ErrorState error={{ code: f.recoveryBlocker || f.degradedReason || "MARKET_WS_STALE" }} />
+        {safetyError && !f.stopReplacements?.length && (
+          <ExecutionSafetyNotice error={safetyError} />
         )}
       </Card>
       <CapitalAndPerformance data={f} />

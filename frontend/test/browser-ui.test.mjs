@@ -755,6 +755,30 @@ test(
         assert.equal(await evaluate('document.querySelector("[role=dialog] .button.danger").textContent'),'Eliminar');
         await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(x=>x.textContent==="Cancelar").click()');
       }
+      const safetyFields = ['mode', 'state', 'degradedReason', 'currentSafety', 'startup', 'executionState', 'executionIncidents'];
+      const priorSafety = Object.fromEntries(safetyFields.map(key => [key, f[key]]));
+      const pendingOrder = { localOrderId: 62, symbol: 'FILUSDT', operation: 'SL_REPLACE', orderStatus: 'UNKNOWN',
+        clientOrderId: 'BOTV3_15_SL_REPLACE_cd68…b3cd', lastLookup: { at, state: 'NOT_FOUND' }, nextRetryAt: at };
+      const safetyCases = [
+        { state: 'DEGRADED', safety: { state: 'BLOCKED', blocker: 'ORDER_UNCERTAIN', orders: [pendingOrder] }, copy: 'Hay una orden pendiente de verificar con Binance.' },
+        { state: 'DEGRADED', safety: { state: 'VERIFYING', blocker: 'ORDER_UNCERTAIN', orders: [pendingOrder] }, copy: 'Verificando la orden con Binance' },
+        { state: 'DEGRADED', safety: { state: 'CONFIRMED', blocker: null, orders: [] }, copy: 'Último inicio no completado' },
+        { state: 'STOPPED', safety: { state: 'CONFIRMED', blocker: null, orders: [] }, resolved: true, copy: 'La causa del último inicio fue resuelta.' },
+      ];
+      for (const cut of safetyCases) {
+        Object.assign(f, { mode: 'LIVE', state: cut.state, degradedReason: cut.resolved ? null : 'START_FAILED',
+          currentSafety: cut.safety, executionState: 'CONFIRMED', executionIncidents: [],
+          startup: { lastError: { code: 'ORDER_UNCERTAIN' }, resolution: cut.resolved ? { state: 'RESOLVED' } : null } });
+        await call('Page.navigate', { url: origin + '/' }); await until('!!document.querySelector(".engine-card")');
+        await until('document.querySelector(".engine-card").innerText.includes('+JSON.stringify(cut.copy)+')');
+        const text = await evaluate('document.querySelector(".engine-card").innerText');
+        if (!cut.safety.blocker) assert.ok(!text.includes('Hay una orden pendiente de verificar'), 'historical START error is not a current order warning');
+        if (cut.safety.orders.length) {
+          assert.ok(text.includes('FILUSDT') && text.includes('SL_REPLACE') && text.includes('NOT_FOUND'));
+          assert.ok(text.includes(pendingOrder.clientOrderId), 'only sanitized identifier is rendered');
+        }
+      }
+      for (const key of safetyFields) { if (priorSafety[key] === undefined) delete f[key]; else f[key] = priorSafety[key]; }
       const priorFinancial = { mode: f.mode, policy: f.policy, capital: f.capital, asOf: f.asOf };
       const startRequests = requests.filter(x => x === '/api/engine/start').length;
       // API fixtures only. Open/cancel LIVE confirmation; never submit PLAY.

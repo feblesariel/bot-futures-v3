@@ -1,4 +1,10 @@
 const messages = {
+  ORDER_RECONCILING: ['Verificando la orden con Binance', 'La conciliación está comprobando órdenes, fills y protecciones. Las nuevas entradas permanecen bloqueadas; no repitas la operación manualmente.'],
+  START_FAILURE_RESOLVED: ['Verificación LIVE completada', 'La causa del último inicio fue resuelta. El motor queda listo para PLAY; el próximo inicio volverá a verificar las condiciones de seguridad.'],
+  START_FAILED_HISTORY: ['Último inicio no completado', 'El último START falló. Consultá el estado actual de ejecución y conciliación para continuar de forma segura.'],
+  START_FAILED: ['Último inicio no completado', 'Revisá el diagnóstico actual de ejecución y conciliación antes de iniciar.'],
+  RECOVERY_TIMERS_NOT_READY: ['Recuperación de entradas pendiente', 'El ciclo de entradas todavía no tiene timers o mercados listos. Este diagnóstico no describe el resultado de una orden.'],
+  RECONCILIATION_TIMER_NOT_READY: ['Gestión LIVE pendiente', 'El ciclo periódico de conciliación todavía no está disponible. Las nuevas entradas permanecen bloqueadas.'],
   RECONCILIATION_IN_PROGRESS: [
     'Binance todavía se está conciliando',
     'El inicio podrá continuar cuando finalice la validación. Esperá a que termine la conciliación y volvé a pulsar PLAY. No se enviaron nuevas entradas.',

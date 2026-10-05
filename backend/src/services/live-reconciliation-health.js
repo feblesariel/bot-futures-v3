@@ -21,7 +21,7 @@ class LiveReconciliationHealth {
     clearTimeout(this.timer);
     const at = new Date().toISOString();
     Object.assign(this.value, { state: blockers.length ? 'BLOCKED' : 'CONFIRMED',
-      reason: blockers[0]?.reason || this.value.reason, blocker: blockers[0]?.reason || null,
+      reason: blockers[0]?.reason || null, blocker: blockers[0]?.reason || null,
       blockers, lastError: null, retryAt: new Date(Date.now() + this.retryMs).toISOString(),
       resolvedAt: blockers.length ? null : at });
   }

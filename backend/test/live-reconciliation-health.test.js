@@ -12,7 +12,7 @@ test('health preserves concrete mismatch, retry, resolution and sanitized error 
   assert.deepEqual(health.snapshot().lastError, { code: 'RECONCILIATION_FAILED' });
   assert.doesNotMatch(JSON.stringify(health.snapshot()), /private/);
   health.begin(); health.finish(); assert.equal(health.snapshot().blocker, null);
-  assert.equal(health.snapshot().state, 'CONFIRMED'); assert.ok(health.snapshot().resolvedAt);
+  assert.equal(health.snapshot().state, 'CONFIRMED'); assert.equal(health.snapshot().reason, null); assert.ok(health.snapshot().resolvedAt);
 });
 
 test('stalled promise reports timeout without releasing the execution gate or starting another pass', async () => {
