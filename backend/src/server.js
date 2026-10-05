@@ -724,7 +724,8 @@ async function main() {
   }
   app.use((error, req, res, next) => {
     logger.error(
-      { code: error.code || "SERVER_ERROR", message: error.message, validationErrors: error.validationErrors },
+      { code: error.code || "SERVER_ERROR", message: error.message, validationErrors: error.validationErrors,
+        ...(error.startGate ? { startGate: error.startGate } : {}) },
       "request failed",
     );
     res

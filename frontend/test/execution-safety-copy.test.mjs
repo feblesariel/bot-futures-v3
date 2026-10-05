@@ -18,3 +18,12 @@ test('STOP replacement and safety close uncertainty explain the action without i
   assert.match(presentError({code:'STOP_REPLACE_FAILED'}).message,/cierre de emergencia/);
   const error=presentError({code:'SAFETY_CLOSE_FAILED'});assert.match(error.title,/Intervención/);assert.doesNotMatch(error.message,/Reintentá/);assert.match(error.message,/no repitas la orden/);
 });
+
+test('normal startup reconciliation and real LIVE blockers have distinct error messages', () => {
+  const waiting = presentError({ code: 'RECONCILIATION_IN_PROGRESS' });
+  assert.match(waiting.title, /conciliando/); assert.match(waiting.message, /validación/);
+  assert.match(waiting.message, /PLAY/); assert.doesNotMatch(waiting.title, /No se pudo completar/);
+  const blocked = presentError({ code: 'LIVE_RECONCILIATION_REQUIRED' });
+  assert.match(blocked.title, /requiere validación/); assert.match(blocked.message, /diagnóstico/);
+  assert.match(blocked.message, /no repitas órdenes/);
+});

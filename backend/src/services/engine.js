@@ -382,6 +382,7 @@ class AutonomousEngine {
     const effectiveReason = d?.reason || (bot.state === 'DEGRADED' ? 'UNKNOWN_PREVIOUS_INCIDENT' : bot.state === 'RUNNING' && !fresh ? 'MARKET_WS_STALE' : null);
     return {
       reconciliation: this.reconciliationStatus(bot),
+      startup: this.startAttempt ? { ...this.startAttempt } : null,
       degradedReason: effectiveReason,
       degradedSince: d?.since || (bot.state === 'DEGRADED' ? bot.updatedAt : null),
       degradedComponent: d?.component || null,
@@ -715,16 +716,26 @@ class AutonomousEngine {
         { status: 409, code: 'AUTO_RECOVERY_PENDING' });
     if (bot.state === "RUNNING") return this.snapshot();
     if(this.closeAll?.busy)throw Object.assign(Error('Cierre conjunto en curso; entradas pausadas.'),{code:'CLOSE_ALL_BUSY',status:409});
+    const initialState = bot.state, initialIncident = this.degradation, marketWasActive = this.market.active;
+    let startEpoch;
     this.starting = true;
+    this.startAttempt = { id: randomUUID(), startedAt: new Date().toISOString(), phase: 'PREFLIGHT',
+      state: 'STARTING', initialState, waitDeadlineAt: null, finishedAt: null, lastError: null };
     try {
+      await this.events.add('ENGINE_START_REQUESTED', 'Inicio solicitado; validando condiciones de seguridad.', 'INFO',
+        { attemptId: this.startAttempt.id, at: this.startAttempt.startedAt, initialState });
       const policy = this.policy(bot);
       if (!(Number(bot.policy.allocatedCapital)>0)) throw Object.assign(Error('Configure el capital de Futuros antes de iniciar.'), {code:'FUTURES_NOT_CONFIGURED',status:409});
       this.validatePolicy(policy);
       let startRevision;
       if (bot.mode === "LIVE") {await this.livePreflight(confirmLive, policy);startRevision=this.execution.revision||0;}
+      await this.events.add('ENGINE_START_PREFLIGHT_CONFIRMED', 'Preflight de inicio confirmado.', 'INFO',
+        { attemptId: this.startAttempt.id, at: new Date().toISOString(), executionRevision: startRevision,
+          configurationRevision: bot.revision, reconciliation: bot.mode === 'LIVE' ? this.reconciliationStatus(bot) : null });
       await db.sequelize.authenticate();
       await this.setState("STARTING", "Cargando mercado y cartera.");
-      const startEpoch=this.stateEpoch;
+      startEpoch=this.stateEpoch;
+      this.startAttempt.phase = 'MARKET';
       await this.scan();
       const open = await db.Position.findAll({
           where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
@@ -752,25 +763,64 @@ class AutonomousEngine {
           Error("Market WS no entregó datos multi-timeframe recientes."),
           { status: 503, code: "MARKET_NOT_READY" },
         );
-      clearInterval(this.scanTimer);
-      this.scanTimer = setInterval(
-        taskBoundary(() => { this.nextScanAt=Date.now()+scanIntervalMs(policy); return this.scan(); }, error => this.fail(error, 'SCANNER'), fatalTask),
-        scanIntervalMs(policy),
-      );
-      this.nextScanAt=Date.now()+scanIntervalMs(policy);
       if (this.databaseBlocked || cfg.databaseLeaseReady !== true)
         throw Object.assign(Error('El lease se perdió durante START.'), { code: 'DATABASE_LEASE_LOST' });
-      if(bot.mode==='LIVE' && (startRevision !== (this.execution.revision||0) || this.execution.lock || this.execution.reconciling || await this.hasUnresolvedLiveOrders()))
-        throw Object.assign(Error('El estado de ejecución cambió durante START. Se debe volver a verificar.'),{code:'LIVE_RECONCILIATION_REQUIRED'});
+      if (bot.mode === 'LIVE') {
+        await this.waitForLiveStartReconciliation();
+        // Market initialization yielded to other callbacks. Revalidate fresh
+        // financial evidence rather than treating an overlapping read as failure.
+        await this.livePreflight(confirmLive, policy);
+      }
+      if (!this.market.connected || !watch.every(symbol => this.market.fresh(symbol) && this.market.features(symbol)))
+        throw Object.assign(Error('Market WS perdió frescura durante la validación final.'), { status: 503, code: 'MARKET_NOT_READY' });
+      this.startAttempt.phase = 'COMMIT';
       this.execution.recoveryGate=true;
       try {
+        if (bot.mode === 'LIVE') {
+          // Drain a pass that started at the last async boundary. The gate now
+          // prevents another pass or financial mutation until RUNNING commits.
+          if (await this.waitForLiveStartReconciliation()) await this.livePreflight(confirmLive, policy);
+          const unresolvedOrders = await this.hasUnresolvedLiveOrders();
+          const gate = { at: new Date().toISOString(), expectedRevision: startRevision, observedRevision: this.execution.revision || 0,
+            executionLocked: Boolean(this.execution.lock), reconciliationInProgress: Boolean(this.execution.reconciling || this.liveReconciliationPromise), unresolvedOrders };
+          if (gate.expectedRevision !== gate.observedRevision || gate.executionLocked || gate.reconciliationInProgress || unresolvedOrders)
+            throw Object.assign(Error('El estado de ejecución cambió durante START. Se debe volver a verificar.'),
+              { code: 'LIVE_RECONCILIATION_REQUIRED', status: 409, startGate: gate, details: gate });
+        }
         await this.setState("RUNNING", "Autonomous Engine iniciado.",{expectedFrom:'STARTING',expectedEpoch:startEpoch,expectedExecutionRevision:startRevision});
         if(bot.mode==='LIVE' && this.stateEpoch===startEpoch+1)this.lastResolvedExecutionRevision=startRevision;
       } finally {this.execution.recoveryGate=false;}
+      if ((await this.config()).state === 'RUNNING' && this.stateEpoch === startEpoch + 1) {
+        clearInterval(this.scanTimer);
+        this.scanTimer = setInterval(
+          taskBoundary(() => { this.nextScanAt=Date.now()+scanIntervalMs(policy); return this.scan(); }, error => this.fail(error, 'SCANNER'), fatalTask),
+          scanIntervalMs(policy),
+        );
+        this.nextScanAt=Date.now()+scanIntervalMs(policy);
+      }
+      Object.assign(this.startAttempt, { state: (await this.config()).state, phase: 'FINISHED', finishedAt: new Date().toISOString() });
       this.marketRecoveryPending = false;
       return this.snapshot();
     } catch (error) {
       const expectedGuard = error.expectedGuard === true || ['FUTURES_NOT_CONFIGURED', 'PRIVATE_VALIDATION_REQUIRED', 'LIVE_CONFIRMATION_REQUIRED'].includes(error.code);
+      Object.assign(this.startAttempt, { state: error.code === 'RECONCILIATION_IN_PROGRESS' ? 'RETRY_REQUIRED' : 'FAILED',
+        finishedAt: new Date().toISOString(), lastError: { code: safeException(error).code }, gate: error.startGate || null });
+      if (error.code === 'RECONCILIATION_IN_PROGRESS') {
+        await this.events.add('ENGINE_START_RETRY_REQUIRED', error.message, 'INFO',
+          { attemptId: this.startAttempt.id, at: this.startAttempt.finishedAt, retryable: true });
+      }
+      if (expectedGuard) {
+        const current = await this.config();
+        if (startEpoch != null && current.state === 'STARTING' && this.stateEpoch === startEpoch) {
+          await this.setState(initialState, 'Inicio no autorizado todavía; se conserva el estado previo.',
+            { reason: initialIncident?.reason || 'START_RETRY_REQUIRED', component: initialIncident?.component || 'START',
+              code: initialIncident?.errorCode, expectedFrom: 'STARTING', expectedEpoch: startEpoch });
+          if (this.stateEpoch === startEpoch + 1) this.degradation = initialIncident;
+          const protectedPositions = await db.Position.count({ where: { mode: bot.mode, settlementAsset: bot.settlementAsset,
+            managedByBot: true, status: 'OPEN_PROTECTED' } }).catch(() => 1);
+          if (!marketWasActive && !protectedPositions) this.market.stop();
+        }
+      }
       // A rejected authorization request is not a subsystem failure.
       // Keep existing managers and engine state; never make a healthy STOPPED
       // account DEGRADED just because LIVE is deliberately disabled.
@@ -778,6 +828,7 @@ class AutonomousEngine {
         await this.setState("DEGRADED", error.message, {
           reason: error.code === 'DATABASE_LEASE_LOST' ? 'LEASE_LOST' : ['COMMISSION_VALUATION_PENDING','BINANCE_FILL_UNKNOWN'].includes(error.code) ? error.code : 'START_FAILED', component: error.code === 'DATABASE_LEASE_LOST' ? 'DATABASE_LEASE' : ['COMMISSION_VALUATION_PENDING','BINANCE_FILL_UNKNOWN'].includes(error.code) ? 'ACCOUNTING' : 'START', code: error.code,
           validationErrors: error.validationErrors || [],
+          attemptId: this.startAttempt.id, at: this.startAttempt.finishedAt, gate: error.startGate || null,
         }).catch(() => {});
         this.lastError = error.message;
         const paper = await db.Position.count({
@@ -789,6 +840,24 @@ class AutonomousEngine {
     } finally {
       this.starting = false;
     }
+  }
+  async waitForLiveStartReconciliation(timeoutMs = 15000) {
+    const pending = this.liveReconciliationPromise;
+    if (!pending) return;
+    const deadline = this.startAttempt?.waitDeadlineAt || new Date(Date.now() + timeoutMs).toISOString();
+    if (this.startAttempt) Object.assign(this.startAttempt, { phase: 'WAITING_FOR_RECONCILIATION', waitDeadlineAt: deadline });
+    await this.events.add('ENGINE_START_RECONCILIATION_WAIT', 'Binance todavía se está conciliando; el inicio espera la validación.', 'INFO',
+      { attemptId: this.startAttempt?.id, at: new Date().toISOString(), deadlineAt: deadline,
+        reconciliation: this.reconciliationStatus() });
+    let timer;
+    try {
+      await Promise.race([pending, new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(Object.assign(Error('Conciliación con Binance en curso. Esperá a que termine y volvé a pulsar PLAY.'),
+          { code: 'RECONCILIATION_IN_PROGRESS', status: 409, expectedGuard: true })), Math.max(0, Date.parse(deadline) - Date.now()));
+      })]);
+    } finally { clearTimeout(timer); }
+    if (this.startAttempt) this.startAttempt.phase = 'VALIDATING';
+    return true;
   }
   async livePreflight(confirmLive, policy) {
     if (!confirmLive)
@@ -803,7 +872,13 @@ class AutonomousEngine {
         ),
         { status: 409, code: "PRIVATE_VALIDATION_REQUIRED" },
       );
-    const readiness = await this.canResumeLiveSafely(policy);
+    await this.waitForLiveStartReconciliation();
+    let readiness = await this.canResumeLiveSafely(policy);
+    while (!readiness.ready && this.liveReconciliationPromise &&
+        readiness.checks.filter(check => !check.ok).every(check => ['EXECUTION_BUSY', 'RECONCILIATION_REQUIRED'].includes(check.code))) {
+      await this.waitForLiveStartReconciliation();
+      readiness = await this.canResumeLiveSafely(policy);
+    }
     if (!readiness.ready) {
       const failed = readiness.checks.filter(c => !c.ok);
       if (failed.some(c=>c.code === 'BINANCE_FILL_UNKNOWN')) throw Object.assign(Error('Binance confirmó una orden pero faltan fills por verificar en userTrades.'),{code:'BINANCE_FILL_UNKNOWN'});
@@ -2099,7 +2174,7 @@ class AutonomousEngine {
   }
   async reconcileLive() {
     if(this.liveReconciliationPromise)return this.liveReconciliationPromise;
-    if(this.execution?.lock || this.execution?.closing?.size)return;
+    if(this.execution?.lock || this.execution?.closing?.size || this.execution?.recoveryGate)return;
     // Hold the execution gate across all REST reads and DB updates, not just
     // at the start: a tick cannot mutate exposure against an older snapshot.
     if(this.execution)this.execution.reconciling=true;
@@ -2449,7 +2524,7 @@ class AutonomousEngine {
     )
       await this.recoverMarket();
     const bot = await this.config();
-    if (bot.mode === "LIVE" && await db.ExchangeCredential.count())
+    if (!this.starting && bot.mode === "LIVE" && await db.ExchangeCredential.count())
       try {
         await this.reconcileLive();
       } catch (error) {

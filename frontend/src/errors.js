@@ -1,4 +1,12 @@
 const messages = {
+  RECONCILIATION_IN_PROGRESS: [
+    'Binance todavía se está conciliando',
+    'El inicio podrá continuar cuando finalice la validación. Esperá a que termine la conciliación y volvé a pulsar PLAY. No se enviaron nuevas entradas.',
+  ],
+  LIVE_RECONCILIATION_REQUIRED: [
+    'El estado LIVE requiere validación',
+    'No se pudo confirmar un estado seguro para iniciar. Revisá el diagnóstico de conciliación, órdenes y posiciones; no repitas órdenes manualmente.',
+  ],
   SL_REPLACE_ACTIVE: ['Actualizando protección', 'El bot está verificando el reemplazo del Stop Loss con Binance. Nuevas entradas bloqueadas durante la operación.'],
   SAFETY_CLOSE_FAILED: ['Intervención requerida', 'No pudo confirmarse el cierre de seguridad. Se bloquearon nuevas operaciones hasta reconciliar Binance. Revisá la posición directamente en Binance; no repitas la orden.'],
   STOP_REPLACE_FAILED: ['Fallo al actualizar protección', 'No fue posible confirmar el nuevo Stop Loss. Trading Bot V3 inició un cierre de emergencia para evitar exposición sin protección.'],
