@@ -1259,6 +1259,21 @@ td:first-child {
   color: var(--muted);
   font-size: 11px;
 }
+.live-start-modal {
+  width: 520px;
+}
+.live-start-modal .modal-body {
+  gap: 16px;
+}
+.live-start-modal .confirmation-summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+@media (max-width: 600px) {
+  .live-start-modal .confirmation-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .capital-input-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 120px;

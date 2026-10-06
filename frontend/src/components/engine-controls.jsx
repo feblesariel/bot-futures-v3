@@ -74,15 +74,19 @@ export function EngineControls({ navigate, compact = false }) {
       {visibleError && !modal && <ExecutionSafetyNotice error={visibleError} />}{" "}
       {modal && (
         <Modal
-          title={"Iniciar Futuros " + f.mode}
+          title={f.mode === "LIVE" ? "Iniciar Futures LIVE" : "Iniciar Futuros " + f.mode}
+          className={f.mode === "LIVE" ? "live-start-modal" : ""}
           close={() => !busy && setModal(false)}
         >
           <p className="hint">
-            Futuros buscará oportunidades y administrará sus posiciones de forma
-            autónoma dentro de los límites configurados.
+            {f.mode === "LIVE"
+              ? "El bot comenzará a operar con fondos reales según la configuración actual."
+              : "Futuros buscará oportunidades y administrará sus posiciones de forma autónoma dentro de los límites configurados."}
           </p>
           <div className="confirmation-summary">
-            {[
+            {(f.mode === "LIVE" ? [
+              ["Capital", c.operatingCapital ?? f.policy.allocatedCapital],
+            ] : [
               ["Capital asignado", f.policy.allocatedCapital, "Autorización base configurada; no es el saldo actual ni un depósito."],
               ["Capital autorizado actual", c.authorizedCapital, "Autorización base más ganancias realizadas cuya reinversión permite la política."],
               [c.botEquityEstimated ? "Patrimonio actual del bot (estimado)" : "Patrimonio actual del bot", c.botEquity, "Patrimonio propio realizado y flotante; incluye pérdidas, comisiones y funding."],
@@ -90,7 +94,7 @@ export function EngineControls({ navigate, compact = false }) {
               ["Base actual de riesgo", c.riskBasis, "Base financiera de los porcentajes de riesgo; con reinversión OFF tampoco supera el capital inicial."],
               ["Margen reservado", c.reservedMargin, "Compromiso de posiciones propias abiertas; no es una pérdida."],
               ["Margen disponible para entradas", c.availableCapital, "Capacidad tras reservas, margen utilizado y restricciones del patrimonio y Binance."],
-            ].map(([label, value, help]) => (
+            ]).map(([label, value, help]) => (
               <div key={label}>
                 <span title={help}>{label}</span>
                 <strong>{money(value, f.settlementAsset)}</strong>
@@ -101,10 +105,11 @@ export function EngineControls({ navigate, compact = false }) {
               <strong>{({ CONSERVATIVE: "Conservador", BALANCED: "Moderado", AGGRESSIVE: "Agresivo" })[f.policy.riskProfile] || "Personalizado"}</strong>
             </div>
             <div>
-              <span>Riesgo máximo por operación</span>
+              <span>{f.mode === "LIVE" ? "Riesgo por operación" : "Riesgo máximo por operación"}</span>
               <strong>{num(f.policy.maxRiskPerTradePct, 2, 2)} %</strong>
             </div>
           </div>
+          {f.mode !== "LIVE" && <>
           <DataTimestamp timestamp={c.asOf || f.asOf} />
           <p className="hint">
             {c.reinvestmentMode === "AUTOMATIC"
@@ -117,12 +122,11 @@ export function EngineControls({ navigate, compact = false }) {
           {(!f.capital || c.botEquityEstimated) && (
             <Alert>El patrimonio exacto está pendiente de validación. Los importes ausentes no se reemplazan por el capital asignado; el inicio comprobará el estado financiero.</Alert>
           )}
+          </>}
           {f.mode === "LIVE" && (
             <>
               <Alert>
-                Se utilizarán fondos reales de Binance Futures. El inicio
-                volverá a verificar capital, permisos y condiciones de
-                seguridad.
+                Se utilizarán fondos reales de Binance Futures.
               </Alert>
               <label className="check-field">
                 <input
@@ -130,7 +134,7 @@ export function EngineControls({ navigate, compact = false }) {
                   checked={accepted}
                   onChange={(e) => setAccepted(e.target.checked)}
                 />
-                Entiendo que se realizarán operaciones de Futuros reales.
+                Entiendo que se realizarán operaciones de Futures reales.
               </label>
             </>
           )}
@@ -149,7 +153,7 @@ export function EngineControls({ navigate, compact = false }) {
               disabled={stale || (f.mode === "LIVE" && !accepted)}
               onClick={() => perform(true)}
             >
-              Iniciar Futuros {f.mode}
+              {f.mode === "LIVE" ? "Iniciar LIVE" : "Iniciar Futuros " + f.mode}
             </Button>
           </div>
         </Modal>

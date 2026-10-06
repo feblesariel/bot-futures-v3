@@ -826,20 +826,27 @@ test(
         await until('!!document.querySelector("[role=dialog]")');
         const summary = await evaluate('Object.fromEntries([...document.querySelectorAll("[role=dialog] .confirmation-summary > div")].map(e=>[e.querySelector("span").textContent,e.querySelector("strong").textContent]))');
         const expected = {
-          'Capital asignado': money(98, 'USDT'), 'Capital autorizado actual': money(cut.authorization, 'USDT'),
-          [cut.estimated ? 'Patrimonio actual del bot (estimado)' : 'Patrimonio actual del bot']: money(cut.equity, 'USDT'),
-          'Capital operativo actual': money(cut.operating, 'USDT'), 'Base actual de riesgo': money(cut.riskBasis, 'USDT'),
-          'Margen reservado': money(cut.reserve, 'USDT'), 'Margen disponible para entradas': money(cut.available, 'USDT'),
-          'Perfil de riesgo': 'Moderado', 'Riesgo máximo por operación': '0,50 %',
+          'Capital': money(cut.missing ? 98 : cut.operating, 'USDT'),
+          'Perfil de riesgo': 'Moderado', 'Riesgo por operación': '0,50 %',
         };
-        assert.deepEqual(summary, expected, cut.name + ' uses backend financial values, without allocation fallback');
+        assert.deepEqual(summary, expected, cut.name + ' shows only effective capital, profile and risk');
         const copy = await evaluate('document.querySelector("[role=dialog]").innerText');
-        assert.ok(copy.includes('conservan el patrimonio'), cut.name + ' continuation copy');
-        if (cut.missing || cut.estimated) assert.ok(copy.includes('patrimonio exacto está pendiente'), cut.name + ' no invented exact equity');
-        else assert.ok(copy.includes('Reinversión ' + (cut.reinvestmentMode === 'OFF' ? 'OFF' : 'ON')), cut.name + ' existing reinvestment policy');
+        assert.ok(copy.includes('Iniciar Futures LIVE'));
+        assert.ok(copy.includes('El bot comenzará a operar con fondos reales según la configuración actual.'));
+        assert.ok(copy.includes('Se utilizarán fondos reales de Binance Futures.'));
+        for(const removed of ['Capital autorizado actual','Patrimonio actual del bot','Capital operativo actual','Base actual de riesgo','Margen reservado','Margen disponible','Reinversión','STOP, PLAY','patrimonio exacto está pendiente'])assert.ok(!copy.includes(removed),cut.name+' removes '+removed);
+        assert.equal(await evaluate('!!document.querySelector("[role=dialog] .data-timestamp")'),false);
+        const startButton='[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Iniciar LIVE")';
+        assert.equal(await evaluate('('+startButton+').disabled'),true,'LIVE requires explicit confirmation');
+        await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").click()');
+        assert.equal(await evaluate('('+startButton+').disabled'),false);
+        await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").click()');
+        assert.equal(await evaluate('('+startButton+').disabled'),true);
         for (const width of [1440, 390]) {
           await call('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: width < 600 });
           assert.equal(await evaluate('document.querySelector("[role=dialog]").scrollWidth<=document.querySelector("[role=dialog]").clientWidth+2'), true, cut.name + ' modal width ' + width);
+          if(width===1440)assert.equal(await evaluate('document.querySelector("[role=dialog] .modal-body").scrollHeight<=document.querySelector("[role=dialog] .modal-body").clientHeight+2'),true,'compact desktop modal has no vertical scroll');
+          if(width===390)assert.equal(await evaluate('getComputedStyle(document.querySelector("[role=dialog] .confirmation-summary")).gridTemplateColumns.split(" ").length'),1,'mobile summary uses one column');
         }
         await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');
       }
