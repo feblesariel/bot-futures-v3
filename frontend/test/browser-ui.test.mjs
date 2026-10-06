@@ -27,8 +27,6 @@ test(
       errors = [],
       requests = [], opportunityRequests = [];
     const p = require("../../backend/src/services/policy").factoryPolicy();
-    const legacyPolicy = require("../../backend/src/services/policy").mergePolicy({strategyEngineVersion:'3.1',allocatedCapital:1000});
-    let legacyBackend = false;
     const strategyConfigWrites = [];
     const f = {
       mode: "PAPER",
@@ -158,7 +156,7 @@ test(
                     configurationAccess: { editable: f.state === 'STOPPED', reason: f.state === 'STOPPED' ? null : 'Usá STOP para editar; PAUSE no alcanza.' },
                     settlementAsset: "USDT",
                     policy: f.policy,
-                    factoryPolicy: legacyBackend ? {...legacyPolicy,scoreWeights:undefined} : p,
+                    factoryPolicy: p,
                     liveAvailable: false,
                     riskProfiles:
                       require("../../backend/src/services/risk-profiles")
@@ -413,27 +411,9 @@ test(
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").max'),'60');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").value'),'5000000');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").min'),'5000000');
-          legacyBackend=true;f.policy={...legacyPolicy,scoreWeights:undefined};
-          await call('Page.navigate',{url:origin+'/configuration'});
-          await until('[...document.querySelectorAll("button")].some(e=>e.textContent==="Cargar estrategia 3.2 experimental")');
-          assert.equal(await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent==="Cargar estrategia 3.2 experimental").disabled'),true,'old backend cannot stage mislabeled 3.1 defaults');
-          assert.equal(await evaluate('document.body.innerText.includes("El backend todavía utiliza la versión anterior")'),true);
-          legacyBackend=false;f.policy={...legacyPolicy};
-          await call('Page.navigate',{url:origin+'/configuration'});
-          await until('[...document.querySelectorAll("button")].some(e=>e.textContent==="Cargar estrategia 3.2 experimental"&&!e.disabled)');
-          await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent==="Cargar estrategia 3.2 experimental").click();document.querySelectorAll("details").forEach(d=>d.open=true)');
-          await until('document.body.innerText.includes("Borrador: 3.2")');
-          assert.equal(f.policy.strategyEngineVersion,'3.1','staging never writes configuration');
-          assert.equal(strategyConfigWrites.length,0);
-          await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent==="Guardar cambios").click()');
-          for(let i=0;i<100&&!strategyConfigWrites.length;i++)await pause(100);
-          assert.equal(strategyConfigWrites.length,1);
-          const patch=strategyConfigWrites[0].policy;
-          assert.equal(patch.topN,75);assert.equal(patch.watchN,15);assert.equal(patch.scanMinutes,3);
-          assert.equal(patch.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,10);
-          for(const key of ['policyFingerprint','scoreWeights','allocatedCapital','maxRiskPerTradePct','maxLeverage','maxOpenPositions','minimumSampleSize'])assert.equal(patch[key],undefined,'strategic upgrade preserves '+key);
-          await until('document.body.innerText.includes("Configuración Futuros guardada")');
-          await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');
+          assert.equal(await evaluate('document.body.innerText.includes("EXPERIMENTAL LIVE")||document.body.innerText.includes("Policy efectiva guardada")||document.body.innerText.includes("Borrador:")'),false);
+          assert.equal(await evaluate('[...document.querySelectorAll("button")].some(e=>e.textContent.includes("Cargar estrategia"))'),false);
+          assert.equal(strategyConfigWrites.length,0,'opening settings never writes configuration');
         }
         await until('document.querySelectorAll(".sidebar nav a").length===6');
         for (const width of [1920, 1440, 1280, 1024, 768, 390]) {
@@ -685,7 +665,7 @@ test(
         assert.equal(await evaluate('(' + profileSelect + ').disabled'), state !== 'STOPPED', 'profile edit requires STOPPED, including with open positions');
         assert.equal(await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Guardar cambios").matches(":disabled")'), state !== 'STOPPED');
         assert.equal(await evaluate('document.body.innerText.includes("PAUSE no alcanza")'), true);
-        assert.equal(await evaluate('document.body.innerText.includes("Las posiciones abiertas conservan su policy de entrada")'), true);
+        assert.equal(await evaluate('document.body.innerText.includes("Policy efectiva guardada")'), false);
       }
       async function checkFinancialCard(width) {
         const rendered = await evaluate(`(() => {
@@ -879,10 +859,25 @@ test(
       );
       await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
       f.state = 'RUNNING';
-      await until('document.querySelector(".engine-card").innerText.includes("En marcha")');
+      f.runningSince = new Date(Date.now()-8077000).toISOString();
+      f.asOf = new Date().toISOString();
+      const timerMode = f.mode;
+      for(const mode of ['PAPER','LIVE']) {
+        f.mode=mode;
+        await call('Page.navigate',{url:origin+'/'});
+        await until('!!document.querySelector(".engine-runtime strong")');
+        const first=await evaluate('document.querySelector(".engine-runtime strong").textContent');
+        assert.match(first,/^02:14:\d{2}$/,'timer reconstructs actual running time in '+mode);
+        await until('document.querySelector(".engine-runtime strong").textContent!=='+JSON.stringify(first));
+        assert.ok(['normal','0px'].includes(await evaluate('getComputedStyle(document.querySelector(".brand small")).letterSpacing')));
+      }
+      f.mode=timerMode;
+      await call('Page.navigate',{url:origin+'/'});
+      await until('document.querySelector(".engine-card")?.innerText.includes("En marcha")');
       const capitalBeforeDisconnect = await evaluate('document.querySelector(".financial-card").innerText');
       backendOffline = true;
       await until('document.querySelector(".engine-card").innerText.includes("Sin conexión")');
+      assert.equal(await evaluate('!!document.querySelector(".engine-runtime")'),false);
       assert.equal(await evaluate('document.querySelector(".engine-card").innerText.includes("Último estado conocido: En marcha")'), true);
       assert.equal(await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="STOP").matches(":disabled")'), true);
       assert.equal(await evaluate('document.querySelector(".financial-card").innerText'), capitalBeforeDisconnect);
@@ -890,6 +885,7 @@ test(
       f.state = 'STOPPED'; backendOffline = false;
       await until('!document.querySelector("fieldset.workspace-data").disabled');
       assert.equal(await evaluate('document.querySelector(".engine-card").innerText.includes("Detenido")'), true);
+      assert.equal(await evaluate('!!document.querySelector(".engine-runtime")'),false);
       assert.equal(await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").matches(":disabled")'), false);
       await evaluate('[...document.querySelectorAll(".sidebar button")].find(b=>b.textContent.trim()==="Salir").click()');
       await until('!!document.querySelector(".login-form")');

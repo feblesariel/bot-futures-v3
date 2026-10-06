@@ -89,6 +89,8 @@ require('./helpers').runIsolatedSuites({
 
     test('WS stale recovers automatically, with deduplicated transitions and no stale callback regression', async () => {
       const { engine, bot, records } = fixture();
+      const sessionStarted = new Date(Date.now()-60000);
+      engine.runningSince = sessionStarted;
       let state = 'STALE';
       engine.market.snapshot = () => ({ state, watched: ['TESTUSDT'], retryAfterMs: 0 });
       engine.strategies = { invalidate: () => {} };
@@ -100,6 +102,7 @@ require('./helpers').runIsolatedSuites({
       await engine.recoverMarket();
       assert.equal(bot.state, 'RUNNING');
       assert.equal(engine.recoveryStatus(bot).degradedReason, null);
+      assert.equal(engine.runningSince,sessionStarted,'auto recovery preserves the running session timestamp');
       engine.onMarketStatus('RECONNECTING', 'old callback');
       await engine.marketDegradePromise;
       assert.equal(bot.state, 'RUNNING');
@@ -150,7 +153,9 @@ require('./helpers').runIsolatedSuites({
       const { engine, bot } = fixture();
       await engine.degrade('MARKET_WS_STALE', 'MARKET_WS', null, true);
       const old = engine.degradation;
+      engine.runningSince = new Date(Date.now()-60000);
       await engine.setState('STOPPED', 'operator stop');
+      assert.equal(engine.runningSince,null);
       await engine.setState('RUNNING', 'old callback', { expectedFrom: 'DEGRADED', expectedIncident: old });
       assert.equal(bot.state, 'STOPPED');
     });

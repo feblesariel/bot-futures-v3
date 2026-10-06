@@ -436,17 +436,8 @@ export function FuturesSettings({ connections }) {
       </AdvancedSection>
       <Card
         title="Estrategias"
-        description="Activá las estrategias que Futuros puede utilizar y revisá sus controles."
+        description="Activá las estrategias y revisá sus parámetros."
       >
-        <p>Policy efectiva guardada: <strong>{c.policy.strategyEngineVersion}{c.policy.strategyEngineVersion === "3.2" ? " — EXPERIMENTAL LIVE" : ""}</strong>. {draft.strategyEngineVersion !== c.policy.strategyEngineVersion && `Borrador: ${draft.strategyEngineVersion} — EXPERIMENTAL LIVE.`}</p>
-        <p>3.2 utiliza LIVE real como fase experimental. El Score mide calidad; no es una probabilidad calibrada ni una afirmación de rentabilidad. Las posiciones abiertas conservan su policy de entrada.</p>
-        <Button disabled={disabled || c.factoryPolicy.strategyEngineVersion !== "3.2"} variant="ghost" onClick={() => {
-          const keys = ["strategyEngineVersion", "minScore", "topN", "watchN", "scanMinutes", "symbolCooldownMinutes", "strategyPolicies"];
-          setDraft(p => ({...p,...Object.fromEntries(keys.map(key => [key,structuredClone(c.factoryPolicy[key])]))}));
-          setSaved(false);
-        }}>Cargar estrategia 3.2 experimental</Button>
-        <p>Carga un borrador con los parámetros estratégicos de fábrica 3.2 y conserva capital, riesgo, costos y Learning. Usá Guardar cambios para aplicarlo con el motor detenido.</p>
-        {c.factoryPolicy.strategyEngineVersion !== "3.2" && <p>El backend todavía utiliza la versión anterior. Detené el motor y reiniciá el backend para cargar el código 3.2.</p>}
         <div className="strategy-list">
           {Object.entries(draft.strategyPolicies).map(([name, policy]) => (
             <AdvancedSection
@@ -516,7 +507,7 @@ export function FuturesSettings({ connections }) {
             "learningConfidenceAware",
           ].map(field)}
         </div>
-        {(draft.strategyEngineVersion === c.factoryPolicy.strategyEngineVersion ? c.factoryPolicy.scoreWeights : c.policy.scoreWeights) && <p>Pesos de calidad para la versión del borrador: {Object.entries(draft.strategyEngineVersion === c.factoryPolicy.strategyEngineVersion ? c.factoryPolicy.scoreWeights : c.policy.scoreWeights).map(([name,weight]) => `${name} ${weight}`).join(" · ")}. Total 100.</p>}
+        {(draft.strategyEngineVersion === c.factoryPolicy.strategyEngineVersion ? c.factoryPolicy.scoreWeights : c.policy.scoreWeights) && <p>Pesos de calidad: {Object.entries(draft.strategyEngineVersion === c.factoryPolicy.strategyEngineVersion ? c.factoryPolicy.scoreWeights : c.policy.scoreWeights).map(([name,weight]) => `${name} ${weight}`).join(" · ")}. Total 100.</p>}
       </AdvancedSection>
       <AdvancedSection
         title={c.mode === "PAPER" ? "Simulación PAPER" : "Conexión LIVE"}

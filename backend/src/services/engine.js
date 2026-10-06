@@ -108,6 +108,7 @@ class AutonomousEngine {
     this.degradation = null;
     this.lastHealthyAt = null;
     this.lastRunningAt = null;
+    this.runningSince = null;
     this.lastRecoveryAt = null;
     this.recoveryBusy = false;
     this.stateEpoch = 0;
@@ -326,7 +327,9 @@ class AutonomousEngine {
     await bot.update({ state: value });
     this.stateEpoch++;
     const now = new Date();
+    if (['STOPPED', 'STARTING', 'PAUSED'].includes(value)) this.runningSince = null;
     if (value === 'RUNNING') {
+      this.runningSince ||= now;
       this.lastRunningAt = now;
       this.lastHealthyAt = now;
       if (this.degradation) this.lastRecoveryAt = now;
@@ -3055,6 +3058,7 @@ class AutonomousEngine {
           ? "DEGRADED"
           : bot.state,
       engineState: bot.state,
+      runningSince: this.runningSince,
       engineActivity: (this.activityProjection ||= new (require('./engine-activity'))()).read(this,bot,policy,open,market,risk),
       ...this.recoveryStatus(bot, market),
       stopReplacements:open.filter(p=>require('./stop-replacement').active(p.thesis?.stopReplacement)).map(p=>({positionId:p.id,symbol:p.symbol,state:p.thesis.stopReplacement.state,hardStopConfirmed:Boolean(p.currentStop&&p.exchangeSnapshot?.slOrderId),unprotectedSince:p.thesis.stopReplacement.unprotectedSince||null,manualReview:p.thesis.stopReplacement.state==='MANUAL_REVIEW_REQUIRED'})),

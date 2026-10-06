@@ -56,7 +56,7 @@ export function TradingProvider({ children, onLogout }) {
     };
   }, [refresh]);
   return (
-    <Context.Provider value={{ data, error, loading, refresh, lastUpdatedAt, stale: dataIsStale(lastUpdatedAt, Boolean(error), now) }}>
+    <Context.Provider value={{ data, error, loading, refresh, lastUpdatedAt, now, stale: dataIsStale(lastUpdatedAt, Boolean(error), now) }}>
       {children}
     </Context.Provider>
   );

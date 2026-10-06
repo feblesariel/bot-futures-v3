@@ -68,10 +68,15 @@ function CapitalAndPerformance({ data }) {
   );
 }
 export function CommandCenter({ navigate }) {
-  const { data: f, error, stale } = useTrading(),
+  const { data: f, error, stale, now, lastUpdatedAt } = useTrading(),
     c = f.capital || {},
     counters = f.scan?.counters || {},
     safetyError = executionSafetyError(f);
+  const startedAt = f.runningSince ? Date.parse(f.runningSince) : NaN;
+  const serverNow = Date.parse(f.asOf) + Math.max(0, now - lastUpdatedAt);
+  const runningSeconds = Math.max(0, Math.floor((serverNow - startedAt) / 1000));
+  const runningTime = [Math.floor(runningSeconds / 3600), Math.floor(runningSeconds / 60) % 60, runningSeconds % 60]
+    .map(value => String(value).padStart(2, "0")).join(":");
   return (
     <>
       <PageHeader
@@ -91,12 +96,17 @@ export function CommandCenter({ navigate }) {
         }
       >
         <div className="engine-operation">
+          <div className="engine-status-summary">
           <ActivityStatus state={stale ? 'UNKNOWN' : f.state}>
             {stale ? 'Estado desconocido. Los datos mostrados son de la última actualización.' : f.activity?.[0]?.message ||
               (f.state === "RUNNING"
                 ? "Buscando oportunidades dentro de los límites configurados."
                 : "El motor está detenido. No busca nuevas entradas.")}
           </ActivityStatus>
+          {!stale && f.state === "RUNNING" && Number.isFinite(startedAt) && Number.isFinite(serverNow) && (
+            <p className="engine-runtime">Tiempo corriendo <strong>{runningTime}</strong></p>
+          )}
+          </div>
           <EngineControls navigate={navigate} compact />
         </div>
         {stale && <p className="hint">Último estado conocido: {status(f.state)} · <DataTimestamp timestamp={f.asOf} /></p>}
