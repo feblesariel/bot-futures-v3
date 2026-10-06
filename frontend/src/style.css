@@ -1266,6 +1266,12 @@ td:first-child {
   gap: 16px;
 }
 .start-error {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
   padding: 12px 14px;
   border: 1px solid #ff949b40;
   border-radius: 8px;
@@ -1273,11 +1279,21 @@ td:first-child {
   font-size: 12px;
 }
 .start-error > strong {
+  display: block;
   color: var(--negative);
 }
 .start-error > p {
-  margin-top: 4px;
+  margin: 0;
+  line-height: 1.5;
 }
+.start-error > .button {align-self:flex-start;margin-top:4px}
+.start-capital-details {margin:4px 0;display:grid;gap:6px}
+.start-capital-details > div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px}
+.start-capital-details dt {color:var(--muted)}
+.start-capital-details dd {margin:0;font-variant-numeric:tabular-nums}
+.capital-availability {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin:16px 0}
+.capital-availability > div {flex:1;min-width:200px}
+.capital-availability small {color:var(--muted)}
 .start-error .technical {
   padding-top: 8px;
   margin-top: 8px;

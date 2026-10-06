@@ -160,7 +160,7 @@ require('./helpers').runIsolatedSuites({
     const assert = require('node:assert/strict');
     const { service, resetModels, row, noNetwork } = require('./helpers');
     const Engine = service('engine');
-    const { AccountingService, periodKeys, startCapitalBase } = service('accounting');
+    const { AccountingService, periodKeys, startCapitalBase,capitalAvailability,validateCapitalAllocation,allocationMargin } = service('accounting');
     const { PortfolioRiskEngine } = service('portfolio');
     const { mergePolicy } = service('policy');
     const cfg = require('../src/config');
@@ -226,6 +226,47 @@ require('./helpers').runIsolatedSuites({
     const baseAccount=(wallet=100)=>({walletBalance:wallet,accountEquity:wallet,accountAvailable:wallet,observedAt:new Date().toISOString()});
     const baseSafety=()=>({state:'CONFIRMED',reconciliationState:'CONFIRMED',accountingWarnings:[]});
     const beginBase=f=>startCapitalBase(f.bot,baseAccount(),baseSafety(),{LOCK:{UPDATE:'UPDATE'}});
+    test('save, new base and preflight share a strictly backed maximum truncated to cents',async()=>{
+      const {validateAllocation}=service('environment');
+      for(const [wallet,expected] of [['98.13',98.13],['98.107493',98.10],['98.11792171',98.11],['0.29',.29],['1e-8',0]]) {
+        const account=baseAccount(wallet),available=capitalAvailability(account);
+        near(available.maxAssignableCapital,expected);assert.ok(available.maxAssignableCapital<=Number(wallet));
+        if(expected>0){near(validateAllocation(expected,account).maxAssignableCapital,expected);near(validateCapitalAllocation(expected,account).maxAssignableCapital,expected);}
+        assert.throws(()=>validateAllocation(expected+.01,account),{code:'LIVE_ALLOCATION_EXCEEDS_AVAILABLE'});
+      }
+      assert.throws(()=>capitalAvailability({...baseAccount(),walletBalance:null}),{code:'LIVE_ACCOUNT_UNAVAILABLE'});
+      near(capitalAvailability({...baseAccount(98.107493),accountEquity:110}).maxAssignableCapital,98.10);
+      const f=fixture({wallet:98.107493}),e=f.engine();f.bot.policy.allocatedCapital=98.10;
+      try {
+        await startCapitalBase(f.bot,baseAccount(98.107493),baseSafety(),{LOCK:{UPDATE:'UPDATE'}});
+        near(f.stages[0].initialEquity,98.10);assert.equal((await e.start(true)).state,'RUNNING');
+        await e.stop();
+        e.binance.account=async()=>({assets:[{asset:'USDT',walletBalance:'98.09999999',marginBalance:'98.09999999',availableBalance:'98.09999999'}]});
+        await assert.rejects(e.start(true),{code:'LIVE_PREFLIGHT_FAILED'});assert.equal(f.bot.state,'STOPPED');
+        const check=e.startAttempt.failedChecks.find(c=>c.code==='ALLOCATED_CAPITAL');
+        near(check.details.allocatedCapital,98.10);near(check.details.maxAssignableCapital,98.09);
+        near(check.details.walletBalance,98.09999999);assert.ok(f.events.some(x=>x[0]==='ENGINE_START_BLOCKED'));
+        near(f.stages[0].initialEquity,98.10);
+      }finally{f.cleanup();}
+    });
+    test('protected own entry margin is credited consistently; mark margin and external positions do not grant capital',async()=>{
+      const f=fixture({wallet:98.11792171,margin:41.542956}),e=f.engine();f.bot.policy.allocatedCapital=98.11;
+      const position={entryPrice:.029589,remainingQuantity:1404,leverage:1,margin:41.191956};
+      Object.assign(f.views[0],position);Object.assign(f.history[0],position);
+      e.positionView=p=>({...p,unrealizedPnl:.35098596});
+      e.binance.account=async()=>({assets:[{asset:'USDT',walletBalance:'98.11792171',marginBalance:'98.46890767',availableBalance:'56.59573719'}]});
+      try {
+        near(allocationMargin(f.views,'USDT'),41.542956);
+        near(allocationMargin([{...f.views[0],managedByBot:false}],'USDT'),0);
+        near(allocationMargin([{...f.views[0],strategy:'IMPORTED'}],'USDT'),0);
+        near(allocationMargin([{...f.views[0],status:'RECONCILING'}],'USDT'),0);
+        const available=await e.liveCapitalAvailability('USDT');near(available.maxAssignableCapital,98.11);
+        near(service('environment').validateAllocation(98.11,available,available.ownedReservedMargin).maxAssignableCapital,98.11);
+        let readiness=await e.liveReadiness(e.policy(f.bot));assert.equal(readiness.checks.find(c=>c.code==='ALLOCATED_CAPITAL').ok,true);
+        f.bot.policy.allocatedCapital=98.13;readiness=await e.liveReadiness(e.policy(f.bot));
+        assert.equal(readiness.checks.find(c=>c.code==='ALLOCATED_CAPITAL').ok,false);
+      }finally{f.cleanup();}
+    });
     test('allocation-only changes retain the original performance baseline and historical costs',async()=>{
       const f=fixture({net:-3}),e=f.engine();try{
         f.bot.policy={...f.bot.policy,allocatedCapital:97.63};

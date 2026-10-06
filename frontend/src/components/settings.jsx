@@ -176,12 +176,14 @@ export function FuturesSettings({ connections }) {
     [resetCapital, setResetCapital] = useState(100),
     [restore, setRestore] = useState(false),
     [capitalBaseMode, setCapitalBaseMode] = useState('CONTINUE'),
-    [confirmCapitalBase, setConfirmCapitalBase] = useState(false);
+    [confirmCapitalBase, setConfirmCapitalBase] = useState(false),
+    [capitalAvailable,setCapitalAvailable]=useState(null);
   useEffect(() => {
     if (r.data) {
       setDraft(structuredClone(r.data.policy));
       setAsset(r.data.settlementAsset);
       setCapitalBaseMode('CONTINUE');
+      setCapitalAvailable(r.data.capitalAvailability || null);
     }
   }, [r.data]);
   if (r.loading && !r.data) return <LoadingState />;
@@ -202,11 +204,22 @@ export function FuturesSettings({ connections }) {
         set={(v) => set(key, v)}
         defaults={c.factoryPolicy[key]}
         meta={futuresFields[key]}
-        limits={c.policyLimits?.[key]}
+        limits={key==='allocatedCapital' && c.mode==='LIVE' && capitalAvailable?.settlementAsset===asset
+          ? {...c.policyLimits?.[key],max:capitalAvailable.maxAssignableCapital} : c.policyLimits?.[key]}
         values={draft}
         disabled={disabled}
       />
     );
+  async function loadMaximumCapital() {
+    setBusy(true);setError(null);
+    try {
+      const config=await api.get('/config'),available=config.capitalAvailability;
+      if (config.mode!=='LIVE' || config.state!=='STOPPED' || config.configurationAccess?.editable===false ||
+          available?.settlementAsset!==asset || !(available.maxAssignableCapital>0))
+        throw Object.assign(Error('No se confirmó un máximo utilizable. Actualizá la cuenta antes de guardar.'),{code:'LIVE_ACCOUNT_UNAVAILABLE'});
+      setCapitalAvailable(available);set('allocatedCapital',available.maxAssignableCapital);
+    } catch(e){setError(e);}finally{setBusy(false);}
+  }
   async function save() {
     setBusy(true);
     setError(null);
@@ -318,6 +331,13 @@ export function FuturesSettings({ connections }) {
             </p>
           </div>
         </div>
+        {c.mode==='LIVE' && <div className="capital-availability">
+          <div>
+            <p>Disponible para asignar: <strong>{capitalAvailable?.settlementAsset===asset ? money(capitalAvailable.maxAssignableCapital,asset) : 'Pendiente de confirmar'}</strong></p>
+            {capitalAvailable?.settlementAsset===asset && <small>Saldo libre Binance: {num(capitalAvailable.accountAvailable,8,8)} {asset}. El máximo incluye el capital reservado por posiciones propias y se redondea hacia abajo.</small>}
+          </div>
+          <Button variant="ghost" disabled={disabled || busy} onClick={loadMaximumCapital}>Usar máximo disponible</Button>
+        </div>}
         {c.mode==='LIVE' && <FormField label="Base de rendimiento" description="Una nueva base conserva el historial y los límites de seguridad. Binance confirma el capital al guardar.">
           <select aria-label="Base de rendimiento" value={capitalBaseMode}
             disabled={disabled || busy || !c.capitalBaseAccess?.eligible || asset!==c.settlementAsset}

@@ -246,6 +246,10 @@ async function main() {
       const transitioning = Boolean(engine.contextBusy || engine.starting || engine.stopping);
       const managedOpenPositions = await db.Position.count({ where: { mode: bot.mode, managedByBot: true, status: active } });
       const editable = bot.state === 'STOPPED' && !transitioning;
+      let capitalAvailability=null;
+      if (bot.mode==='LIVE') {
+        try {capitalAvailability=await engine.liveCapitalAvailability(bot.settlementAsset);} catch { /* Unconfirmed balances never grant authorization. */ }
+      }
       const reasonCode = transitioning ? 'CONTEXT_BUSY' : bot.state !== 'STOPPED' ? 'ENGINE_MUST_STOP' : null;
       const reason = transitioning ? 'Espere a que termine la transición del motor.' : bot.state !== 'STOPPED' ? `Detenga el motor para editar; está ${bot.state === 'RUNNING' ? 'en marcha' : bot.state === 'PAUSED' ? 'pausado' : 'en estado ' + bot.state}.` : null;
       const positionReason = managedOpenPositions ? 'V3 mantiene posiciones propias abiertas. Ciérrelas antes de cambiar el entorno o la moneda.' : null;
@@ -257,6 +261,7 @@ async function main() {
         configurationAccess: { editable, reasonCode, reason, managedOpenPositions, canChangeMode: editable && !managedOpenPositions, canChangeSettlement: editable && !managedOpenPositions, contextChangeReason: reason || positionReason },
         capitalBaseAccess: { eligible: bot.mode==='LIVE' && editable && !managedOpenPositions,
           reason: reason || positionReason || null, reconciliation: bot.mode==='LIVE' ? engine.reconciliationStatus(bot).state : null },
+        capitalAvailability,
         revision: bot.revision,
         settlementAsset: bot.settlementAsset || "USDT",
         configured: Number(bot.policy.allocatedCapital)>0 && (bot.mode==='LIVE'||Number(bot.paperInitialEquity)>0),
@@ -269,7 +274,7 @@ async function main() {
         strategyRsiLimits: require("./services/policy-validation").rsiBounds,
         strategyRunnerLimits: require("./services/policy-validation").runnerLimits,
         strategyLimits: require("./services/policy-validation").strategyLimits,
-        policyLimits: { regimeMinSeparationAtr:require("./services/policy-validation").contextBounds,regimeMinEfficiency:require("./services/policy-validation").contextBounds, ...require('./services/policy-validation').policyLimits, ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0 } } : {}) },
+        policyLimits: { regimeMinSeparationAtr:require("./services/policy-validation").contextBounds,regimeMinEfficiency:require("./services/policy-validation").contextBounds, ...require('./services/policy-validation').policyLimits, ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0,...(capitalAvailability ? {max:capitalAvailability.maxAssignableCapital} : {}) } } : {}) },
         binance: require('./services/credential-status').credentialView(credential,'binance'),
         telegram: {...require('./services/credential-status').credentialView(tg,'telegram'),chatIdMasked:tg?.chatIdCiphertext?(() => {try {return '••••'+require('./utils/crypto').decrypt({ciphertext:tg.chatIdCiphertext,iv:tg.chatIdIv,tag:tg.chatIdTag}).slice(-4);}catch{return null;}})():null},
         liveAvailable: cfg.liveEnabled,
@@ -374,11 +379,12 @@ async function main() {
         catch { throw fault('No se pudo consultar Binance. Verifique las credenciales en Preparación LIVE.', 'LIVE_ACCOUNT_UNAVAILABLE', 409); }
         if (Number(policy.allocatedCapital) > 0) {
           const asset = engine.liveAccount?.assets?.find(a => a.asset === nextSettlement);
-          validateAllocation(policy.allocatedCapital, asset?.availableBalance || 0);
           allocationEvidence={
             walletBalance:asset?.walletBalance,accountEquity:asset?.accountEquity,accountAvailable:asset?.availableBalance,
-            observedAt:engine.liveAccount.updatedAt,
+            observedAt:engine.liveAccount.updatedAt,settlementAsset:nextSettlement,
           };
+          const ownPositions=capitalBaseMode==='NEW_BASE' ? [] : await db.Position.findAll({where:{mode:'LIVE',settlementAsset:nextSettlement,managedByBot:true,status:'OPEN_PROTECTED'}});
+          validateAllocation(policy.allocatedCapital,allocationEvidence,require('./services/accounting').allocationMargin(ownPositions,nextSettlement));
           if (capitalBaseMode==='NEW_BASE') capitalBaseEvidence=allocationEvidence;
         }
       }
@@ -779,6 +785,7 @@ async function main() {
   app.use((error, req, res, next) => {
     logger.error(
       { code: error.code || "SERVER_ERROR", message: error.message, validationErrors: error.validationErrors,
+        ...(error.code==='LIVE_PREFLIGHT_FAILED' || error.code==='LIVE_ALLOCATION_EXCEEDS_AVAILABLE' ? {details:error.details} : {}),
         ...(error.startGate ? { startGate: error.startGate } : {}) },
       "request failed",
     );

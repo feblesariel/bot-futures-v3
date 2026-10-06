@@ -32,6 +32,7 @@ test(
     const strategyConfigWrites = [];
     const capitalBaseWrites=[];
     let startFailure = null, startDelay = 0;
+    let liveMaximum=null;
     const startConfirmations = [];
     for(const [code,message] of [
       ['PRIVATE_VALIDATION_REQUIRED','Validación de Binance pendiente'],
@@ -161,6 +162,7 @@ test(
                     strategyConfigWrites.push(patch);
                     f.policy=require('../../backend/src/services/policy').mergePolicy({...f.policy,...patch.policy});
                   }
+                  if(patch.policy?.allocatedCapital!=null)f.policy={...f.policy,allocatedCapital:patch.policy.allocatedCapital};
                 }
                 if (u.pathname === "/api/config")
                   value = {
@@ -174,6 +176,7 @@ test(
                     capitalBaseAccess:{eligible:f.mode==='LIVE' && f.state==='STOPPED' && !f.positions.length,
                       reason:f.positions.length?'Hay posiciones propias abiertas.':null},
                     revision:1,
+                    capitalAvailability:liveMaximum,
                     settlementAsset: "USDT",
                     policy: f.policy,
                     factoryPolicy: p,
@@ -210,7 +213,7 @@ test(
                   startConfirmations.push(JSON.parse(body));
                   const failure=startFailure;
                   if(startDelay)await pause(startDelay);
-                  if(failure){res.statusCode=409;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({code:failure,message:'Synthetic start validation failure'}));return;}
+                  if(failure){res.statusCode=409;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(typeof failure==='string' ? {code:failure,message:'Synthetic start validation failure'} : failure));return;}
                   f.state = "RUNNING";
                   value = { state: f.state };
                 }
@@ -873,10 +876,10 @@ test(
         await until('!!document.querySelector("[role=dialog]")');
         const summary = await evaluate('Object.fromEntries([...document.querySelectorAll("[role=dialog] .confirmation-summary > div")].map(e=>[e.querySelector("span").textContent,e.querySelector("strong").textContent]))');
         const expected = {
-          'Capital': money(cut.missing ? 98 : cut.operating, 'USDT'),
+          'Capital': money(f.policy.allocatedCapital, 'USDT'),
           'Perfil de riesgo': 'Moderado', 'Riesgo por operación': '0,50 %',
         };
-        assert.deepEqual(summary, expected, cut.name + ' shows only effective capital, profile and risk');
+        assert.deepEqual(summary, expected, cut.name + ' shows configured capital used by preflight, profile and risk');
         const copy = await evaluate('document.querySelector("[role=dialog]").innerText');
         assert.ok(copy.includes('Iniciar Futures LIVE'));
         assert.ok(copy.includes('El bot comenzará a operar con fondos reales según la configuración actual.'));
@@ -921,6 +924,37 @@ test(
       await until('!document.querySelector("[role=dialog]")');
       assert.equal(requests.filter(x=>x==='/api/engine/start').length,startRequests+2,'retry sends one fresh START');
       assert.equal(f.state,'RUNNING');startDelay=0;f.state='STOPPED';
+      f.policy={...f.policy,allocatedCapital:98.13};
+      liveMaximum={settlementAsset:'USDT',walletBalance:98.11792171,accountEquity:98.46890767,
+        accountAvailable:56.59573719,ownedReservedMargin:41.542956,maxAssignableCapital:98.11,observedAt:new Date().toISOString()};
+      startFailure={code:'LIVE_PREFLIGHT_FAILED',message:'Capital configurado superior al máximo utilizable de Binance.',
+        details:{checks:[{code:'ALLOCATED_CAPITAL',ok:false,details:{...liveMaximum,allocatedCapital:98.13}}]}};
+      await call('Page.navigate',{url:origin+'/configuration'});await until('document.body.innerText.includes("Disponible para asignar:")');
+      assert.ok(await evaluate('document.body.innerText.includes("98,11 USDT")&&document.body.innerText.includes("56,59573719 USDT")'));
+      const savesBeforeMaximum=capitalBaseWrites.length;
+      await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Usar máximo disponible").click()');
+      await until(`Number(document.querySelector('input[aria-label="Capital asignado"]')?.value.replace(',','.'))===98.11`);
+      assert.equal(capitalBaseWrites.length,savesBeforeMaximum,'settings loads a draft maximum without saving or starting');
+      await call('Page.navigate',{url:origin+'/'});await until('!!document.querySelector(".engine-card")');
+      await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").click()');
+      await until('!!document.querySelector("[role=dialog]")');
+      await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").click()');
+      await evaluate(begin+'.click()');await until('!!document.querySelector(".start-capital-details")');
+      assert.ok(await evaluate('document.querySelector(".start-capital-details").textContent.includes("98,13 USDT")&&document.querySelector(".start-capital-details").textContent.includes("98,11 USDT")'));
+      for(const width of [1440,390]) {
+        await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+        assert.equal(await evaluate('(()=>{const box=document.querySelector(".start-error"),r=e=>e.getBoundingClientRect(),parts=[...box.children];return parts.every((e,i)=>!i||r(parts[i-1]).bottom<=r(e).top+1)&&r(box).bottom<=r(document.querySelector(".modal-actions")).top&&box.scrollWidth<=box.clientWidth;})()'),true,'start error has no overlapping content at '+width);
+      }
+      await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+      const attemptsBeforeMaximum=requests.filter(x=>x==='/api/engine/start').length;
+      await evaluate('[...document.querySelectorAll(".start-error button")].find(b=>b.textContent==="Usar máximo disponible").click()');
+      await until('!document.querySelector(".start-error")&&document.querySelector("[role=dialog] .confirmation-summary").textContent.includes("98,11 USDT")');
+      const maximumSave=capitalBaseWrites.at(-1);
+      assert.deepEqual(maximumSave.policy,{allocatedCapital:98.11});assert.equal(maximumSave.capitalBaseMode,'CONTINUE');
+      assert.equal(requests.filter(x=>x==='/api/engine/start').length,attemptsBeforeMaximum,'applying maximum never automatically starts LIVE');
+      assert.equal(await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").checked'),false,'capital change requires new LIVE confirmation');
+      await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');
+      startFailure=null;liveMaximum=null;
       Object.assign(f, priorFinancial);
       await call("Page.navigate", { url: origin + "/" });
       await until('!!document.querySelector(".engine-card")');

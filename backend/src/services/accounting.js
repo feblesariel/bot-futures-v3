@@ -35,12 +35,38 @@ async function capitalStage(bot, transaction) {
   const stage = await db.FinancialAccount.findOne({ where: { accountKey: { [Op.like]: `${stagePrefix(bot)}%` } }, order: [['id','DESC']], transaction });
   return stage?.accountKey?.startsWith(stagePrefix(bot)) ? stage : null;
 }
-function capitalBaseLimit(account) {
+// Truncate decimal text rather than adding an epsilon or rounding authorization up.
+function capitalFloor(value) {
+  const match=String(value).match(/^(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i);
+  if (!match) throw fault('No se confirmó el capital real de Binance.', 'LIVE_ACCOUNT_UNAVAILABLE');
+  const digits=match[1]+(match[2]||''), end=match[1].length+Number(match[3]||0)+2;
+  return end<=0 ? 0 : Number(BigInt(digits.padEnd(end,'0').slice(0,end)))/100;
+}
+function capitalAvailability(account, ownedReservedMargin=0) {
   const values = [account.walletBalance, account.accountEquity, account.accountAvailable].map(Number);
   if ([account.walletBalance,account.accountEquity,account.accountAvailable].some(v=>v==null || v==='') || values.some(v=>!Number.isFinite(v) || v<0))
     throw fault('No se confirmó el capital real de Binance.', 'LIVE_ACCOUNT_UNAVAILABLE');
-  return Math.min(...values);
+  const margin=Number(ownedReservedMargin);
+  if (!Number.isFinite(margin) || margin<0) throw fault('No se confirmó el margen propio reservado.', 'LIVE_ACCOUNT_UNAVAILABLE');
+  const realLimit=Math.min(values[0],values[1],values[2]+margin);
+  return {walletBalance:values[0],accountEquity:values[1],accountAvailable:values[2],ownedReservedMargin:margin,
+    realLimit,maxAssignableCapital:capitalFloor(realLimit),precision:2,observedAt:account.observedAt || null};
 }
+function allocationMargin(positions,asset) {
+  return positions.filter(p=>p.mode==='LIVE' && p.managedByBot!==false && p.strategy!=='IMPORTED' &&
+    p.settlementAsset===asset && p.status==='OPEN_PROTECTED').reduce((sum,p)=>{
+      const entry=Number(p.entryPrice),quantity=Number(p.remainingQuantity),leverage=Number(p.leverage);
+      return sum+(entry>0 && quantity>0 && leverage>0 && [entry,quantity,leverage].every(Number.isFinite) ? entry*quantity/leverage : 0);
+    },0);
+}
+function validateCapitalAllocation(amount,account,ownedReservedMargin=0) {
+  const availability=capitalAvailability(account,ownedReservedMargin),allocated=Number(amount);
+  if (!Number.isFinite(allocated) || allocated<=0 || allocated>availability.maxAssignableCapital)
+    throw Object.assign(fault('El capital asignado supera el máximo utilizable de Binance. Actualice el capital antes de iniciar.', 'LIVE_ALLOCATION_EXCEEDS_AVAILABLE'),
+      {details:{...availability,allocatedCapital:allocated,settlementAsset:account.settlementAsset || null}});
+  return availability;
+}
+function capitalBaseLimit(account) { return capitalAvailability(account).maxAssignableCapital; }
 
 // Separate reporting ledgers reuse the existing schema. The original ledger
 // remains the safety curve: no daily/weekly baselines, peaks or locks are reset.
@@ -51,9 +77,7 @@ async function startCapitalBase(bot, account, safety, transaction) {
     throw fault('La conciliación y la contabilidad deben estar confirmadas.', 'LIVE_RECONCILIATION_REQUIRED');
   const age=Date.now()-Date.parse(account.observedAt);
   if (!Number.isFinite(age) || age<0 || age>30000) throw fault('Actualice el capital de Binance antes de confirmar.', 'LIVE_ACCOUNT_UNAVAILABLE');
-  const amount=Number(bot.policy.allocatedCapital), limit=capitalBaseLimit(account);
-  if (!(amount>0) || !Number.isFinite(amount) || amount>limit+1e-8)
-    throw fault('La nueva base no puede superar el capital real disponible en Binance.', 'LIVE_ALLOCATION_EXCEEDS_AVAILABLE');
+  const amount=Number(bot.policy.allocatedCapital), availability=validateCapitalAllocation(amount,account),limit=availability.maxAssignableCapital;
   const history=await db.Position.findAll({where:{mode:'LIVE',managedByBot:true,strategy:{[Op.ne]:'IMPORTED'}},transaction});
   if (history.some(p=>p.status!=='CLOSED' || n(p.remainingQuantity)!==0))
     throw fault('La nueva base requiere no tener posiciones propias ni entradas pendientes.', 'MANAGED_POSITION_OPEN');
@@ -307,4 +331,4 @@ function positionMetrics(position, marketPrice = null, fresh = false) {
   return { ...p, currentPrice: valid ? mark : null, markPrice: valid ? mark : null, unrealizedPnl, pnlPct: unrealizedPnl !== null && n(p.margin) > 0 ? unrealizedPnl / n(p.margin) * 100 : null, currentR: p.managedByBot !== false && unrealizedPnl !== null && n(p.initialRiskUsd) > 0 ? (unrealizedPnl + n(p.netPnl)) / n(p.initialRiskUsd) : null, marketFresh: live ? Date.now() - n(p.exchangeSnapshot?.lastSync) < 60000 : fresh, tickSize: p.exchangeSnapshot?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: p.exchangeSnapshot?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE')?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize, external: p.managedByBot === false, liquidationPrice: p.exchangeSnapshot?.liquidationPrice, marginMode: p.exchangeSnapshot?.marginType || p.policySnapshot?.marginMode };
 }
 
-module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement,riskNet,capitalStage,startCapitalBase,capitalBaseLimit };
+module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement,riskNet,capitalStage,startCapitalBase,capitalBaseLimit,capitalAvailability,allocationMargin,validateCapitalAllocation };

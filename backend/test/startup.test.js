@@ -43,6 +43,7 @@ require('./helpers').runIsolatedSuites({
         User: { findOne: async () => ({id:1,email:'qa@example.test',passwordHash:await require('bcryptjs').hash('qa-password',4)}) },
         Event: { findAll: async () => [],create:async values=>{capitalEvents.push(values);return values;} },
         ExchangeCredential: { findOne: async () => null, count: async () => 0, destroy: async () => {} },
+        TelegramConfiguration: {findOne:async()=>null},
         // Configuration must not mutate existing financial rows or query them to
         // forbid a profile-only change. Any such access fails the integration test.
         Position: new Proxy({}, { get(target, property) { if(capitalBasePhase && property==='findAll')return async()=>capitalHistory;
@@ -71,6 +72,9 @@ require('./helpers').runIsolatedSuites({
         async reconcileLive(options) {
           calls.reconcileOptions=options;
           this.liveAccount={updatedAt:new Date(),assets:[{asset:'USDT',walletBalance:'97.63424933',accountEquity:'97.63424933',availableBalance:'97.63424933'}]};
+        }
+        async liveCapitalAvailability(settlementAsset) {
+          return {...require('../src/services/accounting').capitalAvailability({walletBalance:'97.63424933',accountEquity:'97.63424933',accountAvailable:'97.63424933'}),settlementAsset};
         }
         currentLiveSafety(){return {state:'CONFIRMED'};}
         reconciliationStatus() {
@@ -106,7 +110,7 @@ require('./helpers').runIsolatedSuites({
         if (name === './services/binance') return class { constructor() { return credentialClient; } };
         if (name === './services/secrets') return class { async saveBinance(key, secret) { calls.savedCredentials = [key, secret]; } };
         if (name === "pino")
-          return Object.assign(() => ({ info() {}, warn() {}, error() {}, fatal() {} }), { multistream() {}, destination() {} });
+          return Object.assign(() => ({ info() {}, warn() {}, error(value) {calls.lastError=value;}, fatal() {} }), { multistream() {}, destination() {} });
         if (name === './services/runtime-safety') return { ...require('../src/services/runtime-safety'), journal: () => ({ last: () => null, record() {} }) };
         if (name === './services/operational-logging') return {resilientDestination:()=>({stream:{write(){}},status:{state:'CONFIRMED'},failed(){}}),resilientLogger:logger=>logger};
         if (name === './services/runtime-observability') return {runtimeObservability:()=>({snapshot:()=>({memory:{rss:123},eventLoop:{p99Ms:1},databasePool:null}),close(){}})};
@@ -127,7 +131,7 @@ require('./helpers').runIsolatedSuites({
         if (name === "./services/dashboard")
           return require("../src/services/dashboard");
         if (name === "./services/product") return { PRODUCT_DISPLAY_NAME: "Test" };
-        if (['./services/policy', './services/policy-context', './services/risk-profiles'].includes(name))
+        if (['./services/policy', './services/policy-context', './services/risk-profiles','./services/credential-status','./services/policy-validation'].includes(name))
           return require('../src/' + name.slice(2));
         if (
           [
@@ -203,6 +207,13 @@ require('./helpers').runIsolatedSuites({
           create:async values=>{const stage=row(values);capitalStages.push(stage);return stage;}},
           Event:db.Event});
         futures.mode='LIVE';futures.state='STOPPED';futures.policy=mergePolicy({...futures.policy,allocatedCapital:97});
+        const maximumResponse=await fetch(url+'/api/config',{headers});assert.equal(maximumResponse.status,200,JSON.stringify(calls.lastError));
+        const maximumConfig=await maximumResponse.json();assert.equal(maximumConfig.capitalAvailability.maxAssignableCapital,97.63);
+        assert.equal(maximumConfig.policyLimits.allocatedCapital.max,97.63);
+        const tooMuch=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,
+          body:JSON.stringify({revision:futures.revision,policy:{allocatedCapital:97.64},capitalBaseMode:'NEW_BASE'})});
+        assert.equal(tooMuch.status,409);const capitalError=await tooMuch.json();assert.equal(capitalError.code,'LIVE_ALLOCATION_EXCEEDS_AVAILABLE');
+        assert.equal(capitalError.details.maxAssignableCapital,97.63);assert.equal(capitalStages.length,0);
         const saveCapital=(capitalBaseMode,revision=futures.revision)=>fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,
           body:JSON.stringify({revision,policy:{allocatedCapital:97.63},capitalBaseMode})});
         let capitalResponse=await saveCapital('CONTINUE');assert.equal(capitalResponse.status,200);assert.equal(capitalStages.length,0);

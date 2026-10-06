@@ -123,12 +123,18 @@ export function presentStartError(error) {
     MARKET_NOT_READY: 'Los datos de mercado todavía no están actualizados.',
     MARKET_WS_STALE: 'Los datos de mercado todavía no están actualizados.',
     FUTURES_NOT_CONFIGURED: 'Asigná capital y revisá la configuración antes de iniciar.',
+    LIVE_ACCOUNT_UNAVAILABLE: 'No se pudo confirmar el capital de Binance. Actualizá la cuenta antes de iniciar.',
+    LIVE_ALLOCATION_EXCEEDS_AVAILABLE: 'El capital disponible no alcanza para iniciar con la configuración actual.',
     ENGINE_BUSY: 'Ya hay un inicio o una detención en curso.',
     ORDER_UNCERTAIN: 'Hay una orden pendiente de verificar con Binance.',
     ORDER_RECONCILING: 'Binance está verificando una orden pendiente.',
     DATABASE_LEASE_LOST: 'La conexión segura con la base de datos todavía no está disponible.',
   };
   const failed = error?.details?.checks || [];
+  const allocation=failed.find(c=>c.code==='ALLOCATED_CAPITAL' && !c.ok)?.details ||
+    (code==='LIVE_ALLOCATION_EXCEEDS_AVAILABLE' ? error.details : null);
+  const capital=allocation && Number.isFinite(allocation.allocatedCapital) && Number.isFinite(allocation.maxAssignableCapital)
+    ? allocation : null;
   const preflightMessage = code === 'LIVE_PREFLIGHT_FAILED'
     ? failed.some(c => c.code === 'ALLOCATED_CAPITAL')
       ? 'El capital disponible no alcanza para iniciar con la configuración actual.'
@@ -136,5 +142,5 @@ export function presentStartError(error) {
         ? 'La cuenta o sus permisos no cumplen las condiciones para iniciar Futures LIVE.'
         : 'La configuración o los límites de seguridad impiden iniciar LIVE.'
     : null;
-  return {title:'No se pudo iniciar Futures LIVE',message:startMessages[code] || preflightMessage || 'Revisá el detalle técnico.',code};
+  return {title:'No se pudo iniciar Futures LIVE',message:capital ? 'Binance respalda un capital menor al configurado. Ajustalo antes de iniciar.' : startMessages[code] || preflightMessage || 'Revisá el detalle técnico.',code,capital};
 }

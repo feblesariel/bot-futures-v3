@@ -30,6 +30,18 @@ export function EngineControls({ navigate, compact = false }) {
     flight = useRef(false);
   const visibleError = error ? executionSafetyError(f, error) : null;
   const startError = visibleError ? presentStartError(visibleError) : null;
+  async function useMaximumCapital() {
+    if(flight.current)return;
+    flight.current=true;setBusy(true);setError(null);
+    try {
+      const config=await api.get('/config'),available=config.capitalAvailability;
+      if (config.mode!=='LIVE' || config.state!=='STOPPED' || config.configurationAccess?.editable===false ||
+          available?.settlementAsset!==f.settlementAsset || !(available.maxAssignableCapital>0))
+        throw Object.assign(Error('No se confirmó el capital utilizable. Revisá Configuración.'),{code:'LIVE_ACCOUNT_UNAVAILABLE'});
+      await api.put('/config',{revision:config.revision,policy:{allocatedCapital:available.maxAssignableCapital},capitalBaseMode:'CONTINUE'});
+      setAccepted(false);await refresh();
+    }catch(e){setError(e);}finally{flight.current=false;setBusy(false);}
+  }
   async function perform(start) {
     if(flight.current)return;
     flight.current=true;
@@ -90,7 +102,7 @@ export function EngineControls({ navigate, compact = false }) {
           </p>
           <div className="confirmation-summary">
             {(f.mode === "LIVE" ? [
-              ["Capital", c.operatingCapital ?? f.policy.allocatedCapital],
+              ["Capital", f.policy.allocatedCapital],
             ] : [
               ["Capital asignado", f.policy.allocatedCapital, "Autorización base configurada; no es el saldo actual ni un depósito."],
               ["Capital autorizado actual", c.authorizedCapital, "Autorización base más ganancias realizadas cuya reinversión permite la política."],
@@ -147,6 +159,13 @@ export function EngineControls({ navigate, compact = false }) {
             <div className="start-error" role="alert">
               <strong>{startError.title}</strong>
               <p>{startError.message}</p>
+              {startError.capital && <>
+                <dl className="start-capital-details">
+                  <div><dt>Capital configurado</dt><dd>{money(startError.capital.allocatedCapital,f.settlementAsset)}</dd></div>
+                  <div><dt>Máximo disponible ahora</dt><dd>{money(startError.capital.maxAssignableCapital,f.settlementAsset)}</dd></div>
+                </dl>
+                {startError.capital.maxAssignableCapital>0 && <Button variant="ghost" disabled={busy || stale || f.state!=='STOPPED'} onClick={useMaximumCapital}>Usar máximo disponible</Button>}
+              </>}
               <details className="technical">
                 <summary>Ver detalle</summary>
                 <p><code>{startError.code}</code></p>

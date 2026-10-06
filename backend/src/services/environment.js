@@ -9,9 +9,9 @@ function paperCapitalPolicy(bot, policy) {
   const capital=Number(bot.paperInitialEquity);
   return Number.isFinite(capital)&&capital>0?mergePolicy({...policy,allocatedCapital:capital}):mergePolicy(policy);
 }
-function validateAllocation(amount, available) {
-  if (!Number.isFinite(Number(amount)) || Number(amount) <= 0 || Number(amount) > Math.max(0, Number(available)) + 1e-8)
-    throw fault('El capital asignado debe ser positivo y no superar el disponible de Binance.', 'LIVE_ALLOCATION_EXCEEDS_AVAILABLE');
+function validateAllocation(amount, account, ownedReservedMargin=0) {
+  return require('./accounting').validateCapitalAllocation(amount, typeof account==='object' && account!==null ? account :
+    {walletBalance:account,accountEquity:account,accountAvailable:account},ownedReservedMargin);
 }
 async function resetPaper(engine, request) {
   const bot = await engine.config();

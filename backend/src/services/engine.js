@@ -951,6 +951,11 @@ class AutonomousEngine {
       const expectedGuard = error.expectedGuard === true || ['FUTURES_NOT_CONFIGURED', 'PRIVATE_VALIDATION_REQUIRED', 'LIVE_TRADING_GUARD', 'LIVE_CONFIRMATION_REQUIRED'].includes(error.code);
       Object.assign(this.startAttempt, { state: error.code === 'RECONCILIATION_IN_PROGRESS' ? 'RETRY_REQUIRED' : 'FAILED',
         finishedAt: new Date().toISOString(), lastError: { code: safeException(error).code }, gate: error.startGate || null });
+      if (error.code==='LIVE_PREFLIGHT_FAILED') {
+        this.startAttempt.failedChecks=error.details?.checks || [];
+        await this.events.add('ENGINE_START_BLOCKED',error.message,'INFO',
+          {attemptId:this.startAttempt.id,at:this.startAttempt.finishedAt,code:error.code,checks:this.startAttempt.failedChecks});
+      }
       if (error.code === 'RECONCILIATION_IN_PROGRESS') {
         await this.events.add('ENGINE_START_RETRY_REQUIRED', error.message, 'INFO',
           { attemptId: this.startAttempt.id, at: this.startAttempt.finishedAt, retryable: true });
@@ -1089,9 +1094,15 @@ class AutonomousEngine {
       const financial = await this.financial({ ...bot.toJSON(), mode: 'LIVE', settlementAsset: policy.settlementAsset, policy }, positions);
       capital = await this.portfolio.state('LIVE', policy, financial, positions);
       external = capital.externalExposure;
-      const requestedAvailable = Math.max(0, n(policy.allocatedCapital) - capital.usedMargin);
-      const capitalValid = asset && n(policy.allocatedCapital) > 0 && requestedAvailable <= capital.accountAvailable + 1e-8 && n(policy.allocatedCapital) <= capital.accountEquity;
-      add('ALLOCATED_CAPITAL', capitalValid, capitalValid ? 'Capital V3 compatible con Disponible Binance.' : n(policy.allocatedCapital) <= 0 ? 'Asigne un capital mayor que cero para iniciar LIVE.' : `Capital V3 insuficientemente respaldado por Disponible Binance en ${policy.settlementAsset}.`, { settlementAsset: policy.settlementAsset, binanceAvailable: capital.accountAvailable, allocatedCapital: n(policy.allocatedCapital), usedV3Margin: capital.usedMargin, requestedAvailable, riskLockReason: capitalValid ? null : 'INSUFFICIENT_BINANCE_AVAILABLE' });
+      const {capitalAvailability,allocationMargin}=require('./accounting');
+      const availability=capitalAvailability({...capital,observedAt:this.lastFinancialState?.at || new Date().toISOString()},allocationMargin(positions,policy.settlementAsset));
+      const requestedAvailable = Math.max(0, n(policy.allocatedCapital) - availability.ownedReservedMargin);
+      const capitalValid = asset && n(policy.allocatedCapital) > 0 && n(policy.allocatedCapital)<=availability.maxAssignableCapital;
+      add('ALLOCATED_CAPITAL', capitalValid, capitalValid ? 'Capital V3 compatible con el máximo utilizable de Binance.' : n(policy.allocatedCapital) <= 0 ? 'Asigne un capital mayor que cero para iniciar LIVE.' : `Capital configurado superior al máximo utilizable de Binance en ${policy.settlementAsset}.`,
+        {...availability,settlementAsset:policy.settlementAsset,binanceAvailable:capital.accountAvailable,allocatedCapital:n(policy.allocatedCapital),
+          authorizedCapital:capital.authorizedCapital,initialEquity:capital.initialEquity,botEquity:capital.botEquity,realizedBotEquity:capital.realizedBotEquity,
+          operatingCapital:capital.operatingCapital,riskBasis:capital.riskBasis,reservedMargin:capital.reservedMargin,availableCapital:capital.availableCapital,
+          usedV3Margin:capital.usedMargin,requestedAvailable,riskLockReason:capitalValid?null:'INSUFFICIENT_BINANCE_AVAILABLE'});
       add('EXTERNAL_POSITIONS', external.compatible, external.count ? external.compatible ? 'Exposición externa evaluada: conserva presupuesto de seguridad de cuenta. Cada entrada comprobará contrato, dirección y correlación.' : external.reasons.join(' ') : 'No hay posiciones externas en la stablecoin seleccionada.', { count: external.count, estimatedRisk: external.estimatedRisk, accountRisk: external.accountRisk, accountRiskLimit: external.limits.totalRisk, riskLockReason: external.compatible ? null : 'EXTERNAL_EXPOSURE' });
       const filtersReady = diagnostic.exchangeSample?.tick && diagnostic.exchangeSample?.step;
       add('EXCHANGE_FILTERS', filtersReady, filtersReady ? 'Filtros de precio y cantidad cargados.' : 'No se confirmaron los filtros de precio y cantidad.');
@@ -1486,6 +1497,14 @@ class AutonomousEngine {
     if(position.mode==='PAPER'&&position.exitState?.recovery?.status==='MANUAL_REVIEW_REQUIRED')enriched.paperRecoveryLevels=require('./paper-recovery').recoveryLevels(position);
     const audit = projectPositionHistory(enriched);
     return audit ? { ...enriched, initialExposure: audit.initialExposure, currentExposure: audit.currentExposure, realizedResult: audit.realizedResult, unrealizedResult: audit.unrealizedResult, riskEvolution: audit.riskEvolution, stopEvolution: audit.stopEvolution, managementState: audit.managementState } : enriched;
+  }
+  async liveCapitalAvailability(settlementAsset) {
+    const raw=await this.binance.account(),asset=raw.assets?.find(a=>a.asset===settlementAsset);
+    if (!asset) throw Object.assign(Error('Binance no confirmó el saldo de la moneda seleccionada.'),{code:'LIVE_ACCOUNT_UNAVAILABLE',status:409});
+    const positions=await db.Position.findAll({where:{mode:'LIVE',settlementAsset,managedByBot:true,status:'OPEN_PROTECTED'}});
+    const {capitalAvailability,allocationMargin}=require('./accounting');
+    return {...capitalAvailability({walletBalance:asset.walletBalance,accountEquity:asset.marginBalance,
+      accountAvailable:asset.availableBalance,observedAt:new Date().toISOString()},allocationMargin(positions,settlementAsset)),settlementAsset};
   }
   async financial(bot, positions, presentation = {}) {
     const views = presentation.positionViews || positions.map(p => this.positionView(p));
