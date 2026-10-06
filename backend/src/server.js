@@ -150,6 +150,8 @@ async function main() {
     wrap(async (req, res) => {
       const processHealth = { processStartedAt, pid: process.pid, uptimeSeconds: Math.floor(process.uptime()), previousProcessIncident, backend: 'ALIVE',
         reconciliation: engine.reconciliationStatus?.() || null,
+        liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER',
+        privateValidation: engine.binance.privateValidation || {state:'NOT_CHECKED'},
         runtime: runtimeMetrics.snapshot(db.sequelize.connectionManager?.pool),
         logging: { backend: { ...logDestination.status }, processIncidents: { ...incidents.status } },
         binance: engine.binance.snapshot?.() || null };

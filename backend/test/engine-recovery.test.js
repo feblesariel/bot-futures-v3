@@ -524,6 +524,66 @@ require('./helpers').runIsolatedSuites({
       return {engine,bot,orders,positions,records,protectedPosition};
     }
 
+    function startFixture(){
+      const f=fixture();f.bot.state='STOPPED';f.bot.policy.allocatedCapital=100;
+      Object.assign(f.engine,{policy:()=>({scanMinutes:5,marginMode:'ISOLATED',watchN:1,settlementAsset:'USDT'}),
+        scan:async()=>{},snapshot:async()=>f.bot.toJSON(),binance:Object.create(Binance.prototype)});
+      f.engine.binance.exchangeWithBrackets=async()=>({});
+      f.engine.market.watch=async()=>{};f.engine.market.connected=true;f.engine.market.stop=()=>{};
+      require('../src/models').Position.count=async()=>0;
+      return f;
+    }
+    test('START awaits the pending private validation, shares its read and reaches RUNNING without orders',async()=>{
+      const f=startFixture();let release,reads=0;
+      const waiting=new Promise(resolve=>{release=resolve;});
+      f.engine.binance.performPrivateDiagnostic=async()=>{reads++;if(reads===1)await waiting;return {ok:true};};
+      const originalReadiness=f.engine.liveReadiness;
+      f.engine.liveReadiness=async policy=>{await f.engine.binance.privateDiagnostic(policy.settlementAsset);return originalReadiness(policy);};
+      const existing=f.engine.binance.privateDiagnostic('USDT');
+      const starting=f.engine.start(true);
+      try{
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(f.bot.state,'STOPPED');assert.equal(reads,1);
+        assert.equal(f.engine.binance.privateValidation.state,'VALIDATING');
+        await assert.rejects(f.engine.start(true),{code:'ENGINE_BUSY'});
+        release();await existing;await starting;
+        assert.equal(f.bot.state,'RUNNING');assert.equal(f.engine.binance.privateValidation.state,'CONFIRMED');
+        assert.equal(f.records.filter(([type])=>type==='ENGINE_START_REQUESTED').length,1);
+      }finally{release();clearInterval(f.engine.scanTimer);}
+    });
+    test('a real private validation failure keeps STOPPED and returns its Binance error',async()=>{
+      const f=startFixture();
+      f.engine.liveReadiness=Engine.prototype.liveReadiness;
+      f.engine.binance.performPrivateDiagnostic=async()=>{throw Object.assign(Error('Invalid API credentials'),{code:'-2015'});};
+      await assert.rejects(f.engine.start(true),{code:'-2015'});
+      assert.equal(f.bot.state,'STOPPED');assert.equal(f.engine.binance.privateValidation.state,'FAILED');
+      assert.equal(f.engine.startAttempt.lastError.code,'-2015');
+      assert.equal(f.engine.startPromise,null);
+    });
+    test('private validation wait is bounded and a timed-out retry reuses the ongoing read',async()=>{
+      const b=Object.create(Binance.prototype);let release,reads=0;
+      b.performPrivateDiagnostic=()=>{reads++;return new Promise(resolve=>{release=resolve;});};
+      await assert.rejects(b.privateDiagnostic('USDT',5),{code:'ETIMEDOUT'});
+      await assert.rejects(b.privateDiagnostic('USDT',5),{code:'ETIMEDOUT'});
+      assert.equal(reads,1);assert.equal(b.privateValidation.state,'VALIDATING');
+      const final=b.privateDiagnostic('USDT',1000);release({ok:true});await final;
+      assert.equal(b.privateValidation.state,'CONFIRMED');assert.equal(b.privateDiagnostics.size,0);
+    });
+    test('disabled server LIVE authorization is distinct from confirmed private validation',async()=>{
+      const f=startFixture();cfg.liveEnabled=false;f.engine.binance.privateValidation={state:'CONFIRMED'};
+      try{await assert.rejects(f.engine.start(true),{code:'LIVE_TRADING_GUARD'});assert.equal(f.bot.state,'STOPPED');}
+      finally{cfg.liveEnabled=true;}
+    });
+    test('concurrent START is refused even while the first configuration read is pending',async()=>{
+      const f=startFixture();let release;
+      f.engine.config=()=>new Promise(resolve=>{release=()=>resolve(f.bot);});
+      const first=f.engine.start(true);
+      await assert.rejects(f.engine.start(true),{code:'ENGINE_BUSY'});
+      await new Promise(resolve=>setImmediate(resolve));
+      f.engine.config=async()=>f.bot;cfg.liveEnabled=false;release();
+      try{await assert.rejects(first,{code:'LIVE_TRADING_GUARD'});assert.equal(f.bot.state,'STOPPED');}
+      finally{cfg.liveEnabled=true;}
+    });
     test('F/L: fully verified transient LIVE execution resumes once and clears stale health/error',async()=>{
       const f=fixture();f.positions.push(f.protectedPosition());
       await f.engine.fail(Object.assign(Error('timeout'),{code:'ORDER_UNCERTAIN',positionIds:[2],clientOrderId:'BOTV3_2_ENTRY'}));

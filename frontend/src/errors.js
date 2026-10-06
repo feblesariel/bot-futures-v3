@@ -106,3 +106,35 @@ export function presentError(error) {
     details: error?.details,
   };
 }
+export function presentStartError(error) {
+  const code = String(error?.code || 'UNKNOWN_ERROR');
+  const startMessages = {
+    PRIVATE_VALIDATION_REQUIRED: 'Validación de Binance pendiente. Intentá nuevamente en unos segundos.',
+    LIVE_TRADING_GUARD: 'El inicio LIVE está deshabilitado en el servidor.',
+    BINANCE_CREDENTIALS_REQUIRED: 'Configurá las credenciales de Binance antes de iniciar.',
+    '-2014': 'No se pudieron validar las credenciales de Binance.',
+    '-2015': 'No se pudieron validar las credenciales o permisos de Binance.',
+    BINANCE_AUTH_FAILURE: 'No se pudieron validar las credenciales o permisos de Binance.',
+    BINANCE_READ_ERROR: 'No se pudo completar la validación de Binance. Revisá la conexión.',
+    ETIMEDOUT: 'La validación de Binance no respondió a tiempo. Intentá nuevamente en unos segundos.',
+    BINANCE_RATE_LIMIT: 'Binance limitó las consultas. Esperá unos segundos antes de reintentar.',
+    RECONCILIATION_IN_PROGRESS: 'El estado de Binance todavía se está verificando.',
+    LIVE_RECONCILIATION_REQUIRED: 'El estado de Binance todavía requiere verificación antes de iniciar.',
+    MARKET_NOT_READY: 'Los datos de mercado todavía no están actualizados.',
+    MARKET_WS_STALE: 'Los datos de mercado todavía no están actualizados.',
+    FUTURES_NOT_CONFIGURED: 'Asigná capital y revisá la configuración antes de iniciar.',
+    ENGINE_BUSY: 'Ya hay un inicio o una detención en curso.',
+    ORDER_UNCERTAIN: 'Hay una orden pendiente de verificar con Binance.',
+    ORDER_RECONCILING: 'Binance está verificando una orden pendiente.',
+    DATABASE_LEASE_LOST: 'La conexión segura con la base de datos todavía no está disponible.',
+  };
+  const failed = error?.details?.checks || [];
+  const preflightMessage = code === 'LIVE_PREFLIGHT_FAILED'
+    ? failed.some(c => c.code === 'ALLOCATED_CAPITAL')
+      ? 'El capital disponible no alcanza para iniciar con la configuración actual.'
+      : failed.some(c => ['ACCOUNT_TRADING','POSITION_MODE','SINGLE_ASSET_MODE','MARGIN_POLICY'].includes(c.code))
+        ? 'La cuenta o sus permisos no cumplen las condiciones para iniciar Futures LIVE.'
+        : 'La configuración o los límites de seguridad impiden iniciar LIVE.'
+    : null;
+  return {title:'No se pudo iniciar Futures LIVE',message:startMessages[code] || preflightMessage || 'Revisá el detalle técnico.',code};
+}

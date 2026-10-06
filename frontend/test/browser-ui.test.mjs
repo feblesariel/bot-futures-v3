@@ -17,6 +17,8 @@ const require = createRequire(import.meta.url),
   WebSocket = require("../../backend/node_modules/ws");
 const formatSource = await readFile(new URL('../src/format.js', import.meta.url), 'utf8');
 const { money, signedMoney, dataTimestamp, pnlTone } = await import(`data:text/javascript;base64,${Buffer.from(formatSource).toString('base64')}`);
+const errorsSource = await readFile(new URL('../src/errors.js', import.meta.url), 'utf8');
+const { presentStartError } = await import(`data:text/javascript;base64,${Buffer.from(errorsSource).toString('base64')}`);
 test(
   "navigation, market presentation, controls and responsive layouts",
   { timeout: 180000 },
@@ -28,6 +30,17 @@ test(
       requests = [], opportunityRequests = [];
     const p = require("../../backend/src/services/policy").factoryPolicy();
     const strategyConfigWrites = [];
+    let startFailure = null, startDelay = 0;
+    const startConfirmations = [];
+    for(const [code,message] of [
+      ['PRIVATE_VALIDATION_REQUIRED','Validación de Binance pendiente'],
+      ['LIVE_TRADING_GUARD','deshabilitado en el servidor'],
+      ['-2015','credenciales o permisos'],
+      ['LIVE_RECONCILIATION_REQUIRED','requiere verificación'],
+      ['MARKET_NOT_READY','datos de mercado'],
+      ['UNKNOWN_TEST_CODE','Revisá el detalle técnico'],
+    ])assert.ok(presentStartError({code}).message.includes(message),code);
+    assert.ok(presentStartError({code:'LIVE_PREFLIGHT_FAILED',details:{checks:[{code:'ALLOCATED_CAPITAL',ok:false}]}}).message.includes('capital disponible'));
     const f = {
       mode: "PAPER",
       state: "STOPPED",
@@ -186,6 +199,11 @@ test(
                 if (u.pathname === "/api/decision-opportunities/counts")
                   value = { active: 2, executed: 14, notExecuted: 38 };
                 if (u.pathname === "/api/engine/start") {
+                  let body='';for await(const chunk of req)body+=chunk;
+                  startConfirmations.push(JSON.parse(body));
+                  const failure=startFailure;
+                  if(startDelay)await pause(startDelay);
+                  if(failure){res.statusCode=409;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({code:failure,message:'Synthetic start validation failure'}));return;}
                   f.state = "RUNNING";
                   value = { state: f.state };
                 }
@@ -851,6 +869,29 @@ test(
         await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');
       }
       assert.equal(requests.filter(x => x === '/api/engine/start').length, startRequests, 'LIVE modal QA sends no start requests');
+      // Synthetic local API only: exercise failure/retry without a Binance client or real START.
+      f.mode='LIVE';f.state='STOPPED';f.policy={...p,allocatedCapital:98};f.asOf=new Date().toISOString();
+      startFailure='PRIVATE_VALIDATION_REQUIRED';startDelay=800;
+      await call('Page.navigate',{url:origin+'/'});await until('!!document.querySelector(".engine-card")');
+      await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").click()');
+      await until('!!document.querySelector("[role=dialog]")');
+      await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").click()');
+      const begin='[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Iniciar LIVE")';
+      await evaluate('(()=>{const b='+begin+';b.click();b.click();})()');
+      await until('[...document.querySelectorAll("[role=dialog] button")].some(b=>b.textContent.trim()==="Iniciando…"&&b.disabled)');
+      await until('!!document.querySelector(".start-error")');
+      assert.equal(requests.filter(x=>x==='/api/engine/start').length,startRequests+1,'double click sends one START');
+      assert.equal(startConfirmations.at(-1).confirmLive,true);
+      assert.ok((await evaluate('document.querySelector(".start-error").innerText')).includes('Validación de Binance pendiente'));
+      assert.equal(await evaluate('document.querySelector(".start-error details").open'),false);
+      assert.equal(await evaluate('!!document.querySelector(".start-error > .error-state")'),false);
+      startFailure=null;
+      await evaluate('(()=>{const b='+begin+';b.click();b.click();})()');
+      await until('!document.querySelector(".start-error")');
+      assert.equal(await evaluate('[...document.querySelectorAll("[role=dialog] button")].some(b=>b.textContent.trim()==="Iniciando…"&&b.disabled)'),true);
+      await until('!document.querySelector("[role=dialog]")');
+      assert.equal(requests.filter(x=>x==='/api/engine/start').length,startRequests+2,'retry sends one fresh START');
+      assert.equal(f.state,'RUNNING');startDelay=0;f.state='STOPPED';
       Object.assign(f, priorFinancial);
       await call("Page.navigate", { url: origin + "/" });
       await until('!!document.querySelector(".engine-card")');

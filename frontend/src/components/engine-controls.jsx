@@ -1,9 +1,9 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { api } from "../api";
 import { useTrading } from "../trading-context";
 import { money, num, date } from "../format";
 import { executionSafetyError } from "../execution-safety.mjs";
-import { presentError } from "../errors";
+import { presentError, presentStartError } from "../errors";
 import { Button, Modal, Alert, ErrorState, Icon, DataTimestamp } from "./ui";
 export function ExecutionSafetyNotice({ error }) {
   if (!error) return null;
@@ -26,9 +26,13 @@ export function EngineControls({ navigate, compact = false }) {
     [modal, setModal] = useState(false),
     [busy, setBusy] = useState(false),
     [accepted, setAccepted] = useState(false),
-    [error, setError] = useState(null);
+    [error, setError] = useState(null),
+    flight = useRef(false);
   const visibleError = error ? executionSafetyError(f, error) : null;
+  const startError = visibleError ? presentStartError(visibleError) : null;
   async function perform(start) {
+    if(flight.current)return;
+    flight.current=true;
     setBusy(true);
     setError(null);
     try {
@@ -41,6 +45,7 @@ export function EngineControls({ navigate, compact = false }) {
       setError(e);
       await refresh().catch(() => {});
     } finally {
+      flight.current=false;
       setBusy(false);
     }
   }
@@ -138,7 +143,18 @@ export function EngineControls({ navigate, compact = false }) {
               </label>
             </>
           )}
-          {visibleError && <ExecutionSafetyNotice error={visibleError} />}
+          {visibleError && (f.mode === "LIVE" ? (
+            <div className="start-error" role="alert">
+              <strong>{startError.title}</strong>
+              <p>{startError.message}</p>
+              <details className="technical">
+                <summary>Ver detalle</summary>
+                <p><code>{startError.code}</code></p>
+                {error?.message && <p>{error.message}</p>}
+                <ExecutionSafetyNotice error={visibleError} />
+              </details>
+            </div>
+          ) : <ExecutionSafetyNotice error={visibleError} />)}
           <div className="modal-actions">
             <Button
               variant="ghost"
@@ -153,7 +169,7 @@ export function EngineControls({ navigate, compact = false }) {
               disabled={stale || (f.mode === "LIVE" && !accepted)}
               onClick={() => perform(true)}
             >
-              {f.mode === "LIVE" ? "Iniciar LIVE" : "Iniciar Futuros " + f.mode}
+              {busy ? "Iniciando…" : f.mode === "LIVE" ? "Iniciar LIVE" : "Iniciar Futuros " + f.mode}
             </Button>
           </div>
         </Modal>

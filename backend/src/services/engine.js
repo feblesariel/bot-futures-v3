@@ -814,6 +814,12 @@ class AutonomousEngine {
     }
   }
   async start(confirmLive = false) {
+    if(this.startPromise)throw Object.assign(Error('El motor ya está iniciando.'),{status:409,code:'ENGINE_BUSY'});
+    const pending=Promise.resolve().then(()=>this.performStart(confirmLive));
+    this.startPromise=pending;
+    try{return await pending;}finally{if(this.startPromise===pending)this.startPromise=null;}
+  }
+  async performStart(confirmLive = false) {
     if (this.databaseBlocked || cfg.databaseLeaseReady === false) throw Object.assign(Error('La conexión exclusiva con MySQL no está confirmada.'), { status: 503, code: 'DATABASE_LEASE_LOST' });
     if (this.starting || this.stopping || this.contextBusy || this.closeAll?.busy)
       throw Object.assign(Error("El motor ya está iniciando o deteniéndose."), {
@@ -912,7 +918,7 @@ class AutonomousEngine {
       this.marketRecoveryPending = false;
       return this.snapshot();
     } catch (error) {
-      const expectedGuard = error.expectedGuard === true || ['FUTURES_NOT_CONFIGURED', 'PRIVATE_VALIDATION_REQUIRED', 'LIVE_CONFIRMATION_REQUIRED'].includes(error.code);
+      const expectedGuard = error.expectedGuard === true || ['FUTURES_NOT_CONFIGURED', 'PRIVATE_VALIDATION_REQUIRED', 'LIVE_TRADING_GUARD', 'LIVE_CONFIRMATION_REQUIRED'].includes(error.code);
       Object.assign(this.startAttempt, { state: error.code === 'RECONCILIATION_IN_PROGRESS' ? 'RETRY_REQUIRED' : 'FAILED',
         finishedAt: new Date().toISOString(), lastError: { code: safeException(error).code }, gate: error.startGate || null });
       if (error.code === 'RECONCILIATION_IN_PROGRESS') {
@@ -978,9 +984,9 @@ class AutonomousEngine {
     if (!cfg.liveEnabled)
       throw Object.assign(
         Error(
-          "LIVE_AUTONOMOUS_ENABLED está desactivado. Validación privada requerida.",
+          "El inicio LIVE está deshabilitado en el servidor (LIVE_AUTONOMOUS_ENABLED).",
         ),
-        { status: 409, code: "PRIVATE_VALIDATION_REQUIRED" },
+        { status: 409, code: "LIVE_TRADING_GUARD", details: { gate:'SERVER_ENABLED', liveAvailability:'DISABLED_BY_SERVER' } },
       );
     await this.waitForLiveStartReconciliation();
     let readiness = await this.canResumeLiveSafely(policy);
@@ -991,13 +997,15 @@ class AutonomousEngine {
     }
     if (!readiness.ready) {
       const failed = readiness.checks.filter(c => !c.ok);
+      const privateFailure=failed.find(c=>c.code==='BINANCE_REST');
+      if(privateFailure)throw Object.assign(Error(privateFailure.message),{code:privateFailure.details?.code||'BINANCE_READ_ERROR',status:409,expectedGuard:true,details:{stage:'PRIVATE_VALIDATION',checks:failed}});
       if (failed.some(c=>c.code === 'BINANCE_FILL_UNKNOWN')) throw Object.assign(Error('Binance confirmó una orden pero faltan fills por verificar en userTrades.'),{code:'BINANCE_FILL_UNKNOWN'});
       if (failed.some(c=>c.code === 'COMMISSION_VALUATION_PENDING')) throw require('./commissions').pendingError((this.accountingWarnings || []).map(item=>item.positionId));
       if(failed.some(c=>c.code==='ORDER_UNCERTAIN'))throw Object.assign(Error('Hay órdenes propias pendientes de verificar; START no reenvía órdenes.'),
         {code:'ORDER_UNCERTAIN',status:409,details:{currentSafety:this.currentLiveSafety(await this.config())}});
       if(failed.some(c=>['MANUAL_REVIEW_REQUIRED','POSITION_UNPROTECTED','RECONCILIATION_REQUIRED'].includes(c.code)))throw Object.assign(Error('Existe estado LIVE sin reconciliar o protección incompleta.'),{code:'LIVE_RECONCILIATION_REQUIRED',status:409});
       const policyGuards = ['SERVER_ENABLED', 'RISK_POLICY', 'ACCOUNT_TRADING', 'POSITION_MODE', 'SINGLE_ASSET_MODE', 'MARGIN_POLICY', 'ALLOCATED_CAPITAL', 'EXTERNAL_POSITIONS', 'RISK_UNLOCKED'];
-      throw Object.assign(Error(failed.map(c => c.message).join(' ')), { code: 'LIVE_PREFLIGHT_FAILED', status: 409, riskLockReason: readiness.capital?.riskLockReason || null, expectedGuard: failed.every(c => policyGuards.includes(c.code)) });
+      throw Object.assign(Error(failed.map(c => c.message).join(' ')), { code: 'LIVE_PREFLIGHT_FAILED', status: 409, riskLockReason: readiness.capital?.riskLockReason || null, details:{checks:failed}, expectedGuard: failed.every(c => policyGuards.includes(c.code)) });
     }
     await this.reconcileLive();
     if (
@@ -1061,7 +1069,7 @@ class AutonomousEngine {
       const unsafe = await db.Position.count({ where: { mode: 'LIVE', managedByBot: true, status: ['RECONCILING', 'MANUAL_REVIEW_REQUIRED', 'OPEN_UNPROTECTED'] } });
       add('RECONCILIATION', !unsafe, unsafe ? 'Existen posiciones propias sin reconciliar o con protección incompleta.' : 'Posiciones propias reconciliadas. Las externas permanecen sólo lectura.');
       add('RISK_UNLOCKED', capital.state !== 'RISK_LOCKED', capital.reason || 'Sin bloqueos financieros propios ni exposición externa incompatible.', { riskLockReason: capital.riskLockReason });
-    } catch (error) { add(['COMMISSION_VALUATION_PENDING','BINANCE_FILL_UNKNOWN'].includes(error.code) ? error.code : diagnostic ? 'ACCOUNT_EVALUATION' : 'BINANCE_REST', false, error.message); }
+    } catch (error) { add(['COMMISSION_VALUATION_PENDING','BINANCE_FILL_UNKNOWN'].includes(error.code) ? error.code : diagnostic ? 'ACCOUNT_EVALUATION' : 'BINANCE_REST', false, error.message, {code:String(safeException(error).code||'BINANCE_READ_ERROR')}); }
     const market = this.market.snapshot();
     return { ready: checks.every(c => c.ok), status: checks.every(c => c.ok) ? 'READY' : 'BLOCKED', liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER', checks, fulfilled: checks.filter(c => c.ok).length, total: checks.length, capital, externalExposure: external, readOnly: true, marketReady: market.state === 'CONNECTED', marketNote: 'Al iniciar se conectará el WebSocket y se exigirán datos frescos antes de RUNNING.', diagnostic, requiresExplicitConfirmation: true, orderPermissionsValidated: false };
   }

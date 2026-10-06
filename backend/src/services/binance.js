@@ -102,7 +102,22 @@ class BinanceService{
     throw fail('Historial de ingresos demasiado extenso o ambiguo para confirmar contabilidad.','INCOME_INCOMPLETE',503);
   }
 
-  async privateDiagnostic(settlementAsset='USDT'){
+  async privateDiagnostic(settlementAsset='USDT',timeoutMs=15000){
+    this.privateDiagnostics ||= new Map();
+    let pending=this.privateDiagnostics.get(settlementAsset);
+    if(!pending){
+      const status={state:'VALIDATING',settlementAsset,startedAt:new Date().toISOString(),finishedAt:null,lastError:null};
+      this.privateValidation=status;
+      pending=Promise.resolve().then(()=>this.performPrivateDiagnostic(settlementAsset)).then(result=>{
+        Object.assign(status,{state:'CONFIRMED',finishedAt:new Date().toISOString()});return result;
+      },error=>{Object.assign(status,{state:'FAILED',finishedAt:new Date().toISOString(),lastError:{code:require('./runtime-safety').safeException(error).code||'BINANCE_READ_ERROR'}});throw error;})
+        .finally(()=>{if(this.privateDiagnostics.get(settlementAsset)===pending)this.privateDiagnostics.delete(settlementAsset);});
+      this.privateDiagnostics.set(settlementAsset,pending);
+    }
+    // A timed-out caller cannot start a second validation while the first is still reading.
+    return deadline(pending,timeoutMs);
+  }
+  async performPrivateDiagnostic(settlementAsset='USDT'){
     const [account,mode,positions] = await Promise.all([this.account(),this.positionMode(),this.positions()]);
     const active = positions.filter(item=>Math.abs(Number(item.positionAmt))>0);
     const symbols = [...new Set(active.map(item=>item.symbol))].slice(0,10);

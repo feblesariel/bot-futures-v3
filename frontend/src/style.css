@@ -1265,6 +1265,23 @@ td:first-child {
 .live-start-modal .modal-body {
   gap: 16px;
 }
+.start-error {
+  padding: 12px 14px;
+  border: 1px solid #ff949b40;
+  border-radius: 8px;
+  background: #ff949b08;
+  font-size: 12px;
+}
+.start-error > strong {
+  color: var(--negative);
+}
+.start-error > p {
+  margin-top: 4px;
+}
+.start-error .technical {
+  padding-top: 8px;
+  margin-top: 8px;
+}
 .live-start-modal .confirmation-summary {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
