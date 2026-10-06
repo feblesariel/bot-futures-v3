@@ -255,6 +255,8 @@ async function main() {
         engineTransition: engine.starting ? 'STARTING' : engine.stopping ? 'STOPPING' : engine.contextBusy ? 'CONFIGURING' : null,
         liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER',
         configurationAccess: { editable, reasonCode, reason, managedOpenPositions, canChangeMode: editable && !managedOpenPositions, canChangeSettlement: editable && !managedOpenPositions, contextChangeReason: reason || positionReason },
+        capitalBaseAccess: { eligible: bot.mode==='LIVE' && editable && !managedOpenPositions,
+          reason: reason || positionReason || null, reconciliation: bot.mode==='LIVE' ? engine.reconciliationStatus(bot).state : null },
         revision: bot.revision,
         settlementAsset: bot.settlementAsset || "USDT",
         configured: Number(bot.policy.allocatedCapital)>0 && (bot.mode==='LIVE'||Number(bot.paperInitialEquity)>0),
@@ -302,6 +304,10 @@ async function main() {
           409,
         );
       const nextMode = req.body.mode || bot.mode, modeChanged = nextMode !== bot.mode;
+      const capitalBaseMode=req.body.capitalBaseMode || 'CONTINUE';
+      if (!['CONTINUE','NEW_BASE'].includes(capitalBaseMode)) throw fault('Seleccione cómo conservar el rendimiento.', 'INVALID_CAPITAL_BASE_MODE');
+      if (capitalBaseMode==='NEW_BASE' && (nextMode!=='LIVE' || modeChanged || requestedSettlement!==bot.settlementAsset))
+        throw fault('Seleccione primero el contexto LIVE y su moneda antes de iniciar una nueva base.', 'CAPITAL_BASE_CONTEXT_REQUIRED',409);
       if (!["PAPER", "LIVE"].includes(nextMode)) throw fault("Modo inválido.");
       const saved = bot.environmentPolicies?.[nextMode];
       require('./services/policy-context').validatePolicyPayload(req.body,modeChanged ? saved?.policy || mergePolicy({}) : mergePolicy(bot.policy),nextMode);
@@ -353,19 +359,40 @@ async function main() {
       }
       const firstFunding = nextMode==='PAPER' && !(Number(bot.paperInitialEquity)>0) && Number(policy.allocatedCapital)>0;
       const previousAllocation = Number(bot.policy.allocatedCapital);
+      let capitalBaseEvidence=null, allocationEvidence=null;
+      if (capitalBaseMode==='NEW_BASE') {
+        if (engine.execution?.lock || engine.execution?.closing?.size || engine.manualPositionActions || engine.decisionBusy || engine.scanPromise || engine.databaseBlocked)
+          throw fault('Espere a que termine la operación pendiente del motor.', 'CONTEXT_BUSY',409);
+        const own=await db.Position.findAll({where:{mode:'LIVE',managedByBot:true}});
+        if (own.some(p=>p.status!=='CLOSED' || Number(p.remainingQuantity || 0)!==0))
+          throw fault('La nueva base requiere no tener posiciones propias ni entradas pendientes.', 'MANAGED_POSITION_OPEN',409);
+      }
       if (nextMode === 'LIVE' && Number(policy.allocatedCapital) > 0) {
         // Selecting the read-only LIVE context is not permission to trade.
         // Private execution gates remain in start/livePreflight.
-        try { await engine.reconcileLive(); }
+        try { await engine.reconcileLive({safetyActions:capitalBaseMode!=='NEW_BASE'}); }
         catch { throw fault('No se pudo consultar Binance. Verifique las credenciales en Preparación LIVE.', 'LIVE_ACCOUNT_UNAVAILABLE', 409); }
         if (Number(policy.allocatedCapital) > 0) {
           const asset = engine.liveAccount?.assets?.find(a => a.asset === nextSettlement);
           validateAllocation(policy.allocatedCapital, asset?.availableBalance || 0);
+          allocationEvidence={
+            walletBalance:asset?.walletBalance,accountEquity:asset?.accountEquity,accountAvailable:asset?.availableBalance,
+            observedAt:engine.liveAccount.updatedAt,
+          };
+          if (capitalBaseMode==='NEW_BASE') capitalBaseEvidence=allocationEvidence;
         }
       }
+      const capitalBaseSafety=capitalBaseMode==='NEW_BASE' ? {...engine.currentLiveSafety(bot),
+        reconciliationState:engine.reconciliationStatus(bot).state,accountingWarnings:engine.accountingWarnings || []} : null;
+      if (capitalBaseMode==='NEW_BASE' && !capitalBaseEvidence) throw fault('Confirme un capital LIVE positivo.', 'LIVE_ALLOCATION_EXCEEDS_AVAILABLE',409);
       const environmentPolicies = { ...(bot.environmentPolicies || {}), [bot.mode]: { policy: bot.policy, settlementAsset: bot.settlementAsset } };
       if (modeChanged) await engine.changeMode();
       await db.sequelize.transaction(async transaction => {
+      if (capitalBaseMode==='NEW_BASE') {
+        await bot.reload({transaction,lock:transaction.LOCK.UPDATE});
+        if (bot.state!=='STOPPED' || req.body.revision==null || Number(req.body.revision)!==Number(bot.revision))
+          throw fault('La configuración cambió. Recargue antes de confirmar la nueva base.', 'CONFIG_CONTEXT_CHANGED',409);
+      }
       await bot.update({
         policy,
         environmentPolicies,
@@ -375,7 +402,8 @@ async function main() {
       }, { transaction });
       if (firstFunding) await initializePaper(bot, Number(policy.allocatedCapital), transaction);
       else if (settlementChanged && !modeChanged) await transferPaperSettlement(bot, previousSettlement, transaction);
-      if (!firstFunding && !modeChanged && previousAllocation !== Number(policy.allocatedCapital)) await db.Event.create({ mode: bot.mode, type: 'CAPITAL_ALLOCATION_CHANGE', level: 'INFO', message: `Capital asignado actualizado de ${previousAllocation} a ${policy.allocatedCapital} ${nextSettlement}.`, metadata: { mode: bot.mode, settlementAsset: nextSettlement, previousAllocation, allocatedCapital: Number(policy.allocatedCapital), changesPerformance: false } }, { transaction });
+      if (capitalBaseMode==='NEW_BASE') await require('./services/accounting').startCapitalBase(bot,capitalBaseEvidence,capitalBaseSafety,transaction);
+      if (!firstFunding && !modeChanged && previousAllocation !== Number(policy.allocatedCapital)) await db.Event.create({ mode: bot.mode, type: 'CAPITAL_ALLOCATION_CHANGE', level: 'INFO', message: `Capital asignado actualizado de ${previousAllocation} a ${policy.allocatedCapital} ${nextSettlement}.`, metadata: { mode: bot.mode, settlementAsset: nextSettlement, previousAllocation, allocatedCapital: Number(policy.allocatedCapital), changesPerformance: capitalBaseMode==='NEW_BASE', ...(allocationEvidence?{account:allocationEvidence}: {}) } }, { transaction });
       });
       if (modeChanged) await engine.changeMode();
       else if (settlementChanged) await engine.changeSettlement(nextSettlement);

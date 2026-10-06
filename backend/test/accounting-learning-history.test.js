@@ -160,7 +160,7 @@ require('./helpers').runIsolatedSuites({
     const assert = require('node:assert/strict');
     const { service, resetModels, row, noNetwork } = require('./helpers');
     const Engine = service('engine');
-    const { AccountingService, periodKeys } = service('accounting');
+    const { AccountingService, periodKeys, startCapitalBase } = service('accounting');
     const { PortfolioRiskEngine } = service('portfolio');
     const { mergePolicy } = service('policy');
     const cfg = require('../src/config');
@@ -185,11 +185,14 @@ require('./helpers').runIsolatedSuites({
         remainingQuantity: margin / 100, leverage: 1, margin, unrealizedPnl: 0, plannedRiskUsd: .1 }] : [];
       history.push(...views.map(p => row({ ...p, netPnl: 0, grossPnl: 0, fees: 0, funding: 0, openedAt: new Date(), thesis: {} })));
       const matches = (p, where) => !where.status || (Array.isArray(where.status) ? where.status.includes(p.status) : p.status === where.status);
+      const stages=[],baseEvents=[];
       resetModels({
         sequelize: { authenticate: async () => {}, transaction: async (options, work) => (work || options)({ LOCK: { UPDATE: 'UPDATE' } }) },
         Configuration: { findOrCreate: async () => [bot] },
         Position: { findAll: async ({ where }) => history.filter(p => matches(p, where)), count: async ({ where }) => history.filter(p => matches(p, where)).length },
-        FinancialAccount: { findOne: async () => ({ id: ledger.id }), findOrCreate: async () => [ledger] },
+        FinancialAccount: { findOne: async options => typeof options.where.accountKey==='object' ? stages.at(-1) || null : ({id:ledger.id}),
+          findOrCreate: async () => [ledger], create:async values=>{const stage=row({...values,id:stages.length+2});stage.reload=async()=>stage;stages.push(stage);return stage;} },
+        Event:{create:async values=>{baseEvents.push(values);return values;}},
         RiskState: { findOrCreate: async () => [riskRecord] },
         Order: { findAll: async () => [] }, ExchangeCredential: { count: async () => 1 },
       });
@@ -216,9 +219,72 @@ require('./helpers').runIsolatedSuites({
         });
         engines.push(e); return e;
       }
-      return { bot, ledger, history, views, policy, events, engine,
+      return { bot, ledger, history, views, policy, events, engine,stages,baseEvents,riskRecord,
         cleanup: () => engines.forEach(e => { clearInterval(e.scanTimer); clearInterval(e.reconcileTimer); }) };
     }
+
+    const baseAccount=(wallet=100)=>({walletBalance:wallet,accountEquity:wallet,accountAvailable:wallet,observedAt:new Date().toISOString()});
+    const baseSafety=()=>({state:'CONFIRMED',reconciliationState:'CONFIRMED',accountingWarnings:[]});
+    const beginBase=f=>startCapitalBase(f.bot,baseAccount(),baseSafety(),{LOCK:{UPDATE:'UPDATE'}});
+    test('allocation-only changes retain the original performance baseline and historical costs',async()=>{
+      const f=fixture({net:-3}),e=f.engine();try{
+        f.bot.policy={...f.bot.policy,allocatedCapital:97.63};
+        const {capital}=await e.snapshot();near(capital.initialEquity,98);near(capital.netPnl,-3);near(capital.botEquity,95);
+        near(capital.authorizedCapital,97.63);assert.equal(capital.accountingGeneration,1);assert.equal(f.stages.length,0);
+      }finally{f.cleanup();}
+    });
+    test('explicit capital stage preserves history, starts net/costs at zero and survives restart with new PnL',async()=>{
+      const f=fixture({net:-3}),e=f.engine();f.bot.policy={...f.bot.policy,allocatedCapital:97.63};
+      const history=JSON.stringify(f.history),safety=JSON.stringify(f.ledger);
+      try{
+        const result=await beginBase(f);assert.equal(result.generation,2);assert.equal(JSON.stringify(f.history),history);
+        assert.equal(JSON.stringify(f.ledger),safety);assert.equal(f.baseEvents[0].metadata.safetyReset,false);
+        let {capital}=await e.snapshot();near(capital.initialEquity,97.63);near(capital.netPnl,0);near(capital.botEquity,97.63);near(capital.feesAccumulated,0);
+        near(capital.lifetime.netPnl,-3);near(capital.safetyBotEquity,95);
+        f.history.push(row({id:3,mode:'LIVE',settlementAsset:'USDT',managedByBot:true,strategy:'TREND_PULLBACK',status:'CLOSED',
+          grossPnl:.2,fees:.03,netPnl:.17,funding:0,openedAt:new Date(),closedAt:new Date(),thesis:{accountingPeriod:{generation:2}}}));
+        const restarted=f.engine();({capital}=await restarted.snapshot());
+        near(capital.botEquity,97.80);near(capital.netPnl,.17);near(capital.feesAccumulated,.03);near(capital.lifetime.netPnl,-2.83);
+        near(capital.safetyBotEquity,95.17);assert.equal(capital.accountingGeneration,2);near(f.stages[0].peakEquity,97.80);
+        near(service('position-history').projectPositionHistory(f.history[0]).accountingGeneration,1);
+        near(service('position-history').projectPositionHistory(f.history[1]).accountingGeneration,2);
+        f.bot.policy.allocatedCapital=97.8;assert.equal((await beginBase(f)).generation,3);
+        const next=await e.snapshot();near(next.capital.netPnl,0);near(next.capital.lifetime.netPnl,-2.83);assert.equal(f.stages.length,2);
+      }finally{f.cleanup();}
+    });
+    test('new reporting capital cannot reset daily, weekly or drawdown safety and cannot unlock PLAY',async()=>{
+      const f=fixture({net:-3,dailyStart:98}),e=f.engine();f.bot.policy={...f.bot.policy,allocatedCapital:97.63};
+      try{
+        const before=(await e.snapshot()).capital;f.ledger.weeklyLocked=true;const safety=JSON.stringify(f.ledger),risk=JSON.stringify(f.riskRecord);
+        await beginBase(f);assert.equal(JSON.stringify(f.ledger),safety);assert.equal(JSON.stringify(f.riskRecord),risk);
+        const after=(await f.engine().snapshot()).capital;
+        for(const key of ['dailyPnl','weeklyPnl','dailyLossPct','weeklyLossPct','drawdownPct'])near(after[key],before[key]);
+        assert.equal(after.dailyLocked,true);assert.equal(after.weeklyLocked,true);assert.equal(after.riskState,'RISK_LOCKED');
+        near(f.riskRecord.peakEquity,98);near(f.ledger.initialEquity,98);
+        await assert.rejects(e.start(true),{code:'LIVE_PREFLIGHT_FAILED'});
+      }finally{f.cleanup();}
+    });
+    test('a new stage cannot evade drawdown when daily and weekly locks are clear',async()=>{
+      const f=fixture({net:-12,dailyStart:86}),e=f.engine();f.ledger.weeklyStartEquity=86;f.bot.policy.allocatedCapital=97.63;
+      try{
+        const before=(await e.snapshot()).capital;assert.equal(before.riskLockReason,'MAX_DRAWDOWN');
+        assert.equal(f.ledger.dailyLocked,false);assert.equal(f.ledger.weeklyLocked,false);
+        await beginBase(f);const after=(await f.engine().snapshot()).capital;
+        near(after.netPnl,0);near(after.drawdownPct,before.drawdownPct);assert.equal(after.riskLockReason,'MAX_DRAWDOWN');
+      }finally{f.cleanup();}
+    });
+    test('new base rejects unavailable funds, stale/private evidence, pending costs, open positions and lost ownership',async()=>{
+      for(const change of [f=>f.account.walletBalance=95,f=>f.account.accountEquity=95,f=>f.account.accountAvailable=95,
+        f=>f.account.walletBalance=null,f=>f.account.observedAt=new Date(0).toISOString(),f=>f.safety.state='VERIFYING',
+        f=>f.safety.reconciliationState='BLOCKED',f=>f.safety.accountingWarnings=[{}],f=>f.bot.state='RUNNING',
+        f=>f.history[0].thesis.commissionAccounting={status:'PENDING'},f=>f.history[0].status='RECONCILING',
+        f=>f.history[0].remainingQuantity=-1,f=>f.history[0].netPnl=null,f=>f.history[0].netPnl=0]){
+        const f=fixture({net:-3});f.account=baseAccount();f.safety=baseSafety();change(f);
+        await assert.rejects(startCapitalBase(f.bot,f.account,f.safety,{}));assert.equal(f.stages.length,0);assert.equal(f.baseEvents.length,0);
+      }
+      const f=fixture({net:-3});cfg.databaseLeaseReady=false;
+      try{await assert.rejects(beginBase(f),{code:'DATABASE_LEASE_LOST'});assert.equal(f.stages.length,0);}finally{cfg.databaseLeaseReady=true;}
+    });
 
     test('98 allocated and 98 equity: real LIVE preflight and PLAY keep the financial baseline', async () => {
       const f = fixture(), e = f.engine();
@@ -399,8 +465,16 @@ require('./helpers').runIsolatedSuites({
       execution.commissionResolver=resolver;
       execution.protectionWait=async()=>{};
       const policy=mergePolicy({settlementAsset:'USDC',maxOpenPositions:3}),op={symbol:'SOLUSDC',settlementAsset:'USDC',direction:'SHORT',strategy:'MEAN_REVERSION',entryReference:121.59,stopPrice:122.26,targetCandidates:[120.23]},plan={quantity:0.37,notional:44.9883,margin:44.9883,leverage:1,riskUsd:0.2463};
-      return{execution,positions,intents,fills,sent,records,remotes,open:()=>execution.open(op,plan,policy,'LIVE',{}),params:{op,plan,policy}};
+      return{execution,positions,intents,fills,sent,records,remotes,open:(riskContext={})=>execution.open(op,plan,policy,'LIVE',{},riskContext),params:{op,plan,policy}};
     }
+    test('LIVE entry persists its accounting generation without changing financial execution or historical policy',async()=>{
+      for(const generation of [1,2]){
+        const f=executionFixture({asset:'USDC'}),policy=JSON.stringify(f.params.policy);
+        const p=await f.open({portfolio:{accountingGeneration:generation,initialEquity:97.63,accountingStartedAt:'2026-10-06T18:30:00Z'}});
+        assert.equal(p.thesis.accountingPeriod.generation,generation);assert.equal(p.thesis.accountingPeriod.initialEquity,97.63);
+        assert.equal(JSON.stringify(p.policySnapshot),policy);assert.deepEqual(f.sent,['ENTRY','SL','TP']);assert.equal(p.status,'OPEN_PROTECTED');
+      }
+    });
     test('fill with settlement fee reaches protected state and stores actual commissions',async()=>{
       const f=executionFixture({asset:'USDC'}),p=await f.open();assert.equal(p.status,'OPEN_PROTECTED');assert.equal(p.entryFee,0.00002087);assert.equal(f.fills.length,1);assert.deepEqual(f.sent,['ENTRY','SL','TP']);
     });

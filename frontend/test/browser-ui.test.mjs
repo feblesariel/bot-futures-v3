@@ -30,6 +30,7 @@ test(
       requests = [], opportunityRequests = [];
     const p = require("../../backend/src/services/policy").factoryPolicy();
     const strategyConfigWrites = [];
+    const capitalBaseWrites=[];
     let startFailure = null, startDelay = 0;
     const startConfirmations = [];
     for(const [code,message] of [
@@ -153,6 +154,8 @@ test(
                 if (u.pathname === '/api/config' && req.method === 'PUT') {
                   let body='';for await(const chunk of req)body+=chunk;
                   const patch=JSON.parse(body);
+                  capitalBaseWrites.push(patch);
+                  if(patch.capitalBaseMode==='NEW_BASE')Object.assign(f.capital,{accountingGeneration:2,initialEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,netPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0});
                   if(patch.policy?.strategyEngineVersion==='3.2'){
                     strategyConfigWrites.push(patch);
                     f.policy=require('../../backend/src/services/policy').mergePolicy({...f.policy,...patch.policy});
@@ -167,6 +170,9 @@ test(
                     mode: f.mode,
                     state: f.state,
                     configurationAccess: { editable: f.state === 'STOPPED', reason: f.state === 'STOPPED' ? null : 'Usá STOP para editar; PAUSE no alcanza.' },
+                    capitalBaseAccess:{eligible:f.mode==='LIVE' && f.state==='STOPPED' && !f.positions.length,
+                      reason:f.positions.length?'Hay posiciones propias abiertas.':null},
+                    revision:1,
                     settlementAsset: "USDT",
                     policy: f.policy,
                     factoryPolicy: p,
@@ -617,6 +623,20 @@ test(
       }
       f.positions=savedPositions;historyPresentationProbe=false;
       const originalFinancialFixture = structuredClone(f);
+      Object.assign(f,{mode:'LIVE',state:'STOPPED',positions:[]});
+      const capitalControl=`document.querySelector('[aria-label="Base de rendimiento"]')`;
+      await call('Page.navigate',{url:origin+'/configuration'});await until(`!!${capitalControl}`);
+      assert.equal(await evaluate(`${capitalControl}.value`),'CONTINUE');
+      assert.equal(capitalBaseWrites.length,0,'opening capital controls never rebases performance');
+      await evaluate(`(()=>{const input=${capitalControl};Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value").set.call(input,"NEW_BASE");input.dispatchEvent(new Event("change",{bubbles:true}));})()`);
+      await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Guardar cambios").click()');
+      await until('!!document.querySelector("[role=dialog]")');assert.equal(capitalBaseWrites.length,0,'new base requires explicit confirmation');
+      assert.ok(await evaluate('document.querySelector("[role=dialog]").textContent.includes("historial y los bloqueos de riesgo se conservan")'));
+      await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent==="Guardar nueva base").click()');
+      await until(`!document.querySelector("[role=dialog]") && ${capitalControl}?.value==="CONTINUE"`);assert.equal(capitalBaseWrites.length,1);assert.equal(capitalBaseWrites[0].capitalBaseMode,'NEW_BASE');
+      assert.equal(await evaluate(`${capitalControl}.value`),'CONTINUE');
+      await call('Page.navigate',{url:origin+'/'});await until('document.body.innerText.includes("resultado de la etapa 2")');
+      Object.assign(f,originalFinancialFixture);
       const financialCases = [
         {name:'zero-paper',mode:'PAPER',today:0,capital:{initialEquity:1000,realizedCapital:1000,botEquity:1000,cashFreeCapital:1000,reservedMargin:0,netPnl:0,unrealizedPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0}},
         {name:'large-live',mode:'LIVE',today:-12345.67,capital:{initialEquity:123456789000,realizedCapital:123469134678.9,botEquity:123469134580.14,cashFreeCapital:123468134678.9,reservedMargin:1000000,netPnl:12345678.9,unrealizedPnl:-98.76,accumulatedPnl:12345580.14,feesAccumulated:9876.54,fundingAccumulated:-12.34}},
@@ -735,7 +755,7 @@ test(
           assert.equal(timestamp.fontSize,'12px'); assert.equal(timestamp.fontWeight,'400'); assert.equal(timestamp.lineHeight,'18px');
           assert.equal(timestamp.color,timestamps[0].color,'shared timestamp styling');
         }
-        assert.ok(rendered.description.includes(f.mode==='PAPER'?'generación PAPER':'resultado propio de Trading Bot V3'));
+        assert.ok(rendered.description.includes(f.mode==='PAPER'?'generación PAPER':`resultado de la etapa ${f.capital.accountingGeneration ?? 1}`));
         for(const [label,value]of Object.entries({'Patrimonio del bot':c.botEquity,'Capital disponible':c.cashFreeCapital,'Margen reservado':c.reservedMargin})) {
           assert.equal(rendered.metrics[label].value,money(value,asset));
           assert.ok(!/positive|negative/.test(rendered.metrics[label].tone),'neutral capital '+label);

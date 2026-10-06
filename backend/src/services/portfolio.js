@@ -58,7 +58,7 @@ class PortfolioRiskEngine {
     });
     if (!n(record.baseEquity)) await record.update({ baseEquity: botEquity });
     const riskBasis = require('./reinvestment').reinvestmentMode(policy) !== 'OFF' ? capital : Math.min(capital, financial ? n(financial.initialEquity) : n(record.baseEquity));
-    const peak = financial ? n(financial.peakBotEquity) : Math.max(n(record.peakEquity), botEquity);
+    const peak = financial ? n(financial.safetyPeakBotEquity ?? financial.peakBotEquity) : Math.max(n(record.peakEquity), botEquity);
     const drawdown = financial ? n(financial.drawdownPct) : peak > 0 ? Math.max(0, peak - botEquity) / peak * 100 : 0;
     const day = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
     const week = new Date(day);

@@ -28,9 +28,57 @@ function periodKeys(now = new Date()) {
   return { dailyKey: day.toISOString().slice(0, 10), weeklyKey: week.toISOString().slice(0, 10), day, week };
 }
 
+const stagePrefix = bot => `${bot.mode}:${bot.settlementAsset || 'USDT'}:STAGE:`;
+const stageGeneration = ledger => Number(String(ledger?.accountKey || '').split(':').at(-1)) || 1;
+async function capitalStage(bot, transaction) {
+  if (bot.mode !== 'LIVE') return null;
+  const stage = await db.FinancialAccount.findOne({ where: { accountKey: { [Op.like]: `${stagePrefix(bot)}%` } }, order: [['id','DESC']], transaction });
+  return stage?.accountKey?.startsWith(stagePrefix(bot)) ? stage : null;
+}
+function capitalBaseLimit(account) {
+  const values = [account.walletBalance, account.accountEquity, account.accountAvailable].map(Number);
+  if ([account.walletBalance,account.accountEquity,account.accountAvailable].some(v=>v==null || v==='') || values.some(v=>!Number.isFinite(v) || v<0))
+    throw fault('No se confirmó el capital real de Binance.', 'LIVE_ACCOUNT_UNAVAILABLE');
+  return Math.min(...values);
+}
+
+// Separate reporting ledgers reuse the existing schema. The original ledger
+// remains the safety curve: no daily/weekly baselines, peaks or locks are reset.
+async function startCapitalBase(bot, account, safety, transaction) {
+  if (bot.mode !== 'LIVE' || bot.state !== 'STOPPED') throw fault('Detenga el motor LIVE para iniciar una nueva base.', 'CAPITAL_BASE_REQUIRES_STOPPED');
+  if (require('../config').databaseLeaseReady !== true) throw fault('No se confirmó ownership de la base.', 'DATABASE_LEASE_LOST');
+  if (safety?.state !== 'CONFIRMED' || safety.reconciliationState !== 'CONFIRMED' || safety.accountingWarnings?.length)
+    throw fault('La conciliación y la contabilidad deben estar confirmadas.', 'LIVE_RECONCILIATION_REQUIRED');
+  const age=Date.now()-Date.parse(account.observedAt);
+  if (!Number.isFinite(age) || age<0 || age>30000) throw fault('Actualice el capital de Binance antes de confirmar.', 'LIVE_ACCOUNT_UNAVAILABLE');
+  const amount=Number(bot.policy.allocatedCapital), limit=capitalBaseLimit(account);
+  if (!(amount>0) || !Number.isFinite(amount) || amount>limit+1e-8)
+    throw fault('La nueva base no puede superar el capital real disponible en Binance.', 'LIVE_ALLOCATION_EXCEEDS_AVAILABLE');
+  const history=await db.Position.findAll({where:{mode:'LIVE',managedByBot:true,strategy:{[Op.ne]:'IMPORTED'}},transaction});
+  if (history.some(p=>p.status!=='CLOSED' || n(p.remainingQuantity)!==0))
+    throw fault('La nueva base requiere no tener posiciones propias ni entradas pendientes.', 'MANAGED_POSITION_OPEN');
+  if (history.some(p=>['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status)))
+    throw fault('La valoración de los fills debe estar confirmada.', 'LIVE_ACCOUNTING_INVALID');
+  if (history.some(p=>['grossPnl','netPnl','fees','funding'].some(key=>p[key]==null || !Number.isFinite(Number(p[key]))) ||
+      Math.abs(n(p.netPnl)-(n(p.grossPnl)-n(p.fees)+n(p.funding)))>1e-8))
+    throw fault('El historial financiero debe estar completo antes de iniciar una base.', 'LIVE_ACCOUNTING_INVALID');
+  const previous=await capitalStage(bot,transaction), generation=stageGeneration(previous)+1, startedAt=new Date();
+  const original=await db.FinancialAccount.findOne({where:{accountKey:`LIVE:${bot.settlementAsset}`},transaction});
+  const previousHistory=history.filter(p=>p.settlementAsset===bot.settlementAsset && (!previous || p.thesis?.accountingPeriod?.generation===stageGeneration(previous)));
+  if (!transaction || require('../config').databaseLeaseReady !== true || Date.now()-Date.parse(account.observedAt)>30000)
+    throw fault('No se confirmó ownership o frescura para guardar la nueva base.', 'CAPITAL_BASE_CONFIRMATION_EXPIRED');
+  const ledger=await db.FinancialAccount.create({accountKey:`${stagePrefix(bot)}${generation}`,mode:'LIVE',settlementAsset:bot.settlementAsset,
+    initialEquity:amount,startedAt,peakEquity:amount,lastEquity:amount}, {transaction});
+  await db.Event.create({mode:'LIVE',type:'CAPITAL_BASE_STARTED',level:'INFO',message:`Nueva base de capital: ${amount} ${bot.settlementAsset}.`,
+    metadata:{generation,startedAt:startedAt.toISOString(),initialEquity:amount,previousGeneration:stageGeneration(previous),
+      previousInitialEquity:previous?.initialEquity ?? original?.initialEquity ?? null,
+      previousNetPnl:previousHistory.reduce((sum,p)=>sum+n(p.netPnl),0),account,limit,historyPreserved:true,safetyReset:false}}, {transaction});
+  return {generation,initialEquity:n(ledger.initialEquity),startedAt};
+}
+
 // Allocation is a spending ceiling, not a cash flow. It never changes the
-// performance curve or its high-water mark. Only explicit PAPER reset starts
-// a new performance period. The explicit total-reset endpoint deletes PAPER data.
+// performance curve or its high-water mark. Starting a reporting stage is an
+// explicit, separate action. The total-reset endpoint only deletes PAPER data.
 function financialMetrics({ accountEquity, accountAvailable, walletBalance, allocatedCapital, authorizedCapital = allocatedCapital, initialEquity, netPnl = 0, unrealizedPnl = 0, usedMargin = 0, reservedMargin = usedMargin, peakEquity, dailyStartEquity, weeklyStartEquity }) {
   const botEquity = n(initialEquity) + n(netPnl) + n(unrealizedPnl);
   const peakBotEquity = Math.max(n(peakEquity), botEquity);
@@ -205,7 +253,26 @@ class AccountingService {
       changes.dailyLocked = Boolean(changes.dailyLocked ?? ledger.dailyLocked) || metrics.dailyLossPct >= n(bot.policy.maxDailyLossPct);
       changes.weeklyLocked = Boolean(changes.weeklyLocked ?? ledger.weeklyLocked) || metrics.weeklyLossPct >= n(bot.policy.maxWeeklyLossPct);
       await ledger.update(changes, { transaction });
-      return { ...metrics, ...reinvestment, asOf: now.toISOString(), grossRealizedPnl: history.reduce((sum,p)=>sum+n(p.grossPnl),0), feesAccumulated: valuationPending ? null : history.reduce((sum,p)=>sum+n(p.fees),0), closedNetPnl: valuationPending ? null : history.filter(p=>p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), openNetPnl: valuationPending ? null : history.filter(p=>!p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), closedPositionCount: history.filter(p=>p.closedAt).length, accountingStatus:valuationPending?'PARTIALLY_VALUED':'VALUED',botEquityEstimated:valuationPending,exactBotEquity:valuationPending?null:metrics.botEquity,estimatedNetPnl:valuationPending?netPnl:null,commissionReserve:feeReserve,pendingCommissionPositions:pending.map(p=>p.id),netPnl:valuationPending?null:netPnl,fundingAccumulated: history.reduce((sum, p) => sum + n(p.funding), 0), operatingCapital: metrics.capital, realizedPnl: valuationPending?null:netPnl, accumulatedPnl: valuationPending?null:netPnl + unrealized, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
+      const stage=await capitalStage(bot,transaction), generation=stageGeneration(stage);
+      const reportHistory=stage ? history.filter(p=>p.thesis?.accountingPeriod?.generation === generation) : history;
+      const reportNet=reportHistory.reduce((sum,p)=>sum+(bot.mode==='LIVE'?riskNet(p):n(p.netPnl)),0);
+      const reportConfirmed=reportHistory.filter(p=>p.thesis?.commissionAccounting?.status!=='PENDING').reduce((sum,p)=>sum+n(p.netPnl),0);
+      const reportReinvestment=stage ? require('./reinvestment').reinvestmentMetrics(bot.policy,Math.min(reportNet,reportConfirmed),0) : reinvestment;
+      let reportMetrics=metrics;
+      if (stage) {
+        await stage.reload({transaction,lock:transaction.LOCK.UPDATE});
+        reportMetrics=financialMetrics({...account,allocatedCapital:bot.policy.allocatedCapital,authorizedCapital:reportReinvestment.authorizedCapital,
+          initialEquity:n(stage.initialEquity),netPnl:reportNet,unrealizedPnl:unrealized,usedMargin,reservedMargin,peakEquity:n(stage.peakEquity)});
+        await stage.update({peakEquity:reportMetrics.peakBotEquity,lastEquity:reportMetrics.botEquity},{transaction});
+      }
+      return { ...reportMetrics, ...reportReinvestment,
+        // Safety follows the continuous original curve even when reporting starts over.
+        dailyPnl:metrics.dailyPnl,weeklyPnl:metrics.weeklyPnl,dailyLossPct:metrics.dailyLossPct,weeklyLossPct:metrics.weeklyLossPct,
+        dailyStartBotEquity:metrics.dailyStartBotEquity,weeklyStartBotEquity:metrics.weeklyStartBotEquity,drawdownPct:metrics.drawdownPct,
+        safetyBotEquity:metrics.botEquity,safetyPeakBotEquity:metrics.peakBotEquity,
+        accountingGeneration:generation,accountingStartedAt:stage?.startedAt || ledger.startedAt || null,
+        lifetime:{initialEquity:initial,netPnl:valuationPending?null:netPnl,grossPnl:history.reduce((s,p)=>s+n(p.grossPnl),0),fees:valuationPending?null:history.reduce((s,p)=>s+n(p.fees),0),funding:history.reduce((s,p)=>s+n(p.funding),0)},
+        asOf: now.toISOString(), grossRealizedPnl: reportHistory.reduce((sum,p)=>sum+n(p.grossPnl),0), feesAccumulated: valuationPending ? null : reportHistory.reduce((sum,p)=>sum+n(p.fees),0), closedNetPnl: valuationPending ? null : reportHistory.filter(p=>p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), openNetPnl: valuationPending ? null : reportHistory.filter(p=>!p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), closedPositionCount: reportHistory.filter(p=>p.closedAt).length, accountingStatus:valuationPending?'PARTIALLY_VALUED':'VALUED',botEquityEstimated:valuationPending,exactBotEquity:valuationPending?null:reportMetrics.botEquity,estimatedNetPnl:valuationPending?reportNet:null,commissionReserve:feeReserve,pendingCommissionPositions:pending.map(p=>p.id),netPnl:valuationPending?null:reportNet,fundingAccumulated: reportHistory.reduce((sum, p) => sum + n(p.funding), 0), operatingCapital: reportMetrics.capital, realizedPnl: valuationPending?null:reportNet, accumulatedPnl: valuationPending?null:reportNet + unrealized, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
     });
   }
 }
@@ -237,4 +304,4 @@ function positionMetrics(position, marketPrice = null, fresh = false) {
   return { ...p, currentPrice: valid ? mark : null, markPrice: valid ? mark : null, unrealizedPnl, pnlPct: unrealizedPnl !== null && n(p.margin) > 0 ? unrealizedPnl / n(p.margin) * 100 : null, currentR: p.managedByBot !== false && unrealizedPnl !== null && n(p.initialRiskUsd) > 0 ? (unrealizedPnl + n(p.netPnl)) / n(p.initialRiskUsd) : null, marketFresh: live ? Date.now() - n(p.exchangeSnapshot?.lastSync) < 60000 : fresh, tickSize: p.exchangeSnapshot?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: p.exchangeSnapshot?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE')?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize, external: p.managedByBot === false, liquidationPrice: p.exchangeSnapshot?.liquidationPrice, marginMode: p.exchangeSnapshot?.marginType || p.policySnapshot?.marginMode };
 }
 
-module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement,riskNet };
+module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement,riskNet,capitalStage,startCapitalBase,capitalBaseLimit };

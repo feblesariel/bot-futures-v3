@@ -195,7 +195,9 @@ class ExecutionService {
         plannedRiskUsd: plan.riskUsd,
         initialRiskUsd: plan.riskUsd,
         openedAt: new Date(),
-        thesis: { opportunity: op, allocation: plan, ...(mode==='LIVE'?{orderNamespace:randomUUID()}: {}) },
+        thesis: { opportunity: op, allocation: plan, ...(mode==='LIVE'?{orderNamespace:randomUUID(),
+          accountingPeriod:{generation:riskContext.portfolio?.accountingGeneration || 1,
+            initialEquity:riskContext.portfolio?.initialEquity ?? null,startedAt:riskContext.portfolio?.accountingStartedAt ?? null}}: {}) },
         policySnapshot: structuredClone(policy),
         versionSnapshot: {
           strategyEngineVersion:policy.strategyEngineVersion||op.strategyEngineVersion||'3.2',

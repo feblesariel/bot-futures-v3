@@ -3,7 +3,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { useApiResource, useTrading } from "../trading-context";
 import { futuresFields, strategyField } from "../settings-schema";
-import { num, bps, elapsed } from "../format";
+import { num, bps, elapsed, money } from "../format";
 import {
   PageHeader,
   Card,
@@ -174,11 +174,14 @@ export function FuturesSettings({ connections }) {
     [accepted, setAccepted] = useState(false),
     [reset, setReset] = useState(false),
     [resetCapital, setResetCapital] = useState(100),
-    [restore, setRestore] = useState(false);
+    [restore, setRestore] = useState(false),
+    [capitalBaseMode, setCapitalBaseMode] = useState('CONTINUE'),
+    [confirmCapitalBase, setConfirmCapitalBase] = useState(false);
   useEffect(() => {
     if (r.data) {
       setDraft(structuredClone(r.data.policy));
       setAsset(r.data.settlementAsset);
+      setCapitalBaseMode('CONTINUE');
     }
   }, [r.data]);
   if (r.loading && !r.data) return <LoadingState />;
@@ -217,7 +220,9 @@ export function FuturesSettings({ connections }) {
         revision: c.revision,
         settlementAsset: asset,
         policy: patch,
+        capitalBaseMode,
       });
+      setConfirmCapitalBase(false);
       await r.reload();
       await refresh();
       setSaved(true);
@@ -309,10 +314,19 @@ export function FuturesSettings({ connections }) {
             <p>
               {c.mode === "PAPER"
                 ? "La primera asignación crea una cuenta simulada. Una vez iniciada, cambiar su capital requiere reiniciar únicamente PAPER Futuros."
-                : "Futuros utiliza únicamente capital autorizado y verifica saldo Futures disponible antes de iniciar."}
+                : "Capital asignado es una autorización. Guardarlo conserva el capital inicial y el PnL de la etapa actual."}
             </p>
           </div>
         </div>
+        {c.mode==='LIVE' && <FormField label="Base de rendimiento" description="Una nueva base conserva el historial y los límites de seguridad. Binance confirma el capital al guardar.">
+          <select aria-label="Base de rendimiento" value={capitalBaseMode}
+            disabled={disabled || busy || !c.capitalBaseAccess?.eligible || asset!==c.settlementAsset}
+            onChange={e=>{setCapitalBaseMode(e.target.value);setSaved(false);}}>
+            <option value="CONTINUE">Mantener historial actual</option>
+            <option value="NEW_BASE">Iniciar nueva base con este capital</option>
+          </select>
+          {!c.capitalBaseAccess?.eligible && c.capitalBaseAccess?.reason && <small>{c.capitalBaseAccess.reason}</small>}
+        </FormField>}
       </Card>
       <Card title="Riesgo">
         <FormField
@@ -550,11 +564,17 @@ export function FuturesSettings({ connections }) {
           variant="primary"
           disabled={disabled}
           loading={busy}
-          onClick={save}
+          onClick={()=>capitalBaseMode==='NEW_BASE' ? setConfirmCapitalBase(true) : save()}
         >
           Guardar cambios
         </Button>
       </div>
+      {confirmCapitalBase && <ConfirmModal title="Nueva base de capital" close={()=>!busy && setConfirmCapitalBase(false)}
+        loading={busy} onConfirm={save} confirmLabel="Guardar nueva base">
+        <p>La nueva etapa comenzará con {money(draft.allocatedCapital,asset)} y PnL cero, si Binance confirma los fondos.</p>
+        <p>El historial y los bloqueos de riesgo se conservan.</p>
+        {error && <ErrorState error={error} />}
+      </ConfirmModal>}
       <AdvancedSection
         title="Restaurar referencias"
         description="Restablece parametros sin borrar capital ni historia"

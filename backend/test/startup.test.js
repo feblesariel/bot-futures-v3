@@ -12,6 +12,9 @@ require('./helpers').runIsolatedSuites({
     test("startup initializes one engine, holds ownership and exposes current status", async () => {
       const calls = { initialize: 0, shutdown: 0, notifications: 0 };
       let credentialsPhase = false;
+      let capitalBasePhase=false;
+      const capitalHistory=[{id:1,mode:'LIVE',settlementAsset:'USDT',managedByBot:true,strategy:'TREND_PULLBACK',status:'CLOSED',remainingQuantity:0,
+        grossPnl:-.05,fees:.16,funding:0,netPnl:-.21,thesis:{}}],capitalStages=[],capitalEvents=[];
       const credentialClient = { client: { old: 'read' }, writeClient: { old: 'write' } };
       const futures = {
         mode: "PAPER",
@@ -22,6 +25,7 @@ require('./helpers').runIsolatedSuites({
         revision: 1,
         policy: require('../src/services/policy').mergePolicy({ strategyEngineVersion:'3.1',allocatedCapital: 1000 }),
         async update(values) { Object.assign(this, values); },
+        async reload() {return this;},
         market: { state: "CONNECTED" },
         capital: { botEquity: 1000 },
         lastError: null,
@@ -35,13 +39,14 @@ require('./helpers').runIsolatedSuites({
         frontendUrl: "http://localhost",
       };
       const db = {
-        sequelize: { authenticate: async () => {}, close: async () => {}, transaction: async work => work({}) },
+        sequelize: { authenticate: async () => {}, close: async () => {}, transaction: async work => work({LOCK:{UPDATE:'UPDATE'}}) },
         User: { findOne: async () => ({id:1,email:'qa@example.test',passwordHash:await require('bcryptjs').hash('qa-password',4)}) },
-        Event: { findAll: async () => [] },
+        Event: { findAll: async () => [],create:async values=>{capitalEvents.push(values);return values;} },
         ExchangeCredential: { findOne: async () => null, count: async () => 0, destroy: async () => {} },
         // Configuration must not mutate existing financial rows or query them to
         // forbid a profile-only change. Any such access fails the integration test.
-        Position: new Proxy({}, { get(target, property) { if (credentialsPhase && property === 'count') return async () => 0; throw Error('Profile save touched positions'); } }),
+        Position: new Proxy({}, { get(target, property) { if(capitalBasePhase && property==='findAll')return async()=>capitalHistory;
+          if ((capitalBasePhase || credentialsPhase) && property === 'count') return async () => 0; throw Error('Profile save touched positions'); } }),
         Order: new Proxy({}, { get() { throw Error('Profile save touched orders'); } }),
         Fill: new Proxy({}, { get() { throw Error('Profile save touched fills'); } }),
       };
@@ -63,7 +68,13 @@ require('./helpers').runIsolatedSuites({
         recoveryStatus() {
           return {lastError:{code:null,message:'ENGINE_ERROR'}};
         }
+        async reconcileLive(options) {
+          calls.reconcileOptions=options;
+          this.liveAccount={updatedAt:new Date(),assets:[{asset:'USDT',walletBalance:'97.63424933',accountEquity:'97.63424933',availableBalance:'97.63424933'}]};
+        }
+        currentLiveSafety(){return {state:'CONFIRMED'};}
         reconciliationStatus() {
+          if(capitalBasePhase)return {state:'CONFIRMED'};
           return { state: 'BLOCKED', reason: 'POSITION_UNPROTECTED', blocker: 'POSITION_UNPROTECTED',
             startedAt: '2026-10-05T11:48:06.118Z', lastAttemptAt: '2026-10-05T11:48:06.118Z',
             lastError: null, retryAt: '2026-10-05T11:48:36.118Z', resolvedAt: null };
@@ -100,6 +111,8 @@ require('./helpers').runIsolatedSuites({
         if (name === './services/operational-logging') return {resilientDestination:()=>({stream:{write(){}},status:{state:'CONFIRMED'},failed(){}}),resilientLogger:logger=>logger};
         if (name === './services/runtime-observability') return {runtimeObservability:()=>({snapshot:()=>({memory:{rss:123},eventLoop:{p99Ms:1},databasePool:null}),close(){}})};
         if (name === "./services/engine") return Engine;
+        if (name === './services/accounting') return require('../src/services/accounting');
+        if (name === './services/environment') return require('../src/services/environment');
         if (name === "./services/schema") return {verify: async () => {}};
         if (name === "./services/session") return require("../src/services/session");
         if (name === "./services/database-lease") return Lease;
@@ -181,6 +194,28 @@ require('./helpers').runIsolatedSuites({
         for(const key of ['allocatedCapital','riskProfile','maxRiskPerTradePct','maxLeverage','maxOpenPositions','maxTotalOpenRiskPct','maxDailyLossPct','maxWeeklyLossPct','maxDrawdownPct','minimumSampleSize','learningWindowTrades','learningHalfLifeDays'])assert.equal(savedPolicy[key],beforePolicy[key],key);
         assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,58);assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,10);assert.equal(futures.paperBalance,1000);
         const invalid=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:{strategyPolicies:{...savedPolicy.strategyPolicies,TREND_PULLBACK:{...savedPolicy.strategyPolicies.TREND_PULLBACK,recoveryFreshnessMinutes:0}}}})});assert.equal(invalid.status,400);
+        // Real HTTP configuration flow, with only synthetic account reads and
+        // in-memory financial persistence. Ordinary saves never create a stage.
+        const savedContext={mode:futures.mode,policy:futures.policy};capitalBasePhase=true;
+        const {resetModels,row}=require('./helpers');
+        resetModels({Position:{findAll:async()=>capitalHistory},FinancialAccount:{
+          findOne:async()=>capitalStages.at(-1)||null,
+          create:async values=>{const stage=row(values);capitalStages.push(stage);return stage;}},
+          Event:db.Event});
+        futures.mode='LIVE';futures.state='STOPPED';futures.policy=mergePolicy({...futures.policy,allocatedCapital:97});
+        const saveCapital=(capitalBaseMode,revision=futures.revision)=>fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,
+          body:JSON.stringify({revision,policy:{allocatedCapital:97.63},capitalBaseMode})});
+        let capitalResponse=await saveCapital('CONTINUE');assert.equal(capitalResponse.status,200);assert.equal(capitalStages.length,0);
+        assert.equal(calls.reconcileOptions.safetyActions,true);
+        capitalHistory[0].status='OPEN_PROTECTED';capitalResponse=await saveCapital('NEW_BASE');
+        assert.equal(capitalResponse.status,409);assert.equal((await capitalResponse.json()).code,'MANAGED_POSITION_OPEN');
+        capitalHistory[0].status='CLOSED';const baseRevision=futures.revision;
+        capitalResponse=await saveCapital('NEW_BASE');assert.equal(capitalResponse.status,200,JSON.stringify(await capitalResponse.json()));
+        assert.equal(calls.reconcileOptions.safetyActions,false);assert.equal(capitalStages.length,1);assert.equal(capitalStages[0].initialEquity,97.63);
+        assert.equal(capitalEvents.find(e=>e.type==='CAPITAL_BASE_STARTED').metadata.account.accountEquity,'97.63424933');
+        assert.equal(capitalHistory.length,1);assert.equal(capitalHistory[0].thesis.accountingPeriod,undefined);
+        capitalResponse=await saveCapital('NEW_BASE',baseRevision);assert.equal(capitalResponse.status,409);assert.equal(capitalStages.length,1);
+        capitalBasePhase=false;Object.assign(futures,savedContext);
         const health = await fetch(url + "/health");
         assert.equal(health.status, 200);
         const healthBody = await health.json();

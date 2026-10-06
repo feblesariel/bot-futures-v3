@@ -31,7 +31,7 @@ function CapitalAndPerformance({ data }) {
       className="financial-card"
       description={data.mode === "PAPER"
         ? `Estado financiero actual y resultado de la generación PAPER ${data.paperGeneration ?? 'actual'}.`
-        : "Estado financiero actual y resultado propio de Trading Bot V3."}
+        : `Capital y resultado de la etapa ${c.accountingGeneration ?? 1}. El historial completo se conserva.`}
       extra={<DataMetadata><Badge tone={data.mode === "LIVE" ? "live" : "paper"}>{data.mode}</Badge><DataTimestamp timestamp={data.asOf} /></DataMetadata>}
     >
       <div className="financial-overview">
@@ -49,14 +49,14 @@ function CapitalAndPerformance({ data }) {
       <section className="financial-result" aria-labelledby="financial-result-title">
         <h3 id="financial-result-title">Resultado</h3>
         <dl className="financial-results">
-          <div><dt title="Neto de toda la generación/historial propio: bruto menos comisiones más funding. Incluye parciales y costos de posiciones abiertas.">PnL neto realizado</dt><dd className={pnlTone(c.netPnl)}>{signedMoney(c.netPnl, asset)}</dd></div>
+          <div><dt title="Neto de la etapa actual: bruto menos comisiones más funding. Incluye parciales y costos de posiciones abiertas.">PnL neto realizado</dt><dd className={pnlTone(c.netPnl)}>{signedMoney(c.netPnl, asset)}</dd></div>
           <div><dt title="Neto realizado más PnL flotante del mismo corte financiero.">PnL acumulado</dt><dd className={pnlTone(c.accumulatedPnl)}>{signedMoney(c.accumulatedPnl, asset)}</dd></div>
-          <div><dt title="Bruto de fills de hoy UTC menos sus comisiones. Incluye entradas, parciales y cierres; excluye funding y PnL flotante.">Neto hoy · UTC</dt><dd className={pnlTone(dayPnl)}>{signedMoney(dayPnl, asset)}</dd></div>
+          <div><dt title="Bruto de todos los fills de hoy UTC, incluidas etapas anteriores, menos sus comisiones. Excluye funding y PnL flotante.">Neto hoy · UTC</dt><dd className={pnlTone(dayPnl)}>{signedMoney(dayPnl, asset)}</dd></div>
         </dl>
       </section>
       <footer className="financial-footer">
         <dl className="financial-secondary financial-base" aria-label="Base del capital">
-        <div><dt title="Capital inicial registrado en la cuenta financiera del bot.">Capital inicial</dt><dd>{money(c.initialEquity, asset)}</dd></div>
+        <div><dt title="Capital inicial de la etapa actual. Cambiar la autorización no lo reinicia.">Capital inicial</dt><dd>{money(c.initialEquity, asset)}</dd></div>
         <div><dt title="Fondos realizados dentro del techo autorizado; menos margen reservado da Capital disponible.">Capital realizado</dt><dd>{money(c.realizedCapital, asset)}</dd></div>
         </dl>
         <dl className="financial-secondary financial-costs" aria-label="Costos acumulados">
