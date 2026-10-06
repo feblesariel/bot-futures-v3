@@ -220,7 +220,7 @@ class AccountingService {
     }, 0);
     const where = { mode: bot.mode, settlementAsset: asset, managedByBot: true, strategy: { [Op.ne]: 'IMPORTED' } };
     if (bot.mode === 'PAPER') where.paperGeneration = n(bot.paperGeneration);
-    const history = frozen.history ?? await db.Position.findAll({ where, attributes: ['id', 'netPnl', 'grossPnl', 'fees', 'funding', 'closedAt', 'openedAt','thesis'] });
+    const history = frozen.history ?? await db.Position.findAll({ where, attributes: ['id', 'status', 'netPnl', 'grossPnl', 'fees', 'funding', 'closedAt', 'openedAt','thesis'] });
     const pending = history.filter(p=>['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status));
     const valuationPending=bot.mode==='LIVE'&&pending.length>0;
     const netPnl = history.reduce((sum, p) => sum + (bot.mode==='LIVE'?riskNet(p):n(p.netPnl)), 0);
@@ -255,6 +255,8 @@ class AccountingService {
       await ledger.update(changes, { transaction });
       const stage=await capitalStage(bot,transaction), generation=stageGeneration(stage);
       const reportHistory=stage ? history.filter(p=>p.thesis?.accountingPeriod?.generation === generation) : history;
+      // Performance uses this stage's closed trades, not the account-wide daily fills or safety curve.
+      const closedToday=reportHistory.filter(p=>p.status==='CLOSED' && p.closedAt && new Date(p.closedAt)>=keys.day && new Date(p.closedAt)<=now);
       const reportNet=reportHistory.reduce((sum,p)=>sum+(bot.mode==='LIVE'?riskNet(p):n(p.netPnl)),0);
       const reportConfirmed=reportHistory.filter(p=>p.thesis?.commissionAccounting?.status!=='PENDING').reduce((sum,p)=>sum+n(p.netPnl),0);
       const reportReinvestment=stage ? require('./reinvestment').reinvestmentMetrics(bot.policy,Math.min(reportNet,reportConfirmed),0) : reinvestment;
@@ -271,6 +273,7 @@ class AccountingService {
         dailyStartBotEquity:metrics.dailyStartBotEquity,weeklyStartBotEquity:metrics.weeklyStartBotEquity,drawdownPct:metrics.drawdownPct,
         safetyBotEquity:metrics.botEquity,safetyPeakBotEquity:metrics.peakBotEquity,
         accountingGeneration:generation,accountingStartedAt:stage?.startedAt || ledger.startedAt || null,
+        closedNetPnlToday:valuationPending?null:closedToday.reduce((sum,p)=>sum+n(p.netPnl),0),
         lifetime:{initialEquity:initial,netPnl:valuationPending?null:netPnl,grossPnl:history.reduce((s,p)=>s+n(p.grossPnl),0),fees:valuationPending?null:history.reduce((s,p)=>s+n(p.fees),0),funding:history.reduce((s,p)=>s+n(p.funding),0)},
         asOf: now.toISOString(), grossRealizedPnl: reportHistory.reduce((sum,p)=>sum+n(p.grossPnl),0), feesAccumulated: valuationPending ? null : reportHistory.reduce((sum,p)=>sum+n(p.fees),0), closedNetPnl: valuationPending ? null : reportHistory.filter(p=>p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), openNetPnl: valuationPending ? null : reportHistory.filter(p=>!p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), closedPositionCount: reportHistory.filter(p=>p.closedAt).length, accountingStatus:valuationPending?'PARTIALLY_VALUED':'VALUED',botEquityEstimated:valuationPending,exactBotEquity:valuationPending?null:reportMetrics.botEquity,estimatedNetPnl:valuationPending?reportNet:null,commissionReserve:feeReserve,pendingCommissionPositions:pending.map(p=>p.id),netPnl:valuationPending?null:reportNet,fundingAccumulated: reportHistory.reduce((sum, p) => sum + n(p.funding), 0), operatingCapital: reportMetrics.capital, realizedPnl: valuationPending?null:reportNet, accumulatedPnl: valuationPending?null:reportNet + unrealized, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
     });

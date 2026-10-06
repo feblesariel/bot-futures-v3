@@ -92,6 +92,7 @@ test(
     f.scan.last=new Date(new Date(at).getTime()-300000).toISOString();
     f.system.publicRest={ok:true,at:new Date(new Date(at).getTime()-15000).toISOString()};
     Object.assign(f.capital,{initialEquity:1000,realizedCapital:999.73,realizedBotEquity:999.73,botEquity:1002.73,netPnl:-.27,unrealizedPnl:3,accumulatedPnl:2.73,feesAccumulated:.27,fundingAccumulated:0,closedPositionCount:1,cashFreeCapital:799.73,reservedMargin:200});
+    f.capital.closedNetPnlToday = -.27;
     f.finances.selected.realizedPnlToday = -.27;
     f.history={rows:[{...position,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT'}],total:21,pages:2};
     const op={id:7,symbol:'BTCUSDT',strategy:'TREND_PULLBACK',direction:'LONG',status:'EXECUTED',statusLabel:'Ejecutada',score:74,scoreMin:60,detectedAt:at,positionId:1,mode:'PAPER',settlementAsset:'USDT'};
@@ -155,7 +156,7 @@ test(
                   let body='';for await(const chunk of req)body+=chunk;
                   const patch=JSON.parse(body);
                   capitalBaseWrites.push(patch);
-                  if(patch.capitalBaseMode==='NEW_BASE')Object.assign(f.capital,{accountingGeneration:2,initialEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,netPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0});
+                  if(patch.capitalBaseMode==='NEW_BASE')Object.assign(f.capital,{accountingGeneration:2,initialEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,netPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0,closedNetPnlToday:0});
                   if(patch.policy?.strategyEngineVersion==='3.2'){
                     strategyConfigWrites.push(patch);
                     f.policy=require('../../backend/src/services/policy').mergePolicy({...f.policy,...patch.policy});
@@ -624,6 +625,7 @@ test(
       f.positions=savedPositions;historyPresentationProbe=false;
       const originalFinancialFixture = structuredClone(f);
       Object.assign(f,{mode:'LIVE',state:'STOPPED',positions:[]});
+      f.finances.selected.realizedPnlToday=.30;
       const capitalControl=`document.querySelector('[aria-label="Base de rendimiento"]')`;
       await call('Page.navigate',{url:origin+'/configuration'});await until(`!!${capitalControl}`);
       assert.equal(await evaluate(`${capitalControl}.value`),'CONTINUE');
@@ -636,6 +638,13 @@ test(
       await until(`!document.querySelector("[role=dialog]") && ${capitalControl}?.value==="CONTINUE"`);assert.equal(capitalBaseWrites.length,1);assert.equal(capitalBaseWrites[0].capitalBaseMode,'NEW_BASE');
       assert.equal(await evaluate(`${capitalControl}.value`),'CONTINUE');
       await call('Page.navigate',{url:origin+'/'});await until('document.body.innerText.includes("resultado de la etapa 2")');
+      const todayValue='[...document.querySelectorAll(".financial-results > div")].find(e=>e.querySelector("dt").textContent==="Neto hoy · UTC").querySelector("dd").textContent';
+      assert.equal(await evaluate(todayValue),signedMoney(0,f.settlementAsset),'new stage excludes prior-stage daily profit');
+      Object.assign(f.capital,{closedNetPnlToday:.20,netPnl:.20,accumulatedPnl:.20});
+      f.finances.selected.realizedPnlToday=.50;
+      await call('Page.navigate',{url:origin+'/'});
+      await until('document.body.innerText.includes("resultado de la etapa 2")');
+      assert.equal(await evaluate(todayValue),signedMoney(.20,f.settlementAsset),'daily result uses current stage instead of account-wide fills');
       Object.assign(f,originalFinancialFixture);
       const financialCases = [
         {name:'zero-paper',mode:'PAPER',today:0,capital:{initialEquity:1000,realizedCapital:1000,botEquity:1000,cashFreeCapital:1000,reservedMargin:0,netPnl:0,unrealizedPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0}},
@@ -644,7 +653,7 @@ test(
         {name:'missing-timestamp',mode:'PAPER',today:0,asOf:null,capital:{}},
       ];
       for (const fixture of financialCases) {
-        Object.assign(f,originalFinancialFixture,{mode:fixture.mode,asOf:Object.hasOwn(fixture,'asOf')?fixture.asOf:'2026-10-04T01:02:03.000Z',capital:{...originalFinancialFixture.capital,...fixture.capital},finances:{selected:{realizedPnlToday:fixture.today}}});
+        Object.assign(f,originalFinancialFixture,{mode:fixture.mode,asOf:Object.hasOwn(fixture,'asOf')?fixture.asOf:'2026-10-04T01:02:03.000Z',capital:{...originalFinancialFixture.capital,...fixture.capital,closedNetPnlToday:fixture.today},finances:{selected:{realizedPnlToday:fixture.today}}});
         await call('Page.navigate',{url:origin+'/'});
         await until('!!document.querySelector(".financial-card")');
         for(const width of [1920,1440,1280,1024,768,390]) {
@@ -763,7 +772,7 @@ test(
         assert.equal(rendered.metrics['PnL no realizado'].value,signedMoney(c.unrealizedPnl,asset));
         const floatingTone=pnlTone(c.unrealizedPnl);
         assert.equal(/positive|negative/.exec(rendered.metrics['PnL no realizado'].tone)?.[0]||'',floatingTone);
-        for(const [label,value]of Object.entries({'PnL neto realizado':c.netPnl,'PnL acumulado':c.accumulatedPnl,'Neto hoy · UTC':f.finances.selected.realizedPnlToday})) {
+        for(const [label,value]of Object.entries({'PnL neto realizado':c.netPnl,'PnL acumulado':c.accumulatedPnl,'Neto hoy · UTC':c.closedNetPnlToday})) {
           assert.equal(rendered.stats[label].value,signedMoney(value,asset));
           assert.equal(rendered.stats[label].tone,pnlTone(value),'semantic PnL color '+label);
         }

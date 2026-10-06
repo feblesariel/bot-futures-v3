@@ -252,12 +252,41 @@ require('./helpers').runIsolatedSuites({
         const next=await e.snapshot();near(next.capital.netPnl,0);near(next.capital.lifetime.netPnl,-2.83);assert.equal(f.stages.length,2);
       }finally{f.cleanup();}
     });
+    test('daily performance uses current-stage closed net PnL and UTC close date, including fees and funding',async()=>{
+      const f=fixture({net:.30}),now=new Date('2026-10-06T12:00:00.000Z');
+      f.bot.policy.allocatedCapital=98.13;
+      f.history[0].closedAt=new Date('2026-10-06T01:00:00.000Z');
+      const priorHistory=JSON.stringify(f.history);
+      const snapshot=()=>new AccountingService().snapshot(f.bot,baseAccount(),[],now);
+      try{
+        near((await snapshot()).closedNetPnlToday,.30);
+        await beginBase(f);
+        let capital=await snapshot();
+        for(const key of ['closedNetPnlToday','netPnl','accumulatedPnl','feesAccumulated','fundingAccumulated'])near(capital[key],0);
+        near(capital.initialEquity,98.13);assert.equal(capital.accountingGeneration,2);
+        assert.equal(JSON.stringify(f.history),priorHistory);
+        const trade=(id,values)=>row({id,mode:'LIVE',settlementAsset:'USDT',managedByBot:true,strategy:'TREND_PULLBACK',
+          status:'CLOSED',openedAt:new Date('2026-10-05T20:00:00.000Z'),closedAt:new Date('2026-10-06T00:00:00.000Z'),
+          grossPnl:.25,fees:.03,funding:-.02,netPnl:.20,thesis:{accountingPeriod:{generation:2}},...values});
+        f.history.push(trade(2));capital=await snapshot();
+        near(capital.closedNetPnlToday,.20);near(capital.netPnl,.20);near(capital.accumulatedPnl,.20);
+        near(capital.feesAccumulated,.03);near(capital.fundingAccumulated,-.02);near(capital.lifetime.netPnl,.50);
+        f.history.push(trade(3,{closedAt:new Date('2026-10-05T23:59:59.999Z'),netPnl:.07,grossPnl:.12}),
+          trade(4,{status:'OPEN_PROTECTED',closedAt:null,netPnl:-.03,grossPnl:0,fees:.02,funding:-.01}));
+        capital=await snapshot();near(capital.closedNetPnlToday,.20);near(capital.netPnl,.24);
+        near(capital.feesAccumulated,.08);near(capital.fundingAccumulated,-.05);
+        near((await new AccountingService().snapshot(f.bot,baseAccount(),[],new Date('2026-10-07T00:00:00.000Z'))).closedNetPnlToday,0);
+        // A closed trade after the shared snapshot cut must not leak into today's result.
+        f.history.push(trade(5,{closedAt:new Date(now.getTime()+1)}));near((await snapshot()).closedNetPnlToday,.20);
+      }finally{f.cleanup();}
+    });
     test('new reporting capital cannot reset daily, weekly or drawdown safety and cannot unlock PLAY',async()=>{
       const f=fixture({net:-3,dailyStart:98}),e=f.engine();f.bot.policy={...f.bot.policy,allocatedCapital:97.63};
       try{
         const before=(await e.snapshot()).capital;f.ledger.weeklyLocked=true;const safety=JSON.stringify(f.ledger),risk=JSON.stringify(f.riskRecord);
         await beginBase(f);assert.equal(JSON.stringify(f.ledger),safety);assert.equal(JSON.stringify(f.riskRecord),risk);
         const after=(await f.engine().snapshot()).capital;
+        near(after.closedNetPnlToday,0);
         for(const key of ['dailyPnl','weeklyPnl','dailyLossPct','weeklyLossPct','drawdownPct'])near(after[key],before[key]);
         assert.equal(after.dailyLocked,true);assert.equal(after.weeklyLocked,true);assert.equal(after.riskState,'RISK_LOCKED');
         near(f.riskRecord.peakEquity,98);near(f.ledger.initialEquity,98);

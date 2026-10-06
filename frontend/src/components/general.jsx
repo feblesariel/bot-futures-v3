@@ -23,7 +23,7 @@ import { EngineControls, ExecutionSafetyNotice } from "./engine-controls";
 import { Positions, CloseOwnedPositions } from "./futures";
 function CapitalAndPerformance({ data }) {
   const c = data.capital || {}, asset = data.settlementAsset;
-  const dayPnl = data.finances?.selected?.realizedPnlToday;
+  const dayPnl = c.closedNetPnlToday;
   const equity = money(c.botEquity, asset), unitAt = equity.lastIndexOf(' ');
   return (
     <Card
@@ -51,7 +51,7 @@ function CapitalAndPerformance({ data }) {
         <dl className="financial-results">
           <div><dt title="Neto de la etapa actual: bruto menos comisiones más funding. Incluye parciales y costos de posiciones abiertas.">PnL neto realizado</dt><dd className={pnlTone(c.netPnl)}>{signedMoney(c.netPnl, asset)}</dd></div>
           <div><dt title="Neto realizado más PnL flotante del mismo corte financiero.">PnL acumulado</dt><dd className={pnlTone(c.accumulatedPnl)}>{signedMoney(c.accumulatedPnl, asset)}</dd></div>
-          <div><dt title="Bruto de todos los fills de hoy UTC, incluidas etapas anteriores, menos sus comisiones. Excluye funding y PnL flotante.">Neto hoy · UTC</dt><dd className={pnlTone(dayPnl)}>{signedMoney(dayPnl, asset)}</dd></div>
+          <div><dt title="PnL neto de operaciones de la etapa actual cerradas hoy UTC. Incluye sus comisiones y funding; excluye posiciones abiertas y etapas anteriores.">Neto hoy · UTC</dt><dd className={pnlTone(dayPnl)}>{signedMoney(dayPnl, asset)}</dd></div>
         </dl>
       </section>
       <footer className="financial-footer">
