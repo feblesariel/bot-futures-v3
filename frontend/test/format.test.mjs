@@ -1,7 +1,94 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { dataIsStale } from '../src/data-freshness.mjs';
 import { readFile } from 'node:fs/promises';
+import { executionSafetyError } from '../src/execution-safety.mjs';
+import {opportunityPresentation,humanSentence} from '../src/opportunity-presentation.mjs';
+import {inputLimits,limitsText} from '../src/input-limits.mjs';
+import { positionTimelineEvents } from '../src/position-timeline.mjs';
+import { systemStatusRows } from '../src/system-status.mjs';
 
+// data-freshness
+{
+test('last known state becomes stale on failure or 15 seconds without a response, and clears on success', () => {
+  assert.equal(dataIsStale(1000, false, 14999), false);
+  assert.equal(dataIsStale(1000, false, 16000), true);
+  assert.equal(dataIsStale(1000, true, 2000), true);
+  assert.equal(dataIsStale(null, false, 2000), true);
+  assert.equal(dataIsStale(20000, false, 20001), false);
+});
+}
+
+// execution-safety-copy
+{
+const source=await readFile(new URL('../src/errors.js',import.meta.url),'utf8');
+const {presentError}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+test('uncertain LIVE execution explains the safety pause without asking to retry an order',()=>{
+  for(const code of ['ORDER_UNCERTAIN','EXECUTION_STATE_UNKNOWN']){
+    const value=presentError({code});assert.equal(value.title,'Operación pausada por seguridad');
+    assert.match(value.message,/Binance/);assert.match(value.message,/No realices un nuevo intento/);assert.doesNotMatch(value.message,/Reintentá/);assert.equal(value.code,code);
+  }
+});
+test('resolved execution and failed STOP adjustment have distinct actionable copy',()=>{
+  assert.match(presentError({code:'EXECUTION_RECONCILED'}).message,/iniciá nuevamente el motor/);
+  const conflict=presentError({code:'STOP_REPLACEMENT_CONFLICT'});assert.match(conflict.message,/protección anterior/);assert.match(conflict.message,/requiere revisión/);
+});
+test('STOP replacement and safety close uncertainty explain the action without inviting another order',()=>{
+  assert.match(presentError({code:'SL_REPLACE_ACTIVE'}).message,/Stop Loss/);
+  assert.match(presentError({code:'STOP_REPLACE_FAILED'}).message,/cierre de emergencia/);
+  const error=presentError({code:'SAFETY_CLOSE_FAILED'});assert.match(error.title,/Intervención/);assert.doesNotMatch(error.message,/Reintentá/);assert.match(error.message,/no repitas la orden/);
+});
+
+test('normal startup reconciliation and real LIVE blockers have distinct error messages', () => {
+  const waiting = presentError({ code: 'RECONCILIATION_IN_PROGRESS' });
+  assert.match(waiting.title, /conciliando/); assert.match(waiting.message, /validación/);
+  assert.match(waiting.message, /PLAY/); assert.doesNotMatch(waiting.title, /No se pudo completar/);
+  const blocked = presentError({ code: 'LIVE_RECONCILIATION_REQUIRED' });
+  assert.match(blocked.title, /requiere validación/); assert.match(blocked.message, /diagnóstico/);
+  assert.match(blocked.message, /no repitas órdenes/);
+});
+}
+
+// execution-safety
+{
+test('actual uncertain, reconciling and resolved execution have distinct current messages', () => {
+  const data = { state: 'DEGRADED', degradedReason: 'START_FAILED', startup: { lastError: { code: 'ORDER_UNCERTAIN' } },
+    currentSafety: { state: 'BLOCKED', blocker: 'ORDER_UNCERTAIN' } };
+  assert.equal(executionSafetyError(data).code, 'ORDER_UNCERTAIN');
+  data.currentSafety.state = 'VERIFYING'; assert.equal(executionSafetyError(data).code, 'ORDER_RECONCILING');
+  data.currentSafety = { state: 'CONFIRMED', blocker: null }; data.startup.resolution = { state: 'RESOLVED' };
+  data.state = 'STOPPED'; assert.equal(executionSafetyError(data, { code: 'ORDER_UNCERTAIN' }).code, 'START_FAILURE_RESOLVED');
+});
+
+test('historical startup or request errors never claim that an order is currently pending', () => {
+  for (const currentSafety of [undefined, { state: 'CONFIRMED', blocker: null }]) {
+    const data = { state: 'DEGRADED', degradedReason: 'START_FAILED', executionState: 'CONFIRMED', executionIncidents: [],
+      startup: { lastError: { code: 'ORDER_UNCERTAIN' } }, currentSafety };
+    assert.equal(executionSafetyError(data).code, 'START_FAILED_HISTORY');
+    assert.equal(executionSafetyError(data, { code: 'ORDER_UNCERTAIN' }).code, 'START_FAILED_HISTORY');
+  }
+});
+
+test('real blockers retain priority and legacy pending evidence is still visible', () => {
+  assert.equal(executionSafetyError({ currentSafety: { state: 'BLOCKED', blocker: 'BINANCE_FILL_UNKNOWN' } }, { code: 'ORDER_UNCERTAIN' }).code, 'BINANCE_FILL_UNKNOWN');
+  assert.equal(executionSafetyError({ executionState: 'RECONCILIATION_REQUIRED', executionIncidents: [{ reconciliationPending: true }] }).code, 'ORDER_UNCERTAIN');
+  assert.equal(executionSafetyError({ state: 'STOPPED', startup: { lastError: { code: 'ORDER_UNCERTAIN' } } }), null);
+  assert.deepEqual(executionSafetyError({}, { code: 'DATABASE_LEASE_LOST' }), { code: 'DATABASE_LEASE_LOST' });
+});
+
+test('new uncertainty from a failed request survives an older overview until a newer safety snapshot resolves it', () => {
+  const data = { state: 'DEGRADED', degradedReason: 'START_FAILED', currentSafety: {
+    state: 'CONFIRMED', blocker: null, observedAt: '2026-10-05T18:34:09Z' } };
+  const error = { code: 'ORDER_UNCERTAIN', details: { currentSafety: {
+    state: 'BLOCKED', blocker: 'ORDER_UNCERTAIN', observedAt: '2026-10-05T18:34:14Z' } } };
+  assert.equal(executionSafetyError(data, error).code, 'ORDER_UNCERTAIN');
+  data.currentSafety.observedAt = '2026-10-05T18:34:36Z';
+  assert.equal(executionSafetyError(data, error).code, 'START_FAILED_HISTORY');
+});
+}
+
+// format
+{
 const source = await readFile(new URL('../src/format.js', import.meta.url), 'utf8');
 const format = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
@@ -106,3 +193,67 @@ test('canonical Futures prices use fixed tick precision, including fractional ti
 });
 test('PnL colors distinguish gains, losses and neutral or missing results',()=>{assert.equal(format.pnlTone(1),'positive');assert.equal(format.pnlTone(-1),'negative');for(const value of [0,null,undefined,NaN])assert.equal(format.pnlTone(value),'');});
 test('contract URL uses one escaped public Futures route',()=>{assert.equal(format.buildBinanceFuturesUrl('ZECUSDT'),'https://www.binance.com/es-AR/futures/ZECUSDT');assert.equal(format.buildBinanceFuturesUrl('X/Y'),'https://www.binance.com/es-AR/futures/X%2FY');});
+}
+
+// opportunity-presentation
+{
+test('presentation separates strategic checks from operations without inventing passes',()=>{const d={strategy:'TREND_PULLBACK',status:'EXECUTED',checklist:[{key:'setup',state:'PASS'},{key:'momentum',state:'FAIL'},{key:'capital',state:'PASS'}],timeline:[{type:'CONFIRMATION_RESET',reason:'technical'},{type:'OPPORTUNITY_EXECUTED',at:'now'}]};const before=structuredClone(d),v=opportunityPresentation(d);assert.equal(v.signal.length,2);assert.equal(v.signal[1].state,'FAIL');assert.equal(v.timeline.length,1);assert.equal(v.timeline[0].title,'Entrada ejecutada');assert.ok(!v.summary.includes('recuperó'));assert.deepEqual(d,before);assert.equal(humanSentence('retroceso real; máximo preservado.'),'Retroceso real. Máximo preservado.');});
+test('numeric metadata resolves dependent limits, open bounds and display scaling',()=>{assert.deepEqual(inputLimits({exclusiveMinimum:0,max:10,maxField:'topN',integer:true},{topN:6}),{min:1,max:6,minExclusive:false,maxExclusive:false,integer:true});assert.equal(limitsText(inputLimits({min:.05,max:1},{},100),'%'),'Mínimo 5 % · Máximo 100 %');assert.equal(limitsText(inputLimits({exclusiveMinimum:0})),'Mayor que 0');assert.equal(inputLimits({maxField:'shortMediumThreshold',maxFieldExclusive:true},{shortMediumThreshold:80}).maxExclusive,true);});
+}
+
+// position-timeline
+{
+test('timeline replaces repeated identities within each refetch without mutating evidence',()=>{
+  const be={id:'stop:2026-10-04T05:03:24Z:0.09049:BREAK_EVEN',type:'BREAK_EVEN_ACTIVATED',at:'2026-10-04T05:03:24Z',data:{newStop:.09049}};
+  const payload=[be,{...be}],first=positionTimelineEvents(payload),refetched=positionTimelineEvents(payload);
+  assert.equal(first.length,1); assert.deepEqual(refetched,first); assert.equal(payload.length,2);
+  const trailing={...be,id:'stop:next',type:'STOP_MOVED',data:{newStop:.09050}};
+  assert.equal(positionTimelineEvents([...payload,trailing]).length,2);
+});
+
+test('legacy events get a stable semantic key when ordering changes',()=>{
+  const old={type:'POSITION_OPENED',at:'2026-10-04T05:03:24Z',orderId:7};
+  assert.equal(positionTimelineEvents([old])[0].id,positionTimelineEvents([{id:'new'},old])[1].id);
+  assert.deepEqual(positionTimelineEvents(),[]);
+});
+}
+
+// system-status
+{
+const fixture = (configured=false, mode='PAPER', market='NOT_INITIALIZED') => ({
+  mode,market:{state:market},
+  system:{backend:'CONNECTED',database:'CONNECTED',
+    credentials:{credentialsConfigured:configured,credentialsState:configured?'CONFIGURED':'NOT_CONFIGURED'}},
+});
+test('idle market is neutral while public access remains available',()=>{
+  const rows=systemStatusRows(fixture());
+  assert.equal(rows[3].text,'En espera');assert.equal(rows[3].tone,'neutral');
+  assert.equal(rows[2].text,'Datos públicos');
+});
+test('REST attempt exposes the original business time separately from data freshness',()=>{
+  const data=fixture();data.asOf='2026-10-04T08:37:13Z';data.system.publicRest={ok:true,at:'2026-10-04T08:33:46Z'};
+  const row=systemStatusRows(data).find(row=>row.label==='Binance Futures REST');
+  assert.deepEqual(row.eventTimestamp,{label:'Último intento',at:data.system.publicRest.at});
+  assert.equal(row.detail,'Último intento');
+  assert.equal(systemStatusRows(data,true).find(row=>row.label==='Binance Futures REST').eventTimestamp,undefined);
+});
+test('configured credentials are green and identified for LIVE without claiming verification',()=>{
+  const paper=systemStatusRows(fixture(true));
+  assert.equal(paper[2].text,'Acceso configurado');assert.match(paper[2].detail,/PAPER utiliza datos públicos/);
+  const live=systemStatusRows(fixture(true,'LIVE'));
+  assert.match(live[2].detail,/uso LIVE/);assert.equal(live[2].tone,'good');
+  assert.equal(systemStatusRows(fixture(false,'LIVE'))[2].text,'Datos públicos');
+});
+test('market prices use observed market freshness',()=>{
+  const data=fixture(false,'PAPER','STALE');data.system.marketData='CONNECTED';
+  assert.equal(systemStatusRows(data)[3].text,'Datos desactualizados');
+  data.market.state='RECONNECTING';assert.equal(systemStatusRows(data)[3].text,'Reconectando');
+  data.market.state='CONNECTED';assert.equal(systemStatusRows(data)[3].text,'Datos actuales');
+});
+test('stale overview labels every infrastructure value as last known and backend as offline', () => {
+  const rows = systemStatusRows({ system: { backend: 'CONNECTED', database: 'CONNECTED' }, market: { state: 'CONNECTED' } }, true);
+  assert.equal(rows.find(row => row.label === 'Backend').text, 'Sin conexión');
+  assert.match(rows.find(row => row.label === 'Base de datos').text, /^Último dato:/);
+  assert.ok(rows.every(row => row.tone === 'warn'));
+});
+}

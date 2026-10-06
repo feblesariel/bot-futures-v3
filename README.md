@@ -14,7 +14,7 @@ npm run setup
 
 Seguí las indicaciones en una terminal interactiva. Setup verifica Node/npm, instala las dependencias de backend/frontend cuando faltan, cambian los manifests/locks o el árbol está incompleto, crea `backend/.env` si falta, genera los secretos iniciales, prepara MySQL, ejecuta `db:init`, compila el frontend y ejecuta doctor. Para crear la base y otorgar permisos puede pedir credenciales de un administrador MySQL. Conserva secretos, usuarios e historial existentes. `npm install` no ejecuta setup ni instalaciones anidadas mediante postinstall.
 
-### 3. Crear el usuario inicial
+### 2. Crear el usuario inicial
 
 El mismo `setup` solicita usuario/email y contraseña de la aplicación si todavía no existe un usuario. La contraseña debe tener **al menos 12 caracteres**. Si ya existe, conserva el acceso y omite su creación. Este usuario de login es distinto del usuario técnico MySQL.
 
@@ -24,7 +24,7 @@ El comando habitual después de actualizar sigue siendo:
 npm run setup
 ```
 
-### 4. Iniciar Trading Bot V3
+### 3. Iniciar Trading Bot V3
 
 ```bash
 npm start
@@ -32,13 +32,13 @@ npm start
 
 Dejá esa terminal abierta. El servidor sirve la API y la interfaz compilada; iniciar el servidor no activa nuevas entradas de trading. Para operar, iniciá sesión, configurá Futuros y utilizá PLAY.
 
-### 5. Abrir la aplicación
+### 4. Abrir la aplicación
 
 Abrí **http://localhost:3003** e iniciá sesión con el usuario creado. Si cambiaste `PORT` en `backend/.env`, utilizá ese puerto.
 
 La navegación principal es: **Centro de mando → Mercados → Oportunidades → Historial → Configuración → Conexiones**. Historial concentra las operaciones propias cerradas del contexto actual; permite buscar contrato y filtrar estrategia, dirección, motivo de cierre y fecha/período UTC. Consulta 20 filas por página, con los cierres más recientes primero y el mismo detalle de posición.
 
-### 6. Ejecutar checks básicos
+### 5. Ejecutar checks básicos
 
 Desde otra terminal en la raíz:
 
@@ -50,7 +50,7 @@ git diff --check
 
 `doctor` comprueba configuración, conexión MySQL, esquema, usuario inicial y build del frontend. Los otros dos comandos verifican documentación y formato del diff.
 
-### 7. Detener el servidor
+### 6. Detener el servidor
 
 Presioná **Ctrl+C** en la terminal donde ejecutaste `npm start`. Si el bot está operando, detené primero nuevas entradas con STOP y verificá las posiciones abiertas: apagar el servidor no equivale a cerrarlas y suspende la gestión que depende del backend.
 
@@ -62,7 +62,7 @@ Trading Bot V3 analiza contratos perpetuos Binance USD-M Futures y decide autom�
 
 Cada etapa puede terminar en **NO TRADE**. Encontrar un contrato interesante, un setup o una señal confirmada no obliga a ejecutar.
 
-Documentación canónica del flujo productivo de Futuros, verificada contra el código el **3 de octubre de 2026**. Las tablas muestran **valores de fábrica del código actual**: la configuración guardada puede reemplazarlos. Una instalación nueva comienza en PAPER, detenida y sin capital asignado. Cada decisión y posición conserva evidencia de la política utilizada.
+Documentación canónica del flujo productivo de Futuros. Las tablas muestran **valores de fábrica del código actual**: la configuración guardada puede reemplazarlos. Una instalación nueva comienza en PAPER, detenida y sin capital asignado. Cada decisión y posición conserva evidencia de la política utilizada.
 
 ## 2. Arranque del bot
 
@@ -675,6 +675,26 @@ La fila Opportunity comienza a guardarse durante confirmación; la línea muestr
 
 **En cualquier punto puede terminar en NO TRADE.**
 
+### Estructura y suite canónica
+
+```text
+backend/
+  src/{config,models,services,utils}/
+  test/                 # ejecución, contabilidad, estrategia/risk, recovery, arranque
+  test-support/         # mocks financieros y probes de crash reutilizables
+  scripts/db-init.js
+frontend/
+  src/components/
+  test/                 # core y navegador
+  test-support/
+shared/product.json
+scripts/{setup,setup-helpers,doctor,check-docs}.js
+README.md
+package.json / package-lock.json
+```
+
+Los grupos backend se ejecutan en procesos separados dentro de cinco archivos de dominio: reemplazan el cache CommonJS de modelos/config y necesitan aislamiento para impedir que los mocks financieros se mezclen. Frontend conserva core y navegador. Ampliar estos archivos; no crear un test/report/script por incidente. Research temporal debe usar TEMP fuera del checkout, con costos y ventanas OOS separadas; eliminar resultados al finalizar.
+
 ## Referencia técnica opcional
 
 | Tema | Fuentes productivas |
@@ -696,7 +716,7 @@ Checks documentales: `npm run docs:check` y `git diff --check`. Identificador t�
 
 Hay un único mecanismo canónico: **npm run db:init**. Crea las tablas e índices finales y una configuración PAPER detenida; ejecutarlo de nuevo es idempotente. No elimina datos ni transforma silenciosamente esquemas incompatibles. El arranque verifica el esquema: no lo altera. El usuario inicial se crea mediante **npm run setup**; si existe, conserva su acceso.
 
-Las 13 tablas son: Users, ExchangeCredentials, TelegramConfigurations, Configurations, FinancialAccounts, RiskStates, MarketSnapshots, Opportunities, Decisions, Positions, Orders, Fills y Events. Órdenes/fills tienen relación con posiciones y decisiones con oportunidades. Los importes financieros usan DECIMAL y la contabilidad modifica saldos en transacciones. No se guarda cada tick.
+Las 13 tablas son: Users, ExchangeCredentials, TelegramConfigurations, Configurations, FinancialAccounts, RiskStates, MarketSnapshots, Opportunities, Decisions, Positions, Orders, Fills y Events. Órdenes/fills tienen relación con posiciones y decisiones con oportunidades. Los importes financieros usan DECIMAL y la contabilidad modifica saldos en transacciones. No se guarda cada tick. MFE/MAE son extremos observados; pueden perder el último tramo antes de un fill nativo. Los timestamps de máximos no existen en registros antiguos y un crossing time no es el tiempo hasta el máximo. OHLC no demuestra orden intrabar. Cierres manuales y trades con incidentes deben separarse de outcomes autónomos al evaluar la estrategia, conservando todos en accounting.
 
 Binance y Telegram se configuran en **Conexiones**. Las claves se cifran con AES-256-GCM usando APP_MASTER_KEY; el navegador recibe únicamente máscara y estado. No se devuelve el secreto guardado. Cambiar o eliminar Binance exige motor detenido y ausencia de exposición LIVE; probar conexión sólo lee Binance. LIVE exige su autorización explícita y controles de cuenta. La sesión usa cookie HttpOnly, SameSite=Strict y Secure cuando se sirve por HTTPS; las escrituras verifican origen y cabecera de aplicación.
 
@@ -734,207 +754,44 @@ La evaluación posterior debe separar estrategia, dirección, régimen y score; 
 
 ## 26. Resiliencia operativa LIVE
 
-El objetivo de seguridad es conservar evidencia y controlar la exposición ante fallos. Un test aprobado no garantiza disponibilidad de Binance, Internet, MySQL, Windows o hardware. Tampoco garantiza el precio de ejecución de un STOP. El orden de prioridad es protección, identidad única de operaciones, persistencia, conciliación y admisión de nuevas entradas. Los cambios de esta sección no cambian estrategias, Score, porcentajes de Risk, sizing ni políticas de SL/TP.
+La ejecución conserva un intent durable con identidad propia antes de enviar cada orden. MySQL y Binance no comparten una transacción atómica: una orden puede completarse después de un timeout. El backend consulta esa identidad y sus fills antes de resolver o reintentar; un timeout no habilita un nuevo POST equivalente.
 
-### Fuentes de verdad y fronteras de fallo
+### Protección y recuperación
 
-| Etapa | Verdad / persistencia | Runtime / operación Binance | Fallo antes, durante y después |
-| --- | --- | --- | --- |
-| Scanner y mercado | Datos públicos; MarketSnapshots para contexto, no fills | Universe, libros OHLC, frescura y suscripciones REST/WS | Antes: sin candidato; durante: no usar datos incompletos; después: revalidar frescura al decidir |
-| Opportunity | Opportunity y su episodio/historial | Confirmación y mapas de tesis | Antes: no entrega; durante: fallo de persistencia bloquea esa evaluación; después: restart conserva historia y exige observación nueva |
-| Decision | Decision y vínculo a Opportunity | Batch, score y handoff serializado | Antes: ningún intent; durante: no sustituir DB fallida por caché; después: no reutilizar una tesis terminal |
-| Portfolio / sizing | FinancialAccounts, RiskStates, Positions y política canónica | Estado de cartera, plan y validación posterior al fill | Antes: rechazar plan; durante: revalidación final; después: cantidad/precio reales cambian el chequeo, no se inventan fills |
-| ENTRY intent | Order con clientOrderId único antes de POST; Position provisional | Execution exclusivo; POST MARKET | Antes: DB falla, cero POST; durante: SUBMITTING ambiguo bloquea; después: consultar la identidad original, nunca reemitir a ciegas |
-| ACK y fills | Binance order/userTrades; Order y Fill con identidad exchange | Lookup/poll, deduplicación de evidencia | Antes: ACK no prueba fill; durante: parcial sigue pendiente; después: replay no suma cantidad, fee o PnL dos veces |
-| Position | Exposición Binance contrastada con fills propios y Position | Cantidad/lado/margen reales; OPEN_UNPROTECTED o OPEN_PROTECTED | Antes: no apropiarse de exposición externa; durante: incertidumbre bloquea entradas; después: status protegido requiere ambas protecciones y evidencia |
-| SL / TP inicial | Order propia y protección nativa confirmada por REST | Algo STOP_MARKET / TAKE_PROFIT_MARKET closePosition, MARK_PRICE | Antes: ENTRY todavía puede dejar exposición; durante: ventana acotada de confirmación; después: ambos permanecen en Binance sin Node. La política actual exige ambos |
-| Partial | Intent PARTIAL, fills y cantidad restante | MARKET reduceOnly; exclusivo por ejecución | Antes: verificar restante/estado; durante: ambigüedad bloquea repetición; después: fills confirmados restauran partialTaken aunque se haya perdido el UPDATE del flag |
-| BE / trailing | Stop/exits/snapshot persistidos después de confirmar | ExitManager necesita ticks; reemplazo de STOP | Antes: conservar STOP anterior; durante: saga persistida; después: restart continúa con las identidades existentes |
-| SL_REPLACE | Estados de saga y Orders propias | Cancelar y confirmar anterior; crear y confirmar nuevo | Antes: sin cancel confirmado no crear; durante: falta de nuevo hard STOP requiere cierre de seguridad; después: flat simultáneo termina sin crear STOP para exposición inexistente |
-| Close / emergencia | Intent CLOSE y userTrades propios | MARKET reduceOnly; gate contra otro CLOSE activo | Antes: demostrar ownership y exposición; durante: resolver el mismo intent; después: flat solo no inventa fill, motivo o resultado financiero |
-| Fees | Comisión nativa por Fill y evidencia histórica de conversión | Valoración eventual con reserva conservadora existente | Antes: no sumar monedas distintas; durante: conservar fee nativa; después: completar valoración sin duplicar el fill |
-| Funding LIVE | Binance income + eventos confirmados persistidos | Consultas paginadas; identidad incomeType + tranId | Antes: no estimar pago LIVE; durante: no confirmar historial truncado; después: conservar pagos ya probados aunque REST deje de devolverlos |
-| Accounting | Fórmulas de AccountingService / FinancialAccounts | Corte de presentación y límites de cartera | Antes: base canónica; durante: fallo impide entradas; después: equity = initial + net realizado + floating; net = gross - fees + funding |
-| Reconciliation | REST firmado + Orders/Fills/Positions y evidencia durable | Una sola promise y gate de execution | Antes: no confiar sólo en estado runtime; durante: ninguna entrada contra snapshot viejo; después: resolver flags actuales, preservar lastError histórico |
-| Restart / ownership | Named lock MySQL, intents y snapshots financieros | Heartbeat y verificación inmediata antes de cada mutación y de firma | Antes: segundo propietario no opera; durante: pérdida de autoridad bloquea; después: backend arranca STOPPED para entradas y recupera gestión propia |
+Una posición OPEN_PROTECTED requiere SL y TP nativos propios confirmados. Estas órdenes permanecen en Binance al cerrar la UI o perder Node/Internet. Parciales, BE, trailing y time stop requieren backend, mercado fresco y ownership. Durante downtime no se inventan acciones ni fills.
 
-No existe transacción atómica que abarque MySQL y Binance. Un POST ya enviado puede completarse después de un timeout o pérdida de lease. El mecanismo de seguridad es el intent durable y su resolución; clientOrderId por sí solo no es una garantía global de deduplicación para órdenes ya terminales. Tampoco se afirma fencing absoluto del exchange con un named lock SQL. La prueba real de dos procesos y conexiones congeladas requiere un entorno aislado adicional.
+El reemplazo de stop persiste su saga y confirma cancelación/protección. Nunca adopta protecciones externas ni empeora un SL confirmado. Falta de hard stop exige resolución o cierre reduce-only cuando lado, cantidad y fills prueban exposición propia. Una exposición contradictoria conserva el bloqueo para revisión.
 
-### Protecciones y límites offline
+El named lock MySQL identifica al único proceso operativo. Heartbeat y verificación antes de las mutaciones impiden actuar sin ownership confirmado. Perder DB/lease bloquea acciones financieras y exige START manual después de recuperar autoridad. Un POST ya enviado no puede retirarse por perder el lock.
 
-Una posición OPEN_PROTECTED debe tener STOP y TP nativos propios confirmados. Cerrar el navegador, perder Node o perder Internet no elimina esas órdenes del exchange. Esto no asegura que Binance pueda ejecutarlas durante un incidente del propio exchange. Trailing local, BE, partial dinámico y time stop dependen del backend y de información fresca. Al volver, se reconcilian órdenes, exposición y fills; no se reconstruyen acciones o fills imaginarios del intervalo.
+La recuperación se serializa con ejecución y conciliación. Antes de RUNNING exige policy válida, mercado fresco, accounting resuelto, ausencia de intents inciertos y protecciones propias verificadas. El arranque conserva STOPPED para nuevas entradas; gestión y protecciones no equivalen a autorización para abrir trades nuevos.
 
-La recuperación de una ENTRY desnuda confirmada solicita cierre reduce-only sólo cuando fills, lado y cantidad demuestran exposición propia y no existe ENTRY/PARTIAL/CLOSE ambiguo o actividad ajena. Una creación SL/TP incierta no impide ese cierre si no hay hard STOP confirmado: conserva la identidad de la protección pendiente y bloquea entradas hasta resolverla. Un CLOSE previo incierto conserva su identidad y bloquea otro MARKET. Si faltan fills/ownership, exige resolución; no cierra una exposición que podría ser ajena. Si Internet, DB o autoridad financiera desaparecen entre ENTRY y SL, no puede garantizarse un tiempo máximo físico hasta protección/cierre. Esta limitación impide declarar INV-4 como garantía absoluta. El margen ISOLATED reduce exposición de cuenta, sin eliminar ese riesgo.
+### Errores y diagnóstico
 
-Los cambios manuales observables de leverage/margin respecto del snapshot de entrada generan LIVE_POSITION_CONFIGURATION_CHANGED. Se conserva la protección y se bloquean entradas; conciliaciones posteriores no adoptan silenciosamente la nueva configuración como autorización. El contrato inactivo sigue pudiendo consultarse para conciliación; las nuevas ENTRY exigen TRADING. Que Binance permita un cierre durante HALT, mantenimiento o delisting depende de su estado real y no se certifica con mocks.
+| Estado | Comportamiento / acción operativa |
+| --- | --- |
+| DEGRADED | Entradas bloqueadas; consultar componente y currentSafety. Mantener DB e identidades; no usar PLAY repetidamente como reparación |
+| RECONCILING | Verificación Binance/DB serializada. Esperar retry; revisar timeout o contradicciones |
+| ORDER_UNCERTAIN | Lookup del clientOrderId original y fills. No repetir ENTRY/CLOSE ni cancelar a ciegas |
+| DB DOWN / LEASE_LOST | Sin autoridad financiera. Restaurar DB y lease antes de START |
+| MARKET STALE | Invalida señales, reconecta/hidrata y exige frescura, además de CONNECTED |
+| POSITION_UNPROTECTED / SAFETY_CLOSE_FAILED | Prioriza protección/resolución propia; revisar exposición real y acceso al exchange |
+| COMMISSION_VALUATION_PENDING | Conserva comisiones nativas y reserva provisional; bloquea resultados/admisión que requieren accounting confirmado |
+| Startup.lastError histórico, currentSafety confirmado | El error histórico no es un blocker actual; guiarse por la evidencia actual |
 
-### Estados, retry y recuperación
+429/418 y cooldown Binance impiden hammering. Los errores definitivos se distinguen de resultados POST desconocidos. El SDK binance-api-node puede omitir HTTP status/headers; sin evidencia suficiente se conserva uncertainty y un cooldown conservador. Retry-After sólo se usa si está disponible.
 
-```mermaid
-stateDiagram-v2
-  [*] --> STOPPED: backend / restart
-  STOPPED --> STARTING: PLAY explícito / preflight
-  PAUSED --> STARTING: PLAY explícito
-  STARTING --> RUNNING: todos los gates actuales PASS
-  STARTING --> STOPPED: guard esperado / estado previo STOPPED
-  STARTING --> DEGRADED: fallo o incertidumbre real
-  RUNNING --> PAUSED: pausa explícita
-  RUNNING --> STOPPED: STOP explícito
-  RUNNING --> DEGRADED: WS / ejecución / infraestructura
-  RUNNING --> RECONCILING: mismatch o fallo de conciliación
-  RECONCILING --> DEGRADED: blocker prolongado / timeout
-  RECONCILING --> RUNNING: sesión autorizada + preflight completo seguro
-  DEGRADED --> RUNNING: incidente auto elegible + preflight completo seguro
-  DEGRADED --> STOPPED: START fallido reconciliado / PLAY manual pendiente
-  DEGRADED --> PAUSED: ejecución histórica resuelta / PLAY pendiente
-```
+/health expone PID, inicio, uptime, DB/lease, mercado/frescura, accounting, execution, currentSafety, retry y salud de logging. Una falla de log no se transforma en incertidumbre de órdenes. Logs y journal locales están en backend/logs, ignorados por Git; no contienen claves, firmas, tokens ni SQL sensible.
 
-STARTING es un estado real del motor; PREFLIGHT/MARKET/FAILED son fases de startup. RECOVERING/RECOVERED son diagnósticos, no permisos independientes. MANUAL_REVIEW_REQUIRED se utiliza en posiciones/sagas y diagnóstico de conciliación. Un restart requiere PLAY manual según la política actual; recuperar un incidente transitorio de una sesión RUNNING previamente autorizada puede ser automático. STOP, cambio de contexto, lease perdido, auth inválida, contradicción financiera y ownership conflictivo no se convierten en autorización automática.
+GET /api/live/preflight no envía reemplazos, cierres de seguridad ni cancelaciones Binance. Puede persistir evidencia contable: su readOnly se refiere al exchange, **no** a una transacción SQL de sólo lectura. Para investigar DB sin escrituras se requiere una conexión/transacción MySQL READ ONLY independiente.
 
-Durante PREFLIGHT, starting/startup identifica el intento, pero el estado persistido conserva el anterior. STARTING se persiste después de confirmar preflight, antes de cargar mercado. Si la espera normal de conciliación vence antes, conserva el estado previo sin crear DEGRADED por esa espera; desde STOPPED permanece STOPPED. Un guard esperado posterior también restaura el estado previo, que puede ser STOPPED, PAUSED o DEGRADED.
+### Operación y regresiones
 
-Los incidentes elegibles incluyen WS stale, ejecución temporal pendiente luego confirmada, conciliación transitoria, deadlock/lock-wait y fallos normales de conectividad/scanner. Siempre se comprueban nuevamente DB, lease, cuenta, modo, capital, Risk, execution, fills, protecciones, estado de mercado, revisión de ejecución y epoch de la sesión. La resolución de una orden tras START_FAILED puede devolver STOPPED listo para PLAY; no fuerza RUNNING ni necesita scanTimer de una sesión que nunca inició.
+Mantener MySQL, conectividad y backend activos para gestión local. Sleep/hibernación, cortes de red y caída de proceso interrumpen esa gestión. Un supervisor y un monitor externo de health son decisiones de despliegue: el producto no los instala automáticamente.
 
-Frecuencias: mantenimiento configurable por POSITION_RECONCILIATION_MS (default 30 s), watchdog de mercado 1 s, handshake WS 4 s, frescura por MARKET_WS_STALE_MS (default 60 s), reconnect exponencial 15 s a 300 s y reciclado configurable (default 3 h). REST ordinario tiene tres intentos de lectura y deadline de 12 s; operaciones de la saga de seguridad utilizan presupuestos más cortos. Timeout de POST lleva a lookup, no a otro POST. Rate limit comparte cooldown entre consultas y escrituras; respeta Retry-After cuando existe y utiliza espera conservadora en ausencia de header. Una prohibición 418 puede durar más que ese fallback: no se presume que expiró.
+La suite canónica se ejecuta con npm test. Conserva inyección determinista de fallos, venue simulado, accounting y procesos Node que terminan antes de POST, después de aceptación y después del ACK. Los datos temporales se crean fuera del repo y se eliminan. Estas pruebas verifican lógica e identidad durable; no certifican cortes eléctricos, disponibilidad del exchange ni todos los interleavings de una DB real.
 
-La conciliación con promise bloqueada se identifica después de 180 s como RECONCILIATION_TIMEOUT y mantiene el gate. Liberarlo por timer permitiría operar mientras la tarea anterior todavía modifica evidencia. Si la dependencia nunca responde, corresponde intervención operativa, no recuperación ficticia. Los timers se serializan y los ticks pendientes se condensan por símbolo; wake-up no reproduce cientos de ticks históricos. Un salto de reloj hacia atrás invalida frescura; un salto significativo al firmar fuerza sincronización de tiempo.
-
-### Matriz de fallos y evidencia
-
-PASS significa que pasó la regresión aislada correspondiente, no que se interrumpió producción. NOT TESTED significa que falta el experimento indicado. La suite reproducible es npm run chaos. Archivo R: resilience-chaos.test.js; I: resilience-infrastructure.test.js; C: resilience-crash.test.js; O: live-operational-recovery.test.js; S: live-start-order-safety.test.js; SL: stop-replacement.test.js / stop-idempotency.test.js; A: accounting-invariants.test.js / live-commissions.test.js; P: process-crash.test.js / paper-recovery-evidence.test.js.
-
-| Fallo / momento | Riesgo y antes de la auditoría | Comportamiento final / esperado | Test y resultado |
-| --- | --- | --- | --- |
-| Internet sin posición | Datos viejos / entrada insegura | Frescura y conciliación bloquean; recupera sesión autorizada al validar | I/O: PASS; corte real NOT TESTED |
-| Internet con posición protegida | Gestión local ausente | Native SL/TP permanecen; no simular trailing/BE/partial | R/S/P: PASS de preservación; outage exchange NOT TESTED |
-| Internet antes ENTRY / DB intent falla | Order sin evidencia | Cero POST antes del intent | R/C: PASS |
-| Timeout después de ENTRY POST | Orden duplicada | Un POST; resolver mismo ID tras restart | R/C: PASS |
-| Corte durante SL / TP | Exposición sin protección completa | Confirmación acotada; cierre de seguridad según evidencia/policy | R/A/SL: PASS; indisponibilidad física prolongada NOT TESTED |
-| Corte durante SL_REPLACE | STOP antiguo cancelado | Nuevo STOP confirmado o cierre seguro; intent ambiguo no se repite | SL/C: PASS |
-| Corte durante partial / close | Exceso de cierre / doble acción | ReduceOnly, cantidad real y mismo intent | R/C/SL: PASS |
-| Corte conciliación / funding | Estado falso o pago perdido | Gates retenidos, retry y pagos durables preservados | R/I/O: PASS |
-| Node muere antes POST | Intent pudo ser enviado | Mantiene incertidumbre sin rePOST a ciegas | C: PASS, Node real abrupto con ledger/venue fake |
-| Node muere después aceptación / ACK | ACK perdido | Recupera identidad original sin nuevo POST | C: PASS para ENTRY/SL/TP/PARTIAL/CLOSE/SL_REPLACE |
-| Restart ENTRY sin SL o entre SL y TP | Sólo identificaba OPEN_UNPROTECTED | Cierre seguro de exposición propia demostrada según policy existente que exige ambos; SL presente no se cancela antes del cierre | R: PASS |
-| GET preflight / LIVE deshabilitado | Conciliación compartía recuperación con acciones financieras | Diagnóstico no inicia reemplazos, cierres ni cancelación de huérfanas; maintenance autorizado conserva acciones de seguridad | R: PASS |
-| Restart después partial | Flag partialTaken podía faltar | Restaurar flag desde fills PARTIAL; no ejecutar otra parcial | R: PASS |
-| Crash durante accounting | Sumas repetidas | Reconstrucción idempotente desde fills/fees/funding confirmados | R/A: PASS lógico; crash real InnoDB NOT TESTED |
-| Power loss / reboot | Host y supervisor ausentes | Native protection; MySQL/backend supervisados; STOPPED tras restart | C/S: PASS lógico; host real NOT TESTED |
-| Sleep / hibernación / reloj | Timers y datos atrasados | Frescura inválida, resync, coalescing y reconciliación | I/P: PASS parcial; Windows sleep real NOT TESTED |
-| HTTP 500/502/503/504 | API inaccesible / resultado POST ambiguo | GET bounded retry; POST sólo resolución | I/R: PASS; variantes reales exchange NOT TESTED |
-| 503 definitivo / -1008 / auth POST | Se convertían rechazos en uncertainty durable | Rechazo explícito persistido; validar ausencia con historia/fills; sólo rechazo transitorio puede recuperar sesión, auth exige intervención | R/O: PASS; HTTP status faltante conserva uncertainty |
-| 429 / 418 / flapping | Cooldown de escrituras insuficiente | Cooldown común + Retry-After; sin tormenta de POST | I/O: PASS; ban real prolongado NOT TESTED |
-| API key / permiso / IP / signature | Lectura/escritura denegada | Error específico, entradas bloqueadas y alerta auth acotada | I: PASS; permiso real de envío no certificado por GET |
-| Clock +5/+30/-30 s / -1021 | Timestamp inválido | Sync server time, tres intentos acotados, sin retry storm | I: PASS |
-| DNS REST / WS | Infraestructura ausente | Error recuperable; native protection preservada | I/P: PASS en mocks; DNS host real NOT TESTED |
-| WS timeout / drop / payload inválido | Crash / pérdida de datos | Listener de error permanece, watchdog y REST hydrate | P/I: PASS |
-| WS duplicado / fuera de orden / stale | Precio viejo aceptado como fresco | Rechazar E repetido/anterior; CONNECTED no basta | I: PASS |
-| REST vs WS | Snapshot incompatible | WS sólo mercado; REST + fills propios para ejecución; gate único | O/R: PASS; matriz completa de latencias NOT TESTED |
-| Fills 37 + 42 + 21 | FILLED prematuro / suma incorrecta | Estados parciales, dedupe, cantidad acumulada real | R/A: PASS; matching exchange real NOT TESTED |
-| ENTRY termina después de restart / terminal parcial | Se comparaba cantidad antigua antes de fills; sólo FILLED permitía confirmar | Primero resolver fills propios y cantidad inicial; terminal EXPIRED/CANCELED con fill demostrado conserva estado real y confirma exposición protegida | R: PASS |
-| Exposición difiere un lote | Tolerancia de stepSize y flags previos podían conservar CONFIRMED | Comparación con fills propios, tolerancia numérica; mismatch actual bloquea sin atribuir causa externa | R: PASS |
-| Duplicate / out-of-order userTrades | DB dedup pero sumas duplicadas | Dedupe antes de qty/PnL/fees; contradicción bloquea | R/I: PASS |
-| ACK repetido | Dos Orders | clientOrderId durable y unique local; resolver original | R/C: PASS |
-| Order lookup NOT_FOUND | Confundir ausencia con no-fill | Más evidencia / espera / manual review; no rePOST | R/S/O: PASS |
-| ENTRY filled + SL falla | Posición desnuda | Reintento/confirmación acotados y emergency close verificable | A/R: PASS condicional a infraestructura disponible |
-| TP falla con SL | Severidad distinta de falta de SL | Mantener verdad: SL existe; policy actual exige ambos y ruta de seguridad | A/S: PASS; no se relajó policy |
-| TP cierra durante SL_REPLACE | STOP para posición flat / error fantasma | Terminar CLOSED con evidencia; no nuevo STOP | SL: PASS |
-| Partial simultánea con SL/TP | Sobre cierre | Gates + reduceOnly + exposición REST; no quantity negativa | SL/O: PASS aislado; todos los interleavings NOT TESTED |
-| DB OPEN / Binance FLAT | Inventar motivo de cierre | Resolver órdenes y fills propios; manual si falta evidencia | A/S/R: PASS |
-| Binance OPEN / DB CLOSED / externas | Apropiación o exposición ignorada | Exposure importada sólo lectura; bloquear conflictos | O/S: PASS de gates; escenarios nuevos exhaustivos NOT TESTED |
-| Órdenes externas | Cancelación ajena | Identidad y vínculo local obligatorios; no cancel-all global | SL/O: PASS |
-| MySQL down / pool exhausted / timeout | Estado financiero no persistible | Bloquear nuevas acciones, preservar órdenes nativas, conciliar al volver | R/I/O: PASS fake; MySQL real NOT TESTED |
-| DB write después Binance | POST duplicado | Intent original precede POST; ACK perdido se recupera | R/C: PASS |
-| Deadlock / lock wait | Retry financiero doble / recovery manual innecesario | Revalidar sesión automáticamente; nunca repetir POST por retry SQL | R/O: PASS fake; deadlock real NOT TESTED |
-| Disk full / logger roto | Logger podía impedir shutdown | Logging no financiero tolerante; status DEGRADED y shutdown único | I/P: PASS; disco host real NOT TESTED |
-| Disco DB lleno | No puede guardarse intent / protección | No admitir entradas; DB recovery antes de reautorizar | R: PASS lógico; disco InnoDB real NOT TESTED |
-| RSS / heap / listeners / timers | Caches por símbolos retirados | Soltar caches y timers; muestras de memoria/handles/loop | I + soak corto: PASS; 24/72 h NOT TESTED |
-| CPU pressure / event loop lag | Datos atrasados | Medir p95/p99, bloquear stale; no replay de ticks | Soak mide; presión CPU del host NOT TESTED |
-| Unhandled exception / rejection / callback | Continuar en estado desconocido | Journal sanitizado, shutdown único y exit de error | P/I: PASS, child Node real |
-| Lease expiry / viejo proceso revive | HELD runtime stale | Verificación SQL antes de mutación y firma; intents contra replay | I: PASS fake; fencing absoluto exchange no se promete |
-| Dos backends | Doble autoridad | Uno obtiene named lock; otro no admite finanzas | I: PASS fake; dos backends MySQL reales NOT TESTED |
-| Latencia 100/500 ms/2/10 s | Datos poco frescos / POST en vuelo | Deadline/frescura y resultado incierto; sin retry financiero ciego | I/O: PASS parcial; sweep completo NOT TESTED |
-| Navegador cae / refresh / varias pestañas | UI como control financiero | Backend independiente; gates y exclusión en backend | S/SL: PASS de serialización; carga multitab prolongada NOT TESTED |
-| Doble PLAY / CLOSE / CLOSE ALL | Doble intent / resultado global engañoso | START_BUSY y exclusivos; resultado CLOSE ALL por posición | S/SL: PASS de casos existentes; faults exhaustivos CLOSE ALL NOT TESTED |
-| Rollover UTC diario/semanal / DST | Reset patrimonial incorrecto | Baselines UTC; hora local sólo presentación | A/P: PASS de contabilidad existente; soak cruzando todos los rollovers NOT TESTED |
-| HALT / delisting / filters | Cache TRADING inválida / cantidad rechazada | Revalidar cache, TTL 5 min, invalidar por rechazo; leer inactivos para conciliar | I: PASS; delisting/HALT real NOT TESTED |
-| Cambio manual leverage/margin | Adoptar configuración no autorizada | Blocker persistente respecto del snapshot inicial; native protections conservadas | R: PASS |
-| Liquidation distance después de gestión | STOP/policy sin suficiente distancia | Chequeos existentes de plan/post-fill; no se modificó Risk | Tests de Risk: PASS; cambios dinámicos extremos NOT TESTED |
-| Funding online/downtime/restart | tranId global podía omitir pago / history acortada borraba total | incomeType + tranId, paginación y suma de pagos durables | I/R: PASS |
-| Fee USDT/BNB/otras | Mezclar monedas / perder accounting | Native fee intacta + conversión histórica/reserva existente | A: PASS |
-| History >7 días / 1000 filas | Conciliación semanal podía fallar/truncarse | Ventanas <7 días, subdivisión y límite acotado; incompleto bloquea | I: PASS, intervalo 21 días |
-| Blocker resuelto / error START histórico | Mensaje stale / dependencia imposible de timers | currentSafety separado; resolución sin forzar RUNNING | S/O + frontend: PASS |
-| Alertas con DB o Internet caídos | Notificación puede no salir del host | No esperar Telegram en finanzas; monitor externo necesario | I: PASS eventos; entrega externa durante outage NOT TESTED |
-
-### Invariantes y alcance de los tests
-
-| Invariante | Evidencia reproducible | Límite de la afirmación |
-| --- | --- | --- |
-| INV-1 intents equivalentes | Gates de ejecución/CLOSE/saga; R/SL | Testear más interleavings y DB real |
-| INV-2 no ENTRY incierta | pendingWhere, livePreflight, canResumeLiveSafely; S/O | Health no reemplaza gate del POST |
-| INV-3 posición protegida o resolución | REST SL/TP + estados persistidos; A/R/SL | Sin API/DB no puede imponerse transición física |
-| INV-4 no desnuda indefinidamente | Confirmación acotada y cierre recuperable; A/R/SL | Condicional a DB/lease/Binance accesibles; garantía absoluta FAIL |
-| INV-5 fill único | Identidad única + uniqueTrades; R/I/A | Contradicción se bloquea, no se repara |
-| INV-6 cantidad no negativa | Ledger restante y assertions; R/A/SL | No certificar exchange matching con fake venue |
-| INV-7 no sobre cierre | reduceOnly + exposición actual; SL/R | Concurrency real exchange NOT TESTED |
-| INV-8 SL sólo mejora | Saga/quantización/idempotencia existentes; SL | Policy de trailing no se modificó |
-| INV-9 no apropiación externa | IDs propios, Position managedByBot y exposición; O/SL | Exposición contradictoria exige intervención |
-| INV-10 accounting | assertAccountingInvariants PAPER; LIVE fees/fills/funding nativos; A/R | Checker PAPER no se presenta como checker LIVE universal |
-| INV-11 un propietario | named lock y verify(); I | Dos procesos reales/fencing exchange NOT TESTED |
-| INV-12 restart sin ENTRY | initialize STOPPED + preflight; C/S | Restart puede necesitar cierre de seguridad de exposición propia |
-| INV-13 timeout no retry ciego | R/C para seis purposes | POST en vuelo no se puede cancelar sólo con Promise.race |
-| INV-14 blocker resuelto no stale | currentSafety + historical startup; S/O | Snapshot tiene hora; no es autorización perpetua |
-| INV-15 RUNNING y gates | Start/recovery comunes + validación final; S/O | Etiqueta RUNNING sola no autoriza una orden; nuevo fallo puede aparecer entre snapshots |
-
-El harness usa FaultInjector con seed y puntos deterministas, FakeVenue stateful y servicios reales de ejecución/conciliación. Los faults disponibles son NETWORK_DOWN, REST_TIMEOUT, WS_DROP, DB_DOWN, DB_DEADLOCK, ORDER_TIMEOUT_AFTER_ACCEPT, PARTIAL_FILL, DUPLICATE_FILL, OUT_OF_ORDER_FILL, PROCESS_CRASH, RESTART, LEASE_LOSS, STALE_MARKET, RATE_LIMIT y AUTH_FAIL. La disponibilidad de un injector no prueba todas las combinaciones posibles. C ejecuta procesos Node que terminan abruptamente antes de POST, después de aceptación y después del ACK; el venue/ledger persiste fuera del repo. Esto prueba la identidad durable, no la durabilidad de InnoDB ante corte eléctrico.
-
-### Chaos y soak sin acceso financiero productivo
-
-```powershell
-npm run chaos
-npm run soak -- --hours=6
-npm run soak -- --hours=24
-npm run soak -- --hours=72
-npm run soak:live-mock -- --hours=24 --seed=47
-npm run soak:live-mock -- --hours=72 --seed=47
-```
-
-Los tres comandos escriben resultados en directorios nuevos del TEMP del sistema, fuera del repositorio; no cargan .env/credenciales productivas ni arrancan el servidor productivo. Soak PAPER usa velas públicas Binance reales, MarketService y openPaper/closePaper/assertAccountingInvariants con DB en memoria y probes sintéticos. No certifica el scanner completo ni el pool MySQL real. LIVE mock usa Execution/BinanceService, conciliación y venue simulado; no envía órdenes al exchange. El fault PROCESS_CRASH del loop mock simula pérdida de ACK; la salida abrupta real está en la suite C.
-
-El resumen registra duración, checks, violaciones, RSS/heap min/max, CPU, handles, delay p95/p99, transiciones de salud, errores REST/WS y conciliaciones según el modo. samples.jsonl conserva evolución, no sólo un máximo. Sin tráfico o checks suficientes, indica NOT_TESTED; una violación genera FAIL. Los faults inyectados que se resuelven correctamente se cuentan como escenarios esperados. La DB en memoria y las operaciones sintéticas están identificadas expresamente. Un soak de minutos sólo habilita PASS_SHORT_SOAK. Antes de aprobación de semanas, hacen falta 24/72 h estables, rollovers UTC y pruebas reales de restart/DB/ownership en infraestructura aislada.
-
-### Health, alertas y runbook
-
-/health diferencia currentSafety, reconciliation y recoveryBlocker actuales de startup.lastError / lastStartError históricos. Incluye PID/start/uptime, DB/lease/ownership, mercado y frescura, accounting, execution, posiciones, timers/retry, Risk, cooldown Binance, logging y métricas de memoria/CPU/event loop/pool. Logging degradado puede coexistir con DB conectada: no se transforma un error de log en incertidumbre de órdenes. No expone claves, firmas, tokens o SQL.
-
-GET /api/live/preflight usa conciliación sin acciones de seguridad Binance: no inicia reemplazos, emergency close ni cancelación de órdenes huérfanas. Puede persistir evidencia contable propia; readOnly describe operaciones del exchange, no una transacción SQL read-only. La gestión periódica ya autorizada puede continuar independientemente del diagnóstico. Con LIVE deshabilitado, estos pasos de recuperación no envían escrituras Binance.
-
-| Lo que muestra | Qué hace el backend | Intervención correcta |
-| --- | --- | --- |
-| DEGRADED | Bloquea entradas; mantiene gestión propia y native protection cuando puede verificarla | Leer currentSafety y componente; preservar evidencia. No resetear DB ni usar PLAY repetidamente como reparación |
-| RECONCILING | Consulta Binance/DB; gate único; retry o timeout explícito | Esperar retry si recuperable; intervenir si timeout/manual review/evidencia contradictoria |
-| ORDER_UNCERTAIN | Busca el client ID original y fills; no nuevo intent equivalente | No repetir CLOSE/ENTRY ni cancelar a ciegas. Revisar símbolo/purpose/último lookup/próximo retry |
-| Startup.lastError antiguo, currentSafety sin blocker | Error conservado como historia | Guiarse por estado actual; si STOPPED listo, PLAY explícito ejecuta preflight. No asumir que el error sigue activo |
-| DB DOWN / LEASE_LOST | Sin autoridad financiera; native protections no se cancelan | Restaurar DB/ownership; nunca levantar otro proceso sin revisar lease. Lease recuperado requiere START manual |
-| MARKET STALE | Invalida entradas, reconecta/hidrata y recupera sesión elegible | Revisar conectividad/retry; CONNECTED sin frescura no es evidencia suficiente |
-| POSITION_UNPROTECTED / SAFETY_CLOSE_FAILED | Prioriza resolución/cierre seguro si hay evidencia; bloquea entradas | Incidente crítico: verificar posición/órdenes directamente en Binance y evidencia antes de cualquier acción manual |
-| RECONCILIATION_TIMEOUT | Conserva el gate de una tarea que puede seguir ejecutándose | Diagnosticar dependencia atascada; no liberar flags manualmente |
-| LIVE_POSITION_CONFIGURATION_CHANGED | Conserva snapshot autorizado y gestión/protección; bloquea nuevas entradas | Contrastar cambio manual en Binance con autorización original; no modificar DB para ocultarlo |
-| LIVE_EXPOSURE_EVIDENCE_MISMATCH | Cantidad Binance no coincide con fills propios; conserva evidencia y bloquea gestión financiera sobre exposición no atribuida | Esperar conciliación si falta un fill reciente; si persiste, investigar órdenes propias/externas. Un stepSize completo no es tolerancia de redondeo |
-
-Eventos críticos y transiciones notifican sin esperar Telegram en callbacks financieros. Auth y timeout de conciliación tienen motivos específicos; eventos repetidos de auth se limitan. El observer conserva idempotencia/throttle de mensajes. Telegram necesita red y sus configuración/evidencia en DB: si esas dependencias caen, no se promete entrega inmediata. Un monitor externo que observe el backend/host/DB es necesario para detectar caída total y alertar fuera del mismo dominio de fallo.
-
-Límite del SDK binance-api-node 0.13.10: sendResult descarta HTTP status/headers en errores JSON. El adapter respeta Retry-After cuando está disponible y un plazo explícito de ban en el mensaje -1003; usa cooldown conservador si falta evidencia. Las variantes 503 se clasifican como rechazo definitivo sólo cuando HTTP 503 y el mensaje exacto están presentes. Sin status se conserva uncertainty. Los tests de headers inyectados no certifican que el SDK los conserve; preservar metadata HTTP completa sigue pendiente de una sustitución/adaptación de transporte verificada, sin monkey-patching global ni inferencia por snapshots concurrentes.
-
-### Deployment y aceptación LIVE
-
-La instalación Windows auditada tenía MySQL80 Running/Automatic, sin acciones de recuperación de servicio configuradas y sin servicio/tarea de supervisión identificada para Node. npm start no es un supervisor. Recomendación para este entorno: servicio Windows mediante WinSW, cuenta dedicada, dependencia de MySQL80 y reinicios demorados 30/60/120 s; MySQL con recuperación de servicio y backend esperando DB mediante el supervisor. Configurar arranque automático del backend conserva la política STOPPED/reconciliation/PLAY, nunca una nueva autorización LIVE. El frontend compilado se sirve desde el backend; no requiere mantener un navegador abierto. No se instaló ni cambió supervisión.
-
-Revisar espacio libre, crecimiento de logs, backups y restore verificados de MySQL. El logger tolera fallo de escritura, pero no elimina la necesidad de capacidad/retención de disco. No se borra historia financiera para recuperar espacio. Soak largo no debe ejecutarse en producción con fault injection ni utilizar sus credenciales/DB.
-
-Para declarar LIVE preparado: no P0 conocidos abiertos, P1 mitigados, invariantes y chaos aprobados, restart/ownership/DB probados, accounting consistente y soak 24/72 h estable. Faltando supervisor, monitor externo, pruebas de infraestructura o soak largo, el resultado es **NO CERTIFICADO PARA SEMANAS AUTÓNOMAS** aunque npm test/build/doctor/docs:check pasen. Doctor valida instalación, no certifica esta resiliencia. Los fixes de backend en disco requieren una ventana autorizada de despliegue; no quedan activos en un Node ya iniciado.
-
-Referencias oficiales contrastadas: [General Info USD-M](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info), [Trade USD-M](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade), [Account USD-M](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/account), [Market Data USD-M](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data), [Conexión WS USD-M](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Connect), [WinSW configuración](https://github.com/winsw/winsw/blob/v3/docs/xml-config-file.md). Binance documenta resultados POST desconocidos; restricciones de closePosition/reduceOnly y retención/ventanas de historia; estas restricciones se contrastan con el SDK instalado y se reflejan en los gates y tests, sin certificar envío real con consultas GET.
+Referencias operativas: [General Info USD-M](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info), [Trade USD-M](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade), [Account USD-M](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/account) y [Market Data USD-M](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data).
 
 ## 27. Intervenciones manuales desde Binance
 
@@ -962,4 +819,4 @@ Durante la consulta, health expone VERIFYING / EXTERNAL_POSITION_CHANGE. Al demo
 
 Una sesión previamente RUNNING puede recorrer RUNNING → RECONCILING → CONFIRMED → RUNNING mediante el recovery existente, sólo después del preflight común, accounting/execution/protecciones resueltos y todos los gates actuales PASS. No requiere PLAY únicamente por un cierre manual verificable. Después de restart se conserva la política STOPPED/PLAY explícito; no se crea una nueva autorización LIVE. Reconciliación nunca envía ENTRY para restaurar exposición.
 
-Regresiones: `backend/test/manual-binance-intervention.test.js`, incluidas en `npm test` y `npm run chaos`, usan valores sanitizados del cierre ZROUSDT 17, replay/restart, fallos de persistencia, parciales, aumento, reversal, evidencia insuficiente, cleanup propio, accounting y recuperación con gates. No utilizan DB ni órdenes LIVE productivas. El frontend prueba etiquetas y origen en un navegador aislado. La documentación oficial de [Trade USD-M](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade) define userTrades/query order/algo orders y cancelación individual; no se presume que todas las protecciones desaparecen en todo tipo de cierre.
+Las regresiones de intervención manual, replay, parciales, aumento/reversal, accounting y recovery están en la suite canónica de ejecución. No utilizan DB ni órdenes LIVE productivas. El frontend verifica etiquetas y origen con navegador aislado.

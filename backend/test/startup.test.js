@@ -1,210 +1,380 @@
-﻿const { test } = require("node:test");
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
-const jwt = require("jsonwebtoken");
+// Canonical domain suite. Each case group has its own process because it replaces
+// the CommonJS model/config cache; financial mocks must never leak between groups.
+require('./helpers').runIsolatedSuites({
+  "startup": () => {
+    ﻿const { test } = require("node:test");
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const vm = require("node:vm");
+    const jwt = require("jsonwebtoken");
 
-test("startup initializes one engine, holds ownership and exposes current status", async () => {
-  const calls = { initialize: 0, shutdown: 0, notifications: 0 };
-  let credentialsPhase = false;
-  const credentialClient = { client: { old: 'read' }, writeClient: { old: 'write' } };
-  const futures = {
-    mode: "PAPER",
-    state: "STOPPED",
-    settlementAsset: 'USDT',
-    paperInitialEquity: 1000,
-    paperBalance: 1000,
-    revision: 1,
-    policy: require('../src/services/policy').mergePolicy({ allocatedCapital: 1000 }),
-    async update(values) { Object.assign(this, values); },
-    market: { state: "CONNECTED" },
-    capital: { botEquity: 1000 },
-  };
-  const cfg = {
-    port: 0,
-    db: { host: "unused", database: "test" },
-    sessionSecret: "test-secret-only",
-    frontendUrl: "http://localhost",
-  };
-  const db = {
-    sequelize: { authenticate: async () => {}, close: async () => {}, transaction: async work => work({}) },
-    User: { findOne: async () => ({id:1,email:'qa@example.test',passwordHash:await require('bcryptjs').hash('qa-password',4)}) },
-    Event: { findAll: async () => [] },
-    ExchangeCredential: { findOne: async () => null, count: async () => 0, destroy: async () => {} },
-    // Configuration must not mutate existing financial rows or query them to
-    // forbid a profile-only change. Any such access fails the integration test.
-    Position: new Proxy({}, { get(target, property) { if (credentialsPhase && property === 'count') return async () => 0; throw Error('Profile save touched positions'); } }),
-    Order: new Proxy({}, { get() { throw Error('Profile save touched orders'); } }),
-    Fill: new Proxy({}, { get() { throw Error('Profile save touched fills'); } }),
-  };
-  class Engine {
-    constructor() {
-      this.market = { snapshot: () => futures.market };
-      this.binance = {snapshot:()=>({cooldownUntil:null,lastFailure:null})};
-      this.closeAll = { busy: false };
-    }
-    async initialize() {
-      calls.initialize++;
-    }
-    async config() {
-      return futures;
-    }
-    async snapshot() {
-      return futures;
-    }
-    recoveryStatus() {
-      return {};
-    }
-    reconciliationStatus() {
-      return { state: 'BLOCKED', reason: 'POSITION_UNPROTECTED', blocker: 'POSITION_UNPROTECTED',
-        startedAt: '2026-10-05T11:48:06.118Z', lastAttemptAt: '2026-10-05T11:48:06.118Z',
-        lastError: null, retryAt: '2026-10-05T11:48:36.118Z', resolvedAt: null };
-    }
-    validatePolicy(policy, options) {
-      require('../src/services/policy-validation').validateRiskPolicy(policy, options);
-    }
-    async shutdown() {
-      calls.shutdown++;
-    }
-  }
-  class Lease {
-    constructor(options, name, onChange) {
-      this.onChange = onChange;
-    }
-    async start() {
-      this.onChange(true);
-    }
-    async stop() {}
-    snapshot() {
-      return { status: "HELD" };
-    }
-  }
-  const loaded = [];
-  const localRequire = (name) => {
-    loaded.push(name);
-    if (name === "./models") return db;
-    if (name === "./config") return cfg;
-    if (name === './services/binance') return class { constructor() { return credentialClient; } };
-    if (name === './services/secrets') return class { async saveBinance(key, secret) { calls.savedCredentials = [key, secret]; } };
-    if (name === "pino")
-      return Object.assign(() => ({ info() {}, warn() {}, error() {}, fatal() {} }), { multistream() {}, destination() {} });
-    if (name === './services/runtime-safety') return { ...require('../src/services/runtime-safety'), journal: () => ({ last: () => null, record() {} }) };
-    if (name === './services/operational-logging') return {resilientDestination:()=>({stream:{write(){}},status:{state:'CONFIRMED'},failed(){}}),resilientLogger:logger=>logger};
-    if (name === './services/runtime-observability') return {runtimeObservability:()=>({snapshot:()=>({memory:{rss:123},eventLoop:{p99Ms:1},databasePool:null}),close(){}})};
-    if (name === "./services/engine") return Engine;
-    if (name === "./services/schema") return {verify: async () => {}};
-    if (name === "./services/session") return require("../src/services/session");
-    if (name === "./services/database-lease") return Lease;
-    if (name === "./services/connection-diagnostics") return { configure() {} };
-    if (name === "./services/operational-notifications")
-      return class {
-        start() {
-          calls.notifications++;
-        }
-        stop() {}
+    test("startup initializes one engine, holds ownership and exposes current status", async () => {
+      const calls = { initialize: 0, shutdown: 0, notifications: 0 };
+      let credentialsPhase = false;
+      const credentialClient = { client: { old: 'read' }, writeClient: { old: 'write' } };
+      const futures = {
+        mode: "PAPER",
+        state: "STOPPED",
+        settlementAsset: 'USDT',
+        paperInitialEquity: 1000,
+        paperBalance: 1000,
+        revision: 1,
+        policy: require('../src/services/policy').mergePolicy({ allocatedCapital: 1000 }),
+        async update(values) { Object.assign(this, values); },
+        market: { state: "CONNECTED" },
+        capital: { botEquity: 1000 },
       };
-    if (name === "./services/dashboard")
-      return require("../src/services/dashboard");
-    if (name === "./services/product") return { PRODUCT_DISPLAY_NAME: "Test" };
-    if (['./services/policy', './services/policy-context', './services/risk-profiles'].includes(name))
-      return require('../src/' + name.slice(2));
-    if (
-      [
-        "./services/events",
-        "./services/secrets",
-        "./services/binance",
-        "./services/telegram",
-      ].includes(name)
-    )
-      return class {};
-    if (name.startsWith("./services/")) return {};
-    return require(name);
-  };
-  const module = { exports: {} };
-  vm.runInNewContext(
-    fs.readFileSync(path.join(__dirname, "../src/server.js"), "utf8"),
-    {
-      require: localRequire,
-      module,
-      __dirname: path.join(__dirname, "../src"),
-      process: { env: {}, on() {}, stdout:{on(){}},stderr:{on(){}}, uptime: () => 0 },
-      console: { log() {} },
-      setTimeout,
-      clearTimeout,
-    },
-  );
-  const runtime = await module.exports();
-  try {
-    assert.equal(calls.initialize, 1);
-    assert.equal(calls.notifications, 1);
-    if (!runtime.server.listening)
-      await new Promise((resolve) => runtime.server.once("listening", resolve));
-    const url = `http://127.0.0.1:${runtime.server.address().port}`;
-    const login=await fetch(url+'/api/login',{method:'POST',headers:{'content-type':'application/json','x-requested-with':'TradingBotV3'},body:JSON.stringify({username:'qa@example.test',password:'qa-password'})});
-    assert.equal(login.status,200);
-    assert.equal((await login.json()).token,undefined);
-    const cookie=login.headers.get('set-cookie');
-    assert.match(cookie,/HttpOnly/i);assert.match(cookie,/SameSite=Strict/i);
-    assert.equal(jwt.verify(decodeURIComponent(cookie.split(';')[0].split('=')[1]),cfg.sessionSecret).id,1);
-    const headers = {
-      cookie: cookie.split(';')[0],
-    };
-    const writeHeaders = { ...headers, 'content-type': 'application/json', 'x-requested-with': 'TradingBotV3' };
-    const saveProfile = name => fetch(url + '/api/config', { method: 'PUT', headers: writeHeaders, body: JSON.stringify({ revision: futures.revision, applyRiskProfile: name }) });
-    for (const state of ['RUNNING', 'PAUSED']) {
-      futures.state = state;
-      const rejected = await saveProfile('AGGRESSIVE');
-      assert.equal(rejected.status, 409); assert.equal((await rejected.json()).code, 'ENGINE_MUST_STOP');
-      assert.equal(futures.policy.riskProfile, 'BALANCED'); assert.equal(futures.revision, 1);
-    }
-    futures.state = 'STOPPED';
-    for (const name of ['AGGRESSIVE', 'BALANCED']) {
-      const saved = await saveProfile(name);
-      assert.equal(saved.status, 200); assert.equal((await saved.json()).policy.riskProfile, name);
-      assert.equal(futures.policy.riskProfile, name); assert.equal(futures.paperBalance, 1000);
-    }
-    assert.equal(futures.revision, 3);
-    const health = await fetch(url + "/health");
-    assert.equal(health.status, 200);
-    const healthBody = await health.json();
-    assert.equal(healthBody.db, 'CONNECTED');
-    assert.equal(healthBody.backend, 'ALIVE');
-    assert.ok(Date.parse(healthBody.processStartedAt));
-    assert.equal(healthBody.uptimeSeconds, 0);
-    assert.equal(healthBody.reconciliation.blocker, 'POSITION_UNPROTECTED');
-    assert.ok(Date.parse(healthBody.reconciliation.lastAttemptAt));
-    assert.equal(healthBody.runtime.memory.rss,123);
-    assert.equal(healthBody.logging.backend.state,'CONFIRMED');
-    assert.equal(healthBody.binance.cooldownUntil,null);
-    futures.state = 'RUNNING'; futures.systemHealth = 'DEGRADED';
-    futures.decisionPersistence = { state: 'DEGRADED', incidents: [{ operation: 'OBSERVE_DETECTION', symbol: 'ETHUSDT', dbCode: 'ER_LOCK_DEADLOCK' }] };
-    const persistenceHealth = await (await fetch(url + '/health')).json();
-    assert.equal(persistenceHealth.db, 'CONNECTED');
-    assert.equal(persistenceHealth.systemHealth, 'DEGRADED');
-    assert.equal(persistenceHealth.decisionPersistence.incidents[0].dbCode, 'ER_LOCK_DEADLOCK');
-    const overview = await fetch(url + "/api/overview", { headers });
-    assert.equal(overview.status, 200);
-    const body = await overview.json();
-    assert.equal(body.system.state, 'ATTENTION');
-    assert.equal(body.system.marketData, "CONNECTED");
-    assert.equal(body.system.credentials.credentialsConfigured, false);
-    futures.state = 'STOPPED'; credentialsPhase = true;
-    const savedCredentials = await fetch(url + '/api/binance', { method: 'POST', headers: writeHeaders, body: JSON.stringify({ apiKey: 'isolated-key', apiSecret: 'isolated-secret' }) });
-    assert.equal(savedCredentials.status, 200);
-    assert.deepEqual(calls.savedCredentials, ['isolated-key', 'isolated-secret']);
-    assert.equal(credentialClient.client, null);
-    assert.equal(credentialClient.writeClient, null, 'credential rotation must invalidate the client that signs financial writes');
-    credentialClient.client = { old: 'read' }; credentialClient.writeClient = { old: 'write' };
-    assert.equal((await fetch(url + '/api/binance', { method: 'DELETE', headers: writeHeaders })).status, 200);
-    assert.equal(credentialClient.client, null); assert.equal(credentialClient.writeClient, null);
-    assert.equal((await fetch(url+'/api/session')).status,401);
-    assert.equal((await fetch(url+'/api/logout',{method:'POST',headers})).status,403);
-    const logout=await fetch(url+'/api/logout',{method:'POST',headers:{...headers,'x-requested-with':'TradingBotV3'}});
-    assert.equal(logout.status,200);assert.match(logout.headers.get('set-cookie'),/Expires=/);
-  } finally {
-    await runtime.shutdown("TEST");
-    runtime.server.closeAllConnections();
-  }
-  assert.equal(calls.shutdown, 1);
+      const cfg = {
+        port: 0,
+        db: { host: "unused", database: "test" },
+        sessionSecret: "test-secret-only",
+        frontendUrl: "http://localhost",
+      };
+      const db = {
+        sequelize: { authenticate: async () => {}, close: async () => {}, transaction: async work => work({}) },
+        User: { findOne: async () => ({id:1,email:'qa@example.test',passwordHash:await require('bcryptjs').hash('qa-password',4)}) },
+        Event: { findAll: async () => [] },
+        ExchangeCredential: { findOne: async () => null, count: async () => 0, destroy: async () => {} },
+        // Configuration must not mutate existing financial rows or query them to
+        // forbid a profile-only change. Any such access fails the integration test.
+        Position: new Proxy({}, { get(target, property) { if (credentialsPhase && property === 'count') return async () => 0; throw Error('Profile save touched positions'); } }),
+        Order: new Proxy({}, { get() { throw Error('Profile save touched orders'); } }),
+        Fill: new Proxy({}, { get() { throw Error('Profile save touched fills'); } }),
+      };
+      class Engine {
+        constructor() {
+          this.market = { snapshot: () => futures.market };
+          this.binance = {snapshot:()=>({cooldownUntil:null,lastFailure:null})};
+          this.closeAll = { busy: false };
+        }
+        async initialize() {
+          calls.initialize++;
+        }
+        async config() {
+          return futures;
+        }
+        async snapshot() {
+          return futures;
+        }
+        recoveryStatus() {
+          return {};
+        }
+        reconciliationStatus() {
+          return { state: 'BLOCKED', reason: 'POSITION_UNPROTECTED', blocker: 'POSITION_UNPROTECTED',
+            startedAt: '2026-10-05T11:48:06.118Z', lastAttemptAt: '2026-10-05T11:48:06.118Z',
+            lastError: null, retryAt: '2026-10-05T11:48:36.118Z', resolvedAt: null };
+        }
+        validatePolicy(policy, options) {
+          require('../src/services/policy-validation').validateRiskPolicy(policy, options);
+        }
+        async shutdown() {
+          calls.shutdown++;
+        }
+      }
+      class Lease {
+        constructor(options, name, onChange) {
+          this.onChange = onChange;
+        }
+        async start() {
+          this.onChange(true);
+        }
+        async stop() {}
+        snapshot() {
+          return { status: "HELD" };
+        }
+      }
+      const loaded = [];
+      const localRequire = (name) => {
+        loaded.push(name);
+        if (name === "./models") return db;
+        if (name === "./config") return cfg;
+        if (name === './services/binance') return class { constructor() { return credentialClient; } };
+        if (name === './services/secrets') return class { async saveBinance(key, secret) { calls.savedCredentials = [key, secret]; } };
+        if (name === "pino")
+          return Object.assign(() => ({ info() {}, warn() {}, error() {}, fatal() {} }), { multistream() {}, destination() {} });
+        if (name === './services/runtime-safety') return { ...require('../src/services/runtime-safety'), journal: () => ({ last: () => null, record() {} }) };
+        if (name === './services/operational-logging') return {resilientDestination:()=>({stream:{write(){}},status:{state:'CONFIRMED'},failed(){}}),resilientLogger:logger=>logger};
+        if (name === './services/runtime-observability') return {runtimeObservability:()=>({snapshot:()=>({memory:{rss:123},eventLoop:{p99Ms:1},databasePool:null}),close(){}})};
+        if (name === "./services/engine") return Engine;
+        if (name === "./services/schema") return {verify: async () => {}};
+        if (name === "./services/session") return require("../src/services/session");
+        if (name === "./services/database-lease") return Lease;
+        if (name === "./services/connection-diagnostics") return { configure() {} };
+        if (name === "./services/operational-notifications")
+          return class {
+            start() {
+              calls.notifications++;
+            }
+            stop() {}
+          };
+        if (name === "./services/dashboard")
+          return require("../src/services/dashboard");
+        if (name === "./services/product") return { PRODUCT_DISPLAY_NAME: "Test" };
+        if (['./services/policy', './services/policy-context', './services/risk-profiles'].includes(name))
+          return require('../src/' + name.slice(2));
+        if (
+          [
+            "./services/events",
+            "./services/secrets",
+            "./services/binance",
+            "./services/telegram",
+          ].includes(name)
+        )
+          return class {};
+        if (name.startsWith("./services/")) return {};
+        return require(name);
+      };
+      const module = { exports: {} };
+      vm.runInNewContext(
+        fs.readFileSync(path.join(__dirname, "../src/server.js"), "utf8"),
+        {
+          require: localRequire,
+          module,
+          __dirname: path.join(__dirname, "../src"),
+          process: { env: {}, on() {}, stdout:{on(){}},stderr:{on(){}}, uptime: () => 0 },
+          console: { log() {} },
+          setTimeout,
+          clearTimeout,
+        },
+      );
+      const runtime = await module.exports();
+      try {
+        assert.equal(calls.initialize, 1);
+        assert.equal(calls.notifications, 1);
+        if (!runtime.server.listening)
+          await new Promise((resolve) => runtime.server.once("listening", resolve));
+        const url = `http://127.0.0.1:${runtime.server.address().port}`;
+        const login=await fetch(url+'/api/login',{method:'POST',headers:{'content-type':'application/json','x-requested-with':'TradingBotV3'},body:JSON.stringify({username:'qa@example.test',password:'qa-password'})});
+        assert.equal(login.status,200);
+        assert.equal((await login.json()).token,undefined);
+        const cookie=login.headers.get('set-cookie');
+        assert.match(cookie,/HttpOnly/i);assert.match(cookie,/SameSite=Strict/i);
+        assert.equal(jwt.verify(decodeURIComponent(cookie.split(';')[0].split('=')[1]),cfg.sessionSecret).id,1);
+        const headers = {
+          cookie: cookie.split(';')[0],
+        };
+        const writeHeaders = { ...headers, 'content-type': 'application/json', 'x-requested-with': 'TradingBotV3' };
+        const saveProfile = name => fetch(url + '/api/config', { method: 'PUT', headers: writeHeaders, body: JSON.stringify({ revision: futures.revision, applyRiskProfile: name }) });
+        for (const state of ['RUNNING', 'PAUSED']) {
+          futures.state = state;
+          const rejected = await saveProfile('AGGRESSIVE');
+          assert.equal(rejected.status, 409); assert.equal((await rejected.json()).code, 'ENGINE_MUST_STOP');
+          assert.equal(futures.policy.riskProfile, 'BALANCED'); assert.equal(futures.revision, 1);
+        }
+        futures.state = 'STOPPED';
+        for (const name of ['AGGRESSIVE', 'BALANCED']) {
+          const saved = await saveProfile(name);
+          assert.equal(saved.status, 200); assert.equal((await saved.json()).policy.riskProfile, name);
+          assert.equal(futures.policy.riskProfile, name); assert.equal(futures.paperBalance, 1000);
+        }
+        assert.equal(futures.revision, 3);
+        const health = await fetch(url + "/health");
+        assert.equal(health.status, 200);
+        const healthBody = await health.json();
+        assert.equal(healthBody.db, 'CONNECTED');
+        assert.equal(healthBody.backend, 'ALIVE');
+        assert.ok(Date.parse(healthBody.processStartedAt));
+        assert.equal(healthBody.uptimeSeconds, 0);
+        assert.equal(healthBody.reconciliation.blocker, 'POSITION_UNPROTECTED');
+        assert.ok(Date.parse(healthBody.reconciliation.lastAttemptAt));
+        assert.equal(healthBody.runtime.memory.rss,123);
+        assert.equal(healthBody.logging.backend.state,'CONFIRMED');
+        assert.equal(healthBody.binance.cooldownUntil,null);
+        futures.state = 'RUNNING'; futures.systemHealth = 'DEGRADED';
+        futures.decisionPersistence = { state: 'DEGRADED', incidents: [{ operation: 'OBSERVE_DETECTION', symbol: 'ETHUSDT', dbCode: 'ER_LOCK_DEADLOCK' }] };
+        const persistenceHealth = await (await fetch(url + '/health')).json();
+        assert.equal(persistenceHealth.db, 'CONNECTED');
+        assert.equal(persistenceHealth.systemHealth, 'DEGRADED');
+        assert.equal(persistenceHealth.decisionPersistence.incidents[0].dbCode, 'ER_LOCK_DEADLOCK');
+        const overview = await fetch(url + "/api/overview", { headers });
+        assert.equal(overview.status, 200);
+        const body = await overview.json();
+        assert.equal(body.system.state, 'ATTENTION');
+        assert.equal(body.system.marketData, "CONNECTED");
+        assert.equal(body.system.credentials.credentialsConfigured, false);
+        futures.state = 'STOPPED'; credentialsPhase = true;
+        const savedCredentials = await fetch(url + '/api/binance', { method: 'POST', headers: writeHeaders, body: JSON.stringify({ apiKey: 'isolated-key', apiSecret: 'isolated-secret' }) });
+        assert.equal(savedCredentials.status, 200);
+        assert.deepEqual(calls.savedCredentials, ['isolated-key', 'isolated-secret']);
+        assert.equal(credentialClient.client, null);
+        assert.equal(credentialClient.writeClient, null, 'credential rotation must invalidate the client that signs financial writes');
+        credentialClient.client = { old: 'read' }; credentialClient.writeClient = { old: 'write' };
+        assert.equal((await fetch(url + '/api/binance', { method: 'DELETE', headers: writeHeaders })).status, 200);
+        assert.equal(credentialClient.client, null); assert.equal(credentialClient.writeClient, null);
+        assert.equal((await fetch(url+'/api/session')).status,401);
+        assert.equal((await fetch(url+'/api/logout',{method:'POST',headers})).status,403);
+        const logout=await fetch(url+'/api/logout',{method:'POST',headers:{...headers,'x-requested-with':'TradingBotV3'}});
+        assert.equal(logout.status,200);assert.match(logout.headers.get('set-cookie'),/Expires=/);
+      } finally {
+        await runtime.shutdown("TEST");
+        runtime.server.closeAllConnections();
+      }
+      assert.equal(calls.shutdown, 1);
+    });
+
+  },
+  "schema": () => {
+    const {test}=require('node:test');
+    const assert=require('node:assert/strict');
+    const {initialize,verify}=require('../src/services/schema');
+
+    test('canonical initialization creates an empty schema once, seeds stopped PAPER, and refuses incompatible columns',async()=>{
+      const tables=new Map(),indexes=new Map(),configurations=[];
+      const qi={
+        showAllTables:async()=>[...tables.keys()],
+        createTable:async(name,attributes)=>{assert.equal(tables.has(name),false);tables.set(name,{...attributes});indexes.set(name,[]);},
+        describeTable:async name=>tables.get(name),
+        showIndex:async name=>indexes.get(name),
+        addIndex:async(name,fields,options)=>indexes.get(name).push({...options,fields}),
+      };
+      const model=(name,attributes)=>({getTableName:()=>name,getAttributes:()=>attributes,options:{indexes:[]}});
+      const db={sequelize:{getQueryInterface:()=>qi},Configuration:{...model('Configurations',{id:{},policy:{}}),findOrCreate:async({where,defaults})=>{
+        if(!configurations.length)configurations.push({...where,...defaults});return [configurations[0],configurations.length===1];
+      }},Position:model('Positions',{id:{},mode:{},status:{},symbol:{},closedAt:{}})};
+      await initialize(db);await initialize(db);await verify(db);
+      assert.equal(tables.size,2);assert.equal(configurations.length,1);
+      assert.equal(configurations[0].mode,'PAPER');assert.equal(configurations[0].state,'STOPPED');
+      assert.equal(configurations[0].paperBalance,0);assert.equal(configurations[0].policy.riskProfile,'BALANCED');
+      assert.equal(indexes.get('Positions').length,2);
+      delete tables.get('Configurations').policy;
+      await assert.rejects(initialize(db),/incompatible/);await assert.rejects(verify(db),/incompatible/);
+      assert.equal(tables.get('Configurations').policy,undefined,'no destructive implicit schema repair');
+    });
+
+  },
+  "setup-dependencies": () => {
+    const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+    const h=require('../../scripts/setup-helpers');
+    test('setup clean/repeat/manifest/lock/missing dependency: install only when needed; propagate install failures',()=>{
+      const dir=fs.mkdtempSync(path.join(os.tmpdir(),'v3-setup-unit-')),calls=[];
+      try{
+        fs.writeFileSync(path.join(dir,'package.json'),JSON.stringify({dependencies:{example:'1.0.0'}}));fs.writeFileSync(path.join(dir,'package-lock.json'),'{}');
+        const dependency=path.join(dir,'node_modules','example','package.json');
+        const run=(args)=>{calls.push(args[0]);if(args[0]==='ci'){fs.mkdirSync(path.dirname(dependency),{recursive:true});fs.writeFileSync(dependency,'{}');}else if(!fs.existsSync(dependency))throw Error('npm ls: missing example');};
+        assert.equal(h.ensureDependencies(dir,{run}).installed,true);assert.deepEqual(calls,['ci','ls']);
+        assert.equal(h.ensureDependencies(dir,{run}).installed,false);assert.deepEqual(calls,['ci','ls','ls']);
+        fs.appendFileSync(path.join(dir,'package-lock.json'),'\n');assert.equal(h.ensureDependencies(dir,{run}).installed,true);
+        fs.unlinkSync(dependency);assert.equal(h.ensureDependencies(dir,{run}).installed,true);
+        fs.writeFileSync(path.join(dir,'package.json'),JSON.stringify({dependencies:{example:'1.1.0'}}));assert.equal(h.ensureDependencies(dir,{run}).installed,true);
+        fs.appendFileSync(path.join(dir,'package-lock.json'),'\n');assert.throws(()=>h.ensureDependencies(dir,{run:()=>{throw Error('installation failure');}}),/installation failure/);
+      }finally{assert.ok(path.resolve(dir).startsWith(path.resolve(os.tmpdir())+path.sep));fs.rmSync(dir,{recursive:true,force:true});}
+    });
+    test('root npm install has no recursive lifecycle; setup remains the canonical install command',()=>{
+      const p=require('../../package.json'),lock=require('../../package-lock.json');assert.equal(p.scripts.postinstall,undefined);assert.equal(p.scripts['install:all'],undefined);assert.equal(lock.packages[''].hasInstallScript,undefined);assert.equal(p.scripts.setup,'node scripts/setup.js');
+    });
+    test('unavailable configured MySQL fails clearly without provisioning or changing secrets',async()=>{
+      const original=h.mysql;const {prepareMySql}=require('../../scripts/setup');let reads=0;
+      const config={DB_HOST:'127.0.0.1',DB_PORT:'1',DB_NAME:'existing',DB_USER:'v3user',DB_PASSWORD:'fixture-secret'};
+      h.mysql=()=>({createConnection:async()=>{reads++;throw Object.assign(Error('offline'),{code:'ECONNREFUSED'});}});
+      try{await assert.rejects(prepareMySql(config),/MySQL 8\+ is required/);assert.equal(reads,1);assert.equal(config.DB_PASSWORD,'fixture-secret');}finally{h.mysql=original;}
+    });
+
+  },
+  "dashboard": () => {
+    const { test } = require("node:test"),
+      assert = require("node:assert/strict");
+    const { activityMessage } = require("../src/services/dashboard");
+    test("QA notification disable does not send and a strict connection test reports disabled instead of success", async () => {
+      const original = process.env.DISABLE_NOTIFICATIONS;
+      const cryptoPath = require.resolve("../src/utils/crypto");
+      const originalCrypto = require.cache[cryptoPath];
+      require.cache[cryptoPath] = {
+        exports: {
+          decrypt: () =>
+            assert.fail("Disabled notifications must not decrypt credentials"),
+        },
+      };
+      process.env.DISABLE_NOTIFICATIONS = "true";
+      try {
+        const service = new (require("../src/services/telegram"))();
+        assert.deepEqual(await service.send("QA"), { ok: false, disabled: true });
+        await assert.rejects(service.send("QA", { strict: true }), {
+          code: "TELEGRAM_DISABLED_BY_SERVER",
+        });
+      } finally {
+        if (originalCrypto) require.cache[cryptoPath] = originalCrypto;
+        else delete require.cache[cryptoPath];
+        if (original == null) delete process.env.DISABLE_NOTIFICATIONS;
+        else process.env.DISABLE_NOTIFICATIONS = original;
+      }
+    });
+
+    test("global activity translates actual Futures events without exposing strategy or lifecycle codes", () => {
+      assert.equal(
+        activityMessage({
+          type: "ENGINE_STATE_CHANGED",
+          metadata: { to: "STOPPED" },
+        }),
+        "Futuros se detuvo",
+      );
+      assert.equal(
+        activityMessage({
+          type: "ENGINE_DEGRADATION_ESCALATED",
+          metadata: { to: "DEGRADED" },
+        }),
+        "Futuros necesita atención",
+      );
+      assert.equal(
+        activityMessage({
+          type: "POSITION_OPENED",
+          message: "PAPER BTCUSDT LONG · MEAN_REVERSION",
+        }),
+        "Futuros abrió BTCUSDT LONG",
+      );
+      assert.equal(
+        activityMessage({
+          type: "POSITION_CLOSED",
+          message: "ETHUSDT STOP_LOSS · -1.20",
+        }),
+        "Futuros cerró ETHUSDT",
+      );
+    });
+
+  },
+  "presentation": () => {
+    const { test } = require('node:test');
+    const assert = require('node:assert/strict');
+    require('./helpers');
+    const { marketCounters } = require('../src/services/market-counters');
+    const { summary, detail } = require('../src/services/decision-view');
+    test('market counters count full universe separately from analyzed and watched contracts', () => {
+      const engine={universe:{total:600,rows:Array.from({length:600},(_,i)=>({eligible:i<142}))},lastAnalyzedCount:50,watchRows:Array(10).fill({}),lastScan:new Date(),cycleId:'scan'};
+      assert.deepEqual(marketCounters(engine,3),{universe:600,eligible:142,analyzed:50,activeWatch:10,opportunitiesInEvaluation:3,lastScan:engine.lastScan,cycleId:'scan'});
+      engine.market={streams:new Map()};
+      assert.equal(marketCounters(engine).activeWatch,0);
+      engine.watchRows=[{symbol:'BTCUSDT'},{symbol:'ETHUSDT'}];
+      engine.market.streams.set('BTCUSDT',{});
+      assert.equal(marketCounters(engine).activeWatch,1);
+    });
+    test('opportunity presentation translates historical reasons and uses a canonical state label', () => {
+      const op={id:1,status:'REJECTED_SETUP_NO_LONGER_VALID',strategy:'TREND_PULLBACK',decisionHistory:{terminal:{reason:'Volume pace insuficiente o todavía no fiable.'}}};
+      assert.equal(summary(op).statusLabel,'Confirmación perdida');
+      const view=detail(op);
+      assert.equal(view.conclusion,'No se abrió una posición porque la señal dejó de cumplir sus condiciones de confirmación.');
+      assert.equal(view.reasonDetail,'El ritmo de volumen fue insuficiente o todavía no era fiable.');
+      assert.equal(summary({...op,status:'EXPIRED'}).statusLabel,'Expirada');
+      assert.equal(summary({...op,status:'EXECUTED'}).statusLabel,'Ejecutada');
+      for (const state of ['REJECTED_ENGINE_VERSION', 'REJECTED_ENTRY_GUARD', 'REJECTED_ENTRY_NO_FILL', 'REJECTED_PRE_ORDER_RISK', 'REJECTED_EXPOSURE'])
+        assert.notEqual(summary({...op,status:state}).statusLabel,'Descartada');
+      const timeline=detail({...op,decisionHistory:{...op.decisionHistory,lifecycle:[{type:'MOMENTUM_RECOVERED',at:new Date()}]}}).timeline;
+      assert.equal(timeline[0].title,'Recuperación de impulso');
+    });
+    test('reason mapper separates and deduplicates confirmation failures for every contract', () => {
+      const {reasonItems}=require('../src/services/decision-view');
+      assert.deepEqual(reasonItems('Confirmación perdida: Recuperación de impulso no vigente; El ritmo de volumen era insuficiente o todavía no fiable; Recuperación de impulso no vigente.'),
+        ['La recuperación del impulso dejó de ser válida.','El ritmo de volumen fue insuficiente o todavía no era fiable.']);
+    });
+    test('scanner projects persisted score/confidence, sorts nulls last and preserves actual Active Watch', () => {
+      const {projectRows}=require('../src/services/scanner-view');
+      const rows=projectRows({rows:['NULL','BBB','AAA','CCC'].map(symbol=>({symbol})),watchlist:[{symbol:'BBB'}]},
+        [{symbol:'BBB',watchPriorityScore:65.5,confidence:45.6539281},{symbol:'AAA',watchPriorityScore:65.5,confidence:50},{symbol:'CCC',watchPriorityScore:70,confidence:20}]);
+      assert.deepEqual(rows.map(r=>r.symbol),['CCC','AAA','BBB','NULL']);
+      assert.equal(rows[2].confidence,45.6539281);assert.equal(rows[2].activeWatch,true);
+      assert.equal(rows[3].score,null);assert.equal(rows[3].activeWatch,false);
+    });
+
+    test('opportunity detail exposes stored exchange tick and participation without changing levels',()=>{const op={id:99,status:'DETECTED',symbol:'ZECUSDT',strategy:'TREND_PULLBACK',direction:'LONG',entryReference:1307.94,stopPrice:1290,targetPrice:1340,features:{exchangeFilters:[{filterType:'PRICE_FILTER',tickSize:'0.01'}],'5m':{volumePaceNormalized:.83}}};const result=detail(op);assert.equal(result.tickSize,'0.01');assert.equal(result.participation,.83);assert.equal(result.tradePlan.entry,1307.94);});
+
+  },
 });

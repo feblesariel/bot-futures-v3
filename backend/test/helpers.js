@@ -3,7 +3,7 @@ const modelPath = require.resolve('../src/models');
 const configPath = require.resolve('../src/config');
 const models = {};
 // Unit tests cannot load the real Sequelize models, .env, DB or account.
-// An unexpected persistence call fails immediately. Each file runs isolated.
+// An unexpected persistence call fails immediately. Each case group runs isolated.
 const db = new Proxy(models, { get(target, key) {
   if (key in target) return target[key];
   throw Error(`Unexpected database access in unit test: ${String(key)}`);
@@ -15,3 +15,38 @@ function service(name) { return require(path.join(__dirname,'../src/services',na
 function row(values) { return {...values,async update(next){Object.assign(this,next);return this;},set(next){Object.assign(this,next);},toJSON(){const copy={...this};delete copy.update;delete copy.set;delete copy.toJSON;return copy;}}; }
 const noNetwork = new Proxy({}, {get(target,key){throw Error(`Network/account access forbidden in unit test: ${String(key)}`);}});
 module.exports={service,resetModels,row,noNetwork};
+
+// Use the same domain file in the child, selecting one case group before registration.
+// Keep individual assertions in their domain; no generated tests or result files.
+function runIsolatedSuites(suites) {
+  const assert = require('node:assert/strict');
+  const selected = process.env.TRADING_V3_TEST_CASE;
+  if (selected) {
+    if (!Object.hasOwn(suites, selected)) throw Error('Unknown domain case: ' + selected);
+    suites[selected]();
+    return;
+  }
+  const { test } = require('node:test');
+  const { spawn } = require('node:child_process');
+  const filename = module.parent.filename;
+  for (const name of Object.keys(suites)) test(name, { timeout: 180000 }, async () => {
+    const env = { ...process.env, TRADING_V3_TEST_CASE: name };
+    // The parent runner's V8 reporting channel belongs to its own child only.
+    delete env.NODE_TEST_CONTEXT;
+    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1', filename], {
+      env, windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
+    const code = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    const count = output.match(/# tests (\d+)/)?.[1];
+    assert.equal(code, 0, output);
+    assert.ok(Number(count) > 0, 'The isolated case group must execute assertions');
+    console.log(name + ': ' + count + ' tests passed');
+  });
+}
+module.exports.runIsolatedSuites = runIsolatedSuites;

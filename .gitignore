@@ -22,7 +22,9 @@ coverage/
 /cache/
 *.tsbuildinfo
 
-# Run-specific reports may contain private account/trade data
+# Research artifacts and runtime outputs must never be versioned
+/evidence/
+/research-results/
 /reports/
 /validation/
 /visual/
@@ -37,6 +39,9 @@ playwright-report/
 *.tmp
 *.bak
 *.old
+*.dump
+*.sql.gz
+*.backup
 
 # OS/editor files
 .DS_Store

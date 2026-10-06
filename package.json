@@ -3,9 +3,6 @@
   "private": true,
   "scripts": {
     "test": "npm --prefix backend test && npm --prefix frontend test",
-    "soak": "node scripts/soak.js",
-    "soak:live-mock": "node scripts/soak-live-mock.js",
-    "chaos": "node scripts/chaos.js",
     "setup": "node scripts/setup.js",
     "doctor": "node scripts/doctor.js",
     "docs:check": "node scripts/check-docs.js",
