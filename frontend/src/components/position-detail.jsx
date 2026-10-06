@@ -160,6 +160,8 @@ const titles = {
   TRAILING_STOP: "Protección dinámica",
   BREAK_EVEN_CLOSE: "Cierre en el punto de equilibrio",
   MANUAL_CLOSE: "Cierre manual",
+  MANUAL_BINANCE_CLOSE: "Cierre manual en Binance",
+  MANUAL_BINANCE_PARTIAL: "Reducción manual en Binance",
   POSITION_CLOSED: "Posición cerrada",
   RECOVERY_RECONCILIATION: "Estado recuperado y verificado",
 };
@@ -174,7 +176,7 @@ function PositionTimeline({ position, pending }) {
     if(event.type === "OPPORTUNITY_CONFIRMED") return "La señal superó la confirmación configurada.";
     if (event.type === "POSITION_OPENED")
       return `Entrada ${level(d.entryPrice)}`;
-    if (event.type === "PARTIAL_EXIT")
+    if (["PARTIAL_EXIT", "MANUAL_BINANCE_PARTIAL"].includes(event.type))
       return `${d.percentage == null ? "Parcial" : percent(d.percentage)}${d.triggerR != null ? ` al alcanzar ${formatR(d.triggerR)}` : ""} · ${d.netPnl == null ? `PnL por precio ${cash(d.grossPnl)} · comisión por valorar` : `${cash(d.netPnl)} realizados`}`;
     if (
       ["BREAK_EVEN_ACTIVATED", "TRAILING_ACTIVATED", "STOP_MOVED"].includes(
@@ -381,6 +383,7 @@ export default function PositionDetail({ position, close, onReview }) {
               ? "No se pudo confirmar la protección en Binance y V3 cerró la posición para evitar exposición sin Stop."
               : status(position.closeReason)}
           </p>
+          {position.closeReason === 'MANUAL_BINANCE_CLOSE' && <small>Origen del cierre: Binance externo/manual</small>}
         </div>
       )}
       <section className="position-section">

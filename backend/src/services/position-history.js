@@ -49,6 +49,7 @@ function closeEventType(reason) {
     TAKE_PROFIT: 'TAKE_PROFIT', STOP_LOSS: 'STOP_LOSS', TRAILING_STOP: 'TRAILING_STOP',
     BREAK_EVEN: 'BREAK_EVEN_CLOSE', BREAK_EVEN_CLOSE: 'BREAK_EVEN_CLOSE',
     MANUAL: 'MANUAL_CLOSE', MANUAL_CLOSE: 'MANUAL_CLOSE', TIME_STOP: 'TIME_STOP_TRIGGERED',
+    MANUAL_BINANCE_CLOSE: 'MANUAL_BINANCE_CLOSE',
   })[reason] || 'POSITION_CLOSED';
 }
 function resolvedCloseReason(position, events=[]) {
@@ -62,7 +63,8 @@ function resolvedCloseReason(position, events=[]) {
 }
 
 function projectPositionHistory(position, orders = [], fills = [], operationalEvents = [], now = new Date()) {
-  const p = {...plain(position),closeReason:resolvedCloseReason(position,operationalEvents)};
+  const p = {...plain(position),closeReason:resolvedCloseReason(position,operationalEvents),
+    closedAt:position.thesis?.executionState?.closedFillAt || position.closedAt};
   orders = orders.map(plain); fills = fills.map(plain); operationalEvents = operationalEvents.map(plain);
   if (p.managedByBot === false || p.strategy === 'IMPORTED') return null;
   const historical = historicalSize(p, orders, fills) || {};
@@ -205,7 +207,7 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
 
   let beforeQuantity = historical.quantity;
   const filledExitOrders = orders
-    .filter(order => ['PARTIAL', 'CLOSE'].includes(order.kind) || String(order.kind || '').startsWith('SL') || String(order.kind || '').startsWith('TP'))
+    .filter(order => ['PARTIAL', 'CLOSE', 'MANUAL_BINANCE_CLOSE', 'MANUAL_BINANCE_PARTIAL'].includes(order.kind) || String(order.kind || '').startsWith('SL') || String(order.kind || '').startsWith('TP'))
     .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
   for (const order of filledExitOrders) {
     const related = exitFills.filter(fill => String(fill.orderId) === String(order.id));
@@ -222,9 +224,9 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     const riskBefore = initialRisk != null && historical.quantity > 0 && beforeQuantity != null ? initialRisk * beforeQuantity / historical.quantity : null;
     const riskAfter = initialRisk != null && historical.quantity > 0 && afterQuantity != null ? initialRisk * afterQuantity / historical.quantity : null;
     const eventAt = related.map(fill => iso(fill.executedAt)).filter(Boolean).sort().at(-1) || iso(order.updatedAt) || iso(order.createdAt);
-    const reason = order.kind === 'PARTIAL' ? 'PARTIAL_TAKE_PROFIT' : String(order.kind).startsWith('TP') ? 'TAKE_PROFIT' : p.closeReason || p.exitState?.lastExitReason || (String(order.kind).startsWith('SL') ? 'STOP_LOSS' : 'CLOSE');
+    const reason = order.kind.startsWith('MANUAL_BINANCE_') ? order.kind : order.kind === 'PARTIAL' ? 'PARTIAL_TAKE_PROFIT' : String(order.kind).startsWith('TP') ? 'TAKE_PROFIT' : p.closeReason || p.exitState?.lastExitReason || (String(order.kind).startsWith('SL') ? 'STOP_LOSS' : 'CLOSE');
     timeline.push({
-      id: `exit:${order.id}`, type: order.kind === 'PARTIAL' ? 'PARTIAL_EXIT' : closeEventType(reason), at: eventAt,
+      id: `exit:${order.id}`, type: order.kind === 'MANUAL_BINANCE_PARTIAL' ? 'MANUAL_BINANCE_PARTIAL' : order.kind === 'PARTIAL' ? 'PARTIAL_EXIT' : closeEventType(reason), at: eventAt,
       reason, orderId: order.id,
       data: {
         triggerR: order.kind === 'PARTIAL' ? positive(rules.partialAtR) : null,
@@ -283,7 +285,7 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     lastReason: lastStopUpdate?.reason || (initialStop === currentStop ? 'INITIAL_STOP' : null),
     updates: stopUpdates.map(update => ({ at: iso(update.at), price: Number(update.price), reason: update.reason || null })),
   };
-  return { strategyEngineVersion:p.versionSnapshot?.strategyEngineVersion||p.policySnapshot?.strategyEngineVersion||'3',exitPolicy:p.exitState?.targetPolicy||p.thesis?.opportunity?.exitPolicy||{mode:'HARD_TARGET',hardStopRequired:true,hardTargetRole:'FINAL'},excursion:p.exitState?.excursion||null,closeReason:p.closeReason,initialExposure, currentExposure, realizedResult, unrealizedResult, riskEvolution, stopEvolution, managementState, managementTimeline };
+  return { strategyEngineVersion:p.versionSnapshot?.strategyEngineVersion||p.policySnapshot?.strategyEngineVersion||'3',exitPolicy:p.exitState?.targetPolicy||p.thesis?.opportunity?.exitPolicy||{mode:'HARD_TARGET',hardStopRequired:true,hardTargetRole:'FINAL'},excursion:p.exitState?.excursion||null,closeReason:p.closeReason,closeOrigin:p.closeReason==='MANUAL_BINANCE_CLOSE'?'BINANCE_EXTERNAL':null,initialExposure, currentExposure, realizedResult, unrealizedResult, riskEvolution, stopEvolution, managementState, managementTimeline };
 }
 
 module.exports = { historicalSize, projectPositionHistory, resolvedCloseReason };

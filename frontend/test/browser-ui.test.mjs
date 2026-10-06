@@ -68,7 +68,7 @@ test(
     let connectionsConfigured=false, binanceSaves=0, telegramSaves=0;
     let backendOffline = false;
     const reviewRequests=[],historyRequests=[];
-    let historyEmpty=false,sessionAuthenticated=true,historyPresentationProbe=false;
+    let historyEmpty=false,sessionAuthenticated=true,historyPresentationProbe=false,historyManualProbe=false;
     const at=new Date().toISOString();
     const position={tickSize:'0.01',id:1,symbol:'BTCUSDT',mode:'PAPER',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,entryPrice:60000,currentPrice:60300,markPrice:60300,quantity:.01,remainingQuantity:.01,notional:600,margin:200,leverage:3,initialRiskUsd:12,plannedRiskUsd:12,stopPrice:58800,currentStop:58800,targetPrice:62640,unrealizedPnl:3,currentR:.25,fees:.27,funding:0,netPnl:-.27,openedAt:at,policySnapshot:p,thesis:{initialExecution:{entryPrice:60000,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12},opportunity:{strategy:'TREND_PULLBACK',regime:'TREND_UP',regimeConfidence:72,score:74,expectedRR:2.2,reasons:['Corrección observada y recuperación de momentum con estructura intacta.']}}};
     position.exitState={stopUpdates:[{reason:'BREAK_EVEN',price:60050,at}]}; position.currentStop=60050;
@@ -116,6 +116,7 @@ test(
                   const be=value.managementTimeline.find(e=>e.type==='BREAK_EVEN_ACTIVATED');
                   value.managementTimeline.push({...be}); // Duplicate identity tests frontend defense.
                   if(u.pathname.endsWith('/21'))value={...value,id:21,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT'};
+                  if(historyManualProbe)value={...value,closeReason:'MANUAL_BINANCE_CLOSE',closeOrigin:'BINANCE_EXTERNAL'};
                 }
                 if(u.pathname === '/api/decision-opportunities') {
                   opportunityRequests.push(Object.fromEntries(u.searchParams));
@@ -522,6 +523,11 @@ test(
           await until('!!document.querySelector("[role=dialog]")');
           await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
           assert.equal(historyRequests.at(-1).page,'2');assert.equal(historyRequests.at(-1).pageSize,'20');
+          historyManualProbe=true;
+          await evaluate('[...document.querySelectorAll(".history-card button")].find(b=>b.textContent.trim()==="Detalle").click()');
+          await until('document.querySelector("[role=dialog]")?.innerText.includes("Cierre manual en Binance")');
+          assert.equal(await evaluate('document.querySelector("[role=dialog]").innerText.includes("Origen del cierre: Binance externo/manual")'),true);
+          await evaluate('document.querySelector("[aria-label=Cerrar]").click()');historyManualProbe=false;
           const change=async(label,value)=>evaluate(`(()=>{const e=document.querySelector('[aria-label="${label}"]');Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));})()`);
           await change('Estrategia','TREND_PULLBACK');await until('document.querySelectorAll(".history-card tbody tr").length===20');assert.equal(historyRequests.at(-1).page,'1');
           await change('Dirección','LONG');await change('Motivo de cierre','TAKE_PROFIT');await change('Período','7d');

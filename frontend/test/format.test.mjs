@@ -5,6 +5,13 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../src/format.js', import.meta.url), 'utf8');
 const format = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
+test('Binance interventions have explicit labels distinct from V3 manual close and TP', () => {
+  assert.equal(format.status('MANUAL_BINANCE_CLOSE'), 'Cierre manual en Binance');
+  assert.equal(format.status('MANUAL_BINANCE_PARTIAL'), 'Reducción manual en Binance');
+  assert.notEqual(format.status('MANUAL_BINANCE_CLOSE'), format.status('MANUAL_CLOSE'));
+  assert.notEqual(format.status('MANUAL_BINANCE_CLOSE'), format.status('TAKE_PROFIT'));
+});
+
 test('freshness timestamp uses HH:mm:ss locally, consistent timezone overrides and no invented date',()=>{
   const at='2026-10-04T05:03:24.000Z';
   assert.equal(format.dataTimestamp(at,'UTC'),'Actualizado 05:03:24');

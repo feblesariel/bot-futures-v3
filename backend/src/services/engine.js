@@ -2095,14 +2095,15 @@ class AutonomousEngine {
       throw error;
     });
   }
-  async syncLiveAccounting(position) {
+  async syncLiveAccounting(position, context = {}) {
+    const endTime = position.closedAt ? new Date(position.thesis?.executionState?.closedFillAt || position.thesis?.manualBinanceIntervention?.closedAt || position.closedAt).getTime() : Date.now();
     const startTime = Math.max(
       0,
       new Date(position.openedAt || position.createdAt).getTime() - 60000,
     );
     const [trades, income] = await Promise.all([
-      this.binance.trades(position.symbol, { startTime, limit: 1000 }),
-      this.binance.income({ symbol: position.symbol, startTime, endTime: position.closedAt ? new Date(position.closedAt).getTime() : Date.now() }),
+      this.binance.trades(position.symbol, { startTime, endTime, limit: 1000 }),
+      this.binance.income({ symbol: position.symbol, startTime, endTime }),
     ]);
     const intents = await db.Order.findAll({ where: { mode: 'LIVE', positionId: position.id } });
     let orderHistory=null;
@@ -2111,14 +2112,15 @@ class AutonomousEngine {
     for (const intent of intents.filter(o=>(o.kind==='ENTRY'||!o.exchangeOrderId) && !o.kind.startsWith('SL') && !o.kind.startsWith('TP'))) {
       let remoteOrder = await this.lookupLiveIntent(position, intent);
       if(!remoteOrder && ['ENTRY','CLOSE','PARTIAL'].includes(intent.kind) && Date.now()-new Date(position.openedAt || position.createdAt).getTime()>=30000){
-        orderHistory ||= await this.binance.allOrders(position.symbol,{startTime,endTime:Date.now(),limit:1000});
+        orderHistory ||= await this.binance.allOrders(position.symbol,{startTime,endTime,limit:1000});
         if(orderHistory.length>=1000&&!orderHistory.evidenceComplete)throw Object.assign(Error('Historial de órdenes Binance incompleto; no se resuelve intent.'),{code:'LIVE_ORDERS_INCOMPLETE'});
         remoteOrder=orderHistory.find(order=>order.clientOrderId===intent.clientOrderId)||null;
       }
       if (remoteOrder) await intent.update({exchangeOrderId:String(remoteOrder.orderId),status:remoteOrder.status,filledQuantity:remoteOrder.executedQty,averagePrice:remoteOrder.avgPrice});
     }
-    const ownIds = new Set(intents.filter(o => o.exchangeOrderId && !o.kind.startsWith('SL') && !o.kind.startsWith('TP')).map(o => String(o.exchangeOrderId)));
-    const intentByExchangeId = new Map(intents.filter(o => o.exchangeOrderId && !o.kind.startsWith('SL') && !o.kind.startsWith('TP')).map(o => [String(o.exchangeOrderId), o]));
+    const intervention = require('./manual-binance-intervention');
+    const ownIds = new Set(intents.filter(o => o.exchangeOrderId && !intervention.observed(o.kind) && !o.kind.startsWith('SL') && !o.kind.startsWith('TP')).map(o => String(o.exchangeOrderId)));
+    const intentByExchangeId = new Map(intents.filter(o => o.exchangeOrderId && !intervention.observed(o.kind) && !o.kind.startsWith('SL') && !o.kind.startsWith('TP')).map(o => [String(o.exchangeOrderId), o]));
     const protectiveKinds = new Map();
     for (const intent of intents.filter(o => o.kind.startsWith('SL') || o.kind.startsWith('TP'))) {
       if(intent.status==='INVALID_REFERENCE')continue;
@@ -2144,8 +2146,58 @@ class AutonomousEngine {
       }
       if (remote?.actualOrderId) { ownIds.add(String(remote.actualOrderId)); protectiveKinds.set(String(remote.actualOrderId), intent.kind); intentByExchangeId.set(String(remote.actualOrderId), intent); }
     }
-    const ownedTrades = require('./live-trades').uniqueTrades(trades.filter(t => ownIds.has(String(t.orderId))));
+    let ownedTrades = require('./live-trades').uniqueTrades(trades.filter(t => ownIds.has(String(t.orderId))));
     if (trades.length >= 1000 && !trades.evidenceComplete) throw Object.assign(Error('El historial LIVE requiere paginación adicional antes de confirmar contabilidad.'), { code: 'LIVE_TRADES_INCOMPLETE' });
+    let manualIntervention = null;
+    const foreign = trades.filter(t => !ownIds.has(String(t.orderId)) && n(t.time) >= new Date(position.openedAt || position.createdAt).getTime() &&
+      String(t.positionSide || 'BOTH') === String(position.exchangeSnapshot?.positionSide || 'BOTH'));
+    if (position.managedByBot && foreign.length) {
+      this.reconciliationHealth().verifyExternal(position);
+      if (!position.thesis?.manualBinanceIntervention) {
+        await position.update({ thesis: { ...position.thesis, manualBinanceIntervention: { state: 'VERIFYING', source: 'BINANCE_EXTERNAL' } } });
+        await this.events.add('EXTERNAL_POSITION_CHANGE', `Detectamos un cambio externo en ${position.symbol}. Verificando con Binance.`, 'INFO', { positionId: position.id, symbol: position.symbol });
+      }
+      orderHistory ||= await this.binance.allOrders(position.symbol, { startTime, endTime, limit: 1000 });
+      const native = context.remoteQuantity == null ? (await this.binance.positions()).find(p => p.symbol === position.symbol &&
+        String(p.positionSide || 'BOTH') === String(position.exchangeSnapshot?.positionSide || 'BOTH')) : null;
+      const entries = intents.filter(o => o.kind === 'ENTRY'), entrySide = position.side === 'LONG' ? 'BUY' : 'SELL';
+      const entryProven = entries.length && entries.every(o => o.clientOrderId?.startsWith(`BOTV3_${position.id}_`) &&
+        ['FILLED','CANCELED','CANCELLED','EXPIRED','EXPIRED_IN_MATCH'].includes(o.status) && o.exchangeOrderId && n(o.filledQuantity) > 0) &&
+        Math.abs(entries.reduce((sum,o)=>sum+n(o.filledQuantity),0)-ownedTrades.filter(t=>t.side===entrySide).reduce((sum,t)=>sum+n(t.qty),0)) <= 1e-8;
+      const ambiguous = intents.some(o => !intervention.observed(o.kind) && !liveExecutionState.protective(o.kind) && liveExecutionState.unresolved(o)) ||
+        require('./stop-replacement').active(position.thesis?.stopReplacement);
+      manualIntervention = entryProven && !ambiguous ? intervention.proveReduction({ position, ownedTrades, allTrades: trades,
+        remoteOrders: orderHistory, remoteQuantity: position.status === 'CLOSED' && position.thesis?.executionState?.orderResolutionState === 'CLOSE_CONFIRMED' ? 0 : context.remoteQuantity ?? n(native?.positionAmt),
+        peers: context.peers || await db.Position.findAll({ where: { mode: 'LIVE', symbol: position.symbol, status: activeStatuses } }),
+        complete: orderHistory.length < 1000 || orderHistory.evidenceComplete === true }) :
+        { state: 'BLOCKED', blocker: ambiguous ? 'INTENT_UNRESOLVED' : 'OWNED_ENTRY_UNPROVEN' };
+      if (manualIntervention.state === 'CONFIRMED') {
+        for (const remoteOrder of manualIntervention.orders) {
+          const orderFills = manualIntervention.trades.filter(t => String(t.orderId) === String(remoteOrder.orderId));
+          const [record] = await db.Order.findOrCreate({ where: { clientOrderId: remoteOrder.clientOrderId }, defaults: {
+            mode: 'LIVE', positionId: position.id, symbol: position.symbol, kind: manualIntervention.resolvedAs,
+            exchangeOrderId: String(remoteOrder.orderId), status: remoteOrder.status, side: remoteOrder.side,
+            quantity: remoteOrder.origQty, filledQuantity: remoteOrder.executedQty, averagePrice: remoteOrder.avgPrice,
+          } });
+          if (record.mode !== 'LIVE' || Number(record.positionId) !== Number(position.id) || record.symbol !== position.symbol ||
+              !intervention.observed(record.kind) || String(record.exchangeOrderId) !== String(remoteOrder.orderId) ||
+              record.side !== remoteOrder.side || Math.abs(n(record.averagePrice)-n(remoteOrder.avgPrice)) > 1e-8 ||
+              Math.abs(n(record.filledQuantity)-orderFills.reduce((sum,t)=>sum+n(t.qty),0)) > intervention.tolerance(position.exchangeSnapshot?.step))
+            throw Object.assign(Error('La orden externa observada contradice su atribución persistida.'), { code: 'LIVE_ACCOUNTING_INVALID' });
+          if (!intents.some(o => o.id === record.id)) intents.push(record);
+          intentByExchangeId.set(String(remoteOrder.orderId), record);
+        }
+        ownedTrades = require('./live-trades').uniqueTrades([...ownedTrades, ...manualIntervention.trades]);
+      } else if (manualIntervention.state === 'BLOCKED') {
+        // A later external conflict must not erase an earlier proved partial.
+        // Retain only previously attributed IDs still present in native history;
+        // the immutable Fill/commission checks below validate their replay.
+        const confirmed = new Set(position.thesis?.manualBinanceIntervention?.confirmedTradeIds || []);
+        const previous = trades.filter(t=>confirmed.has(String(t.id)) && intents.some(o=>intervention.observed(o.kind) && String(o.exchangeOrderId)===String(t.orderId)));
+        for (const t of previous) intentByExchangeId.set(String(t.orderId), intents.find(o=>intervention.observed(o.kind) && String(o.exchangeOrderId)===String(t.orderId)));
+        ownedTrades = require('./live-trades').uniqueTrades([...ownedTrades, ...previous]);
+      }
+    }
     for (const trade of ownedTrades) {
       const intent = intentByExchangeId.get(String(trade.orderId));
       const [fill] = await db.Fill.findOrCreate({
@@ -2177,6 +2229,11 @@ class AutonomousEngine {
       });
       if(fill.commissionAsset!==trade.commissionAsset || !Number.isFinite(Number(fill.commission)) || Math.abs(n(fill.commission)-n(trade.commission))>1e-12 || Math.abs(n(fill.quantity)-n(trade.qty))>1e-8)
         throw Object.assign(Error('Fill persistido no coincide con la comisión/cantidad confirmada por Binance.'),{code:'LIVE_ACCOUNTING_INVALID'});
+      if (intervention.observed(intent?.kind) && (fill.side !== trade.side ||
+          Math.abs(n(fill.quantity)-n(trade.qty)) > intervention.tolerance(position.exchangeSnapshot?.step) ||
+          Math.abs(n(fill.price)-n(trade.price)) > 1e-8 || Math.abs(n(fill.realizedPnl)-n(trade.realizedPnl)) > 1e-10 ||
+          (fill.orderId && Number(fill.orderId) !== Number(intent.id))))
+        throw Object.assign(Error('Fill externo persistido contradice precio, resultado o identidad Binance.'), { code: 'LIVE_ACCOUNTING_INVALID' });
       if (!fill.orderId && intent?.id) await fill.update({ orderId: intent.id });
     }
     const previousAccounting=position.thesis?.commissionAccounting;
@@ -2190,7 +2247,7 @@ class AutonomousEngine {
     const gross = ownedTrades.reduce((sum, trade) => sum + n(trade.realizedPnl), 0);
     if (income.some(item=>item.incomeType === 'FUNDING_FEE' && n(item.income) !== 0 && item.asset !== position.settlementAsset)) throw Object.assign(Error('Funding en una moneda distinta: requiere valuación confirmada.'),{code:'LIVE_ACCOUNTING_INVALID'});
     const fundingEvents = income
-      .filter((item) => item.incomeType === "FUNDING_FEE" && n(item.time) >= new Date(position.openedAt || position.createdAt).getTime() && (!position.closedAt || n(item.time) <= new Date(position.closedAt).getTime()))
+      .filter((item) => item.incomeType === "FUNDING_FEE" && n(item.time) >= new Date(position.openedAt || position.createdAt).getTime() && (!position.closedAt || n(item.time) <= endTime))
       .map(item => ({
         id: `LIVE:${item.tranId || `${item.time}:${item.income}`}`,
         at: new Date(n(item.time)).toISOString(),
@@ -2221,7 +2278,19 @@ class AutonomousEngine {
       partialTaken: Boolean(position.partialTaken || partialFilled),
       fees: commissions,
       entryFee: commissionAccounting.status !== 'VALUED' ? null : commissionAccounting.commissions.filter(item=>intentByExchangeId.get(item.orderId)?.kind === 'ENTRY').reduce((sum,item)=>sum+item.convertedAmount,0),
-      thesis:{...position.thesis,commissionAccounting},
+      thesis:{...position.thesis,commissionAccounting,...(manualIntervention ? { manualBinanceIntervention: {
+        ...position.thesis?.manualBinanceIntervention, state: manualIntervention.state, blocker: manualIntervention.blocker || null,
+        resolvedAs: manualIntervention.resolvedAs || null, source: 'BINANCE_EXTERNAL', verifiedAt: new Date().toISOString(),
+        orderIds: manualIntervention.orders?.map(o=>String(o.orderId)) || [],
+        tradeIds: manualIntervention.trades?.map(t=>String(t.id)) || [],
+        confirmedTradeIds: [...new Set([...(position.thesis?.manualBinanceIntervention?.confirmedTradeIds || []),
+          ...(manualIntervention.state === 'CONFIRMED' ? manualIntervention.trades.map(t=>String(t.id)) : [])])],
+        remainingQuantity: manualIntervention.remainingQuantity ?? null,
+        closedAt: manualIntervention.closedAt || null,
+        externalQuantity: manualIntervention.externalQuantity ?? null,
+        ...(n(manualIntervention.externalQuantity) ? { externalAfterClose: { quantity: manualIntervention.externalQuantity,
+          tradeIds: manualIntervention.externalTradeIds, observedAt: new Date().toISOString() } } : {}),
+      } } : {})},
       funding,
       grossPnl: gross,
       netPnl: commissions === null ? null : gross - commissions + funding,
@@ -2245,8 +2314,9 @@ class AutonomousEngine {
       intents,
       commissionAccounting,
       income,
+      manualIntervention,
       exitPrice,
-      exitReason: (() => { const last = [...exits].sort((a, b) => n(a.time) - n(b.time)).at(-1), kind = protectiveKinds.get(String(last?.orderId)); return kind?.startsWith('TP') ? 'TAKE_PROFIT' : kind?.startsWith('SL') ? require('./exit').stopCloseReason(position) : null; })(),
+      exitReason: (() => { const last = [...exits].sort((a, b) => n(a.time) - n(b.time)).at(-1), kind = protectiveKinds.get(String(last?.orderId)) || intentByExchangeId.get(String(last?.orderId))?.kind; return kind?.startsWith('TP') ? 'TAKE_PROFIT' : kind?.startsWith('SL') ? require('./exit').stopCloseReason(position) : intervention.observed(kind) ? 'MANUAL_BINANCE_CLOSE' : null; })(),
       lastTradeAt: ownedTrades.length
         ? new Date(Math.max(...ownedTrades.map((trade) => n(trade.time))))
         : null,
@@ -2347,8 +2417,9 @@ class AutonomousEngine {
     if(this.execution)this.execution.reconciling=true;
     const health = this.reconciliationHealth(); health.begin();
     this.latestReconciliationBlockers = [];
+    this.latestManualResolutions = [];
     this.liveReconciliationPromise=this.reconcileLiveOnce({ safetyActions }).then(result => {
-      health.finish(result ? this.latestReconciliationBlockers : [{ reason: 'RECONCILIATION_NOT_CONFIRMED' }]);
+      health.finish(result ? this.latestReconciliationBlockers : [{ reason: 'RECONCILIATION_NOT_CONFIRMED' }], { resolutions: this.latestManualResolutions });
       return result;
     }, error => { health.fail(error); throw error; }).finally(()=>{if(this.execution)this.execution.reconciling=false;this.liveReconciliationPromise=null;});
     return this.liveReconciliationPromise;
@@ -2358,6 +2429,7 @@ class AutonomousEngine {
     // persisted intent while the serialized execution path is still opening.
     if (this.execution?.lock || this.execution?.closing?.size) return;
     const stopRecoveryErrors=safetyActions && cfg.liveEnabled && this.execution.recoverStopReplacements?await this.execution.recoverStopReplacements():[];
+    this.latestManualResolutions ||= [];
     const pending=await db.Order.findAll({where:liveExecutionState.pendingWhere,attributes:['positionId','kind','clientOrderId','status']});
     // Rotate historical unknown protections in bounded batches. Normal active
     // protections are still checked; hundreds of legacy intents must not turn
@@ -2373,6 +2445,7 @@ class AutonomousEngine {
       db.Position.findAll({ where: { mode: "LIVE", [Op.or]: [{status:activeStatuses},{status:'CLOSED',netPnl:null},
         ...(pendingPositionIds.length ? [{id:pendingPositionIds}] : []),
         {status:'CLOSED',[Op.and]:where(json('thesis.executionState.orderResolutionState'),'AWAITING_RECONCILIATION')},
+        {status:'CLOSED',[Op.and]:where(json('thesis.manualBinanceIntervention.externalOrdersState'),'PENDING')},
         {status:'CLOSED',closeReason:'BINANCE_CONFIRMED_CLOSE',[Op.and]:where(json('thesis.executionFailure.message'),'Hard Stop no confirmado por REST; no se continúa a Take Profit.')},
         ...(this.degradation?.component==='EXECUTION' && this.degradation.positionIds?.length ? [{id:this.degradation.positionIds}] : []),
       ] } }),
@@ -2410,6 +2483,7 @@ class AutonomousEngine {
       let position = local.find(
         (item) =>
           item.symbol === row.symbol &&
+          !['CLOSED','ENTRY_FAILED'].includes(item.status) &&
           item.side === side &&
           String(item.exchangeSnapshot?.positionSide || "BOTH") ===
             String(row.positionSide || "BOTH"),
@@ -2424,7 +2498,12 @@ class AutonomousEngine {
           status: "OPEN_UNPROTECTED",
           strategy: "IMPORTED",
           openedAt: new Date(),
+          thesis: local.some(p=>p.managedByBot && p.symbol===row.symbol && p.side!==side &&
+            String(p.exchangeSnapshot?.positionSide || 'BOTH')===String(row.positionSide || 'BOTH')) ?
+            { externalIntervention: { source: 'BINANCE_EXTERNAL_REVERSAL', requiresReview: true } } : {},
         });
+      if (!position.managedByBot && position.thesis?.externalIntervention?.requiresReview)
+        block('EXTERNAL_POSITION_CONFLICT', position, { externalQuantity: n(row.positionAmt) });
       let liveConfiguration=position.thesis?.liveConfiguration;
       if(position.managedByBot){
         liveConfiguration ||= {marginMode:position.policySnapshot?.marginMode||'ISOLATED',
@@ -2454,17 +2533,17 @@ class AutonomousEngine {
       if (position.managedByBot) {
         // Resolve original order IDs/fills before judging a growing partial
         // ENTRY. A quantity step is executable exposure, not roundoff.
-        accounting = await this.syncLiveAccounting(position);
+        accounting = await this.syncLiveAccounting(position, { remoteQuantity: n(row.positionAmt), peers: local });
         const signed = accounting.trades.reduce((sum,t)=>sum+n(t.qty)*(t.side==='BUY'?1:-1),0);
         const quantityTolerance = n(exchange.step)>0 ? Math.min(1e-8,n(exchange.step)/2) : 1e-8;
-        if (accounting.commissionAccounting.status !== 'FILL_UNKNOWN' &&
-            Math.abs(signed-n(row.positionAmt)) > quantityTolerance) {
+        if (accounting.manualIntervention?.state === 'BLOCKED' || (accounting.commissionAccounting.status !== 'FILL_UNKNOWN' &&
+            Math.abs(signed-n(row.positionAmt)) > quantityTolerance)) {
           await position.update({status:'RECONCILING',
             exchangeSnapshot:{...position.exchangeSnapshot,ownershipConflict:true,lastSync:Date.now(),
               observedQuantity:quantity,markPrice:row.markPrice,unrealizedPnl:row.unRealizedProfit},
             thesis:{...position.thesis,executionState:{...position.thesis?.executionState,
               exposure:'UNKNOWN',reconciliationPending:true,orderResolutionState:'TRADES_OR_EXPOSURE_UNRESOLVED'}}});
-          block('LIVE_EXPOSURE_EVIDENCE_MISMATCH',position,{binanceQuantity:quantity,ownedFillQuantity:Math.abs(signed),
+          block('LIVE_EXPOSURE_EVIDENCE_MISMATCH',position,{binanceQuantity:quantity,ownedFillQuantity:Math.abs(signed),manualInterventionGate:accounting.manualIntervention?.blocker || null,
             dbQuantity:n(position.remainingQuantity),stopConfirmed:Boolean(sl),targetConfirmed:Boolean(tp)});
           rememberAccounting(position);
           continue;
@@ -2526,6 +2605,16 @@ class AutonomousEngine {
           await this.events.add('EXECUTION_INTENT_RESOLVED','Reemplazo del STOP confirmado con Binance.','INFO',{positionId:position.id,symbol:position.symbol,operation:'SL_REPLACE',clientOrderId:replacement.clientOrderId,localStatus:'CONFIRMED',binanceStatus:sl.status,resolution:'PROTECTION_CONFIRMED',reconciliationAttempts:1,durationMs:Date.now()-new Date(replacement.at).getTime()});
         }
         await this.confirmOpenLiveExecution(position, accounting);
+        if (accounting.manualIntervention?.state === 'CONFIRMED') {
+          this.latestManualResolutions.push({ positionId: position.id, symbol: position.symbol, resolvedAs: 'MANUAL_BINANCE_PARTIAL' });
+          const persistedIds = position.thesis?.manualBinanceIntervention?.notifiedTradeIds || [];
+          const newIds = accounting.manualIntervention.trades.map(t=>String(t.id)).filter(id=>!persistedIds.includes(id));
+          if (newIds.length) {
+            await this.events.add('MANUAL_BINANCE_PARTIAL', `${position.symbol}: reducción manual en Binance conciliada.`, 'INFO', { positionId: position.id, symbol: position.symbol, tradeIds: newIds, remainingQuantity: quantity });
+            await position.update({ thesis: { ...position.thesis, manualBinanceIntervention: { ...position.thesis.manualBinanceIntervention,
+              notifiedTradeIds: [...new Set([...persistedIds, ...newIds])] } } });
+          }
+        }
         const executionBlocker = this.livePositionBlocker(position, true);
         // Accounting has its own degradation/audit path below; retain its
         // exact reason and keep native fee valuation warnings non-blocking.
@@ -2536,7 +2625,9 @@ class AutonomousEngine {
     for (const position of local) {
       const stillOpen = active.some(
         (row) =>
+          !['CLOSED','ENTRY_FAILED'].includes(position.status) &&
           row.symbol === position.symbol &&
+          (n(row.positionAmt) > 0 ? 'LONG' : 'SHORT') === position.side &&
           Math.abs(n(row.positionAmt)) > 0 &&
           String(row.positionSide || "BOTH") ===
             String(position.exchangeSnapshot?.positionSide || "BOTH"),
@@ -2550,7 +2641,8 @@ class AutonomousEngine {
         });
         continue;
       }
-      const accounting = await this.syncLiveAccounting(position);
+      const native = remote.find(row => row.symbol === position.symbol && String(row.positionSide || 'BOTH') === String(position.exchangeSnapshot?.positionSide || 'BOTH'));
+      const accounting = await this.syncLiveAccounting(position, { remoteQuantity: n(native?.positionAmt), peers: local });
       if (this.execution?.lock || this.execution?.closing?.size) return;
       let resolutionState=null;
       if (!accounting.trades.length) {
@@ -2594,12 +2686,32 @@ class AutonomousEngine {
       if (
         accounting.trades.length &&
         accounting.commissionAccounting.status !== 'FILL_UNKNOWN' &&
-        Math.abs(signedQuantity) <= Math.max(1e-8, n(position.quantity) * 1e-6)
+        Math.abs(signedQuantity) <= require('./manual-binance-intervention').tolerance(position.exchangeSnapshot?.step) &&
+        accounting.manualIntervention?.state !== 'BLOCKED'
       ) {
+        if (accounting.manualIntervention?.state === 'CONFIRMED' && position.status !== 'CLOSED') {
+          const fresh = (await this.binance.positions()).find(row => row.symbol === position.symbol &&
+            String(row.positionSide || 'BOTH') === String(position.exchangeSnapshot?.positionSide || 'BOTH'));
+          if (Math.abs(n(fresh?.positionAmt)-n(accounting.manualIntervention.externalQuantity)) > require('./manual-binance-intervention').tolerance(position.exchangeSnapshot?.step)) {
+            await position.update({ status: 'RECONCILING', exchangeSnapshot: { ...position.exchangeSnapshot,
+              ownershipConflict: true, observedQuantity: Math.abs(n(fresh?.positionAmt)) },
+              thesis: { ...position.thesis, executionState: { ...position.thesis?.executionState,
+                exposure: 'UNKNOWN', reconciliationPending: true, orderResolutionState: 'TRADES_OR_EXPOSURE_UNRESOLVED' } } });
+            block('TRADES_OR_EXPOSURE_UNRESOLVED', position, { manualInterventionGate: 'EXPOSURE_CHANGED_DURING_VERIFICATION' });
+            continue;
+          }
+        }
         // A triggered stop or emergency flatten may leave another conditional
         // order behind. Only persisted orders belonging to this position may
         // be removed; read-only/disabled LIVE must never perform cleanup writes.
-        const orphaned = orders.filter(order => order.symbol === position.symbol && order.clientOrderId?.startsWith(`BOTV3_${position.id}_`));
+        const prefixOrders = orders.filter(order => order.symbol === position.symbol && order.clientOrderId?.startsWith(`BOTV3_${position.id}_`));
+        const orphaned = prefixOrders.filter(order => accounting.intents.some(intent => liveExecutionState.protective(intent.kind) &&
+          intent.clientOrderId === order.clientOrderId && String(intent.exchangeOrderId) === String(order.orderId)));
+        if (orphaned.length !== prefixOrders.length) {
+          await position.update({ status: 'RECONCILING', remainingQuantity: 0, margin: 0, plannedRiskUsd: 0 });
+          block('LIVE_ORPHAN_PROTECTION_PENDING', position, { identityUnproven: true, clientOrderIds: prefixOrders.map(order=>order.clientOrderId) });
+          continue;
+        }
         if (orphaned.length) {
           const bot = await this.config();
           if (!safetyActions || !cfg.liveEnabled || bot.mode !== 'LIVE') {
@@ -2624,8 +2736,23 @@ class AutonomousEngine {
           plannedRiskUsd: 0,
           closedAt: accounting.lastTradeAt || new Date(),
           closeReason: require('./position-history').resolvedCloseReason(position,safetyEvents) || accounting.exitReason || "BINANCE_CONFIRMED_CLOSE",
-          thesis:{...position.thesis,executionState:{...position.thesis?.executionState,fillConfirmed:true,exposure:'NONE',exchangeCurrentlyFlat:true,exchangeFlatConfirmed:true,historicalFillState:'CONFIRMED',orderResolutionState:'CLOSE_CONFIRMED',orderStatus:'FILLED',reconciliationPending:false,nextRetryAt:null,resolvedAt:position.thesis?.executionState?.resolvedAt || new Date().toISOString()}},
+          exchangeSnapshot: { ...position.exchangeSnapshot, unrealizedPnl: 0, ownershipConflict: false },
+          thesis:{...position.thesis,executionState:{...position.thesis?.executionState,fillConfirmed:true,exposure:'NONE',protectionsConfirmed:false,exchangeCurrentlyFlat:!n(native?.positionAmt),exchangeFlatConfirmed:!n(native?.positionAmt),ownedExposureFlatConfirmed:true,historicalFillState:'CONFIRMED',orderResolutionState:'CLOSE_CONFIRMED',orderStatus:'FILLED',reconciliationPending:false,nextRetryAt:null,closedFillAt:accounting.lastTradeAt?.toISOString() || position.thesis?.executionState?.closedFillAt || null,resolvedAs:accounting.exitReason === 'MANUAL_BINANCE_CLOSE' ? 'MANUAL_BINANCE_CLOSE' : null,resolvedAt:position.thesis?.executionState?.resolvedAt || new Date().toISOString()}},
         });
+        if (accounting.manualIntervention?.state === 'CONFIRMED') {
+          this.latestManualResolutions.push({ positionId: position.id, symbol: position.symbol, resolvedAs: accounting.exitReason === 'MANUAL_BINANCE_CLOSE' ? 'MANUAL_BINANCE_CLOSE' : 'MANUAL_BINANCE_PARTIAL' });
+          if (!alreadyClosed && accounting.exitReason === 'MANUAL_BINANCE_CLOSE') await this.events.add('MANUAL_BINANCE_CLOSE', `${position.symbol} fue cerrada manualmente en Binance y conciliada.`, 'INFO', {
+            positionId: position.id, symbol: position.symbol, orderIds: accounting.manualIntervention.orders.map(o=>String(o.orderId)),
+            tradeIds: accounting.manualIntervention.trades.map(t=>String(t.id)), exitPrice: accounting.exitPrice,
+            grossPnl: position.grossPnl, fees: position.fees, funding: position.funding, netPnl: position.netPnl });
+          if (n(accounting.manualIntervention.externalQuantity)) block('EXTERNAL_POSITION_CONFLICT', position, { externalQuantity: accounting.manualIntervention.externalQuantity });
+          const pendingExternal = orders.filter(o=>o.symbol===position.symbol && !o.clientOrderId?.startsWith(`BOTV3_${position.id}_`) &&
+            String(o.positionSide || 'BOTH')===String(position.exchangeSnapshot?.positionSide || 'BOTH') &&
+            !(o.reduceOnly===true || o.reduceOnly==='true' || o.closePosition===true || o.closePosition==='true'));
+          await position.update({ thesis: { ...position.thesis, manualBinanceIntervention: { ...position.thesis.manualBinanceIntervention,
+            externalOrdersState: pendingExternal.length ? 'PENDING' : 'RESOLVED', pendingExternalOrderIds: pendingExternal.map(o=>String(o.orderId)) } } });
+          if (pendingExternal.length) block('EXTERNAL_POSITION_CONFLICT', position, { pendingExternalOrderIds: pendingExternal.map(o=>String(o.orderId)) });
+        }
         if (!alreadyClosed) await this.positionClosed(position, position.closedAt);
         if(position.thesis?.stopReplacement?.state==='EXCHANGE_FLAT_ACCOUNTING_PENDING'){
           const intent=position.thesis.stopReplacement;
@@ -2638,10 +2765,11 @@ class AutonomousEngine {
       } else {
         const reviewRequired=resolutionState?.state==='MANUAL_REVIEW_REQUIRED';
         const wasReviewRequired=position.status==='MANUAL_REVIEW_REQUIRED';
-        await position.update({ status:reviewRequired?'MANUAL_REVIEW_REQUIRED':'RECONCILING',thesis:{...position.thesis,executionState:{...position.thesis?.executionState,exposure:'UNKNOWN',exchangeCurrentlyFlat:true,exchangeFlatConfirmed:true,historicalFillState:resolutionState?.historicalFillState||'UNKNOWN',orderResolutionState:resolutionState?.state||'TRADES_OR_EXPOSURE_UNRESOLVED',orderStatus:accounting.intents.find(intent=>intent.kind==='ENTRY')?.status || 'UNKNOWN',fillConfirmed:accounting.trades.some(trade=>trade.side === (position.side === 'SHORT'?'SELL':'BUY')),reconciliationAttempts:resolutionState?.attempts||n(position.thesis?.executionState?.reconciliationAttempts),lastReconciliationAttempt:resolutionState?.at||new Date().toISOString(),nextRetryAt:resolutionState?.nextRetryAt||null}} });
+        await position.update({ status:reviewRequired?'MANUAL_REVIEW_REQUIRED':'RECONCILING',thesis:{...position.thesis,executionState:{...position.thesis?.executionState,exposure:'UNKNOWN',reconciliationPending:true,exchangeCurrentlyFlat:!n(native?.positionAmt),exchangeFlatConfirmed:!n(native?.positionAmt),historicalFillState:resolutionState?.historicalFillState||'UNKNOWN',orderResolutionState:resolutionState?.state||'TRADES_OR_EXPOSURE_UNRESOLVED',orderStatus:accounting.intents.find(intent=>intent.kind==='ENTRY')?.status || 'UNKNOWN',fillConfirmed:accounting.trades.some(trade=>trade.side === (position.side === 'SHORT'?'SELL':'BUY')),reconciliationAttempts:resolutionState?.attempts||n(position.thesis?.executionState?.reconciliationAttempts),lastReconciliationAttempt:resolutionState?.at||new Date().toISOString(),nextRetryAt:resolutionState?.nextRetryAt||null}} });
         if(reviewRequired&&!wasReviewRequired)await this.events.add('LIVE_MANUAL_REVIEW_REQUIRED',`${position.symbol}: Binance no permite determinar el resultado histórico del intent; no se reenvía la orden ni se libera el riesgo.`, 'ERROR',{positionId:position.id,clientOrderIds:accounting.intents.map(intent=>intent.clientOrderId)});
         block(reviewRequired ? 'MANUAL_REVIEW_REQUIRED' : accounting.commissionAccounting.status === 'FILL_UNKNOWN' ? 'BINANCE_FILL_UNKNOWN' : 'TRADES_OR_EXPOSURE_UNRESOLVED',
           position, { signedQuantity, resolution: resolutionState?.state || 'TRADES_OR_EXPOSURE_UNRESOLVED',
+            manualInterventionGate: accounting.manualIntervention?.blocker || null,
             clientOrderIds: accounting.intents.map(intent => intent.clientOrderId) });
       }
     }

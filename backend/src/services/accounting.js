@@ -125,7 +125,7 @@ class AccountingService {
       grouped.set(key, movement);
     }
     for (const movement of grouped.values()) {
-      movement.type = movement.orderKind === 'PARTIAL' ? 'PARTIAL_EXIT'
+      movement.type = ['MANUAL_BINANCE_CLOSE','MANUAL_BINANCE_PARTIAL'].includes(movement.orderKind) ? movement.orderKind : movement.orderKind === 'PARTIAL' ? 'PARTIAL_EXIT'
         : movement.orderKind === 'ENTRY' ? 'ENTRY_COMMISSION'
           : movement.orderKind === 'CLOSE' ? movement.closeReason || 'POSITION_CLOSE' : 'EXECUTION';
       movement.netPnl = movement.commissionAssetsValid ? movement.grossPnl - movement.commissions : null;

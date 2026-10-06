@@ -17,13 +17,19 @@ class LiveReconciliationHealth {
     }, this.timeoutMs);
     this.timer.unref?.();
   }
-  finish(blockers = []) {
+  verifyExternal(position) {
+    Object.assign(this.value, { state: 'VERIFYING', reason: 'EXTERNAL_POSITION_CHANGE',
+      verifying: { positionId: position.id, symbol: position.symbol } });
+  }
+  finish(blockers = [], { resolutions = [] } = {}) {
     clearTimeout(this.timer);
     const at = new Date().toISOString();
     Object.assign(this.value, { state: blockers.length ? 'BLOCKED' : 'CONFIRMED',
       reason: blockers[0]?.reason || null, blocker: blockers[0]?.reason || null,
       blockers, lastError: null, retryAt: new Date(Date.now() + this.retryMs).toISOString(),
-      resolvedAt: blockers.length ? null : at });
+      resolvedAt: blockers.length ? null : at, verifying: null,
+      resolvedAs: blockers.length ? null : resolutions.at(-1)?.resolvedAs || this.value.resolvedAs || null,
+      resolutions: resolutions.map(item => ({ ...item })) });
   }
   fail(error) {
     clearTimeout(this.timer);
@@ -31,6 +37,7 @@ class LiveReconciliationHealth {
     Object.assign(this.value, { state: 'RETRY_WAIT', reason: code, blocker: code,
       blockers: [], lastError: { code }, retryAt: new Date(Date.now() + this.retryMs).toISOString(), resolvedAt: null });
   }
-  snapshot() { return { ...this.value, blockers: this.value.blockers.map(item => ({ ...item })) }; }
+  snapshot() { return { ...this.value, resolvedAs: this.value.state === 'CONFIRMED' ? this.value.resolvedAs || null : null,
+    blockers: this.value.blockers.map(item => ({ ...item })) }; }
 }
 module.exports = LiveReconciliationHealth;
