@@ -134,7 +134,7 @@ class ExecutionService {
     return { entry: cost.price, slippagePct: cost.slippagePct, cost };
   }
   async open(op, plan, policy, mode, exchange, riskContext = {}) {
-    if(policy.strategyEngineVersion&&policy.strategyEngineVersion!=='3.1'||op.strategyEngineVersion&&op.strategyEngineVersion!=='3.1')throw Object.assign(Error('Futures ejecuta exclusivamente V3 Pro.'),{code:'REJECTED_ENGINE_VERSION'});
+    if(policy.strategyEngineVersion&&!require('./policy').isProVersion(policy.strategyEngineVersion)||op.strategyEngineVersion&&!require('./policy').isProVersion(op.strategyEngineVersion)||policy.strategyEngineVersion&&op.strategyEngineVersion&&policy.strategyEngineVersion!==op.strategyEngineVersion)throw Object.assign(Error('Futures ejecuta exclusivamente V3 Pro.'),{code:'REJECTED_ENGINE_VERSION'});
     return this.exclusive(async () => {
       if(mode==='LIVE' && (await db.Order.findAll({where:liveExecutionState.pendingWhere,attributes:['kind','status']})).some(liveExecutionState.unresolved))
         throw Object.assign(Error('Hay una orden propia pendiente de reconciliación; no se envía otra entrada.'),{code:'REJECTED_ENTRY_GUARD'});
@@ -196,14 +196,15 @@ class ExecutionService {
         initialRiskUsd: plan.riskUsd,
         openedAt: new Date(),
         thesis: { opportunity: op, allocation: plan, ...(mode==='LIVE'?{orderNamespace:randomUUID()}: {}) },
-        policySnapshot: policy,
+        policySnapshot: structuredClone(policy),
         versionSnapshot: {
-          strategyEngineVersion:'3.1',
+          strategyEngineVersion:policy.strategyEngineVersion||op.strategyEngineVersion||'3.2',
+          policyFingerprint:require('./policy').policyFingerprint(policy),
           app: "3.5.0",
-          strategy:'3.1',
+          strategy:policy.strategyEngineVersion||op.strategyEngineVersion||'3.2',
           risk: "2.2",
-          scoring:'3.1',
-          exit:'3.1',
+          scoring:policy.strategyEngineVersion||op.strategyEngineVersion||'3.2',
+          exit:policy.strategyEngineVersion||op.strategyEngineVersion||'3.2',
           regime:'3.1',
         },
         exitState: { partialTaken: false, stopUpdates: [], targetPolicy:op.exitPolicy||{mode:'HARD_TARGET',hardStopRequired:true,hardTargetRole:'FINAL'} },

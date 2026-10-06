@@ -20,7 +20,7 @@ require('./helpers').runIsolatedSuites({
         paperInitialEquity: 1000,
         paperBalance: 1000,
         revision: 1,
-        policy: require('../src/services/policy').mergePolicy({ allocatedCapital: 1000 }),
+        policy: require('../src/services/policy').mergePolicy({ strategyEngineVersion:'3.1',allocatedCapital: 1000 }),
         async update(values) { Object.assign(this, values); },
         market: { state: "CONNECTED" },
         capital: { botEquity: 1000 },
@@ -169,6 +169,15 @@ require('./helpers').runIsolatedSuites({
           assert.equal(futures.policy.riskProfile, name); assert.equal(futures.paperBalance, 1000);
         }
         assert.equal(futures.revision, 3);
+        const {factoryPolicy,mergePolicy,policyFingerprint}=require('../src/services/policy'),factory=factoryPolicy();
+        const upgrade={strategyEngineVersion:'3.2',minScore:factory.minScore,topN:factory.topN,watchN:factory.watchN,scanMinutes:factory.scanMinutes,symbolCooldownMinutes:factory.symbolCooldownMinutes,strategyPolicies:factory.strategyPolicies};
+        for(const state of ['RUNNING','DEGRADED']){futures.state=state;const denied=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:upgrade})});assert.equal(denied.status,409);assert.equal(futures.policy.strategyEngineVersion,'3.1');}
+        futures.state='STOPPED';const beforePolicy=structuredClone(futures.policy);
+        const upgraded=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:upgrade})});assert.equal(upgraded.status,200);const savedPolicy=(await upgraded.json()).policy;
+        assert.equal(savedPolicy.strategyEngineVersion,'3.2');assert.equal(savedPolicy.policyFingerprint,policyFingerprint(savedPolicy));assert.deepEqual(mergePolicy(JSON.parse(JSON.stringify(futures.policy))),savedPolicy);
+        for(const key of ['allocatedCapital','riskProfile','maxRiskPerTradePct','maxLeverage','maxOpenPositions','maxTotalOpenRiskPct','maxDailyLossPct','maxWeeklyLossPct','maxDrawdownPct','minimumSampleSize','learningWindowTrades','learningHalfLifeDays'])assert.equal(savedPolicy[key],beforePolicy[key],key);
+        assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,58);assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,10);assert.equal(futures.paperBalance,1000);
+        const invalid=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:{strategyPolicies:{...savedPolicy.strategyPolicies,TREND_PULLBACK:{...savedPolicy.strategyPolicies.TREND_PULLBACK,recoveryFreshnessMinutes:0}}}})});assert.equal(invalid.status,400);
         const health = await fetch(url + "/health");
         assert.equal(health.status, 200);
         const healthBody = await health.json();
@@ -236,6 +245,8 @@ require('./helpers').runIsolatedSuites({
       assert.equal(tables.size,2);assert.equal(configurations.length,1);
       assert.equal(configurations[0].mode,'PAPER');assert.equal(configurations[0].state,'STOPPED');
       assert.equal(configurations[0].paperBalance,0);assert.equal(configurations[0].policy.riskProfile,'BALANCED');
+      assert.equal(configurations[0].policy.strategyEngineVersion,'3.2');assert.equal(configurations[0].policy.topN,75);assert.equal(configurations[0].policy.minQuoteVolume,5000000);assert.equal(configurations[0].policy.allocatedCapital,0);assert.equal(configurations[0].policy.policyFingerprint,require('../src/services/policy').policyFingerprint(configurations[0].policy));
+      configurations[0].policy=require('../src/services/policy').mergePolicy({strategyEngineVersion:'3.1',allocatedCapital:98});await initialize(db);assert.equal(configurations[0].policy.strategyEngineVersion,'3.1','db:init never upgrades an existing configuration');
       assert.equal(indexes.get('Positions').length,2);
       delete tables.get('Configurations').policy;
       await assert.rejects(initialize(db),/incompatible/);await assert.rejects(verify(db),/incompatible/);

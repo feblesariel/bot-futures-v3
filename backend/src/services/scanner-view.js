@@ -21,6 +21,7 @@ function capture(engine) {
     referenceScales: require('./scanner').WATCH_REFERENCE_SCALES,
     rows: engine.universe.rows,
     counters: require('./market-counters').marketCounters(engine),
+    diagnostics: engine.scanDiagnostics?.cycleId===engine.cycleId ? engine.scanDiagnostics : engine.universe.diagnostics || null,
     regimes: Object.fromEntries(engine.regimes),
     watchlist: require('./market-counters').activeWatch(engine).map(item => ({
       symbol: item.symbol,

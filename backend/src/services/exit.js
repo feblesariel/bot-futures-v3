@@ -246,7 +246,7 @@ class ExitManager {
     await this.flush(position);
   }
   runnerReady(position,rules){
-    if(position.policySnapshot?.strategyEngineVersion!=='3.1'||rules.exitMode!=='PARTIAL_RUNNER')return true;
+    if(!require('./policy').isProVersion(position.policySnapshot?.strategyEngineVersion)||rules.exitMode!=='PARTIAL_RUNNER')return true;
     return position.partialTaken===true&&(Number(position.currentStop)-Number(position.entryPrice))*(position.side==='LONG'?1:-1)>=0;
   }
   async onPrice(symbol, price, now = Date.now(), currentFeatures = null, executionContext = null, recoveryCandle = null) {
@@ -286,7 +286,7 @@ class ExitManager {
           ),
         };
         position.set(values);
-        const excursion=position.policySnapshot?.strategyEngineVersion==='3.1'?require('./trade-analytics').observeExcursion(cached?.excursion||position.exitState?.excursion,{price:n(price),entry,stop:n(position.stopPrice),openedAt:new Date(position.openedAt).getTime(),at:now,partial:position.partialTaken,target:n(position.targetPrice)}):null;
+        const excursion=require('./policy').isProVersion(position.policySnapshot?.strategyEngineVersion)?require('./trade-analytics').observeExcursion(cached?.excursion||position.exitState?.excursion,{price:n(price),entry,stop:n(position.stopPrice),openedAt:new Date(position.openedAt).getTime(),at:now,partial:position.partialTaken,target:n(position.targetPrice)}):null;
         this.checkpoints.set(position.id, { values, excursion, observation: { lastObservedPrice: n(price), lastObservedAt: new Date(now).toISOString() }, at: cached?.at || now });
         if (!cached || now - cached.at >= 30000) await this.flush(position);
         const rules =
@@ -373,11 +373,11 @@ class ExitManager {
             const next = long ? entry + buffer : entry - buffer;
             if (long ? next > stop : next < stop)
               await this.execution.replaceLiveStop(position, next, 'BREAK_EVEN');
-            if(position.policySnapshot?.strategyEngineVersion==='3.1')position=await db.Position.findByPk(position.id);
+            if(require('./policy').isProVersion(position.policySnapshot?.strategyEngineVersion))position=await db.Position.findByPk(position.id);
           }
           if (rules.trailingAtR && r >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
             const next = this.trailingPrice(position, rules, high, low, r, currentFeatures);
-            const confirmedStop = position.policySnapshot?.strategyEngineVersion === '3.1' ? n(position.currentStop) : stop;
+            const confirmedStop = require('./policy').isProVersion(position.policySnapshot?.strategyEngineVersion) ? n(position.currentStop) : stop;
             if (long ? next > confirmedStop : next < confirmedStop)
               await this.execution.replaceLiveStop(position, next, `${rules.trailingMode || 'ATR'}_TRAILING`);
           }

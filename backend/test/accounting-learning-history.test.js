@@ -633,6 +633,10 @@ require('./helpers').runIsolatedSuites({
       assert.ok(filtered[Op.and][0].attribute.val.includes('TRAILING_STOP'));assert.equal(filtered[Op.and][0].logic,'BREAK_EVEN');
       assert.equal(historyWhere({...bot,mode:'LIVE'},{}).base.paperGeneration,undefined);
     });
+    test('history version filter composes with close reason and rejects unsupported versions before SQL',()=>{
+      for(const version of ['3.1','3.2']){const {filtered}=historyWhere(bot,{strategyEngineVersion:version,closeReason:'STOP_LOSS'});assert.equal(filtered[Op.and].length,2);assert.equal(filtered[Op.and][1].logic,version);assert.ok(filtered[Op.and][1].attribute.val.includes('policySnapshot'));}
+      assert.throws(()=>historyWhere(bot,{strategyEngineVersion:"3.2' OR 1=1"}),{code:'INVALID_HISTORY_FILTER'});
+    });
     test('history period presets are UTC calendar days and invalid input never reaches SQL',()=>{
       const now=Date.parse('2026-10-04T01:00:00Z');
       for(const [period,from]of [['today','2026-10-04'],['7d','2026-09-28'],['30d','2026-09-05']]){

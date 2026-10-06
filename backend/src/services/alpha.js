@@ -1,4 +1,4 @@
-const {mergePolicy}=require('./policy');
+const {mergePolicy,isProVersion}=require('./policy');
 const {opportunity}=require('./strategies');
 const clamp=x=>Math.max(0,Math.min(100,Number(x)||0));
 const saturation=x=>clamp(100*Math.max(0,x)/(1+Math.max(0,x)));
@@ -15,6 +15,11 @@ function exitPolicy(c,strategy){
  const runner=c.exitMode==='PARTIAL_RUNNER'&&strategy!=='MEAN_REVERSION';
  return {mode:runner?'PARTIAL_RUNNER':'HARD_TARGET',targetR:runner?Number(c.safetyTargetR):Number(c.targetR),hardStopRequired:true,hardTargetRole:runner?'SAFETY':'FINAL',partialRequired:runner};
 }
+function recoveryExpired(trace,c,now){
+ if(c.recoveryFreshnessMinutes==null)return false;
+ const at=Number(trace?.recoveryEventAt??trace?.alphaRecoveryEvent?.at??trace?.priceRecoveryEvent?.at);
+ return !Number.isFinite(at)||at<=0||at>now||now-at>Number(c.recoveryFreshnessMinutes)*60000;
+}
 function checks(op,regime,f,rawPolicy,now){
  const policy=mergePolicy(rawPolicy),c=policy.strategyPolicies[op.strategy],m=f?.['5m'],s=f?.['15m'],long=op.direction==='LONG',sign=long?1:-1,reasons=[];
  if(!c?.enabled||!m||!s)return {valid:false,reasons:['Features incompletas']};
@@ -29,6 +34,7 @@ function checks(op,regime,f,rawPolicy,now){
  if(op.strategy==='TREND_PULLBACK'){
   const t=op.setupTrace||op.featuresSnapshot?.setupTrace,swing=long?s.higherLow:s.lowerHigh;
   if(!t?.pullbackStartedAt||!(t.maxPullbackDepth/s.atr>=c.minPullbackDepthAtr)||!(t.recoveryEventAt>t.pullbackStartedAt)||!(t.pullbackDurationMs>=c.minPullbackDurationSeconds*1000))reasons.push('Sin pullback real y recovery posteriores demostrados');
+  if(recoveryExpired(t,c,now))reasons.push('Recovery de pullback vencida o timestamp inválido');
   if(c.requireStructuralSwing&&!swing||!swing&&(!c.allowEma50StructureFallback||(s.close-s.ema50)*sign<=0))reasons.push('HL/LH no confirmado; fallback no autorizado');
   if(distance>c.pullbackAtr||(s.close-(long?s.recentLow:s.recentHigh))*sign<=0)reasons.push('Estructura o distancia EMA inválida');
   if((m.close-m.ema20)*sign<=0||m.roc5*sign<=0)reasons.push('Recovery de momentum no vigente');
@@ -85,13 +91,19 @@ function rawSignal(engine,symbol,selected,regime,f,market,policy,now,pending){
  if(strategy==='TREND_PULLBACK'){
   const near=Math.abs(s.close-s.ema20)/s.atr<=c.pullbackAtr,recovery=(m.close-m.ema20)*(long?1:-1)>0&&m.roc5*(long?1:-1)>0;
   const prior=engine.pullbackTrace.states.get(symbol),priorDepth=prior?.maxPullbackDepth||0;
+  if(prior?.alphaRecoveryEvent&&recoveryExpired(prior,c,now)){
+   // Discard this thesis, not its timestamp alone: continued favorable ticks
+   // cannot turn an old correction into fresh recovery evidence.
+   engine.pullbackTrace.states.delete(symbol);
+   return {reason:'Recovery de pullback vencida o timestamp inválido',setupTrace:{...prior,recoveryEventAt:prior.alphaRecoveryEvent.at}};
+  }
   trace=engine.pullbackTrace.observe(symbol,direction,f,now,near,recovery);
   const stored=engine.pullbackTrace.states.get(symbol);
   if(trace.maxPullbackDepth>priorDepth)delete stored.alphaRecoveryEvent;
-  if(trace.stage==='RECOVERY_CONFIRMED'&&!stored.alphaRecoveryEvent)stored.alphaRecoveryEvent={...trace.priceRecoveryEvent};
+  if(trace.stage==='RECOVERY_CONFIRMED'&&!stored.alphaRecoveryEvent&&now-trace.pullbackStartedAt>=c.minPullbackDurationSeconds*1000)stored.alphaRecoveryEvent={...trace.priceRecoveryEvent};
   trace.priceRecoveryEvent=stored.alphaRecoveryEvent;
   trace.pullbackExtreme=trace.localHighLowBeforePullback-(long?1:-1)*trace.maxPullbackDepth;
-  trace.version='3.1';trace.diagnosticOnly=false;
+  trace.version=policy.strategyEngineVersion;trace.diagnosticOnly=false;
   if(trace.pullbackStartedAt&&trace.priceRecoveryEvent){trace.recoveryEventAt=trace.priceRecoveryEvent.at;trace.pullbackDurationMs=trace.recoveryEventAt-trace.pullbackStartedAt;trace.depthAtr=trace.maxPullbackDepth/s.atr;trace.recoveryConditions={ema20:true,roc:true,structure:long?s.higherLow:s.lowerHigh,observed:{price:m.close,ema20:m.ema20,roc5:m.roc5,rsi:m.rsi,qualityRsiReference:long?c.recoveryRsiLong:c.recoveryRsiShort,direction}};}
   stop=long?Math.min(s.recentLow-s.atr*c.stopAtrBuffer,m.close-s.atr):Math.max(s.recentHigh+s.atr*c.stopAtrBuffer,m.close+s.atr);
  }else{
@@ -117,14 +129,14 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   if(!op){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:result.reason,setupTrace:result.setupTrace,transition:result.transition,armed:result.armed,expired:result.expired,strategyState:result.strategyState});continue;}
   const valid=checks(op,regime,signalFeatures,policy,now);
   if(!valid.valid||now>=op.validUntil){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:valid.reasons.join('; '),setupTrace:op.setupTrace});continue;}
-  const same=previous&&now<previous.raw.validUntil&&previous.raw.direction===op.direction&&previous.raw.breakoutEvidence?.level===op.breakoutEvidence?.level;
+  const same=previous&&previous.raw.strategyEngineVersion===policy.strategyEngineVersion&&now<previous.raw.validUntil&&previous.raw.direction===op.direction&&previous.raw.breakoutEvidence?.level===op.breakoutEvidence?.level;
   const since=same?previous.since:now,raw={...op,dbId:same?previous.raw.dbId:undefined,id:same?previous.raw.id:op.id,createdAt:same?previous.raw.createdAt:op.createdAt,validUntil:same?previous.raw.validUntil:op.validUntil};
   const closed=mClosed(signalFeatures,now),structural=raw.strategy==='TREND_PULLBACK'&&(raw.direction==='LONG'?f['15m'].higherLow:f['15m'].lowerHigh);
   const confirmed=c.confirmationMode==='CANDLE_CLOSE'?closed:c.confirmationMode==='STRUCTURAL'?structural&&now-since>=c.confirmationSeconds*1000:now-since>=c.confirmationSeconds*1000;
-  raw.strategyEngineVersion='3.1';raw.signalStage=confirmed?'CONFIRMED':'DETECTED';
+  raw.strategyEngineVersion=policy.strategyEngineVersion;raw.signalStage=confirmed?'CONFIRMED':'DETECTED';
   if(!same&&!confirmed)detected.push(raw);raw.confirmation={mode:c.confirmationMode,conditionValidSince:since,confirmationAt:confirmed?(same&&previous.raw.confirmation?.confirmationAt||now):null,requiredMs:c.confirmationSeconds*1000,candleClosedAt:closed?signalFeatures['5m'].openTime+300000:null};
   if(raw.setupTrace){raw.setupTrace.stage='RECOVERY_CONFIRMED';raw.setupTrace.confirmationAt=raw.confirmation.confirmationAt;}
-  raw.featuresSnapshot={...signalFeatures,exchangeFilters:market.filters||[],'5m':{...signalFeatures['5m'],volumePaceNormalized:valid.volume.pace,volumePaceReliable:valid.volume.reliable,volumePaceSource:valid.volume.source},strategyEngineVersion:'3.1',setupTrace:raw.setupTrace,signalConfirmation:{...raw.confirmation,stage:raw.signalStage},breakoutEvidence:raw.breakoutEvidence,meanReversionEvidence:raw.meanReversionEvidence,exitPolicy:raw.exitPolicy};
+  raw.featuresSnapshot={...signalFeatures,exchangeFilters:market.filters||[],'5m':{...signalFeatures['5m'],volumePaceNormalized:valid.volume.pace,volumePaceReliable:valid.volume.reliable,volumePaceSource:valid.volume.source},strategyEngineVersion:policy.strategyEngineVersion,setupTrace:raw.setupTrace,signalConfirmation:{...raw.confirmation,stage:raw.signalStage},breakoutEvidence:raw.breakoutEvidence,meanReversionEvidence:raw.meanReversionEvidence,exitPolicy:raw.exitPolicy};
   Object.assign(raw,policy.dynamicScoreEnabled===false?{setupQuality:70,structureQuality:70,momentumQuality:70,volumeQuality:70,volatilitySuitability:70}:qualities(raw,signalFeatures,regime,{...c,useRelativeAtr:policy.useRelativeAtr},now));
   raw.reasons=entryReasons(raw,signalFeatures,valid.volume);
   raw.regimeTransition={...engine.regimeHistory.get(symbol),minutesSinceChange:(now-engine.regimeHistory.get(symbol).at)/60000};
@@ -141,13 +153,13 @@ function entryReasons(op,f,volume){
 }
 function revalidate(op,regime,f,policy,now=Date.now()){
  const result=checks(op,regime,f,policy,now);
- if(op.strategyEngineVersion!=='3.1'||policy.strategyEngineVersion!=='3.1')result.reasons.push('Versión estratégica incompatible');
+ if(!isProVersion(op.strategyEngineVersion)||op.strategyEngineVersion!==policy.strategyEngineVersion)result.reasons.push('Versión estratégica incompatible');
  if(op.confirmation&&now-op.confirmation.conditionValidSince<op.confirmation.requiredMs&&op.confirmation.mode!=='CANDLE_CLOSE')result.reasons.push('Persistencia incompleta');
  if(op.confirmation?.mode==='CANDLE_CLOSE'&&!(op.confirmation.candleClosedAt<=now))result.reasons.push('La vela de confirmación actual no cerró');
  if(!op.confirmation?.confirmationAt||op.signalStage==='DETECTED')result.reasons.push('Señal aún no confirmada');
  if(now>=op.validUntil)result.reasons.push('Señal vencida');
  if(result.reasons.length)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:result.reasons.join('; ')};
- const copy={...op,entryReference:f['5m'].close,regimeConfidence:regime.regimeQuality??regime.confidence,volatility:f['5m'].atrPct,stopDistancePct:Math.abs(f['5m'].close-op.stopPrice)/f['5m'].close*100,expectedRR:(op.targetCandidates[0]-f['5m'].close)*(op.direction==='LONG'?1:-1)/Math.abs(f['5m'].close-op.stopPrice),scoreExpectedRR:result.rr,signalStage:'EXECUTABLE',featuresSnapshot:{...f,exchangeFilters:op.featuresSnapshot?.exchangeFilters||[],strategyEngineVersion:'3.1',setupTrace:op.setupTrace,signalConfirmation:{...op.confirmation,stage:'EXECUTABLE'},breakoutEvidence:op.breakoutEvidence,meanReversionEvidence:op.meanReversionEvidence,exitPolicy:op.exitPolicy},revalidation:{at:now,volume:result.volume,rr:result.rr}};
+ const copy={...op,entryReference:f['5m'].close,regimeConfidence:regime.regimeQuality??regime.confidence,volatility:f['5m'].atrPct,stopDistancePct:Math.abs(f['5m'].close-op.stopPrice)/f['5m'].close*100,expectedRR:(op.targetCandidates[0]-f['5m'].close)*(op.direction==='LONG'?1:-1)/Math.abs(f['5m'].close-op.stopPrice),scoreExpectedRR:result.rr,signalStage:'EXECUTABLE',featuresSnapshot:{...f,exchangeFilters:op.featuresSnapshot?.exchangeFilters||[],strategyEngineVersion:op.strategyEngineVersion,setupTrace:op.setupTrace,signalConfirmation:{...op.confirmation,stage:'EXECUTABLE'},breakoutEvidence:op.breakoutEvidence,meanReversionEvidence:op.meanReversionEvidence,exitPolicy:op.exitPolicy},revalidation:{at:now,volume:result.volume,rr:result.rr}};
  Object.assign(copy,policy.dynamicScoreEnabled===false?{setupQuality:70,structureQuality:70,momentumQuality:70,volumeQuality:70,volatilitySuitability:70}:qualities(copy,f,regime,{...mergePolicy(policy).strategyPolicies[op.strategy],useRelativeAtr:policy.useRelativeAtr},now));
  const reasonFeatures=mergePolicy(policy).strategyPolicies[op.strategy].confirmationMode==='CANDLE_CLOSE'?{...f,'5m':f['5mClosed']||f['5m']}:f;
  copy.reasons=entryReasons(copy,reasonFeatures,result.volume);
@@ -163,4 +175,4 @@ function preview(engine,symbol,regime,f,policy){
  }
  return {selections,proximity};
 }
-module.exports={detect,revalidate,volumeEvidence,triggerVolume,exitPolicy,qualities,preview};
+module.exports={detect,revalidate,volumeEvidence,triggerVolume,exitPolicy,qualities,preview,recoveryExpired};

@@ -186,6 +186,7 @@ const labels = {
   MAX_POSITIONS: "Cupos de posiciones agotados",
   REJECTED_EXCHANGE_FILTER: "Cantidad o nocional fuera de filtros de Binance",
   REJECTED_LOW_RR: "Beneficio/riesgo insuficiente",
+  REJECTED_EXECUTION_LIQUIDITY: "Liquidez insuficiente para la orden",
   REJECTED_EXECUTION: "Fallo o estado incierto de ejecución",
   DIRECTIONAL_EXPOSURE: "Límite de exposición direccional",
   CORRELATED_EXTERNAL_EXPOSURE: "Límite de exposición externa correlacionada",

@@ -308,6 +308,7 @@ async function main() {
         if(req.body.policy?.allocatedCapital!=null && Number(req.body.policy.allocatedCapital)!==Number(bot.paperInitialEquity))throw fault('Para cambiar el capital PAPER utilice Reiniciar PAPER. Guardar límites no modifica el saldo ni el experimento actual.','PAPER_CAPITAL_REQUIRES_RESET',409);
         policy.allocatedCapital=Number(bot.paperInitialEquity);
       }
+      policy=mergePolicy(policy);
       engine.validatePolicy(policy, { allowUnallocatedCapital: true });
       const nextSettlement = requestedSettlement;
       if (!["USDT", "USDC"].includes(nextSettlement))

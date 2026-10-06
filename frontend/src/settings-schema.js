@@ -97,14 +97,14 @@ export const futuresFields = {
     "Mercados a analizar",
     "Cantidad máxima de contratos líquidos evaluados en cada escaneo.",
     "contratos",
-    "1 a 50",
+    "1 a 75",
     "Más mercados amplían la búsqueda y el costo de consultas; menos la acotan.",
   ),
   watchN: field(
     "Mercados en seguimiento",
     "Cantidad de contratos observados de forma continua después del ranking.",
     "contratos",
-    "1 a 10; no mayor al universo",
+    "1 a 15; no mayor al universo",
     "Más contratos amplían el seguimiento; menos reducen las suscripciones.",
   ),
   watchMinResidenceMinutes: field(
@@ -116,9 +116,9 @@ export const futuresFields = {
   ),
   minQuoteVolume: field(
     "Volumen diario mínimo",
-    "Liquidez mínima en moneda de cotización para admitir un contrato.",
+    "Piso de volumen cotizado 24 h para observar un contrato: 5.000.000 por defecto. Spread, funding, datos y filtros siguen siendo obligatorios; LIVE valida además la profundidad para la orden.",
     "moneda / 24 h",
-    "Mayor que 0",
+    "Desde 5.000.000",
     "Aumentarlo exige más liquidez y reduce el universo.",
   ),
   maxSpreadPct: field(
@@ -138,7 +138,7 @@ export const futuresFields = {
   ),
   minScore: field(
     "Calidad mínima de la señal",
-    "Umbral de admisión del sistema de evaluación de Futuros.",
+    "Fallback global de calidad cuando una estrategia no define su propio umbral. No representa probabilidad de ganar.",
     "puntos / 100",
     "Mayor que 0 y hasta 100",
     "Aumentarlo exige más calidad antes de entrar; reducirlo admite más señales.",
@@ -272,6 +272,8 @@ export const futuresFields = {
   ),
 };
 const strategyLabels = {
+  minScore: "Score mínimo de la estrategia",
+  recoveryFreshnessMinutes: "Vigencia máxima de recuperación",
   enabled: "Estrategia habilitada",
   overbought: "RSI de sobrecompra",
   oversold: "RSI de sobreventa",
@@ -316,6 +318,9 @@ const strategyLabels = {
   minCloseLocation: "Referencia de ubicación de cierre",
 };
 const strategyHelp = {
+  minScore: "Calidad mínima para admitir esta estrategia. Se revalida antes de ejecutar; los límites de riesgo y ejecución siguen siendo obligatorios.",
+  recoveryFreshnessMinutes: "Edad máxima desde el evento real de recuperación del pullback. Vencerlo descarta esa tesis y exige una corrección y recuperación nuevas; no modifica posiciones abiertas.",
+  minPullbackDurationSeconds: "Tiempo mínimo entre el inicio observado de la corrección y su recuperación posterior.",
   targetR:
     "Beneficio objetivo como múltiplo de la pérdida planificada al Stop.",
   partialFraction:
@@ -335,7 +340,7 @@ const strategyHelp = {
 };
 export function strategyField(key, value) {
   const unit =
-    key === "partialFraction"
+    key === "minScore" ? "puntos / 100" : /Ratio|Compression|Location|BodyToRange/.test(key) ? "coeficiente" : key === "partialFraction"
       ? "%"
       : key.endsWith("Seconds")
         ? "s"
@@ -370,7 +375,9 @@ export function strategyField(key, value) {
               minVolumePaceElapsedSeconds: "30 a 300 s",
               minPullbackDepthAtr: "0,1 a 5 ATR",
               minPullbackDurationSeconds: "1 a 3.600 s",
-              minAtrExpansionRatio: "1 a 5",
+              minScore: "1 a 100 puntos",
+              recoveryFreshnessMinutes: "1 a 60 min",
+              minAtrExpansionRatio: "0,1 a 5",
               minBodyToRange: "0,1 a 1",
               minCloseLocation: "0,5 a 1",
               safetyTargetR: "Desde el objetivo hasta 20 R",

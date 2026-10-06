@@ -15,7 +15,7 @@ function normalizeOrder(order,algo=false){
 }
 
 class BinanceService{
-  constructor(secrets,events){this.secrets=secrets;this.events=events;this.client=null;this.publicClient=Binance({wsFuturesMarket:'wss://fstream.binance.com/market/ws'});this.timeOffset=0;this.timeSyncedAt=0;this.timeSyncPromise=null;this.filters=new Map();this.cooldownUntil=0;}
+  constructor(secrets,events){this.secrets=secrets;this.events=events;this.client=null;this.publicClient=Binance({wsFuturesMarket:'wss://fstream.binance.com/market/ws'});this.timeOffset=0;this.timeSyncedAt=0;this.timeSyncPromise=null;this.filters=new Map();this.cooldownUntil=0;this.publicRequestCount=0;}
   async auditWrite(operation,details){try{await this.events?.add('BINANCE_REQUEST_AUDIT',`${operation} ${details.symbol || ''} ${details.status}`,['ERROR','REJECTED'].includes(details.status)?'ERROR':'INFO',{operation,endpoint:details.endpoint,symbol:details.symbol,clientOrderId:details.clientOrderId,orderId:details.orderId||null,quantity:details.quantity||null,responseStatus:details.status,elapsedMs:details.elapsedMs||0,retryCount:details.retryCount||0,errorCode:details.errorCode||null});}catch{ /* Logging must never cause a second order or hide exchange evidence. */ }}
   async syncTime(){
     if(this.timeSyncPromise)return this.timeSyncPromise;
@@ -27,7 +27,7 @@ class BinanceService{
     if(!['futuresTime','futuresCandles','futuresMarkPrice','futuresAccountInfo','futuresPositionRisk','futuresPositionMode','futuresUserTrades','futuresIncome','futuresOpenOrders','futuresGetOpenAlgoOrders','futuresGetAlgoOrder','futuresGetOrder','futuresExchangeInfo','futuresLeverageBracket','futuresCommissionRate','futuresAllOrders'].includes(method))throw fail('Este endpoint no está permitido como lectura.','READ_ONLY_GUARD');
     for(let attempt=0;attempt<3;attempt++){
       if(this.cooldownUntil>Date.now())throw fail('Binance limitó las consultas. Se reintentará tras la pausa del servidor.','BINANCE_RATE_LIMIT',503);
-      try{const result=await observe('binance-rest',method,'fapi.binance.com',async()=>deadline((publicOnly?this.publicClient:await this.get())[method](args)),attempt);if(publicOnly)this.publicReadHealth={ok:true,at:new Date().toISOString()};return result;}
+      try{if(publicOnly)this.publicRequestCount=(this.publicRequestCount||0)+1;const result=await observe('binance-rest',method,'fapi.binance.com',async()=>deadline((publicOnly?this.publicClient:await this.get())[method](args)),attempt);if(publicOnly)this.publicReadHealth={ok:true,at:new Date().toISOString()};return result;}
       catch(error){
         this.responseFailure(error);
         if(publicOnly)this.publicReadHealth={ok:false,at:new Date().toISOString()};
@@ -42,10 +42,15 @@ class BinanceService{
   }
   candles(args){return this.read('futuresCandles',args,true);}
   candlesWs(symbol,interval,callback,onError){return observe('binance-ws','futuresCandles','fstream.binance.com',()=>require('./candle-stream')(symbol,interval,callback,onError));}
-  async publicRest(path){for(let attempt=0;attempt<3;attempt++){if(this.cooldownUntil>Date.now())throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);try{const result=await observe('binance-rest','publicRest','fapi.binance.com',async()=>(await axios.get(`https://fapi.binance.com${path}`,{timeout:12000})).data,attempt);this.publicReadHealth={ok:true,at:new Date().toISOString()};return result;}catch(error){this.responseFailure(error);this.publicReadHealth={ok:false,at:new Date().toISOString()};const status=error.response?.status;if(status===429||status===418){throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);}if(attempt===2||!(status>=500||['ETIMEDOUT','ECONNRESET','EAI_AGAIN','ENOTFOUND','ENETUNREACH'].includes(error.code)))throw fail('No se pudieron obtener datos públicos de Binance.','BINANCE_PUBLIC_ERROR',503);await (this.readWait||wait)(400*2**attempt);}}}
+  async publicRest(path){for(let attempt=0;attempt<3;attempt++){if(this.cooldownUntil>Date.now())throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);try{this.publicRequestCount=(this.publicRequestCount||0)+1;const result=await observe('binance-rest','publicRest','fapi.binance.com',async()=>(await axios.get(`https://fapi.binance.com${path}`,{timeout:12000})).data,attempt);this.publicReadHealth={ok:true,at:new Date().toISOString()};return result;}catch(error){this.responseFailure(error);this.publicReadHealth={ok:false,at:new Date().toISOString()};const status=error.response?.status;if(status===429||status===418){throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);}if(attempt===2||!(status>=500||['ETIMEDOUT','ECONNRESET','EAI_AGAIN','ENOTFOUND','ENETUNREACH'].includes(error.code)))throw fail('No se pudieron obtener datos públicos de Binance.','BINANCE_PUBLIC_ERROR',503);await (this.readWait||wait)(400*2**attempt);}}}
   exchangeInfo(){return this.read('futuresExchangeInfo',{},true);}
   tickerBulk(){return this.publicRest('/fapi/v1/ticker/24hr');}
   bookBulk(){return this.publicRest('/fapi/v1/ticker/bookTicker');}
+  async executionLiquidity(symbol,direction,quantity,policy,referencePrice){
+    if(!/^[A-Z0-9]{1,32}$/.test(symbol))throw fail('Contrato inválido.','REJECTED_EXECUTION_LIQUIDITY');
+    const book=await this.publicRest(`/fapi/v1/depth?${new URLSearchParams({symbol,limit:'20'})}`);
+    return assessDepth(book,{direction,quantity,referencePrice,maxSpreadPct:Number(policy.maxSpreadPct),staleMs:require('../config').staleMs});
+  }
   async fundingInfo(){if(this.fundingMetadata&&Date.now()-this.fundingMetadata.at<3600000)return this.fundingMetadata.rows;const rows=await this.publicRest('/fapi/v1/fundingInfo');this.fundingMetadata={at:Date.now(),rows};return rows;}
   fundingBulk(){return this.publicRest('/fapi/v1/premiumIndex');}
   fundingHistory(symbol,startTime,endTime){const query=new URLSearchParams({symbol,startTime:String(startTime),endTime:String(endTime),limit:'1000'});return this.publicRest(`/fapi/v1/fundingRate?${query}`);}
@@ -290,4 +295,29 @@ class BinanceService{
   async test(){const [account,mode]=await Promise.all([this.account(),this.positionMode()]);return {ok:true,positionMode:truth(mode.dualSidePosition)?'HEDGE':'ONE_WAY',assets:(account.assets||[]).filter(x=>Number(x.walletBalance)!==0)};}
 }
 function quantize(value,step,direction){if(!Number.isFinite(Number(value))||Number(value)<=0||!Number.isFinite(Number(step))||Number(step)<=0||!['floor','round'].includes(direction))throw fail('Precio o cantidad inválido para cuantización.','EXCHANGE_FILTER',400);const decimals=(String(step).split('.')[1]||'').replace(/0+$/,'').length;const units=Math[direction](Number(value)/Number(step)+(direction==='floor'?1e-9:0));return (units*Number(step)).toFixed(decimals);}
+function assessDepth(book,{direction,quantity,referencePrice,maxSpreadPct,staleMs,now=Date.now()}){
+  const reject=detail=>({accepted:false,reason:'REJECTED_EXECUTION_LIQUIDITY',detail});
+  const positive=v=>Number.isFinite(Number(v))&&Number(v)>0,at=Number(book?.T??book?.E);
+  if(!['LONG','SHORT'].includes(direction)||![quantity,referencePrice,maxSpreadPct,staleMs].every(positive)||!positive(at)||now-at>staleMs||at>now+1000)return reject('Order book ausente, stale o parámetros de orden inválidos.');
+  const parse=(rows,sign)=>{
+    if(!Array.isArray(rows)||!rows.length)return null;
+    const values=rows.map(row=>Array.isArray(row)?row.map(Number):[]);
+    return values.every((row,i)=>row.length===2&&row.every(positive)&&(!i||(row[0]-values[i-1][0])*sign>0))?values:null;
+  };
+  const bids=parse(book.bids,-1),asks=parse(book.asks,1);
+  if(!bids||!asks||asks[0][0]<bids[0][0])return reject('Order book inconsistente o cruzado.');
+  const mid=(bids[0][0]+asks[0][0])/2,spreadPct=(asks[0][0]-bids[0][0])/mid*100;
+  if(spreadPct>maxSpreadPct)return reject('Spread actual superior al hard limit.');
+  const long=direction==='LONG',side=long?asks:bids,best=side[0][0],maxSlippagePct=Math.min(.12,maxSpreadPct),maxParticipation=.10;
+  const within=side.filter(([price])=>(price-best)*(long?1:-1)/best*100<=maxSlippagePct),available=within.reduce((sum,[,qty])=>sum+qty,0);
+  if(Number(quantity)>available*maxParticipation)return reject('La orden supera 10% de la profundidad visible dentro del límite de deslizamiento.');
+  let left=Number(quantity),cost=0,worst=best;
+  for(const [price,qty]of within){const take=Math.min(left,qty);cost+=take*price;left-=take;worst=price;if(left<=Number(quantity)*1e-12)break;}
+  if(left>Number(quantity)*1e-12)return reject('Profundidad insuficiente para ejecutar toda la cantidad.');
+  const expectedPrice=cost/Number(quantity),slippagePct=Math.max(0,(expectedPrice-Number(referencePrice))*(long?1:-1)/Number(referencePrice)*100);
+  if(slippagePct>maxSlippagePct)return reject('Precio ejecutable se alejó de la referencia por encima del límite de deslizamiento.');
+  return {accepted:true,source:'PUBLIC_DEPTH_20',at,checkedAt:now,spreadPct,expectedPrice,slippagePct,maxSlippagePct,worstPrice:worst,
+    quantity:Number(quantity),plannedOrderNotional:Number(quantity)*Number(referencePrice),visibleDepthNotional:available*best,depthParticipation:Number(quantity)/available,maxParticipation};
+}
 module.exports=BinanceService;module.exports.normalizeOrder=normalizeOrder;module.exports.quantize=quantize;
+module.exports.assessDepth=assessDepth;

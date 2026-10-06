@@ -25,7 +25,7 @@ class LearningEngine {
     if (policy.settlementAsset) where.settlementAsset = policy.settlementAsset;
     const requested=mode==='LIVE'&&attributes?[...new Set([...attributes,'thesis'])]:attributes;
     const version=policy.strategyEngineVersion||filters.strategyEngineVersion||'3';
-    if(!['3','3.1'].includes(version))throw Error('Versión Learning inválida.');
+    if(!['3','3.1','3.2'].includes(version))throw Error('Versión Learning inválida.');
     where[Op.and]=[require('sequelize').literal(`COALESCE(JSON_UNQUOTE(JSON_EXTRACT(\`versionSnapshot\`, '$.strategyEngineVersion')),JSON_UNQUOTE(JSON_EXTRACT(\`policySnapshot\`, '$.strategyEngineVersion')),'3') = '${version}'`)];
     const fields=requested?[...new Set([...requested,'versionSnapshot','policySnapshot'])]:requested;
     const rows=(await db.Position.findAll({ where, attributes:fields, order: [['closedAt', 'DESC']], limit: n(policy.learningWindowTrades || 500) })).filter(p=>versionOf(p)===version);
@@ -58,7 +58,7 @@ class LearningEngine {
       if(versionOf(p)!==(policy.strategyEngineVersion||filters.strategyEngineVersion||'3'))continue;
       if(p.mode&&p.mode!==(policy.mode||filters.environment||'PAPER'))continue;
       if(policy.settlementAsset&&p.settlementAsset&&p.settlementAsset!==policy.settlementAsset)continue;
-      if(policy.strategyEngineVersion==='3.1'&&(p.realizedR==null||!Number.isFinite(Number(p.realizedR))||new Date(p.closedAt).getTime()>asOf))continue;
+      if(require('./policy').isProVersion(policy.strategyEngineVersion)&&(p.realizedR==null||!Number.isFinite(Number(p.realizedR))||new Date(p.closedAt).getTime()>asOf))continue;
       const op = p.thesis?.opportunity || {}, regime = op.regime || 'UNKNOWN', volatility = volatilityBucket(op.volatility), score = bucket(op.score), settlement = p.settlementAsset || op.settlementAsset || 'USDT';
       if (filters.direction && p.side !== filters.direction || filters.regime && regime !== filters.regime || filters.symbol && p.symbol !== filters.symbol || filters.scoreBucket && score !== filters.scoreBucket) continue;
       for (const key of [`strategy:${p.strategy}`, `regime:${regime}`, `symbol:${p.symbol}`, `settlement:${settlement}`, `direction:${p.side}`, `volatility:${volatility}`, `score:${score}`, `strategy_regime:${p.strategy}:${regime}`, `strategy_regime_direction:${p.strategy}:${regime}:${p.side}`]) { if (!groups.has(key)) groups.set(key, []); groups.get(key).push(p); }
@@ -66,7 +66,7 @@ class LearningEngine {
     return [...groups].map(([key, items]) => ({...summarize(key,items,minimumSampleSize,n(policy.learningHalfLifeDays||90),asOf),...require('./learning-confidence').confidence(items,n(policy.learningHalfLifeDays||90),asOf),strategyEngineVersion:policy.strategyEngineVersion||'3',environment:policy.mode||filters.environment||'PAPER',settlementAsset:policy.settlementAsset,confidenceAware:policy.learningConfidenceAware!==false}));
   }
   adjustment(stats, op) {
-    if(op.strategyEngineVersion!=='3.1')return {points:0,multiplier:1,sample:0,contexts:[],method:'HISTORICAL_DISPLAY_ONLY'};
+    if(!require('./policy').isProVersion(op.strategyEngineVersion))return {points:0,multiplier:1,sample:0,contexts:[],method:'HISTORICAL_DISPLAY_ONLY'};
     stats=stats.filter(item=>(item.strategyEngineVersion||'3')===(op.strategyEngineVersion||'3'));
     if(stats.some(item=>item.confidenceAware!==false)){
       const keys=[`strategy_regime_direction:${op.strategy}:${op.regime}:${op.direction}`,`strategy_regime:${op.strategy}:${op.regime}`,`strategy:${op.strategy}`];

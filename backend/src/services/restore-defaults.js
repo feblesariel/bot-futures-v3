@@ -1,6 +1,6 @@
 const db = require('../models');
 const { active } = require('./environment');
-const { factoryPolicy } = require('./policy');
+const { factoryPolicy,mergePolicy } = require('./policy');
 const { validateRiskPolicy } = require('./policy-validation');
 const fault = (message, code) => Object.assign(Error(message), { code, status: 409 });
 
@@ -19,12 +19,13 @@ async function restoreDefaults(engine, request = {}) {
         throw fault('El contexto o la configuración cambió. Actualice antes de confirmar.', 'CONFIG_CONTEXT_CHANGED');
       if (await db.Position.count({ where: { mode: bot.mode, managedByBot: true, status: [...active, 'MANUAL_REVIEW_REQUIRED'] }, transaction }))
         throw fault('Hay posiciones propias abiertas o pendientes de reconciliación.', 'MANAGED_POSITION_OPEN');
-      const policy = factoryPolicy();
+      let policy = factoryPolicy();
       // Authorizations and economics are operational state, never defaults.
       policy.allocatedCapital = bot.policy.allocatedCapital;
       // Context-specific costs belonging to the other mode remain untouched.
       const excluded = bot.mode === 'LIVE' ? require('./policy-context').PAPER_ONLY : require('./policy-context').LIVE_ONLY;
       for (const key of excluded) if (Object.hasOwn(bot.policy, key)) policy[key] = bot.policy[key];
+      policy=mergePolicy(policy);
       validateRiskPolicy(policy, { allowUnallocatedCapital: true });
       await bot.update({ policy, revision: Number(bot.revision) + 1 }, { transaction });
       await db.Event.create({ mode: bot.mode, type: 'POLICY_DEFAULTS_RESTORED', level: 'INFO', message: 'Configuración predeterminada restaurada; datos económicos conservados.', metadata: { mode: bot.mode, revision: bot.revision, financialReset: false } }, { transaction });

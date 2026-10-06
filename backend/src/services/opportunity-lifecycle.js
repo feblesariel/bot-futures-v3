@@ -8,10 +8,11 @@ function isActiveOpportunity(opportunity) {
 function activeOpportunityWhere(context) {
   return { mode: context.mode, settlementAsset: context.settlementAsset, status: [...ACTIVE_OPPORTUNITY_STATUSES] };
 }
-function isPro(op) { return op?.strategyEngineVersion === '3.1' || op?.features?.strategyEngineVersion === '3.1' || op?.decisionHistory?.policySnapshot?.strategyEngineVersion === '3.1'; }
+function isPro(op) { return [op?.strategyEngineVersion,op?.features?.strategyEngineVersion,op?.decisionHistory?.policySnapshot?.strategyEngineVersion].some(require('./policy').isProVersion); }
 function identity(context, op) {
   const asset = op.settlementAsset || context.settlementAsset || 'USDT';
-  return `${context.mode}:${asset}:${op.symbol}:${op.strategy}:${op.direction}:V3.1`;
+  const version=op.strategyEngineVersion||op.features?.strategyEngineVersion||op.decisionHistory?.policySnapshot?.strategyEngineVersion||'3.1';
+  return `${context.mode}:${asset}:${op.symbol}:${op.strategy}:${op.direction}:V${version}`;
 }
 function episodeStructure(op) {
   const f = op.featuresSnapshot || op.features || {}, trace = op.setupTrace || f.setupTrace;
@@ -44,6 +45,7 @@ function sameEpisodeStructure(record, op) {
 function permitsNewEpisode(record, op) {
   if (!sameEpisodeStructure(record, op)) return true;
   const episode = record.decisionHistory?.episode;
+  if(record.strategy==='TREND_PULLBACK'&&episode?.resetCode==='PULLBACK_RECOVERY_EXPIRED')return false;
   // Old intrabar resets are evidence, not permission to duplicate the thesis.
   return episode?.resetComplete === true && (record.strategy !== 'BREAKOUT' ||
     episode.resetCode !== 'BREAKOUT_RETURNED_INSIDE_RANGE' &&
@@ -71,6 +73,7 @@ function episodeResetReason(record, strategies, result, features, now = Date.now
   const sign = record.direction === 'LONG' ? 1 : -1;
   if (outcome?.reason?.includes('Invalidación atravesada')) return 'STRUCTURE_INVALIDATED';
   if (record.strategy === 'TREND_PULLBACK') {
+    if(outcome?.reason?.includes('Recovery de pullback vencida o timestamp inválido'))return 'PULLBACK_RECOVERY_EXPIRED';
     const trace = strategies.pullbackTrace?.states.get(record.symbol), stored = record.decisionHistory?.episode?.structure || episodeStructure(record);
     if (!trace || trace.direction !== record.direction || trace.trendDetectedAt !== stored.trend || trace.pullbackStartedAt !== stored.pullback) return 'STRATEGY_EPISODE_RESET';
   } else if (record.strategy === 'BREAKOUT') {
@@ -109,6 +112,6 @@ function appendStatus(history = {}, status, at, extra = {}) {
 }
 function policyEvidence(policy, strategy) {
   const keys = ['strategyEngineVersion', 'minScore', 'opportunityTtlMinutes', 'maxSpreadPct', 'maxFundingAbs', 'symbolCooldownMinutes', 'maxOpenPositions', 'maxRiskPerTradePct', 'maxTotalOpenRiskPct', 'maxDirectionalRiskPct', 'maxStrategyRiskPct', 'maxCorrelatedRiskPct', 'correlationThreshold', 'minimumEffectiveRiskFraction', 'maxLeverage'];
-  return { ...Object.fromEntries(keys.filter(key => policy[key] !== undefined).map(key => [key, policy[key]])), strategy: { ...(policy.strategyPolicies?.[strategy] || {}) } };
+  return { ...Object.fromEntries(keys.filter(key => policy[key] !== undefined).map(key => [key, policy[key]])), minScore:require('./policy').strategyMinScore(policy,strategy), globalMinScore:policy.minScore,policyFingerprint:policy.policyFingerprint,scoreWeights:policy.scoreWeights,strategy: { ...(policy.strategyPolicies?.[strategy] || {}) } };
 }
 module.exports = { ACTIVE_OPPORTUNITY_STATUSES, isActiveOpportunity, activeOpportunityWhere, appendLifecycle, appendStatus, policyEvidence, identity, isPro, isTerminal, episodeStructure, canonicalStructure, episodeKey, permitsNewEpisode, sameEpisodeStructure, transientReset, transientRejection, episodeResetReason };

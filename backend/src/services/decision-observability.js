@@ -12,7 +12,7 @@ const reasonCodes = {
   'Dirección de contexto incompatible': 'CONTEXT_DIRECTION_LOST', 'Invalidación atravesada': 'STRUCTURE_INVALIDATED',
   'RR actual insuficiente': 'REWARD_RISK_LOST', 'Sin pullback real y recovery posteriores demostrados': 'PULLBACK_EVIDENCE_LOST',
   'HL/LH no confirmado; fallback no autorizado': 'STRUCTURE_LOST', 'Estructura o distancia EMA inválida': 'STRUCTURE_OR_EMA_PROXIMITY_LOST',
-  'Recovery de momentum no vigente': 'MOMENTUM_LOST', 'Volume pace insuficiente o todavía no fiable': 'VOLUME_CONDITION_LOST',
+  'Recovery de momentum no vigente': 'MOMENTUM_LOST', 'Recovery de pullback vencida o timestamp inválido': 'PULLBACK_RECOVERY_EXPIRED', 'Volume pace insuficiente o todavía no fiable': 'VOLUME_CONDITION_LOST',
   'Faltan métricas V3.1 de ruptura': 'BREAKOUT_FEATURES_INCOMPLETE', 'Ruptura perdida o extensión excesiva': 'BREAKOUT_EXTENSION_INVALID',
   'Rango o compresión inválida': 'RANGE_OR_COMPRESSION_LOST', 'Nivel de ruptura dejó de ser vigente': 'BREAKOUT_LEVEL_CHANGED',
   'Momentum de ruptura contrario': 'MOMENTUM_LOST', 'Volumen de ruptura insuficiente': 'VOLUME_CONDITION_LOST',

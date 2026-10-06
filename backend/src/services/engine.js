@@ -13,7 +13,7 @@ const MarketScanner = require("./scanner");
 const { classify } = require("./regime");
 const { StrategyEngine } = require("./strategies");
 const scoring = require("./scoring");
-const { mergePolicy } = require("./policy");
+const { mergePolicy, strategyMinScore } = require("./policy");
 const { validateRiskPolicy } = require('./policy-validation');
 const { AccountingService, positionMetrics } = require("./accounting");
 const { projectPositionHistory } = require('./position-history');
@@ -127,10 +127,10 @@ class AutonomousEngine {
     return bot;
   }
   policy(bot) {
-    return {
-      ...mergePolicy(bot.policy || {}),
+    return mergePolicy({
+      ...(bot.policy || {}),
       settlementAsset: bot.settlementAsset || "USDT",
-    };
+    });
   }
   async learningStatistics(bot, policy) {
     const key = JSON.stringify([bot.mode, bot.settlementAsset, bot.paperGeneration, bot.revision, policy.strategyEngineVersion, policy.minimumSampleSize, policy.learningWindowTrades, policy.learningHalfLifeDays]);
@@ -1105,6 +1105,7 @@ class AutonomousEngine {
     return this.scanPromise;
   }
   async performScan(administrative = false) {
+    const scanStarted=Date.now(),cpuStarted=process.cpuUsage(),requestsStarted=this.binance.publicRequestCount??null;
     const bot = await this.config(),
       policy = this.policy(bot);
     if (!administrative && (this.stopping || this.contextBusy)) return { canceled: true };
@@ -1112,16 +1113,19 @@ class AutonomousEngine {
     this.cycleId = randomUUID();
     const top = await this.universe.refresh(policy),
       ranked = [];
+    const dataFailures=[];
     let index = 0;
     const workers = Array.from(
       { length: Math.min(4, top.length) },
       async () => {
         while (index < top.length) {
           const item = top[index++];
+          let featuresReady=false;
           try {
             await this.market.hydrate(item.symbol);
             const features = this.market.features(item.symbol);
             if (!features) throw Error("Timeframes incompletos o stale.");
+            featuresReady=true;
             const regime = classify(features,policy),
               preview = this.strategies.preview(
                 item.symbol,
@@ -1177,6 +1181,7 @@ class AutonomousEngine {
               regime,
             );
           } catch (error) {
+            if(!featuresReady){item.eligible=false;item.reason='INSUFFICIENT_DATA';item.exclusionReasons=[...(item.exclusionReasons||[]),'INSUFFICIENT_DATA'];dataFailures.push(item.symbol);}
             await this.journal(item.symbol, null, "NO_SETUP", [
               `Datos insuficientes: ${error.message}`,
             ]);
@@ -1222,15 +1227,22 @@ class AutonomousEngine {
         ]),
       ]);
     this.lastScan = new Date();
-    this.lastAnalyzedCount = top.length;
+    this.lastAnalyzedCount = ranked.length;
+    const cpu=process.cpuUsage(cpuStarted),memory=process.memoryUsage();
+    this.scanDiagnostics={...this.universe.diagnostics,excludedByData:(this.universe.diagnostics?.excludedByData||0)+dataFailures.length,
+      analysisDataFailures:dataFailures,analyzedAttempted:top.length,analyzed:ranked.length,eligible:this.universe.rows.filter(x=>x.eligible).length,
+      activeWatch:chosen.length,wsSubscriptions:this.market.streams?.size??null,durationMs:Date.now()-scanStarted,cpuMs:(cpu.user+cpu.system)/1000,
+      rssBytes:memory.rss,heapUsedBytes:memory.heapUsed,publicRequests:requestsStarted==null?null:this.binance.publicRequestCount-requestsStarted,
+      estimatedKlineWeight:top.length*8,cycleId:this.cycleId};
     await this.events.add(
       "SCAN_COMPLETED",
-      `${top.length} analizados; Active Watch ${chosen.length}.`,
+      `${ranked.length} analizados; Active Watch ${chosen.length}.`,
+      'INFO', {mode:bot.mode,scanner:this.scanDiagnostics},
     );
     return {
       total: this.universe.total,
       eligible: this.universe.rows.filter((x) => x.eligible).length,
-      analyzed: top.length,
+      analyzed: ranked.length,
       watchlist: [...chosen].sort((a,b)=>b.watchPriorityScore-a.watchPriorityScore).map((x) => ({
         symbol: x.symbol,
         score: x.watchPriorityScore,
@@ -1560,15 +1572,15 @@ class AutonomousEngine {
         const finalValidity = this.validateOpportunity(op, policy);
         if (!finalValidity.valid) { await this.rejectOpportunity(op, finalValidity.status, finalValidity.reason, { portfolio }); continue; }
         this.rescoreProOpportunity(op, bot, portfolio, positions, 'FINAL_REVALIDATION');
-        if (op.score < n(policy.minScore)) {
+        if (op.score < strategyMinScore(policy,op.strategy)) {
           await this.rejectOpportunity(
             op,
             "REJECTED_LOW_SCORE",
-            `Score ${op.score} < ${policy.minScore}.`,
+            `Score ${op.score} < ${strategyMinScore(policy,op.strategy)}.`,
           );
           continue;
         }
-        this.observeOpportunity(op, { key: 'score:approved', type: 'SCORE_APPROVED', at: new Date().toISOString(), checks: ['score'], evidence: { score: op.score, minScore: policy.minScore, breakdown: op.scoreBreakdown } });
+        this.observeOpportunity(op, { key: 'score:approved', type: 'SCORE_APPROVED', at: new Date().toISOString(), checks: ['score'], evidence: { score: op.score, minScore: strategyMinScore(policy,op.strategy), breakdown: op.scoreBreakdown } });
         if (
           n(policy.symbolCooldownMinutes) > 0 &&
           (await db.Position.findOne({
@@ -1645,11 +1657,22 @@ class AutonomousEngine {
               historicalAdjustment:historical.points,
             }));
             this.observeOpportunity(op, require('./score-snapshot').event(op, new Date().toISOString()));
-            if(op.score<policy.minScore){await this.rejectOpportunity(op,'REJECTED_LOW_SCORE','Score revalidado insuficiente.');continue;}
+            if(op.score<strategyMinScore(policy,op.strategy)){await this.rejectOpportunity(op,'REJECTED_LOW_SCORE','Score revalidado insuficiente.');continue;}
             plan=this.portfolio.plan(op,policy,portfolio,positions,this.features,exchange);
             if(!plan.accepted){await this.rejectOpportunity(op,plan.reason,plan.detail,{portfolio,plan});continue;}
             if(bot.mode==='PAPER')plan=this.portfolio.preparePaperPlan(op,plan,policy,portfolio,positions,this.features,exchange);
             if(!plan.accepted){await this.rejectOpportunity(op,plan.reason,plan.detail,{portfolio,plan});continue;}
+          }
+          if(bot.mode==='LIVE'){
+            const liquidity=await this.binance.executionLiquidity(op.symbol,op.direction,plan.quantity,policy,op.entryReference);
+            if(!liquidity.accepted){await this.rejectOpportunity(op,liquidity.reason,liquidity.detail,{portfolio,plan,executionLiquidity:liquidity});continue;}
+            const fresh=this.validateOpportunity(op,policy);
+            if(!fresh.valid){await this.rejectOpportunity(op,fresh.status,fresh.reason);continue;}
+            const adversePct=(liquidity.worstPrice-op.entryReference)*(op.direction==='LONG'?1:-1)/op.entryReference*100;
+            if(!Number.isFinite(liquidity.at)||Date.now()-liquidity.at>cfg.staleMs||!Number.isFinite(adversePct)||adversePct>liquidity.maxSlippagePct){
+              await this.rejectOpportunity(op,'REJECTED_EXECUTION_LIQUIDITY','La profundidad o el precio ejecutable dejaron de ser vigentes después de revalidar.',{portfolio,plan,executionLiquidity:liquidity});continue;
+            }
+            op.executionLiquidity=liquidity;
           }
           { this.opportunityHandoffs ||= new Set(); this.opportunityHandoffs.add(op.id); }
           const position = await this.execution.open(
@@ -1805,7 +1828,7 @@ class AutonomousEngine {
       reasons: { items: op.reasons },
       risks: { items: op.risks },
       warnings: { items: op.warnings },
-      features: { ...(op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot), strategyEngineVersion: '3.1', regimeEvidence: { name: op.regime, quality: op.scoreSnapshot?.input.regimeConfidence ?? op.regimeConfidence, scale: '0_100_HEURISTIC' } },
+      features: { ...(op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot), strategyEngineVersion: op.strategyEngineVersion, regimeEvidence: { name: op.regime, quality: op.scoreSnapshot?.input.regimeConfidence ?? op.regimeConfidence, scale: '0_100_HEURISTIC' } },
       scoreBreakdown: op.scoreBreakdown,
       decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ policySnapshot, activeInstance: op.id, episode: { structure: opportunityLifecycle.episodeStructure(op) } }, persistedStatus, at), decisionObservation.initialEvents(op, at)),
     };
@@ -1874,7 +1897,7 @@ class AutonomousEngine {
       const evidence = { previousStatus: current.status, positionId, ...(status === 'EXPIRED' ? { expiredAt: at, validUntil: current.validUntil, lastKnownStage: current.decisionHistory?.lifecycle?.at(-1)?.type || current.status, ...(current.decisionHistory?.policySnapshot?.opportunityTtlMinutes != null ? { thresholdMinutes: current.decisionHistory.policySnapshot.opportunityTtlMinutes } : {}) } : {}) };
       const history = opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus(current.decisionHistory, status, at, { reason }), [{ key: `terminal:${current.decisionHistory?.activeInstance || 'legacy'}:${status}`, instance: current.decisionHistory?.activeInstance, type, at, code: status, reason, evidence }]);
       return { status, portfolio, positionId, finalizedAt: new Date(), score: op.score ?? current.score, scoreBreakdown: op.scoreBreakdown || current.scoreBreakdown,
-        ...(op.scoreSnapshot ? { features: { ...op.scoreSnapshot.input.featuresSnapshot, strategyEngineVersion: '3.1', regimeEvidence: { name: op.regime, quality: op.scoreSnapshot.input.regimeConfidence, scale: '0_100_HEURISTIC' } } } : {}), decisionHistory: { ...history, terminal } };
+        ...(op.scoreSnapshot ? { features: { ...op.scoreSnapshot.input.featuresSnapshot, strategyEngineVersion: op.strategyEngineVersion, regimeEvidence: { name: op.regime, quality: op.scoreSnapshot.input.regimeConfidence, scale: '0_100_HEURISTIC' } } } : {}), decisionHistory: { ...history, terminal } };
     });
     { op.lifecycleTerminal = opportunityLifecycle.isTerminal(record); if (op.lifecycleTerminal) this.opportunities?.delete(op.id); }
     return record;
@@ -1888,7 +1911,7 @@ class AutonomousEngine {
         await this.updateOpportunityRecord(record, stored => {
           if (!opportunityLifecycle.isActiveOpportunity(stored)) return null;
           const evidence = { score: op.score, minScore: stored.decisionHistory?.policySnapshot?.minScore, snapshotId: op.scoreSnapshot?.id, reason };
-          return { status: 'WATCHING', score: op.score, scoreBreakdown: op.scoreBreakdown, features: { ...(op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot), strategyEngineVersion: '3.1', regimeEvidence: { name: op.regime, quality: op.regimeConfidence } }, decisionHistory: { ...opportunityLifecycle.appendLifecycle(stored.decisionHistory, [{ key: `below:${op.id}:${op.scoreSnapshot?.id || op.score}`, instance: op.id, type: code, at, code, reason, evidence }]), lastEvaluation: { code, at, ...evidence } } };
+          return { status: 'WATCHING', score: op.score, scoreBreakdown: op.scoreBreakdown, features: { ...(op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot), strategyEngineVersion: op.strategyEngineVersion, regimeEvidence: { name: op.regime, quality: op.regimeConfidence } }, decisionHistory: { ...opportunityLifecycle.appendLifecycle(stored.decisionHistory, [{ key: `below:${op.id}:${op.scoreSnapshot?.id || op.score}`, instance: op.id, type: code, at, code, reason, evidence }]), lastEvaluation: { code, at, ...evidence } } };
         });
         if (opportunityLifecycle.isActiveOpportunity(record)) await this.journal(op.symbol, op, code, [reason], null, null, portfolio);
         return record;
@@ -2050,7 +2073,7 @@ class AutonomousEngine {
       status,
       score: op?.score,
       reasons: { items: reasons },
-      features: {strategyEngineVersion:'3.1',...(hasSignal ? op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot || features || {} : routine ? (features?.setupTrace ? { setupTrace: features.setupTrace } : {}) : features || op?.featuresSnapshot || {})},
+      features: {strategyEngineVersion:op?.strategyEngineVersion||this.policy(bot).strategyEngineVersion,...(hasSignal ? op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot || features || {} : routine ? (features?.setupTrace ? { setupTrace: features.setupTrace } : {}) : features || op?.featuresSnapshot || {})},
       scoreBreakdown: op?.scoreBreakdown || {},
       // Intermediate Pro observations retain exact score inputs without
       // repeating the full proposal (already available in Opportunity).

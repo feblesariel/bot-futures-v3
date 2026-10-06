@@ -14,6 +14,11 @@ function historyWhere(bot,query={},now=Date.now()) {
   if(query.strategy){if(!/^[A-Z0-9_]{1,64}$/.test(query.strategy))throw invalid('Seleccione una estrategia válida.');filtered.strategy=query.strategy;}
   if(query.direction){if(!['LONG','SHORT'].includes(query.direction))throw invalid('Seleccione una dirección válida.');filtered.side=query.direction;}
   if(query.closeReason){if(!/^[A-Z0-9_]{1,64}$/.test(query.closeReason))throw invalid('Seleccione un motivo válido.');filtered[Op.and]=[sqlWhere(literal(closeReasonSql),query.closeReason)];}
+  if(query.strategyEngineVersion){
+    if(!['3','3.1','3.2'].includes(query.strategyEngineVersion))throw invalid('Seleccione una versión estratégica válida.');
+    const versionSql="COALESCE(JSON_UNQUOTE(JSON_EXTRACT(`versionSnapshot`, '$.strategyEngineVersion')),JSON_UNQUOTE(JSON_EXTRACT(`policySnapshot`, '$.strategyEngineVersion')),'3')";
+    filtered[Op.and]=[...(filtered[Op.and]||[]),sqlWhere(literal(versionSql),query.strategyEngineVersion)];
+  }
   const period=query.period||'all';
   if(!['all','today','7d','30d','custom'].includes(period))throw invalid('Seleccione un período válido.');
   let from=query.from,to=query.to;
@@ -42,7 +47,7 @@ async function historyPageRead(bot, query, transaction) {
   const total = await db.Position.count({ where, transaction });
   const pages=Math.max(1,Math.ceil(total/pageSize)),page=Math.min(requestedPage,pages);
   const ids = await db.Position.findAll({ attributes: ['id'], where, order: [['closedAt', 'DESC'], ['id', 'DESC']], offset: (page - 1) * pageSize, limit: pageSize, raw: true, transaction });
-  const found = ids.length ? await db.Position.findAll({ where: { ...where, id: ids.map(p => p.id) }, attributes: { exclude: ['thesis', 'policySnapshot', 'versionSnapshot', 'exchangeSnapshot', 'fundingState'], include: ['margin','notional','quantity'].map(field=>[literal("JSON_UNQUOTE(JSON_EXTRACT(`thesis`, '$.initialExecution."+field+"'))"),'initial'+field[0].toUpperCase()+field.slice(1)]) }, transaction }) : [];
+  const found = ids.length ? await db.Position.findAll({ where: { ...where, id: ids.map(p => p.id) }, attributes: { exclude: ['thesis', 'policySnapshot', 'versionSnapshot', 'exchangeSnapshot', 'fundingState'], include: [...['margin','notional','quantity'].map(field=>[literal("JSON_UNQUOTE(JSON_EXTRACT(`thesis`, '$.initialExecution."+field+"'))"),'initial'+field[0].toUpperCase()+field.slice(1)]),[literal("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(`versionSnapshot`, '$.strategyEngineVersion')),JSON_UNQUOTE(JSON_EXTRACT(`policySnapshot`, '$.strategyEngineVersion')),'3')"),'strategyEngineVersion']] }, transaction }) : [];
   const byId = new Map(found.map(p => [p.id, p]));
   let filterOptions;
   if(query.includeFilters==='1'){

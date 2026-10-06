@@ -1,6 +1,6 @@
 # Trading Bot V3
 
-Sistema exclusivo de Binance USD-M Futures: contexto válido, setup real, trigger simple, calidad medible y riesgo duro. PAPER es el punto de partida; no se afirma rentabilidad sin evidencia.
+Sistema exclusivo de Binance USD-M Futures: contexto válido, setup real, trigger simple, calidad medible y riesgo duro. La configuración de fábrica es **3.2 — EXPERIMENTAL LIVE**: LIVE real se utiliza como fase experimental, sin afirmar rentabilidad ni aumentar riesgo o leverage. Una instalación nueva comienza PAPER/STOPPED y requiere autorización explícita para LIVE.
 
 ## Inicio rápido
 
@@ -31,6 +31,10 @@ npm start
 ```
 
 Dejá esa terminal abierta. El servidor sirve la API y la interfaz compilada; iniciar el servidor no activa nuevas entradas de trading. Para operar, iniciá sesión, configurá Futuros y utilizá PLAY.
+
+### Activar la configuración 3.2 en una instalación existente
+
+STOP → reiniciar el backend para cargar este código → recargar Configuración → **Cargar estrategia 3.2 experimental** → establecer Volumen diario mínimo en **5.000.000** (Scanner/Liquidez) → **Guardar cambios** → revisar policy efectiva 3.2 y scanner 75/15/3 → PLAY. La carga modifica únicamente parámetros estratégicos; conserva capital, riesgo, costos y Learning. No usar restauración completa si se quiere preservar esos límites. Una configuración guardada 3.1 no se actualiza automáticamente. Cada Position conserva su `policySnapshot` de entrada: posiciones existentes 3.1 mantienen todas sus reglas y las nuevas 3.2 guardan versión, parámetros y fingerprint. El historial admite `strategyEngineVersion=3.1` o `3.2` para consultar resultados por versión.
 
 ### 4. Abrir la aplicación
 
@@ -98,32 +102,38 @@ El universo incluye contratos **PERPETUAL**, en estado **TRADING**, cuyo quote a
 | Parámetro | Valor de fábrica | Función |
 | --- | --- | --- |
 | Stablecoin | USDT; admite USDC | Define contratos y liquidación |
-| Top N | 50 | Máximo de elegibles para análisis amplio, por volumen; configurable hasta 50 |
-| Active Watch / Watch N | 10 | Máximo seleccionado para seguimiento activo; configurable hasta 10 y nunca mayor que Top N |
-| Intervalo de scanner | 5 minutos | Renueva universo/ranking; mínimo operativo 1 minuto |
-| Volumen mínimo 24 h | 10.000.000 de la stablecoin | Filtro de liquidez |
+| Top N | 75 | Máximo de elegibles para análisis amplio, por prioridad técnica; configurable hasta 75 |
+| Active Watch / Watch N | 15 | Máximo seleccionado para seguimiento activo; configurable hasta 15 y nunca mayor que Top N |
+| Intervalo de scanner | 3 minutos | Renueva universo/ranking; mínimo operativo 1 minuto |
+| Volumen mínimo 24 h | 5.000.000 de la stablecoin | Piso configurable desde 5M; filtro barato del universo |
 | Spread máximo | 0,12% | Diferencia bid/ask respecto de su punto medio |
 | Residencia en Watch | 10 minutos | Reduce rotación innecesaria |
 | Blacklist / whitelist | Vacías | Blacklist excluye; whitelist no vacía restringe símbolos |
 
-Blacklist tiene prioridad sobre whitelist. Precio inválido o bid/ask inutilizables impiden elegibilidad. Funding se filtra más adelante, no en el universo inicial.
+Blacklist tiene prioridad sobre whitelist. Universe liquidity exige volumen cotizado 24 h ≥ 5M, spread ≤ 0,12%, funding absoluto ≤ 0,002, precios/cantidades válidos, timestamps frescos y filtros Binance utilizables. El volumen diario no demuestra profundidad ejecutable. Se obtienen datos en batch, sin consultas por símbolo para este filtro.
 
 | Etapa | Significado |
 | --- | --- |
 | **Universo** | Todos los perpetuos activos de la stablecoin |
-| **Elegibles** | Cumplen precio, volumen, spread y listas |
-| **Top N** | Elegibles con mayor volumen, hasta el máximo configurado |
+| **Elegibles** | Cumplen datos/filtros, volumen, spread, funding y listas |
+| **Top N** | Elegibles ordenados por prioridad técnica barata, hasta el máximo configurado |
 | **Analizados** | Contratos del Top N con datos suficientes para calcular contexto/prioridad |
 | **Seguimiento activo** | Hasta Watch N seleccionados para evaluar setups con actualizaciones de mercado |
 | **Oportunidades** | Tesis con condiciones de setup que comienzan evaluación; no equivalen a trades |
 
 Los contratos con posiciones abiertas siguen suscritos para gestión; el total de suscripciones puede superar Watch N.
 
+La selección previa de Top75 usa spread (40%), actividad por cantidad de trades 24 h (20%), rango de precio 24 h útil (25%) y liquidez suficiente (15%). El volumen deja de aportar prioridad por encima de 20M; el desempate es por símbolo. Es un ranking técnico de atención, separado del Strategy Score. Tras hidratar cuatro timeframes, Active Watch considera régimen, proximidad al setup, ATR y actividad actuales. Mantiene residencia 10 minutos y permite reemplazo si el residente queda más de ocho puntos por debajo del corte.
+
+Execution liquidity: inmediatamente antes de una nueva entrada LIVE se consulta un único order book de 20 niveles. Exige libro fresco y ordenado, spread dentro del mismo límite y orden ≤ 10% de la profundidad visible dentro de un deslizamiento adverso máximo de 0,12% (o el spread máximo configurado si es menor). Comprueba también el VWAP estimado frente al precio de referencia y revalida la oportunidad después de la consulta. Cantidad, minNotional, tickSize, stepSize y controles post-fill siguen usando los filtros/riesgo existentes. Este preflight estima ejecución; el libro puede cambiar antes del fill. No se consulta profundidad de todos los mercados ni se modifica gestión de posiciones abiertas.
+
+GET /api/scanner y el evento estructurado SCAN_COMPLETED exponen descartes por status/settlement, datos, volumen, spread, funding y listas, además de duración, CPU/memoria y análisis fallidos. Los descartes principales son mutuamente excluyentes por primer gate fallido; cada mercado conserva todos sus motivos en exclusionReasons. Analizados cuenta únicamente evaluaciones con datos válidos, no intentos fallidos. Los ciclos se serializan, sin solaparse.
+
 **Watch Priority** suma componentes normalizados entre 0 y 100, con estos pesos:
 
 | Componente | Peso | Referencia actual |
 | --- | --- | --- |
-| Liquidez | 20% | `25 × log10(volumen / 1.000.000)`, acotado a 0–100 |
+| Liquidez | 20% | Calidad 75–100 entre 5M y 20M/día; saturada en 20M |
 | Spread | 15% | `100 × (1 − spreadPct / 0,12)`, acotado a 0–100 |
 | Volatilidad | 15% | ATR5m > 0,08% y < 3%: 90; fuera de esa banda y < 5%: 55; resto: 15 |
 | Claridad de régimen | 20% | Confidence |
@@ -131,7 +141,7 @@ Los contratos con posiciones abiertas siguen suscritos para gestión; el total d
 | Funding | 5% | `100 × (1 − abs(funding) / 0,002)`, acotado a 0–100 |
 | Actividad de volumen | 5% | `volumeRatio 5m × 60`, acotado a 0–100 |
 
-Se ordena por suma ponderada y desempata por volumen. Durante la residencia conserva contratos que queden a no más de **8 puntos** del corte; completa lugares por ranking. Las escalas de spread/funding de Watch son fijas aunque cambien los filtros.
+Se ordena por suma ponderada y desempata por símbolo. Durante la residencia conserva contratos que queden a no más de **8 puntos** del corte; completa lugares por ranking. Las escalas de spread/funding de Watch son fijas aunque cambien los filtros.
 
 **Watch Score no es probabilidad de ganar ni es el Score de entrada.** Decide dónde prestar atención.
 
@@ -199,20 +209,20 @@ Busca recuperación de un extremo RSI dentro de un rango. No compra sólo porque
 | Parámetro | Valor de fábrica |
 | --- | --- |
 | RSI | Período 14 sobre 5m |
-| Sobrecompra / sobreventa | ≥ 75 / ≤ 25 |
+| Sobrecompra / sobreventa | ≥ 70 / ≤ 30 |
 | RSI dinámico | Activado |
-| SHORT medio / extremo | ≥ 80 / ≥ 85 |
-| LONG medio / extremo | ≤ 20 / ≤ 15 |
-| Recuperación normal / media / extrema | 5 / 8 / 10 puntos de RSI |
-| Recuperación fija si dinámico está desactivado | 5 puntos de RSI |
+| SHORT medio / extremo | ≥ 75 / ≥ 80 |
+| LONG medio / extremo | ≤ 25 / ≤ 20 |
+| Recuperación normal / media / extrema | 4 / 6 / 8 puntos de RSI |
+| Recuperación fija si dinámico está desactivado | 4 puntos de RSI |
 | Vigencia del extremo | 15 minutos desde armado |
-| Cooldown tras cierre | 30 minutos |
+| Cooldown tras cierre | 20 minutos |
 | Buffer de stop | 0,35 × ATR15m |
-| Target | 2R |
+| Target | 1,6R |
 
-En LONG guarda RSI mínimo; en SHORT, máximo. Un extremo más profundo dentro de zona actualiza extremo y trail dinámico, sin renovar los 15 minutos. Un LONG con mínimo RSI 14 debe recuperar 10 puntos, hasta al menos 24.
+En LONG guarda RSI mínimo; en SHORT, máximo. Un extremo más profundo dentro de zona actualiza extremo y trail dinámico, sin renovar los 15 minutos. Un LONG con mínimo RSI 14 debe recuperar 8 puntos, hasta al menos 22.
 
-Después del disparador exige 15 segundos de persistencia: recuperación vigente, RANGE, precio dentro del rango 15m, stop intacto y R:R actual ≥ 1,5. La evidencia RSI debe seguir dentro de los 15 minutos originales; ese plazo es distinto del TTL de Opportunity.
+Después del disparador exige 10 segundos de persistencia: recuperación vigente, RANGE, precio dentro del rango 15m, stop intacto y R:R actual ≥ 1,5. La evidencia RSI debe seguir dentro de los 15 minutos originales; ese plazo es distinto del TTL de Opportunity.
 
 Con extremos recientes de las cinco velas 15m anteriores a la última:
 
@@ -220,7 +230,7 @@ Con extremos recientes de las cinco velas 15m anteriores a la última:
 
 `stop SHORT = max(máximo reciente + 0,35 × ATR15m, entrada + ATR15m)`
 
-`target teórico = entrada ± 2 × distancia al stop`
+`target teórico = entrada ± 1,6 × distancia al stop`
 
 En Mean Reversion el target se limita al interior del rango, descontando el buffer ATR. Requiere R:R actual ≥ 1,5 y una vela 5m con movimiento de precio a favor de la reversión (cierre sobre apertura LONG, bajo apertura SHORT). RSI solo no habilita una entrada.
 
@@ -246,14 +256,15 @@ Busca corrección y recuperación a favor de tendencia. **Sí exige un retroceso
 | Estructura 15m | Higher Low LONG; Lower High SHORT |
 | Distancia absoluta cierre 15m a EMA20 | ≤ 1,10 × ATR15m |
 | Profundidad observada de corrección | ≥ 0,35 × ATR15m |
-| Duración hasta recuperación | ≥ 30 segundos; recuperación posterior al inicio |
+| Duración hasta recuperación | ≥ 20 segundos; recuperación posterior al inicio |
+| Vigencia de recuperación | Máximo 10 minutos desde el evento real |
 | EMA50 como fallback estructural | Desactivado; swing estructural requerido |
 | Precio 5m frente a EMA20 5m | Por encima LONG; por debajo SHORT |
 | ROC5 | Positivo LONG; negativo SHORT |
-| RSI14 5m | Referencia de calidad: 48 LONG / 52 SHORT; no bloquea por sí solo |
-| Volume pace 5m | Piso 0,10; referencia de calidad 0,35 |
+| RSI14 5m | Referencia de calidad: 47 LONG / 53 SHORT; no bloquea por sí solo |
+| Volume pace 5m | Piso 0,08; referencia de calidad 0,30 |
 | Stop | Extremo reciente 15m con buffer 0,45 ATR; al menos 1 ATR desde entrada |
-| Target | 2,2R |
+| Target | 2,0R |
 
 Higher Low compara mínimos de las cinco velas anteriores a la última con las cinco precedentes; Lower High compara máximos. El cierre 15m debe seguir del lado válido del extremo reciente. Si se autoriza fallback y se desactiva exigir swing, EMA50 puede suplirlo estando del lado favorable.
 
@@ -265,6 +276,8 @@ Mide corrección desde un extremo local observado y exige recuperación posterio
 
 Las condiciones deben persistir y se revalidan antes de ejecutar.
 
+El recovery de Trend Pullback conserva el timestamp del evento observado, también al reconstruir evidencia. Después de 10 minutos se invalida la tesis con `PULLBACK_RECOVERY_EXPIRED`: una continuación del mismo episodio no crea otra Opportunity. Una corrección y recuperación nuevas permiten un episodio fresco; no se modifican posiciones abiertas.
+
 ## 9. Breakout
 
 Rompe un rango comprimido **a favor de tendencia 1h/4h**, con participación y momentum direccional; evita perseguir una ruptura excesivamente extendida. Expansión ATR, cuerpo y ubicación de cierre graduan calidad, sin constituir tres rechazos adicionales.
@@ -272,16 +285,16 @@ Rompe un rango comprimido **a favor de tendencia 1h/4h**, con participación y m
 | Parámetro | Regla de fábrica |
 | --- | --- |
 | Rango 15m | Máximo/mínimo de 20 velas anteriores a la última |
-| Compresión | Media high−low de últimas 5 del rango / media de las 15 anteriores ≤ 0,85 |
+| Compresión | Media high−low de últimas 5 del rango / media de las 15 anteriores ≤ 0,95 |
 | Dirección | LONG rompe máximo; SHORT rompe mínimo, compatibles con régimen |
-| Volume pace 5m | Piso 0,10; referencia de calidad 1,25 |
-| Expansión ATR 5m | Referencia de calidad: ATR14 / media de 20 ATR anteriores = 1,05 |
-| Cuerpo de vela 5m / rango de vela | Referencia de calidad 0,50 |
-| Ubicación direccional del cierre | Referencia de calidad 0,70: LONG cerca de máximo; SHORT cerca de mínimo |
+| Volume pace 5m | Piso 0,08; referencia de calidad 1,00 |
+| Expansión ATR 5m | Referencia de calidad: ATR14 / media de 20 ATR anteriores = 0,90 |
+| Cuerpo de vela 5m / rango de vela | Referencia de calidad 0,40 |
+| Ubicación direccional del cierre | Referencia de calidad 0,60: LONG cerca de máximo; SHORT cerca de mínimo |
 | ROC5 | Acompaña dirección |
 | Extensión desde nivel roto | > 0 y ≤ 1,80 × ATR5m |
-| Stop | Nivel roto ∓ 0,60 × ATR15m |
-| Target | 2,3R |
+| Stop | Nivel roto ∓ 0,50 × ATR15m |
+| Target | 2,0R |
 
 El nivel roto debe seguir vigente durante confirmación/revalidación. Volver dentro del rango intrabar, perder participación/momentum o exceder la extensión permitida reinicia confirmación; no habilita una entrada mientras esas condiciones fallen y no termina por sí solo la tesis. Un rango/nivel nuevo, invalidación estructural o cierre 5m confirmado de regreso al rango después de la detección sí permiten terminar el episodio. Expansión ATR y fuerza de vela sólo modifican calidad si el trigger sigue vigente.
 
@@ -309,7 +322,7 @@ Una ejecución en vuelo conserva ownership del episodio; una observación tardí
 
 ## 11. Confirmación
 
-Las tres estrategias usan **PERSISTENCE de 15 segundos** por defecto. El reloj comienza cuando el setup completo es válido.
+Las tres estrategias usan **PERSISTENCE de 10 segundos** por defecto. El reloj comienza cuando el setup completo es válido.
 
 | Estrategia | Qué debe mantenerse |
 | --- | --- |
@@ -319,7 +332,7 @@ Las tres estrategias usan **PERSISTENCE de 15 segundos** por defecto. El reloj c
 
 Todas requieren features numéricas válidas, régimen compatible, ausencia de HIGH_VOLATILITY, stop no atravesado y R:R actual ≥ 1,5.
 
-El piso de participación 0,10 es una salvaguarda operativa contra ausencia de actividad; no representa un umbral de rentabilidad validado. Su efecto debe medirse en PAPER, separado de las referencias de calidad de cada estrategia.
+El piso de participación 0,08 es una salvaguarda operativa contra ausencia de actividad; no representa un umbral de rentabilidad validado. Su efecto se mide en la fase experimental LIVE, separado de las referencias de calidad de cada estrategia.
 
 Pérdidas transitorias del trigger, participación bajo el piso, recuperación RSI o features inválidas reinician el reloj. Una variación de calidad que permanece por encima del piso no reinicia confirmación. **Confirmación perdida no significa necesariamente episodio terminado.** Si sobrevive la estructura y la estrategia puede rearmarse dentro del TTL, vuelve a evaluar la misma fila. Reset del candidato RSI, nuevo nivel de ruptura o pérdida real de contexto/estructura pueden terminarla.
 
@@ -331,18 +344,18 @@ El score mide calidad heurística entre 0 y 100. **No es probabilidad de ganar.*
 
 | Componente | Máximo |
 | --- | ---: |
-| Contexto / régimen | 15 |
-| Setup | 20 |
-| Trigger / momentum | 20 |
-| Estructura | 15 |
-| R:R | 15 |
+| Contexto / régimen | 10 |
+| Setup | 15 |
+| Trigger / momentum | 30 |
+| Estructura | 10 |
+| R:R | 20 |
 | Liquidez / costos | 10 |
 | Volumen | 5 |
 | **Total** | **100** |
 
 Contexto combina 85% claridad del régimen y 15% adecuación de volatilidad. Liquidez/costos combina 50% liquidez, 30% spread y 20% funding esperado según dirección y horizonte. R:R satura a 3R. Funding favorable no genera un premio ilimitado. Volumen utiliza una saturación gradual sobre su referencia de calidad. Learning ajusta como máximo −2 a +2 puntos y el resultado final se acota a 0–100. Correlación se controla en PortfolioRisk, sin otra penalización en score.
 
-**minScore = 60**. Por debajo, la misma Opportunity puede seguir en evaluación y mejorar mientras conserve su tesis y TTL. Superar el mínimo no evita controles de riesgo ni ejecución. Los pesos son una decisión de diseño, no un ajuste para fabricar operaciones o demostrar rentabilidad retrospectiva.
+**minScore global fallback = 55**; por estrategia: **Trend Pullback 58, Mean Reversion 55, Breakout 55**. Se aplica el umbral de la estrategia tanto en admisión como antes de ejecutar. Por debajo, la misma Opportunity puede seguir en evaluación mientras conserve su tesis y TTL. Superar el mínimo no evita controles de riesgo ni ejecución. Los pesos son una decisión experimental de producto, no una probabilidad calibrada ni evidencia de rentabilidad.
 
 ## 13. Batch / selección
 
@@ -386,7 +399,7 @@ Correlación usa hasta 60 retornos logarítmicos 1h alineados por fecha, mínimo
 
 Pérdida diaria/semanal se mide contra equity propio al inicio del período e incluye efecto de valuación actual. Día/semana contables son UTC; semana comienza lunes. Bloqueos diarios/semanales quedan retenidos durante su período. Drawdown se mide contra máximo de equity propio. Llegar al límite bloquea entradas y conserva gestión existente.
 
-Otros filtros duros: funding absoluto ≤ **0,002** (tasa 0,20% por evento), spread permitido, R:R ≥ **1,5**, distancia al stop entre **0,1% y 15%**, filtros Binance y seguridad de liquidación. Cooldown general de símbolo: **30 minutos** tras cierre.
+Otros filtros duros: funding absoluto ≤ **0,002** (tasa 0,20% por evento), spread permitido, R:R ≥ **1,5**, distancia al stop entre **0,1% y 15%**, filtros Binance y seguridad de liquidación. Cooldown general de símbolo: **20 minutos** tras cierre.
 
 ## 15. Sizing
 
@@ -472,9 +485,9 @@ Cada posición conserva su policy de entrada; cambiar configuración no reescrib
 
 | Estrategia | Target final | Parcial | Break-even | Trailing | Time stop |
 | --- | --- | --- | --- | --- | --- |
-| Mean Reversion | 2R | A 1R, 50% | Desde 1R | Desde 2R; ATR15m × 2 | > 8 h y R actual < 0,25 |
-| Trend Pullback | 2,2R | A 1,5R, 33% | Desde 1,5R | Desde 2R; swing 15m con buffer 0,25 ATR | > 36 h y R actual < 0,25 |
-| Breakout | 2,3R | A 1R, 33% | Desde 1R | Desde 1,5R; ATR15m × 2 | > 12 h y R actual < 0,25 |
+| Mean Reversion | 1,6R | A 0,8R, 50% | Desde 0,8R | Desde 1,25R; ATR15m × 1,5 | > 6 h y R actual < 0,25 |
+| Trend Pullback | 2,0R | A 1,25R, 33% | Desde 1,25R | Desde 1,75R; swing 15m con buffer 0,25 ATR | > 24 h y R actual < 0,25 |
+| Breakout | 2,0R | A 0,8R, 33% | Desde 0,8R | Desde 1,25R; ATR15m × 1,75 | > 8 h y R actual < 0,25 |
 
 **R** de gestión es movimiento favorable dividido por distancia inicial entrada–stop. Entrada 100 y stop 98: 1R = 2 unidades de precio; precio 103 = 1,5R. R contable realizado es PnL neto dividido por riesgo monetario inicial.
 
@@ -490,7 +503,7 @@ Si el STOP anterior ya no está activo y el nuevo es rechazado o no puede confir
 
 Los estados persistentes son PREPARED → OLD_STOP_CANCEL_PENDING → OLD_STOP_CANCELLED → NEW_STOP_SUBMITTING → NEW_STOP_CONFIRMED; fallos pasan por EMERGENCY_CLOSE_REQUIRED → EMERGENCY_CLOSE_SUBMITTING → EMERGENCY_CLOSE_CONFIRMED o MANUAL_REVIEW_REQUIRED. Reconciliation y ejecución comparten un gate exclusivo. Un restart consulta las mismas identidades, nunca repite intents SUBMITTING; si encuentra exposición propia sin hard STOP confirmado prioriza el cierre. `OPEN_PROTECTED` requiere conciliación de posición, STOP, TP y accounting. Health expone `stopReplacements`, la ausencia temporal de STOP y los intents pendientes. Eventos/Actividad y Telegram operativo informan ajustes y fallos sin payloads sensibles.
 
-Modo de fábrica **HARD_TARGET**: TP final. PAPER lo comprueba antes de parcial/BE/trailing; Mean Reversion alcanza target y activación de trailing en 2R, por lo que normalmente cierra por target antes de activar ese trailing.
+Modo de fábrica **HARD_TARGET**: TP final. PAPER lo comprueba antes de parcial/BE/trailing; Mean Reversion puede activar trailing desde 1,25R antes de su target 1,6R.
 
 Pullback/Breakout admiten **PARTIAL_RUNNER** configurable: TP duro de seguridad **8R** por defecto; target de referencia para R:R sigue siendo estratégico. Trailing requiere parcial realizada y stop al menos en entrada. Mean Reversion no admite runner. Llegar al TP puede cerrar sin recorrer todos los pasos.
 
@@ -657,12 +670,12 @@ Ejemplo **ilustrativo** de ETHUSDT; valores redondeados, sin representar un trad
 2. Watch Priority lo lleva a Active Watch.
 3. Contexto 1h/4h indica TREND_UP, volatilidad NORMAL.
 4. Corrección real y recuperación cumplen Trend Pullback LONG, estructura, momentum y volumen.
-5. Persiste 15 segundos y confirma; Opportunity conserva episodio. **Score 74**.
+5. Persiste 10 segundos y confirma; Opportunity conserva episodio. **Score 74**.
 6. Batch/revalidación/cooldown/Risk aprueban. Capital **1.000 USDT**, stop **2%**, techo riesgo **0,5% = 5 USDT**.
 7. Sin multiplicadores, nocional aproximado `5 / 0,02 = 250 USDT`. Con Score 74, calidad `(74 − 55) / 35 ≈ 0,543`: si los demás factores son 1, solicita **2,71 USDT de riesgo** y **135,71 USDT de nocional** antes de presupuestos, costos y cuantización.
 8. A entrada **2.000 USDT**, cantidad antes de cuantizar ≈ **0,0679 ETH**. Margen suficiente a 1×; no usa necesariamente máximo 3× del perfil Moderado.
-9. Confirma fill/post-fill risk; SL alrededor de **1.960**, TP de **2.088** (2,2R), sujetos a filtros/niveles reales.
-10. A **2.060** (1,5R) intenta parcial 33% y BE con buffer. Desde **2.080** (2R) un swing fresco puede mejorar trailing.
+9. Confirma fill/post-fill risk; SL alrededor de **1.960**, TP de **2.080** (2,0R), sujetos a filtros/niveles reales.
+10. A **2.050** (1,25R) intenta parcial 33% y BE con buffer. Desde **2.070** (1,75R) un swing fresco puede mejorar trailing.
 11. Remanente cierra por trailing o TP. Guarda fills, fees, funding, PnL neto, R y causa; entra cooldown y aporta muestra a Learning.
 
 Los 5 USDT eran un techo, no necesariamente riesgo concedido. Cualquier control puede terminar en NO TRADE; una salida también puede ocurrir antes de parcial o directamente por target.
@@ -710,7 +723,7 @@ Los grupos backend se ejecutan en procesos separados dentro de cinco archivos de
 | Contabilidad / historial | [accounting.js](backend/src/services/accounting.js), [position-history.js](backend/src/services/position-history.js) |
 | Learning | [learning.js](backend/src/services/learning.js), [learning-confidence.js](backend/src/services/learning-confidence.js) |
 
-Checks documentales: `npm run docs:check` y `git diff --check`. Identificador técnico persistido de estrategia: `3.1`; producto: Trading Bot V3.
+Checks documentales: `npm run docs:check` y `git diff --check`. Identificador técnico persistido de estrategia: `3.2` — EXPERIMENTAL LIVE; producto: Trading Bot V3.
 
 ## Base de datos y credenciales
 

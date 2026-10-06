@@ -49,10 +49,10 @@ async function initialize(db) {
       if (!indexes.some((i) => i.name === index.name))
         await qi.addIndex(table, index.fields, index);
   }
-  const policy = {
+  const policy = require('./policy').mergePolicy({
     ...require("./policy").factoryPolicy(),
     allocatedCapital: 0,
-  };
+  });
   await db.Configuration.findOrCreate({
     where: { singletonKey: 1 },
     defaults: {

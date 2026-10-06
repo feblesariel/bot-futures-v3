@@ -27,6 +27,9 @@ test(
       errors = [],
       requests = [], opportunityRequests = [];
     const p = require("../../backend/src/services/policy").factoryPolicy();
+    const legacyPolicy = require("../../backend/src/services/policy").mergePolicy({strategyEngineVersion:'3.1',allocatedCapital:1000});
+    let legacyBackend = false;
+    const strategyConfigWrites = [];
     const f = {
       mode: "PAPER",
       state: "STOPPED",
@@ -136,6 +139,14 @@ test(
                 if (u.pathname === "/api/session") value = {ok:true};
                 if (u.pathname === "/api/overview")
                   value = { ...f, at: new Date().toISOString() };
+                if (u.pathname === '/api/config' && req.method === 'PUT') {
+                  let body='';for await(const chunk of req)body+=chunk;
+                  const patch=JSON.parse(body);
+                  if(patch.policy?.strategyEngineVersion==='3.2'){
+                    strategyConfigWrites.push(patch);
+                    f.policy=require('../../backend/src/services/policy').mergePolicy({...f.policy,...patch.policy});
+                  }
+                }
                 if (u.pathname === "/api/config")
                   value = {
                     binance:connectionsConfigured?{credentialsConfigured:true,status:'CONNECTED',apiKeyMasked:'••••TEST',lastVerifiedAt:at,verification:{canTrade:true,positionMode:'ONE_WAY',assets:['USDT']}}:{credentialsConfigured:false},
@@ -147,7 +158,7 @@ test(
                     configurationAccess: { editable: f.state === 'STOPPED', reason: f.state === 'STOPPED' ? null : 'Usá STOP para editar; PAUSE no alcanza.' },
                     settlementAsset: "USDT",
                     policy: f.policy,
-                    factoryPolicy: p,
+                    factoryPolicy: legacyBackend ? {...legacyPolicy,scoreWeights:undefined} : p,
                     liveAvailable: false,
                     riskProfiles:
                       require("../../backend/src/services/risk-profiles")
@@ -397,6 +408,32 @@ test(
         if(route==='/configuration') {
           await until('document.querySelectorAll("details").length>0');
           await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll("input")].filter(e=>e.getAttribute("aria-label")==="Score mínimo de la estrategia").map(e=>Number(e.value)).sort((a,b)=>a-b)'),[55,55,58]);
+          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").value'),'10');
+          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").max'),'60');
+          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").value'),'5000000');
+          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").min'),'5000000');
+          legacyBackend=true;f.policy={...legacyPolicy,scoreWeights:undefined};
+          await call('Page.navigate',{url:origin+'/configuration'});
+          await until('[...document.querySelectorAll("button")].some(e=>e.textContent==="Cargar estrategia 3.2 experimental")');
+          assert.equal(await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent==="Cargar estrategia 3.2 experimental").disabled'),true,'old backend cannot stage mislabeled 3.1 defaults');
+          assert.equal(await evaluate('document.body.innerText.includes("El backend todavía utiliza la versión anterior")'),true);
+          legacyBackend=false;f.policy={...legacyPolicy};
+          await call('Page.navigate',{url:origin+'/configuration'});
+          await until('[...document.querySelectorAll("button")].some(e=>e.textContent==="Cargar estrategia 3.2 experimental"&&!e.disabled)');
+          await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent==="Cargar estrategia 3.2 experimental").click();document.querySelectorAll("details").forEach(d=>d.open=true)');
+          await until('document.body.innerText.includes("Borrador: 3.2")');
+          assert.equal(f.policy.strategyEngineVersion,'3.1','staging never writes configuration');
+          assert.equal(strategyConfigWrites.length,0);
+          await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent==="Guardar cambios").click()');
+          for(let i=0;i<100&&!strategyConfigWrites.length;i++)await pause(100);
+          assert.equal(strategyConfigWrites.length,1);
+          const patch=strategyConfigWrites[0].policy;
+          assert.equal(patch.topN,75);assert.equal(patch.watchN,15);assert.equal(patch.scanMinutes,3);
+          assert.equal(patch.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,10);
+          for(const key of ['policyFingerprint','scoreWeights','allocatedCapital','maxRiskPerTradePct','maxLeverage','maxOpenPositions','minimumSampleSize'])assert.equal(patch[key],undefined,'strategic upgrade preserves '+key);
+          await until('document.body.innerText.includes("Configuración Futuros guardada")');
+          await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');
         }
         await until('document.querySelectorAll(".sidebar nav a").length===6');
         for (const width of [1920, 1440, 1280, 1024, 768, 390]) {
@@ -409,7 +446,7 @@ test(
           await pause(70);
           assert.equal(await evaluate('document.querySelector(".topbar [aria-label=Conexiones]")===null'),true);
           await checkSharedChrome(route,width);
-          if(route==='/configuration') {await until('!!document.querySelector(".field-limits")');assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Mercados a analizar").getAttribute("max")'), '50');}
+          if(route==='/configuration') {await until('!!document.querySelector(".field-limits")');assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Mercados a analizar").getAttribute("max")'), '75');}
           assert.equal(await evaluate('[...document.querySelectorAll(".sidebar nav a")].some(a=>a.textContent.includes("Portafolio"))'),false);
           if(route==='/configuration')assert.equal(await evaluate('[...document.querySelectorAll(".form-field")].filter(x=>x.querySelector("select,input[type=checkbox],input[type=radio]")).every(x=>!x.querySelector(".field-limits"))'),true,'no limits on choice controls');
           if(route==='/connections')await checkConnectionModals(width);
