@@ -424,6 +424,36 @@ class AutonomousEngine {
         message: ['COMMISSION_VALUATION_PENDING','COMMISSION_CONVERSION_REQUIRED'].includes(d?.errorCode) ? require('./commissions').pendingMessage : d?.errorCode==='BINANCE_FILL_UNKNOWN'?'Binance confirmó una orden pero aún faltan fills por verificar en userTrades. Nuevas entradas bloqueadas.':d?.reason || 'ENGINE_ERROR' } : null,
     };
   }
+  incidentStatus(bot, health, events, positions, recovery) {
+    const timestamp = value => value && Number.isFinite(new Date(value).getTime()) ? new Date(value).toISOString() : null;
+    const incidents = (events || []).filter(e=>e.type==='ENGINE_ERROR').map(event=>{
+      const metadata=event.metadata||{}, code=metadata.error?.code||metadata.code||null;
+      const affected=(metadata.positionIds||[]).map(id=>(positions||[]).find(p=>Number(p.id)===Number(id)));
+      const failure=affected.find(p=>p?.thesis?.executionFailure?.code===code)?.thesis.executionFailure;
+      const occurredAt=timestamp(failure?.at)||timestamp(metadata.at)||timestamp(event.createdAt);
+      const descriptor={eventId:event.id,code,component:metadata.component||'ENGINE',message:event.message,occurredAt,positionIds:metadata.positionIds||[]};
+      const confirmedClose=affected.length>0 && affected.every(p=>p?.status==='CLOSED' && Number(p.remainingQuantity)===0 &&
+        p.thesis?.executionState?.exchangeFlatConfirmed===true && p.thesis.executionState.orderResolutionState==='CLOSE_CONFIRMED' &&
+        p.thesis?.commissionAccounting?.status==='VALUED' && occurredAt && Date.parse(p.thesis.executionState.resolvedAt)>=Date.parse(occurredAt));
+      const resumedAt=[this.lastRecoveryAt,this.lastRunningAt].filter(at=>at && new Date(at).getTime()>Date.parse(occurredAt)).sort((a,b)=>new Date(b)-new Date(a))[0];
+      const resumed=health==='HEALTHY' && bot.state==='RUNNING' && !recovery.degradedReason &&
+        recovery.executionState==='CONFIRMED' && !recovery.accountingWarnings?.length && recovery.marketFresh &&
+        (bot.mode!=='LIVE'||recovery.currentSafety?.state==='CONFIRMED') && resumedAt;
+      const resolved=code==='REJECTED_POST_FILL_RISK' ? confirmedClose : resumed;
+      const recoveredAt=confirmedClose ? new Date(Math.max(...affected.map(p=>Date.parse(p.thesis.executionState.resolvedAt)))).toISOString() : resumedAt;
+      return {...descriptor,state:resolved?'RECOVERED':'ACTIVE',...(resolved?{recoveredAt,resolution:confirmedClose?'SAFETY_CLOSE_CONFIRMED':'SAFE_RESUMPTION'}:{})};
+    });
+    const lastRecoveredIncident=incidents.find(e=>e.state==='RECOVERED')||null;
+    // Current blockers always outrank historical recovery, even if its close was confirmed.
+    const currentFailure=recovery.degradedReason || health==='UNSAFE' || health==='DEGRADED';
+    const activeIncident=currentFailure && recovery.lastError ? {
+      ...incidents.find(e=>e.state==='ACTIVE'), state:'ACTIVE', ...recovery.lastError,
+      component:recovery.degradedComponent||'ENGINE', occurredAt:timestamp(recovery.degradedSince),
+    } : incidents.find(e=>e.state==='ACTIVE')||null;
+    return {activeIncident,lastRecoveredIncident,lastError:currentFailure && recovery.lastError ? recovery.lastError :
+      activeIncident ? {code:activeIncident.code,message:activeIncident.message} :
+      lastRecoveredIncident ? null : recovery.lastError};
+  }
   currentLiveSafety(bot) {
     if (bot.mode !== 'LIVE') return null;
     const reconciliation = this.reconciliationStatus(bot);
@@ -3046,7 +3076,7 @@ class AutonomousEngine {
             (requiresMarket && market.state !== "CONNECTED")
           ? "DEGRADED"
           : !requiresMarket && bot.state === 'STOPPED' ? 'READY' : "HEALTHY";
-    const [events, privateCredentials, activeDecisionSnapshot] = await Promise.all([
+    const [events, privateCredentials, activeDecisionSnapshot, incidentEvents] = await Promise.all([
       db.Event.findAll({
       where: { mode: bot.mode },
       order: [["id", "DESC"]],
@@ -3054,7 +3084,9 @@ class AutonomousEngine {
       }),
       db.ExchangeCredential.count(),
       activeDecisions(bot),
+      db.Event.findAll({where:{mode:bot.mode,type:'ENGINE_ERROR'},attributes:['id','type','message','metadata','createdAt'],order:[['id','DESC']],limit:10}),
     ]);
+    const incidentStatus=this.incidentStatus(bot,health,incidentEvents,frozen.history,this.recoveryStatus(bot,market));
     return {
       asOf: frozen.now.toISOString(),
       paperGeneration: bot.mode==='PAPER' ? n(bot.paperGeneration) : null,
@@ -3072,7 +3104,7 @@ class AutonomousEngine {
       stopReplacements:open.filter(p=>require('./stop-replacement').active(p.thesis?.stopReplacement)).map(p=>({positionId:p.id,symbol:p.symbol,state:p.thesis.stopReplacement.state,hardStopConfirmed:Boolean(p.currentStop&&p.exchangeSnapshot?.slOrderId),unprotectedSince:p.thesis.stopReplacement.unprotectedSince||null,manualReview:p.thesis.stopReplacement.state==='MANUAL_REVIEW_REQUIRED'})),
       engineTransition: this.starting ? 'STARTING' : this.stopping ? 'STOPPING' : this.contextBusy ? 'CONFIGURING' : null,
       liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER',
-      systemHealth: health,
+      systemHealth: health==='HEALTHY' && incidentStatus.activeIncident ? 'DEGRADED' : health,
       decisionPersistence,
       policyValidation,
       engineBlockReason: policyValidation.valid ? null : policyValidation.code,
@@ -3119,7 +3151,7 @@ class AutonomousEngine {
       finances,
       learning,
       lastReconciliation: this.lastReconciliation,
-      lastError: this.recoveryStatus(bot, market).lastError,
+      ...incidentStatus,
       liveAvailable: cfg.liveEnabled,
       privateValidationRequired: !cfg.liveEnabled,
       recentEvents: events,

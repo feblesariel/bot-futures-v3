@@ -24,6 +24,9 @@ require('./helpers').runIsolatedSuites({
         async update(values) { Object.assign(this, values); },
         market: { state: "CONNECTED" },
         capital: { botEquity: 1000 },
+        lastError: null,
+        activeIncident: null,
+        lastRecoveredIncident: {eventId:115,code:'REJECTED_POST_FILL_RISK',state:'RECOVERED'},
       };
       const cfg = {
         port: 0,
@@ -58,7 +61,7 @@ require('./helpers').runIsolatedSuites({
           return futures;
         }
         recoveryStatus() {
-          return {};
+          return {lastError:{code:null,message:'ENGINE_ERROR'}};
         }
         reconciliationStatus() {
           return { state: 'BLOCKED', reason: 'POSITION_UNPROTECTED', blocker: 'POSITION_UNPROTECTED',
@@ -182,6 +185,9 @@ require('./helpers').runIsolatedSuites({
         assert.equal(health.status, 200);
         const healthBody = await health.json();
         assert.equal(healthBody.db, 'CONNECTED');
+        assert.equal(healthBody.lastError,null);
+        assert.equal(healthBody.activeIncident,null);
+        assert.equal(healthBody.lastRecoveredIncident.code,'REJECTED_POST_FILL_RISK');
         assert.equal(healthBody.backend, 'ALIVE');
         assert.ok(Date.parse(healthBody.processStartedAt));
         assert.equal(healthBody.uptimeSeconds, 0);

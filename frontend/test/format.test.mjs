@@ -220,6 +220,19 @@ test('legacy events get a stable semantic key when ordering changes',()=>{
 
 // system-status
 {
+test('a recovered incident is discreet, does not create an execution blocker and yields to active incidents',()=>{
+  const data={state:'RUNNING',systemHealth:'HEALTHY',currentSafety:{state:'CONFIRMED'},executionIncidents:[],
+    lastError:null,lastRecoveredIncident:{code:'REJECTED_POST_FILL_RISK',recoveredAt:'2026-10-06T16:44:36.772Z'}};
+  const recovered=systemStatusRows(data).find(row=>row.label==='Incidentes');
+  assert.equal(recovered.text,'Incidente recuperado');assert.equal(recovered.tone,'neutral');
+  assert.equal(recovered.eventTimestamp.at,data.lastRecoveredIncident.recoveredAt);assert.equal(executionSafetyError(data),null);
+  assert.equal(systemStatusRows(data,true).find(row=>row.label==='Incidentes').tone,'warn');
+  data.activeIncident={code:'ORDER_UNCERTAIN'};
+  assert.equal(systemStatusRows(data).find(row=>row.label==='Incidentes').text,'Incidente activo');
+  delete data.activeIncident;data.systemHealth='UNSAFE';data.currentSafety={state:'BLOCKED',blocker:'ORDER_UNCERTAIN'};
+  assert.equal(systemStatusRows(data).find(row=>row.label==='Incidentes'),undefined);
+  assert.equal(executionSafetyError(data).code,'ORDER_UNCERTAIN');
+});
 const fixture = (configured=false, mode='PAPER', market='NOT_INITIALIZED') => ({
   mode,market:{state:market},
   system:{backend:'CONNECTED',database:'CONNECTED',

@@ -10,6 +10,59 @@ require('./helpers').runIsolatedSuites({
     const cfg = require('../src/config');
     const Activity=service('engine-activity');
 
+    function incidentFixture() {
+      const engine=Object.create(Engine.prototype);
+      engine.lastRunningAt='2026-10-06T15:51:00.211Z';
+      const bot={mode:'LIVE',state:'RUNNING'}, at='2026-10-06T16:44:21.490Z';
+      const event={id:115,type:'ENGINE_ERROR',createdAt:'2026-10-06T16:44:21Z',message:'Fill LIVE fuera de límites: INVALID_TARGET_OR_RR.',
+        metadata:{code:'REJECTED_POST_FILL_RISK',component:'EXECUTION',positionIds:[4]}};
+      const position={id:4,status:'CLOSED',remainingQuantity:0,thesis:{
+        executionFailure:{code:'REJECTED_POST_FILL_RISK',at},commissionAccounting:{status:'VALUED'},
+        executionState:{exchangeFlatConfirmed:true,orderResolutionState:'CLOSE_CONFIRMED',resolvedAt:'2026-10-06T16:44:36.772Z'}}};
+      const recovery={lastError:{code:null,message:'ENGINE_ERROR'},degradedReason:null,executionState:'CONFIRMED',
+        marketFresh:true,currentSafety:{state:'CONFIRMED'},accountingWarnings:[]};
+      return {engine,bot,event,position,recovery,read:(health='HEALTHY')=>engine.incidentStatus(bot,health,[event],[position],recovery)};
+    }
+    test('post-fill safety close projects a recovered incident with its exact code/time, without mutating evidence',()=>{
+      const f=incidentFixture(),before=JSON.stringify(f);
+      const status=f.read();assert.equal(status.lastError,null);assert.equal(status.activeIncident,null);
+      assert.equal(status.lastRecoveredIncident.code,'REJECTED_POST_FILL_RISK');
+      assert.equal(status.lastRecoveredIncident.occurredAt,f.position.thesis.executionFailure.at);
+      assert.equal(status.lastRecoveredIncident.recoveredAt,f.position.thesis.executionState.resolvedAt);
+      assert.equal(status.lastRecoveredIncident.resolution,'SAFETY_CLOSE_CONFIRMED');
+      assert.equal(JSON.stringify(f),before);
+    });
+    test('healthy flags alone cannot resolve missing exposure, accounting or chronological evidence',()=>{
+      const changes=[f=>f.position.status='OPEN_UNPROTECTED',f=>f.position.remainingQuantity=1,
+        f=>f.position.thesis.executionState.exchangeFlatConfirmed=false,
+        f=>f.position.thesis.executionState.orderResolutionState='AWAITING_RECONCILIATION',
+        f=>f.position.thesis.commissionAccounting.status='PENDING',
+        f=>f.position.thesis.executionState.resolvedAt='2026-10-06T16:44:20Z',
+        f=>f.event.metadata.positionIds=[999],f=>{delete f.position.thesis.executionFailure;delete f.event.createdAt;}];
+      for(const change of changes){const f=incidentFixture();change(f);const status=f.read();
+        assert.equal(status.lastRecoveredIncident,null);assert.equal(status.activeIncident.state,'ACTIVE');
+        assert.equal(status.lastError.code,'REJECTED_POST_FILL_RISK');}
+    });
+    test('a new current execution blocker outranks an older confirmed safety close',()=>{
+      const f=incidentFixture();Object.assign(f.recovery,{degradedReason:'EXECUTION_STATE_UNKNOWN',degradedComponent:'EXECUTION',
+        lastError:{code:'ORDER_UNCERTAIN',message:'EXECUTION_STATE_UNKNOWN'}});
+      const status=f.read('UNSAFE');assert.deepEqual(status.lastError,f.recovery.lastError);
+      assert.equal(status.activeIncident.code,'ORDER_UNCERTAIN');assert.equal(status.lastRecoveredIncident.eventId,115);
+    });
+    test('an unresolved event preserves its code even when the current unsafe projection has no lastError',()=>{
+      const f=incidentFixture();f.recovery.lastError=null;f.position.thesis.commissionAccounting.status='PENDING';
+      const status=f.read('UNSAFE');assert.equal(status.lastError.code,'REJECTED_POST_FILL_RISK');
+      assert.equal(status.activeIncident.eventId,115);assert.equal(status.lastRecoveredIncident,null);
+    });
+    test('other engine errors need a later safe resumption; stale or unconfirmed LIVE cannot hide them',()=>{
+      const f=incidentFixture();Object.assign(f.event,{metadata:{code:'MARKET_WS_STALE',component:'MARKET'}});
+      assert.equal(f.read().activeIncident.code,'MARKET_WS_STALE');
+      f.engine.lastRecoveryAt='2026-10-06T16:45:00Z';assert.equal(f.read().lastRecoveredIncident.resolution,'SAFE_RESUMPTION');
+      f.recovery.currentSafety.state='VERIFYING';assert.equal(f.read().lastRecoveredIncident,null);
+      f.recovery.currentSafety.state='CONFIRMED';f.recovery.accountingWarnings=[{positionId:5}];assert.equal(f.read().lastRecoveredIncident,null);
+      f.recovery.accountingWarnings=[];f.recovery.marketFresh=false;assert.equal(f.read().lastRecoveredIncident,null);
+    });
+
     function activityFixture(){
      const now=Date.UTC(2026,8,30,10),bot={state:'RUNNING',mode:'PAPER',settlementAsset:'USDT'},policy={maxOpenPositions:4};
      const engine={market:{active:true,fresh:()=>true},watchRows:Array.from({length:8},()=>({})),analysisBusy:new Set(),scanTimer:1,nextScanAt:now+120000};
