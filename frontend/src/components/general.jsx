@@ -1,7 +1,7 @@
 import React from "react";
 import { useTrading, useApiResource } from "../trading-context";
 import { systemStatusRows, systemPresentation } from "../system-status.mjs";
-import { pnlTone, money, signedMoney, percent, num, status } from "../format";
+import { pnlTone, money, signedMoney, percent, num, status, formatRunningTime } from "../format";
 import {
   PageHeader,
   Card,
@@ -72,8 +72,7 @@ export function CommandCenter({ navigate }) {
   const startedAt = f.runningSince ? Date.parse(f.runningSince) : NaN;
   const serverNow = Date.parse(f.asOf) + Math.max(0, now - lastUpdatedAt);
   const runningSeconds = Math.max(0, Math.floor((serverNow - startedAt) / 1000));
-  const runningTime = [Math.floor(runningSeconds / 3600), Math.floor(runningSeconds / 60) % 60, runningSeconds % 60]
-    .map(value => String(value).padStart(2, "0")).join(":");
+  const runningTime = formatRunningTime(runningSeconds);
   return (
     <>
       <PageHeader

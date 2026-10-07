@@ -142,6 +142,12 @@ test('financial product formatting distinguishes loss, native capital, percentag
  assert.equal(format.bps(20),'20 bps (0,20 %)');assert.equal(format.elapsed(230),'230 ms');assert.equal(format.elapsed(1800),'1,8 s');
  assert.equal(format.money(null),'—');assert.equal(format.bps(null),'—');
 });
+test('engine clock wraps hours into days while position durations retain compact wording',()=>{
+  for(const [seconds,text] of [[1445,'00:24:05'],[86399,'23:59:59'],[86400,'1 d 00:00:00'],[98645,'1 d 03:24:05'],[14*86400+18*3600,'14 d 18:00:00']])assert.equal(format.formatRunningTime(seconds),text);
+  assert.equal(format.formatRunningTime(0),'00:00:00');assert.equal(format.formatRunningTime(-1),'00:00:00');
+  for(const value of [null,undefined,NaN,Infinity])assert.equal(format.formatRunningTime(value),'—');
+  assert.equal(format.formatDuration(1445),'24 min 5 s');assert.equal(format.formatDuration(98645),'1 d 3 h');
+});
 
 test('mobile formatters preserve money and quantity units at exchange precision', () => {
   assert.match(format.money(603.539, 'USDT'), /603,54 USDT$/);

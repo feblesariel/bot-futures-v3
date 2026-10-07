@@ -332,6 +332,13 @@ test(
         }
         assert.ok(new Set(timestamps.map(item=>item.color)).size<=1,context+' metadata colors match');
       }
+      async function checkHistoryFilters(width,count) {
+        const layout=await evaluate(`(()=>{const form=document.querySelector('.history-filters'),controls=[...form.querySelectorAll(':scope>label')].map(e=>e.querySelector('input,select')),rects=controls.map(e=>e.getBoundingClientRect());return {count:controls.length,rows:new Set(rects.map(r=>Math.round(r.top))).size,columns:new Set(rects.map(r=>Math.round(r.left))).size,heights:new Set(rects.map(r=>r.height)).size,minimumWidth:Math.min(...rects.map(r=>r.width)),fits:form.scrollWidth<=form.clientWidth+2};})()`);
+        assert.equal(layout.count,count);assert.equal(layout.fits,true,'filters fit without horizontal overflow '+width);assert.equal(layout.heights,1);
+        if(width>=1440){assert.equal(layout.rows,1,'all filters share one desktop row');assert.ok(layout.minimumWidth>=130,'comfortable desktop input width');}
+        if(width===1280)assert.equal(layout.rows,2,'tablet filters use two rows');
+        if(width===390){assert.equal(layout.columns,1);assert.equal(layout.rows,count,'mobile filters stack');}
+      }
       async function checkPageFlow(route, width) {
         await checkTimestamps(route+' '+width);
         const flow = await evaluate(`(() => {
@@ -517,6 +524,9 @@ test(
             assert.equal(await evaluate('document.querySelector(".sidebar").getBoundingClientRect().right<=1'),true,'mobile drawer closes');
           }
           if(route==='/history'){
+            assert.equal(await evaluate('!!document.querySelector("[aria-label=Medición]")'),false,'single measurement has no selector');
+            assert.equal(historyRequests.at(-1).measurement,'current','hidden selector still queries current measurement');
+            await checkHistoryFilters(width,5);
             assert.equal(await evaluate('document.querySelector(".history-overview,.history-count,.history-scope")===null'),true,'history summary removed');
             assert.equal(await evaluate('document.querySelector(".history-card").innerText.includes("Generación PAPER")||document.querySelector(".history-card").innerText.includes("Resultado neto por operación")||document.querySelector(".history-card").innerText.includes("20 filas por página")'),false,'no replacement technical summary');
             assert.equal(await evaluate('document.querySelector(".history-card .card-head").nextElementSibling.classList.contains("history-filters")'),true,'filters immediately follow card header');
@@ -525,6 +535,10 @@ test(
             assert.equal(await evaluate('document.querySelector(".history-card").innerText.includes("Objetivo de beneficio")'),true);
             if(width===390)assert.equal(await evaluate('document.querySelector(".history-card table").getBoundingClientRect().width<=document.querySelector(".history-card").clientWidth'),true,'history mobile cards');
             assert.equal(await evaluate('[...document.querySelectorAll(".sidebar nav a")].map(a=>a.textContent.trim()).join("|")'),'Centro de mando|Mercados|Oportunidades|Historial|Configuración|Conexiones');
+          }
+          if(route==='/opportunities'){
+            assert.equal(await evaluate('getComputedStyle(document.querySelector(".opportunity-actions-cell")).textAlign'),'right');
+            if(width>540)assert.equal(await evaluate('(()=>{const cell=document.querySelector(".opportunity-actions-cell"),button=cell.querySelector("button"),padding=parseFloat(getComputedStyle(cell).paddingRight);return Math.abs(cell.getBoundingClientRect().right-padding-button.getBoundingClientRect().right)<2;})()'),true,'Detail aligns with the right edge of its action column');
           }
           await checkPageFlow(route, width);
           if (route === '/') {
@@ -553,7 +567,21 @@ test(
               assert.ok(requests.filter(p=>p==='/api/positions/1').length>detailRequests,'detail refetched on overview refresh');
               assert.equal(await evaluate(beCount),1,'refetch replaces timeline without appending events');
             }
-            if(route==='/opportunities')assert.equal(await evaluate('document.querySelector("[role=dialog] .technical").open'),false);
+            if(route==='/opportunities'){
+              assert.equal(await evaluate('document.querySelector("[role=dialog] .technical").open'),false);
+              assert.equal(await evaluate('document.querySelectorAll(".opportunity-quality .metric").length'),3);
+              assert.equal(await evaluate('getComputedStyle(document.querySelector(".opportunity-columns")).gridTemplateColumns.split(" ").length'),width<=600?1:2);
+              assert.equal(await evaluate('document.querySelectorAll(".opportunity-columns .position-section").length'),2);
+              assert.equal(await evaluate('document.querySelector(".opportunity-detail .modal-body").contains(document.querySelector(".modal-footer"))'),false,'footer stays outside scrolling content');
+              assert.equal(await evaluate('document.querySelector(".modal-footer button").textContent.trim()'),'Ver posición');
+              assert.equal(await evaluate('getComputedStyle(document.querySelector(".modal-footer")).justifyContent'),'flex-end');
+              assert.equal(await evaluate('document.querySelector(".opportunity-columns button")===null'),true,'CTA is outside the plan');
+              const opportunityGeometry=await evaluate('(()=>{const m=document.querySelector(".opportunity-detail"),s=getComputedStyle(m);return {width:m.getBoundingClientRect().width,maxHeight:s.maxHeight,padding:getComputedStyle(m.querySelector(".modal-body")).padding,overflow:getComputedStyle(m.querySelector(".modal-body")).overflowY};})()');
+              await evaluate('document.querySelector(".modal-footer button").click()');await until('!!document.querySelector(".position-detail")');
+              const positionGeometry=await evaluate('(()=>{const m=document.querySelector(".position-detail"),s=getComputedStyle(m);return {width:m.getBoundingClientRect().width,maxHeight:s.maxHeight,padding:getComputedStyle(m.querySelector(".modal-body")).padding,overflow:getComputedStyle(m.querySelector(".modal-body")).overflowY};})()');
+              assert.deepEqual(opportunityGeometry,positionGeometry,'both detail modals share size, padding and scroll');
+              assert.ok(requests.includes('/api/positions/1'),'footer opens the linked position');
+            }
             if(process.env.QA_SCREENSHOT_DIR && [1440,390].includes(width)){const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});await writeFile(path.join(process.env.QA_SCREENSHOT_DIR,(route==='/'?'position':'opportunity')+'-detail-'+width+'.png'),Buffer.from(shot.data,'base64'));}
             if(route==='/') {
               await evaluate('document.querySelector(".modal-body").scrollTop=document.querySelector(".modal-body").scrollHeight');
@@ -577,7 +605,26 @@ test(
             );
           }
         }
+        if(route==='/opportunities') {
+          const original={status:opDetail.status,statusLabel:opDetail.statusLabel,positionId:opDetail.positionId};
+          for(const patch of [{status:'WATCHING',statusLabel:'En evaluación',positionId:null},{status:'EXECUTED',statusLabel:'Ejecutada',positionId:null}]){
+            Object.assign(opDetail,patch);await evaluate('[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Detalle").click()');await until('!!document.querySelector(".opportunity-detail")');
+            assert.equal(await evaluate('document.querySelector(".opportunity-detail .modal-footer")===null'),true,'unexecuted/unlinked opportunity has no action footer');
+            assert.equal(await evaluate('document.querySelector(".opportunity-detail").innerText.includes("Ver posición")'),false);
+            await evaluate('document.querySelector("[aria-label=Cerrar]").click()');await until('!document.querySelector("[role=dialog]")');
+          }
+          Object.assign(opDetail,original);
+        }
         if(route==='/history') {
+          f.paperGeneration=2;f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();
+          await until('!!document.querySelector("[aria-label=Medición]")');await until('document.querySelectorAll(".history-card tbody tr").length===20');
+          for(const width of [1920,1440,1280,390]){await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});await pause(70);await checkHistoryFilters(width,6);}
+          await evaluate('(()=>{const e=document.querySelector("[aria-label=Medición]");Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value").set.call(e,"all");e.dispatchEvent(new Event("change",{bubbles:true}));})()');
+          await until('document.querySelectorAll(".history-card tbody tr").length===20');assert.equal(historyRequests.at(-1).measurement,'all','multiple measurements retain all-history access');
+          f.mode='LIVE';f.capital.accountingGeneration=2;f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();await until('document.querySelector(".history-card .badge.live")!==null');await until('!!document.querySelector("[aria-label=Medición]")');
+          await evaluate('(()=>{const e=document.querySelector("[aria-label=Medición]");Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value").set.call(e,"all");e.dispatchEvent(new Event("change",{bubbles:true}));})()');await until('document.querySelectorAll(".history-card tbody tr").length===20');
+          f.capital.accountingGeneration=1;f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();await until('!document.querySelector("[aria-label=Medición]")');await until('document.querySelectorAll(".history-card tbody tr").length===20');assert.equal(historyRequests.at(-1).measurement,'current','hidden LIVE selector overrides an old all-history selection');
+          f.mode='PAPER';f.paperGeneration=1;f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();await until('document.querySelector(".history-card .badge.paper")!==null');await until('document.querySelectorAll(".history-card tbody tr").length===20');
           await evaluate('[...document.querySelectorAll(".history-card button")].find(b=>b.textContent.trim()==="Siguiente").click()');
           await until('document.querySelector(".history-card").innerText.includes("ETHUSDT")');
           await evaluate('[...document.querySelectorAll(".history-card button")].find(b=>b.textContent.trim()==="Detalle").click()');
@@ -1107,6 +1154,9 @@ test(
         await until('document.querySelector(".engine-runtime strong").textContent!=='+JSON.stringify(first));
         assert.ok(['normal','0px'].includes(await evaluate('getComputedStyle(document.querySelector(".brand small")).letterSpacing')));
       }
+      f.runningSince=new Date(Date.now()-(14*86400+18*3600)*1000).toISOString();f.asOf=new Date().toISOString();
+      await call('Page.navigate',{url:origin+'/'});await until('!!document.querySelector(".engine-runtime strong")');
+      assert.match(await evaluate('document.querySelector(".engine-runtime strong").textContent'),/^14 d 18:00:\d{2}$/,'long runtime displays days without resetting its timestamp');
       f.mode=timerMode;
       await call('Page.navigate',{url:origin+'/'});
       await until('document.querySelector(".engine-card")?.innerText.includes("En marcha")');

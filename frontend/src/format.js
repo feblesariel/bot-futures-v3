@@ -144,6 +144,13 @@ export const formatDuration = (seconds) => {
         ? `${m} min ${s % 60} s`
         : `${s} s`;
 };
+export const formatRunningTime = (seconds) => {
+  if (missing(seconds) || !Number.isFinite(Number(seconds))) return "—";
+  const total = Math.max(0, Math.floor(Number(seconds))), days = Math.floor(total / 86400);
+  const clock = [Math.floor(total / 3600) % 24, Math.floor(total / 60) % 60, total % 60]
+    .map(value => String(value).padStart(2, "0")).join(":");
+  return days ? `${days} d ${clock}` : clock;
+};
 export const formatDateTime = date;
 export const ratio = (value) => num(value, 2);
 export const percent = (value, max = 2, min = 0) =>

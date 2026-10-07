@@ -337,7 +337,7 @@ export function LoadingState({ text = "Cargando información…" }) {
     </div>
   );
 }
-export function Modal({ title, children, close, className = "", description }) {
+export function Modal({ title, children, close, className = "", description, footer }) {
   const ref = useRef(),
     titleId = useId(),
     onClose = useRef(close);
@@ -402,6 +402,7 @@ export function Modal({ title, children, close, className = "", description }) {
           </Button>
         </header>
         <div className="modal-body">{children}</div>
+        {footer&&<footer className="modal-footer">{footer}</footer>}
       </section>
     </div>
   );

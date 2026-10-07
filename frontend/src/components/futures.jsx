@@ -453,6 +453,7 @@ export function FuturesOpportunities() {
       />
       <Card
         title="Seguimiento"
+        className="opportunities-card"
         extra={
           <div className="segmented compact">
             {[
@@ -501,7 +502,7 @@ export function FuturesOpportunities() {
               </td>
               <td>{o.statusLabel || status(o.status)}</td>
               <td><EventTimestamp timestamp={o.detectedAt} /></td>
-              <td>
+              <td className="opportunity-actions-cell">
                 <Button variant="ghost small" onClick={() => open(o.id)}>
                   Detalle
                 </Button>
