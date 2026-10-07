@@ -96,7 +96,9 @@ class LearningEngine {
     const [day, week, month, groups, opportunities, open, trades] = await Promise.all([
       this.range(mode, today, scope), this.range(mode, new Date(now - 7 * 86400000), scope), this.range(mode, new Date(now - 30 * 86400000), scope),
       db.Decision.findAll({ attributes: ['status', [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'count']], where: { mode, settlementAsset: bot.settlementAsset, createdAt: { [Op.gte]: today } }, group: ['status'], raw: true }),
-      db.Decision.count({ where: { mode, settlementAsset: bot.settlementAsset, createdAt: { [Op.gte]: today }, opportunityId: { [Op.ne]: null } } }),
+      // Repeated observations/rearms of a thesis are one opportunity, even
+      // though their distinct Decisions remain available for score analysis.
+      db.Decision.count({ distinct: true, col: 'opportunityId', where: { mode, settlementAsset: bot.settlementAsset, createdAt: { [Op.gte]: today }, opportunityId: { [Op.ne]: null } } }),
       db.Position.count({ where: { mode, managedByBot: true, status: 'OPEN_PROTECTED', ...scope } }),
       db.Position.findAll({ where: { mode, managedByBot: true, status: 'CLOSED', closedAt: { [Op.gte]: today }, ...scope }, order: [['closedAt', 'ASC']] }),
     ]);

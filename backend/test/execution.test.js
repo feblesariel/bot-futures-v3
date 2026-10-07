@@ -236,6 +236,27 @@ require('./helpers').runIsolatedSuites({
       release();await first;assert.equal(positions.length,1);
       await assert.rejects(execution.open({...op,symbol:'SECONDUSDT'},plan,policy,'PAPER',{}),{code:'REJECTED_MAX_POSITIONS'});
     });
+    test('same episode concurrent and replayed entry cannot create two positions in PAPER or LIVE',async()=>{
+      for(const mode of ['PAPER','LIVE']){
+        const positions=[];let release,entries=0;
+        const gate=new Promise(resolve=>{release=resolve;});
+        resetModels({Order:{findAll:async()=>[]},Configuration:{findOne:async()=>({paperGeneration:1})},Position:{
+          count:async({where})=>{await gate;return positions.filter(p=>p.mode===where.mode&&(!where.symbol||p.symbol===where.symbol)).length;},
+          create:async values=>{const p=row({id:positions.length+1,...values});positions.push(p);return p;},
+        }});
+        const execution=new Execution(noNetwork,events,telegram),policy=mergePolicy({maxOpenPositions:3});
+        // Exercise actual admission/serialization with an offline fill boundary.
+        execution.openPaper=execution.openLive=async p=>{entries++;await p.update({status:'OPEN_PROTECTED'});};
+        const op={id:'episode-signal-A',dbId:1,symbol:'1000SHIBUSDT',strategy:'BREAKOUT',settlementAsset:'USDT',direction:'SHORT',
+          entryReference:.005429,stopPrice:.00545,targetCandidates:[.005387],funding:0};
+        const plan={quantity:1000,notional:5.429,margin:5.429,leverage:1,riskUsd:.021};
+        const first=execution.open(op,plan,policy,mode,{});
+        await assert.rejects(execution.open({...op,id:'episode-signal-B'},plan,policy,mode,{}),{code:'EXECUTION_LOCKED'});
+        release();await first;
+        await assert.rejects(execution.open({...op,id:'episode-signal-C'},plan,policy,mode,{}),{code:'REJECTED_EXPOSURE'});
+        assert.equal(positions.length,1);assert.equal(entries,1);
+      }
+    });
     test('PAPER balance is read under transaction lock, inside accounting queue',async()=>{
       let balance=1000,lockedReads=0,id=0;
       resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{async findOne(options){assert.equal(options.lock,'UPDATE');lockedReads++;return {mode:'PAPER',state:'RUNNING',paperBalance:balance,async update(next){balance=next.paperBalance;}};}},Order:{async create(v){return {id:++id,...v};}},Fill:{async create(){}}});

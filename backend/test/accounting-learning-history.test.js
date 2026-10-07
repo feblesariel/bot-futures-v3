@@ -42,6 +42,30 @@ require('./helpers').runIsolatedSuites({
       const a=new Learning().adjustment(stats,op);assert.equal(a.sample,50);assert.equal(a.overlappingContextCount,3);assert.equal(a.points,5);assert.equal(a.multiplier,1.05);assert.equal(a.independentSamples,false);
     });
 
+    test('daily opportunity count measures distinct theses, not repeated score and confirmation Decisions', async () => {
+      const {resetModels}=require('./helpers'),{fn,col,Op}=require('sequelize');
+      const createdAt=new Date(),decisions=[
+        ...Array.from({length:2},()=>({opportunityId:1,status:'WATCHING'})),
+        {opportunityId:1,status:'REJECTED_SETUP_NO_LONGER_VALID'},
+        ...Array.from({length:11},()=>({opportunityId:2,status:'WATCHING'})),
+        {opportunityId:2,status:'EXECUTED'},
+        {opportunityId:null,status:'NO_SETUP'},
+      ].map(d=>({...d,createdAt,mode:'LIVE',settlementAsset:'USDT'}));
+      decisions.push({...decisions[0],opportunityId:3,mode:'PAPER'},
+        {...decisions[0],opportunityId:4,settlementAsset:'USDC'},
+        {...decisions[0],opportunityId:5,createdAt:new Date(0)});
+      const selected=where=>decisions.filter(d=>d.mode===where.mode&&d.settlementAsset===where.settlementAsset&&d.createdAt>=where.createdAt[Op.gte]&&(!where.opportunityId||d.opportunityId!==null));
+      resetModels({Configuration:{findOne:async()=>({settlementAsset:'USDT'})},sequelize:{fn,col},
+        Position:{findAll:async()=>[],count:async()=>0},Decision:{
+          findAll:async({where})=>{const counts=new Map();for(const d of selected(where))counts.set(d.status,(counts.get(d.status)||0)+1);return [...counts].map(([status,count])=>({status,count}));},
+          count:async options=>options.distinct?new Set(selected(options.where).map(d=>d[options.col])).size:selected(options.where).length,
+        }});
+      const learning=new Learning(),report=await learning.report('LIVE',100);
+      assert.equal(report.opportunities,2); assert.equal(report.executed,1); assert.equal(report.rejected,1);
+      assert.equal(report.trades,0); assert.equal(report.netPnl,0);
+      assert.equal((await learning.status({mode:'LIVE',settlementAsset:'USDT'})).sampleCount,0,'Decision rows never become Learning trade samples');
+    });
+
   },
   "accounting-invariants": () => {
     const { test } = require('node:test'), assert = require('node:assert/strict');

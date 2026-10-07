@@ -925,6 +925,79 @@ require('./helpers').runIsolatedSuites({
       assert.equal(f.counts().inserts, 1); assert.equal(f.records.length, 1); assert.equal(f.e.opportunityPersistence.size, 0);
     });
 
+    test('SHIB regression: a batch certificate loss after an intrabar reset is nonterminal and repeated rearms retain one episode', async () => {
+      const f = fixture(), reason = 'La confirmación vigente desapareció o se reinició.';
+      let signal = f.signal('A', 61.99);
+      signal.confirmation = { conditionValidSince: f.now, requiredMs: 10000, confirmationAt: f.now + 10000 };
+      const record = await f.e.persistOpportunity(signal, 'READY'), detected = record.detectedAt, expiry = record.validUntil;
+      for (let i = 0; i < 3; i++) {
+        await f.observe(signal);
+        // Reproduce the already-approved batch finishing its READY write after
+        // the tick reset, then refusing to execute the obsolete certificate.
+        await f.e.updateOpportunityRecord(record, () => ({ status: 'READY' }));
+        await f.e.rejectOpportunity(signal, 'REJECTED_SETUP_NO_LONGER_VALID', reason);
+        assert.equal(record.status, 'DETECTED');
+        assert.equal(record.finalizedAt, undefined);
+        assert.equal(record.decisionHistory.terminal ?? null, null);
+        assert.equal(record.decisionHistory.episode.resetComplete, undefined);
+        signal = f.signal('rearm-' + i, 62 + i, { timestamp: f.now + 20000 + i * 1000, validUntil: f.now + 320000 + i * 1000 });
+        await f.e.persistOpportunity(signal, 'WATCHING');
+        assert.equal(signal.dbId, record.id);
+        assert.equal(signal.validUntil, f.now + 300000);
+      }
+      assert.equal(f.records.length, 1);
+      assert.equal(record.detectedAt, detected); assert.equal(record.validUntil, expiry);
+      assert.equal(record.score, 64);
+      assert.equal(f.decisions.length, 0, 'confirmation oscillations do not add terminal rejection decisions');
+      assert.equal(record.decisionHistory.lifecycle.filter(e => e.type === 'OPPORTUNITY_CREATED').length, 1);
+      assert.equal(record.decisionHistory.lifecycle.filter(e => e.type === 'SIGNAL_REARMED').length, 3);
+      assert.equal(record.decisionHistory.lifecycle.some(e => e.type === 'OPPORTUNITY_REJECTED'), false);
+    });
+
+    test('SHIB closed-level boundary is a genuine reset: new episode allowed only after the 5m candle has closed', async () => {
+      const f = fixture(), a = f.signal('A', 61.99), record = await f.e.persistOpportunity(a, 'READY');
+      const closedAt = f.now + 15000, features = { '5mClosed': { openTime: closedAt - 300000, close: .4121 } };
+      await f.observe(a, .4121, features, undefined, closedAt - 1);
+      assert.equal(record.status, 'DETECTED');
+      const b = f.signal('B', 62); await f.e.persistOpportunity(b, 'DETECTED');
+      assert.equal(b.dbId, a.dbId); assert.equal(f.records.length, 1);
+      await f.observe(b, .4121, features, undefined, closedAt);
+      assert.equal(record.status, 'INVALIDATED');
+      assert.equal(record.decisionHistory.episode.resetCode, 'BREAKOUT_CLOSED_INSIDE_RANGE');
+      assert.equal(record.decisionHistory.episode.resetEvidence.closedAt, closedAt);
+      const next = f.signal('C', 63, { timestamp: closedAt + 911, createdAt: new Date(closedAt + 911).toISOString(), validUntil: closedAt + 300000 });
+      await f.e.persistOpportunity(next, 'DETECTED');
+      assert.notEqual(next.dbId, record.id); assert.equal(f.records.length, 2);
+      assert.equal(record.validUntil.getTime(), f.now + 300000);
+      assert.equal(next.validUntil, closedAt + 300000);
+    });
+
+    test('lost certificate cannot revive an expired, structurally invalidated or executed episode', async () => {
+      for (const status of ['EXPIRED', 'INVALIDATED', 'EXECUTED']) {
+        const f = fixture(), a = f.signal('A', 64), record = await f.e.persistOpportunity(a, 'READY');
+        await f.e.finalizeOpportunity(a, status, {}, status === 'EXECUTED' ? 42 : null, status);
+        const terminal = structuredClone(record.decisionHistory.terminal);
+        await f.e.rejectOpportunity(a, 'REJECTED_SETUP_NO_LONGER_VALID', 'La confirmación vigente desapareció o se reinició.');
+        const duplicate = f.signal('B', 65); await f.e.persistOpportunity(duplicate, 'WATCHING');
+        assert.equal(record.status, status); assert.deepEqual(record.decisionHistory.terminal, terminal);
+        assert.equal(record.positionId, status === 'EXECUTED' ? 42 : null);
+        assert.equal(duplicate.lifecycleTerminal, true); assert.equal(f.records.length, 1);
+      }
+    });
+
+    test('old batch rejection racing a concurrent rearm cannot erase the current instance or execution ownership', async () => {
+      const f = fixture(), a = f.signal('A', 64), record = await f.e.persistOpportunity(a, 'READY'), b = f.signal('B', 65);
+      await Promise.all([f.e.rejectOpportunity(a, 'REJECTED_SETUP_NO_LONGER_VALID', 'La confirmación vigente desapareció o se reinició.'), f.e.persistOpportunity(b, 'WATCHING')]);
+      assert.equal(f.records.length, 1); assert.equal(record.decisionHistory.activeInstance, 'B');
+      assert.equal(record.status, 'WATCHING'); assert.equal(record.finalizedAt, undefined);
+      f.e.opportunityHandoffs = new Set(['B']);
+      const c = f.signal('C', 66); await f.e.persistOpportunity(c, 'WATCHING');
+      assert.equal(c.lifecycleTerminal, true); assert.equal(record.decisionHistory.activeInstance, 'B');
+      await f.e.finalizeOpportunity(b, 'EXECUTED', {}, 42, 'Entrada ejecutada');
+      await f.e.rejectOpportunity(a, 'REJECTED_SETUP_NO_LONGER_VALID', 'La confirmación vigente desapareció o se reinició.');
+      assert.equal(record.status, 'EXECUTED'); assert.equal(record.positionId, 42); assert.equal(f.records.length, 1);
+    });
+
     test('real Breakout detector confirmation loss and rearm preserve DB identity and original runtime TTL', async () => {
       const f = fixture(), e = f.e, p = service('policy').mergePolicy({ strategyPolicies: { TREND_PULLBACK: { enabled: false }, MEAN_REVERSION: { enabled: false } } });
       e.strategies = new (service('strategies').StrategyEngine)(); e.policy = () => p;

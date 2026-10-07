@@ -60,6 +60,10 @@ function transientReset(event) {
   return (event.evidence?.failures || [{ code: event.code }]).every(item => transientCodes.has(item.code));
 }
 function transientRejection(reason, op) {
+  // A batch may outlive the detector's confirmation certificate. Reject that
+  // evaluation without terminating the thesis; TTL and structural resets are
+  // audited independently by observeDetection/expireOpportunities.
+  if (String(reason || '').trim() === 'La confirmación vigente desapareció o se reinició.') return true;
   // Match complete detector reasons, including reasons containing semicolons.
   const codes = require('./decision-observability').reasonCodes;
   const matched = Object.keys(codes).filter(text => String(reason || '').includes(text));
