@@ -13,6 +13,7 @@ require('./helpers').runIsolatedSuites({
       const calls = { initialize: 0, shutdown: 0, notifications: 0 };
       let credentialsPhase = false;
       let capitalBasePhase=false;
+      let pendingOrders=[],resetRisk={state:'NORMAL'};
       const capitalHistory=[{id:1,mode:'LIVE',settlementAsset:'USDT',managedByBot:true,strategy:'TREND_PULLBACK',status:'CLOSED',remainingQuantity:0,
         grossPnl:-.05,fees:.16,funding:0,netPnl:-.21,thesis:{}}],capitalStages=[],capitalEvents=[];
       const credentialClient = { client: { old: 'read' }, writeClient: { old: 'write' } };
@@ -25,7 +26,7 @@ require('./helpers').runIsolatedSuites({
         revision: 1,
         policy: require('../src/services/policy').mergePolicy({ strategyEngineVersion:'3.1',allocatedCapital: 1000 }),
         async update(values) { Object.assign(this, values); },
-        async reload() {return this;},
+        async reload() {if(calls.reloadState)this.state=calls.reloadState;return this;},
         market: { state: "CONNECTED" },
         capital: { botEquity: 1000 },
         lastError: null,
@@ -47,12 +48,14 @@ require('./helpers').runIsolatedSuites({
         // Configuration must not mutate existing financial rows or query them to
         // forbid a profile-only change. Any such access fails the integration test.
         Position: new Proxy({}, { get(target, property) { if(capitalBasePhase && property==='findAll')return async()=>capitalHistory;
-          if ((capitalBasePhase || credentialsPhase) && property === 'count') return async () => 0; throw Error('Profile save touched positions'); } }),
+          if ((capitalBasePhase || credentialsPhase) && property === 'count') return async () => capitalBasePhase ? capitalHistory.filter(p=>p.status!=='CLOSED').length : 0; throw Error('Profile save touched positions'); } }),
+        RiskState:{findOne:async()=>resetRisk},
         Order: new Proxy({}, { get() { throw Error('Profile save touched orders'); } }),
         Fill: new Proxy({}, { get() { throw Error('Profile save touched fills'); } }),
       };
       class Engine {
         constructor() {
+          calls.engine=this;
           this.market = { snapshot: () => futures.market };
           this.binance = {snapshot:()=>({cooldownUntil:null,lastFailure:null})};
           this.closeAll = { busy: false };
@@ -71,14 +74,14 @@ require('./helpers').runIsolatedSuites({
         }
         async reconcileLive(options) {
           calls.reconcileOptions=options;
-          this.liveAccount={updatedAt:new Date(),assets:[{asset:'USDT',walletBalance:'97.63424933',accountEquity:'97.63424933',availableBalance:'97.63424933'}]};
+          this.liveAccount={updatedAt:new Date(Date.now()-(calls.balanceAge || 0)),assets:[{asset:'USDT',walletBalance:'97.63424933',accountEquity:'97.63424933',availableBalance:'97.63424933'}]};
         }
         async liveCapitalAvailability(settlementAsset) {
-          return {...require('../src/services/accounting').capitalAvailability({walletBalance:'97.63424933',accountEquity:'97.63424933',accountAvailable:'97.63424933',observedAt:new Date().toISOString()}),settlementAsset};
+          return {...require('../src/services/accounting').capitalAvailability({walletBalance:'97.63424933',accountEquity:'97.63424933',accountAvailable:'97.63424933',observedAt:new Date(Date.now()-(calls.balanceAge || 0)).toISOString()}),settlementAsset};
         }
-        currentLiveSafety(){return {state:'CONFIRMED'};}
+        currentLiveSafety(){return calls.resetSafety || {state:'CONFIRMED'};}
         reconciliationStatus() {
-          if(capitalBasePhase)return {state:'CONFIRMED'};
+          if(capitalBasePhase)return {state:calls.resetReconciliation || 'CONFIRMED'};
           return { state: 'BLOCKED', reason: 'POSITION_UNPROTECTED', blocker: 'POSITION_UNPROTECTED',
             startedAt: '2026-10-05T11:48:06.118Z', lastAttemptAt: '2026-10-05T11:48:06.118Z',
             lastError: null, retryAt: '2026-10-05T11:48:36.118Z', resolvedAt: null };
@@ -202,7 +205,7 @@ require('./helpers').runIsolatedSuites({
         // in-memory financial persistence. Ordinary saves never create a stage.
         const savedContext={mode:futures.mode,policy:futures.policy};capitalBasePhase=true;
         const {resetModels,row}=require('./helpers');
-        resetModels({Order:{findAll:async()=>[]},Position:{findAll:async()=>capitalHistory},FinancialAccount:{
+        resetModels({Order:{findAll:async()=>pendingOrders},Position:{findAll:async()=>capitalHistory},FinancialAccount:{
           findOne:async()=>capitalStages.at(-1)||null,
           create:async values=>{const stage=row(values);capitalStages.push(stage);return stage;}},
           Event:db.Event});
@@ -221,11 +224,45 @@ require('./helpers').runIsolatedSuites({
         capitalHistory[0].status='OPEN_PROTECTED';capitalResponse=await saveCapital('NEW_BASE');
         assert.equal(capitalResponse.status,409);assert.equal((await capitalResponse.json()).code,'MANAGED_POSITION_OPEN');
         capitalHistory[0].status='CLOSED';const baseRevision=futures.revision;
+        futures.state='PAUSED';
+        const pausedConfig=await (await fetch(url+'/api/config',{headers})).json();
+        assert.equal(pausedConfig.configurationAccess.editable,false,'reset permission is separate from normal settings edits');
+        assert.equal(pausedConfig.capitalBaseAccess.eligible,true);
+        assert.equal(pausedConfig.capitalBaseAccess.reason,'Las entradas están pausadas. Podés iniciar una nueva medición.');
+        assert.equal((await saveCapital('CONTINUE')).status,409,'PAUSED only admits the explicit reset action');
         capitalResponse=await saveCapital('NEW_BASE');assert.equal(capitalResponse.status,200,JSON.stringify(await capitalResponse.json()));
+        assert.equal(futures.state,'PAUSED','reset never resumes entries or stops their management infrastructure');
         assert.equal(calls.reconcileOptions.safetyActions,false);assert.equal(capitalStages.length,1);assert.equal(capitalStages[0].initialEquity,97.63);
         assert.equal(capitalEvents.find(e=>e.type==='CAPITAL_BASE_STARTED').metadata.account.accountEquity,'97.63424933');
         assert.equal(capitalHistory.length,1);assert.equal(capitalHistory[0].thesis.accountingPeriod,undefined);
         capitalResponse=await saveCapital('NEW_BASE',baseRevision);assert.equal(capitalResponse.status,409);assert.equal(capitalStages.length,1);
+        for (const [block,restore,code] of [
+          [()=>pendingOrders=[{kind:'ENTRY',status:'SUBMITTING'}],()=>pendingOrders=[],'ORDER_UNCERTAIN'],
+          [()=>calls.resetReconciliation='BLOCKED',()=>delete calls.resetReconciliation,'LIVE_RECONCILIATION_REQUIRED'],
+          [()=>calls.engine.accountingWarnings=[{}],()=>calls.engine.accountingWarnings=[],'LIVE_ACCOUNTING_INVALID'],
+          [()=>calls.resetSafety={state:'BLOCKED',blocker:'OWNERSHIP_UNCERTAIN'},()=>delete calls.resetSafety,'OWNERSHIP_UNCERTAIN'],
+          [()=>calls.engine.recoveryBusy=true,()=>calls.engine.recoveryBusy=false,'RECOVERY_PENDING'],
+          [()=>calls.engine.execution={reconciling:true},()=>delete calls.engine.execution,'CONTEXT_BUSY'],
+          [()=>resetRisk={state:'RISK_LOCKED',reason:'Límite diario alcanzado.'},()=>resetRisk={state:'NORMAL'},'RISK_LOCKED'],
+          [()=>calls.balanceAge=35000,()=>delete calls.balanceAge,'LIVE_ACCOUNT_UNAVAILABLE'],
+          [()=>futures.state='RUNNING',()=>futures.state='PAUSED','CAPITAL_BASE_REQUIRES_STOPPED'],
+        ]) {
+          block();
+          const access=(await (await fetch(url+'/api/config',{headers})).json()).capitalBaseAccess;
+          assert.equal(access.eligible,false,code);assert.equal(access.reasonCode,code);
+          assert.ok(!access.reason.includes('está pausado'),code);
+          capitalResponse=await saveCapital('NEW_BASE');assert.equal(capitalResponse.status,409,code);
+          assert.equal(capitalStages.length,1,code);restore();
+        }
+        capitalHistory.push({...capitalHistory[0],id:2,status:'OPEN_PROTECTED'},{...capitalHistory[0],id:3,status:'OPEN_PROTECTED'});
+        const exposedAccess=(await (await fetch(url+'/api/config',{headers})).json()).capitalBaseAccess;
+        assert.equal(exposedAccess.eligible,false);assert.equal(exposedAccess.reason,'Hay 2 posiciones propias abiertas. Cerrá las posiciones antes de resetear.');
+        assert.equal((await saveCapital('NEW_BASE')).status,409);assert.equal(capitalStages.length,1);
+        capitalHistory.splice(1);futures.state='STOPPED';
+        futures.state='PAUSED';calls.reloadState='RUNNING';
+        capitalResponse=await saveCapital('NEW_BASE');assert.equal(capitalResponse.status,409);
+        assert.equal((await capitalResponse.json()).code,'CONFIG_CONTEXT_CHANGED');assert.equal(capitalStages.length,1,'locked confirmation rejects a resume after the quote');
+        delete calls.reloadState;futures.state='STOPPED';
         capitalBasePhase=false;Object.assign(futures,savedContext);
         const health = await fetch(url + "/health");
         assert.equal(health.status, 200);

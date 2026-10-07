@@ -226,6 +226,34 @@ require('./helpers').runIsolatedSuites({
     const baseAccount=(wallet=100)=>({walletBalance:wallet,accountEquity:wallet,accountAvailable:wallet,observedAt:new Date().toISOString()});
     const baseSafety=()=>({state:'CONFIRMED',reconciliationState:'CONFIRMED',accountingWarnings:[]});
     const beginBase=f=>startCapitalBase(f.bot,baseAccount(),baseSafety(),{LOCK:{UPDATE:'UPDATE'}});
+    test('paused flat engine resets only reporting and preserves state, history and safety records',async()=>{
+      const f=fixture({net:-3});f.bot.state='PAUSED';
+      const before=JSON.stringify({history:f.history,ledger:f.ledger,risk:f.riskRecord});
+      await beginBase(f);
+      assert.equal(f.bot.state,'PAUSED');assert.equal(f.stages.length,1);
+      assert.equal(JSON.stringify({history:f.history,ledger:f.ledger,risk:f.riskRecord}),before);
+    });
+    test('PAUSED never bypasses runtime, financial, ownership, pending intent or fresh balance gates',async()=>{
+      for (const [change,code] of [
+        [f=>f.bot.state='STARTING','CAPITAL_BASE_REQUIRES_STOPPED'],
+        [f=>f.bot.state='DEGRADED','CAPITAL_BASE_REQUIRES_STOPPED'],
+        [f=>f.safety.transitioning=true,'CONTEXT_BUSY'],
+        [f=>f.safety.pendingOperation=true,'CONTEXT_BUSY'],
+        [f=>f.safety.reconciliationState='VERIFYING','LIVE_RECONCILIATION_REQUIRED'],
+        [f=>f.safety.accountingWarnings=[{}],'LIVE_ACCOUNTING_INVALID'],
+        [f=>Object.assign(f.safety,{state:'BLOCKED',blocker:'OWNERSHIP_UNCERTAIN'}),'OWNERSHIP_UNCERTAIN'],
+        [f=>f.safety.recoveryPending=true,'RECOVERY_PENDING'],
+        [f=>f.safety.riskState='RISK_LOCKED','RISK_LOCKED'],
+        [f=>f.account.observedAt=new Date(Date.now()-31000).toISOString(),'LIVE_ACCOUNT_UNAVAILABLE'],
+        [f=>f.account.observedAt=new Date(Date.now()+5000).toISOString(),'LIVE_ACCOUNT_UNAVAILABLE'],
+        [f=>f.history[0].status='OPEN_PROTECTED','MANAGED_POSITION_OPEN'],
+        [f=>require('../src/models').Order.findAll=async()=>[{kind:'ENTRY',status:'SUBMITTING'}],'ORDER_UNCERTAIN'],
+      ]) {
+        const f=fixture({net:-3});f.bot.state='PAUSED';f.safety=baseSafety();f.account=baseAccount();change(f);
+        await assert.rejects(startCapitalBase(f.bot,f.account,f.safety,{}),{code});
+        assert.equal(f.stages.length,0,code);assert.equal(f.baseEvents.length,0,code);
+      }
+    });
     test('save, new base and preflight share a strictly backed maximum truncated to cents',async()=>{
       const {validateAllocation}=service('environment');
       for(const [wallet,expected] of [['98.13',98.13],['98.107493',98.10],['98.11792171',98.11],['0.29',.29],['1e-8',0]]) {

@@ -174,8 +174,8 @@ test(
                     state: f.state,
                     configurationAccess: { editable: f.state === 'STOPPED', reason: f.state === 'STOPPED' ? null : 'Usá STOP para editar; PAUSE no alcanza.' },
                     resetInitialBalanceSupported:true,
-                    capitalBaseAccess:{eligible:f.mode==='LIVE' && f.state==='STOPPED' && !f.positions.length,
-                      reason:f.positions.length?'Hay posiciones propias abiertas.':null},
+                    capitalBaseAccess:{eligible:f.mode==='LIVE' && ['STOPPED','PAUSED'].includes(f.state) && !f.positions.length,
+                      reason:f.positions.length?`Hay ${f.positions.length} posiciones propias abiertas. Cerrá las posiciones antes de resetear.`:f.state==='PAUSED'?'Las entradas están pausadas. Podés iniciar una nueva medición.':null},
                     revision:1,
                     capitalAvailability:liveMaximum,
                     settlementAsset: "USDT",
@@ -629,12 +629,15 @@ test(
       f.positions=savedPositions;historyPresentationProbe=false;
       const originalFinancialFixture = structuredClone(f);
       const previousMaximum=liveMaximum;
-      Object.assign(f,{mode:'LIVE',state:'STOPPED',positions:[]});
+      Object.assign(f,{mode:'LIVE',state:'PAUSED',positions:[]});
       liveMaximum={settlementAsset:f.settlementAsset,walletBalance:f.policy.allocatedCapital,accountEquity:f.policy.allocatedCapital,
         accountAvailable:f.policy.allocatedCapital,maxAssignableCapital:f.policy.allocatedCapital,observedAt:new Date().toISOString()};
       f.finances.selected.realizedPnlToday=.30;
       const resetButton='[...document.querySelectorAll("button")].find(b=>b.textContent==="Resetear saldo inicial")';
       await call('Page.navigate',{url:origin+'/configuration'});await until('!!('+resetButton+')');
+      assert.equal(await evaluate(resetButton+'.disabled'),false,'PAUSED allows explicit reset although ordinary settings are locked');
+      assert.ok(await evaluate('document.body.innerText.includes("Las entradas están pausadas. Podés iniciar una nueva medición.")'));
+      assert.equal(await evaluate('document.body.innerText.includes("Usá STOP para editar; PAUSE no alcanza.")'),false);
       assert.equal(await evaluate(`!!document.querySelector('[aria-label="Base de rendimiento"]')`),false);
       assert.equal(capitalBaseWrites.length,0,'opening capital controls preserves performance');
       await evaluate(resetButton+'.click()');await until('!!document.querySelector("[role=dialog]")');
@@ -650,6 +653,11 @@ test(
       await call('Page.navigate',{url:origin+'/'});
       await until('document.body.innerText.includes("resultado de la medición actual")');
       assert.equal(await evaluate(todayValue),signedMoney(.20,f.settlementAsset),'daily result uses current stage instead of account-wide fills');
+      f.positions=[{id:101},{id:102}];
+      await call('Page.navigate',{url:origin+'/configuration'});await until('!!('+resetButton+')');
+      assert.equal(await evaluate(resetButton+'.disabled'),true,'paused exposure still blocks reset');
+      assert.ok(await evaluate('document.body.innerText.includes("Hay 2 posiciones propias abiertas. Cerrá las posiciones antes de resetear.")'));
+      assert.equal(capitalBaseWrites.length,1);
       Object.assign(f,originalFinancialFixture);
       liveMaximum=previousMaximum;
       const financialCases = [

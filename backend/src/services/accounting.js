@@ -78,26 +78,36 @@ async function reportingStatistics(learning,snapshot) {
 
 // Separate reporting ledgers reuse the existing schema. The original ledger
 // remains the safety curve: no daily/weekly baselines, peaks or locks are reset.
-async function startCapitalBase(bot, account, safety, transaction) {
-  if (bot.mode !== 'LIVE' || bot.state !== 'STOPPED') throw fault('Detenga el motor LIVE para resetear el saldo inicial.', 'CAPITAL_BASE_REQUIRES_STOPPED');
+async function validateCapitalBaseReset(bot, account, safety, transaction) {
+  if (bot.mode !== 'LIVE' || !['STOPPED','PAUSED'].includes(bot.state)) throw fault('Pausá las nuevas entradas antes de resetear el saldo inicial.', 'CAPITAL_BASE_REQUIRES_STOPPED');
+  if (safety?.transitioning || safety?.pendingOperation) throw fault('Hay una operación pendiente. Esperá a que termine antes de resetear.', 'CONTEXT_BUSY');
   if (require('../config').databaseLeaseReady !== true) throw fault('No se confirmó ownership de la base.', 'DATABASE_LEASE_LOST');
-  if (safety?.state !== 'CONFIRMED' || safety.reconciliationState !== 'CONFIRMED' || safety.accountingWarnings?.length)
-    throw fault('La conciliación y la contabilidad deben estar confirmadas.', 'LIVE_RECONCILIATION_REQUIRED');
-  const age=Date.now()-Date.parse(account.observedAt);
-  if (!Number.isFinite(age) || age<0 || age>30000) throw fault('Actualice el capital de Binance antes de confirmar.', 'LIVE_ACCOUNT_UNAVAILABLE');
-  const amount=Number(bot.policy.allocatedCapital), availability=validateCapitalAllocation(amount,account),limit=availability.maxAssignableCapital;
   const history=await db.Position.findAll({where:{mode:'LIVE',managedByBot:true,strategy:{[Op.ne]:'IMPORTED'}},transaction});
+  const open=history.filter(p=>!['CLOSED','ENTRY_FAILED'].includes(p.status) || n(p.remainingQuantity)!==0);
+  if (open.length) throw fault(`Hay ${open.length} ${open.length===1?'posición propia abierta':'posiciones propias abiertas'}. Cerrá las posiciones antes de resetear.`, 'MANAGED_POSITION_OPEN');
   const intents=require('./live-execution-state');
   if ((await db.Order.findAll({where:intents.pendingWhere,transaction})).some(intents.unresolved))
     throw fault('Hay órdenes o entradas pendientes de confirmar.', 'ORDER_UNCERTAIN');
-  if (history.some(p=>!['CLOSED','ENTRY_FAILED'].includes(p.status) || n(p.remainingQuantity)!==0 ||
-      p.status==='ENTRY_FAILED' && (n(p.quantity)>0 || !['NOT_SENT','NO_FILL_CONFIRMED'].includes(p.thesis?.executionState?.orderResolutionState))))
-    throw fault('Resetear saldo inicial requiere no tener posiciones propias ni entradas pendientes.', 'MANAGED_POSITION_OPEN');
+  if (history.some(p=>p.status==='ENTRY_FAILED' && (n(p.quantity)>0 || !['NOT_SENT','NO_FILL_CONFIRMED'].includes(p.thesis?.executionState?.orderResolutionState))))
+    throw fault('Hay una entrada pendiente de conciliación.', 'MANAGED_POSITION_OPEN');
+  if (safety?.reconciliationState !== 'CONFIRMED') throw fault('Hay una operación pendiente de conciliación.', 'LIVE_RECONCILIATION_REQUIRED');
+  if (safety?.accountingWarnings?.length) throw fault('El estado financiero todavía se está verificando.', 'LIVE_ACCOUNTING_INVALID');
+  if (safety?.state !== 'CONFIRMED') throw fault('El estado financiero o el ownership todavía se están verificando.', safety?.blocker || 'LIVE_RECONCILIATION_REQUIRED');
+  if (safety?.recoveryPending) throw fault('Hay una recuperación de seguridad pendiente.', 'RECOVERY_PENDING');
+  if (safety?.riskState==='RISK_LOCKED') throw fault(`Hay un bloqueo financiero activo${safety.riskReason ? ': '+safety.riskReason : '.'}`, 'RISK_LOCKED');
   if (history.some(p=>['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status)))
     throw fault('La valoración de los fills debe estar confirmada.', 'LIVE_ACCOUNTING_INVALID');
   if (history.filter(p=>p.status==='CLOSED').some(p=>['grossPnl','netPnl','fees','funding'].some(key=>p[key]==null || !Number.isFinite(Number(p[key]))) ||
       Math.abs(n(p.netPnl)-(n(p.grossPnl)-n(p.fees)+n(p.funding)))>1e-8))
     throw fault('El historial financiero debe estar completo antes de resetear el saldo inicial.', 'LIVE_ACCOUNTING_INVALID');
+  const age=Date.now()-Date.parse(account?.observedAt);
+  if (!Number.isFinite(age) || age<0 || age>30000) throw fault('Actualizá el saldo Binance antes de confirmar.', 'LIVE_ACCOUNT_UNAVAILABLE');
+  if (!(capitalAvailability(account).maxAssignableCapital>0)) throw fault('Binance no informa saldo disponible para iniciar una nueva medición.', 'LIVE_ALLOCATION_EXCEEDS_AVAILABLE');
+  return history;
+}
+async function startCapitalBase(bot, account, safety, transaction) {
+  const history=await validateCapitalBaseReset(bot,account,safety,transaction);
+  const amount=Number(bot.policy.allocatedCapital), availability=validateCapitalAllocation(amount,account),limit=availability.maxAssignableCapital;
   const previous=await capitalStage(bot,transaction), generation=stageGeneration(previous)+1, startedAt=new Date();
   const original=await db.FinancialAccount.findOne({where:{accountKey:`LIVE:${bot.settlementAsset}`},transaction});
   const previousHistory=history.filter(p=>p.settlementAsset===bot.settlementAsset && (!previous || p.thesis?.accountingPeriod?.generation===stageGeneration(previous)));
@@ -347,4 +357,4 @@ function positionMetrics(position, marketPrice = null, fresh = false) {
   return { ...p, currentPrice: valid ? mark : null, markPrice: valid ? mark : null, unrealizedPnl, pnlPct: unrealizedPnl !== null && n(p.margin) > 0 ? unrealizedPnl / n(p.margin) * 100 : null, currentR: p.managedByBot !== false && unrealizedPnl !== null && n(p.initialRiskUsd) > 0 ? (unrealizedPnl + n(p.netPnl)) / n(p.initialRiskUsd) : null, marketFresh: live ? Date.now() - n(p.exchangeSnapshot?.lastSync) < 60000 : fresh, tickSize: p.exchangeSnapshot?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: p.exchangeSnapshot?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE')?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize, external: p.managedByBot === false, liquidationPrice: p.exchangeSnapshot?.liquidationPrice, marginMode: p.exchangeSnapshot?.marginType || p.policySnapshot?.marginMode };
 }
 
-module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement,riskNet,capitalStage,startCapitalBase,capitalBaseLimit,capitalAvailability,allocationMargin,validateCapitalAllocation,reportingStatistics };
+module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement,riskNet,capitalStage,startCapitalBase,validateCapitalBaseReset,capitalBaseLimit,capitalAvailability,allocationMargin,validateCapitalAllocation,reportingStatistics };

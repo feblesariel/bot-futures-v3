@@ -248,7 +248,7 @@ export function FuturesSettings({ connections }) {
     try {
       const quote=await api.get('/config');
       if (quote.resetInitialBalanceSupported!==true || !quote.capitalBaseAccess?.eligible || quote.capitalAvailability?.settlementAsset!==asset || !(quote.capitalAvailability?.maxAssignableCapital>0))
-        throw Object.assign(Error('Detenga el motor, espere la conciliación y confirme el saldo Binance.'),{code:'LIVE_RECONCILIATION_REQUIRED'});
+        throw Object.assign(Error(quote.capitalBaseAccess?.reason || 'Actualizá el saldo Binance y verificá las condiciones del reset.'),{code:quote.capitalBaseAccess?.reasonCode || 'LIVE_RECONCILIATION_REQUIRED'});
       setResetQuote(quote);setResetCapital(Math.min(Number(draft.allocatedCapital)||quote.capitalAvailability.maxAssignableCapital,quote.capitalAvailability.maxAssignableCapital));setConfirmCapitalBase(true);
     }catch(e){setError(e);}finally{setBusy(false);}
   }
@@ -282,7 +282,7 @@ export function FuturesSettings({ connections }) {
         title="Configuración"
         description="Capital, límites y comportamiento de Futuros. Los cambios requieren el motor detenido."
       />
-      {disabled && <Alert>{c.configurationAccess.reason}</Alert>}
+      {disabled && c.state!=='PAUSED' && <Alert>{c.configurationAccess.reason}</Alert>}
       <Card title="General">
         <Environment
           mode={c.mode}
@@ -353,9 +353,9 @@ export function FuturesSettings({ connections }) {
           <Button variant="ghost" disabled={disabled || busy} onClick={loadMaximumCapital}>Usar máximo disponible</Button>
         </div>}
         {c.mode==='LIVE' && <div className="configuration-note">
-          <Button variant="stop" disabled={disabled || busy || c.resetInitialBalanceSupported!==true || !c.capitalBaseAccess?.eligible || asset!==c.settlementAsset} onClick={prepareInitialReset}>Resetear saldo inicial</Button>
+          <Button variant="stop" disabled={busy || c.resetInitialBalanceSupported!==true || !c.capitalBaseAccess?.eligible || asset!==c.settlementAsset} onClick={prepareInitialReset}>Resetear saldo inicial</Button>
           <p>Comienza una medición desde cero. Conserva el historial y los bloqueos de seguridad.</p>
-          {!c.capitalBaseAccess?.eligible && c.capitalBaseAccess?.reason && <small>{c.capitalBaseAccess.reason}</small>}
+          {c.capitalBaseAccess?.reason && <small>{c.capitalBaseAccess.reason}</small>}
         </div>}
       </Card>
       <Card title="Riesgo">

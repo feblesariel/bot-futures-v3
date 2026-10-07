@@ -59,6 +59,15 @@ async function main() {
   await require('./services/schema').verify(db);
   cfg.databaseLeaseReady = false;
   let engine, leaseReady = false, leaseChangePromise = Promise.resolve();
+  async function capitalResetSafety(bot, resetting = false, transaction) {
+    const risk = await db.RiskState.findOne({where:{mode:'LIVE'},transaction});
+    return {...engine.currentLiveSafety(bot),
+      reconciliationState:engine.reconciliationStatus(bot).state,accountingWarnings:engine.accountingWarnings || [],
+      transitioning:Boolean((engine.contextBusy && !resetting) || engine.starting || engine.stopping || engine.closeAll.busy),
+      pendingOperation:Boolean(engine.execution?.lock || engine.execution?.reconciling || engine.execution?.closing?.size || engine.manualPositionActions || engine.decisionBusy || engine.scanPromise),
+      recoveryPending:Boolean(engine.degradation || engine.recoveryBusy || engine.leaseLossPending || engine.databaseBlocked),
+      riskState:risk?.state,riskReason:risk?.reason};
+  }
   const lock = new (require('./services/database-lease'))({ host: cfg.db.host, port: cfg.db.port, user: cfg.db.username, password: cfg.db.password, database: cfg.db.database }, `trading_v3_${cfg.db.database}`.slice(0, 64), (ready, code) => {
     leaseReady = ready; cfg.databaseLeaseReady = ready;
     if (!engine) return;
@@ -251,21 +260,25 @@ async function main() {
         try {capitalAvailability=await engine.liveCapitalAvailability(bot.settlementAsset);} catch { /* Unconfirmed balances never grant authorization. */ }
       }
       const reasonCode = transitioning ? 'CONTEXT_BUSY' : bot.state !== 'STOPPED' ? 'ENGINE_MUST_STOP' : null;
-      const reason = transitioning ? 'Espere a que termine la transición del motor.' : bot.state !== 'STOPPED' ? `Detenga el motor para editar; está ${bot.state === 'RUNNING' ? 'en marcha' : bot.state === 'PAUSED' ? 'pausado' : 'en estado ' + bot.state}.` : null;
+      const reason = transitioning ? 'Espere a que termine la transición del motor.' : bot.state === 'PAUSED' ? 'Las entradas están pausadas.' : bot.state !== 'STOPPED' ? `Detenga el motor para editar; está ${bot.state === 'RUNNING' ? 'en marcha' : 'en estado ' + bot.state}.` : null;
       const positionReason = managedOpenPositions ? 'V3 mantiene posiciones propias abiertas. Ciérrelas antes de cambiar el entorno o la moneda.' : null;
-      const resetSafety=bot.mode==='LIVE' ? engine.currentLiveSafety(bot) : null;
-      const resetReady=bot.mode==='LIVE' && editable && !managedOpenPositions && cfg.databaseLeaseReady===true &&
-        resetSafety?.state==='CONFIRMED' && engine.reconciliationStatus(bot).state==='CONFIRMED' && !engine.accountingWarnings?.length &&
-        !engine.execution?.lock && !engine.execution?.closing?.size && !engine.manualPositionActions && !engine.decisionBusy && !engine.scanPromise &&
-        capitalAvailability && Date.now()-Date.parse(capitalAvailability.observedAt)<=30000;
+      let capitalBaseAccess={eligible:false,reason:null,reasonCode:null};
+      if (bot.mode==='LIVE') {
+        try {
+          await require('./services/accounting').validateCapitalBaseReset(bot,capitalAvailability,await capitalResetSafety(bot));
+          capitalBaseAccess={eligible:true,reason:bot.state==='PAUSED' ? 'Las entradas están pausadas. Podés iniciar una nueva medición.' : null,reasonCode:null};
+        } catch(error) {
+          if(error.status!==409) throw error;
+          capitalBaseAccess={eligible:false,reason:error.message,reasonCode:error.code};
+        }
+      }
       res.json({
         mode: bot.mode,
         state: bot.state,
         engineTransition: engine.starting ? 'STARTING' : engine.stopping ? 'STOPPING' : engine.contextBusy ? 'CONFIGURING' : null,
         liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER',
         configurationAccess: { editable, reasonCode, reason, managedOpenPositions, canChangeMode: editable && !managedOpenPositions, canChangeSettlement: editable && !managedOpenPositions, contextChangeReason: reason || positionReason },
-        capitalBaseAccess: { eligible: Boolean(resetReady),
-          reason: reason || positionReason || (!resetReady && bot.mode==='LIVE' ? 'Espere la conciliación, contabilidad y saldo Binance confirmados.' : null), reconciliation: bot.mode==='LIVE' ? engine.reconciliationStatus(bot).state : null },
+        capitalBaseAccess: {...capitalBaseAccess,reconciliation:bot.mode==='LIVE' ? engine.reconciliationStatus(bot).state : null},
         capitalAvailability,
         resetInitialBalanceSupported: true,
         revision: bot.revision,
@@ -295,6 +308,7 @@ async function main() {
       engine.contextBusy = true;
       try {
       const bot = await engine.config();
+      const resetInitialBalance=req.body.resetInitialBalance===true;
       if(req.body.revision!=null&&Number(req.body.revision)!==Number(bot.revision))throw fault('La configuracion cambio. Recargue antes de guardar.','CONFIG_CONTEXT_CHANGED',409);
       const requestedSettlement = String(
         req.body.settlementAsset || (req.body.mode && req.body.mode !== bot.mode ? bot.environmentPolicies?.[req.body.mode]?.settlementAsset : null) || bot.settlementAsset || "USDT",
@@ -308,14 +322,13 @@ async function main() {
           "ENGINE_MUST_STOP_FOR_SETTLEMENT_CHANGE",
           409,
         );
-      if (bot.state !== "STOPPED")
+      if (bot.state !== "STOPPED" && !(resetInitialBalance && bot.state==='PAUSED'))
         throw fault(
           "Detenga el motor antes de guardar cambios de autonomía.",
           "ENGINE_MUST_STOP",
           409,
         );
       const nextMode = req.body.mode || bot.mode, modeChanged = nextMode !== bot.mode;
-      const resetInitialBalance=req.body.resetInitialBalance===true;
       if ((resetInitialBalance || req.body.capitalBaseMode==='NEW_BASE') &&
           (!resetInitialBalance || req.body.confirmResetInitialBalance!==true))
         throw fault('Confirme explícitamente Resetear saldo inicial.', 'INITIAL_BALANCE_CONFIRMATION_REQUIRED',409);
@@ -396,16 +409,16 @@ async function main() {
           if (capitalBaseMode==='NEW_BASE') capitalBaseEvidence=allocationEvidence;
         }
       }
-      const capitalBaseSafety=capitalBaseMode==='NEW_BASE' ? {...engine.currentLiveSafety(bot),
-        reconciliationState:engine.reconciliationStatus(bot).state,accountingWarnings:engine.accountingWarnings || []} : null;
       if (capitalBaseMode==='NEW_BASE' && !capitalBaseEvidence) throw fault('Confirme un capital LIVE positivo.', 'LIVE_ALLOCATION_EXCEEDS_AVAILABLE',409);
       const environmentPolicies = { ...(bot.environmentPolicies || {}), [bot.mode]: { policy: bot.policy, settlementAsset: bot.settlementAsset } };
       if (modeChanged) await engine.changeMode();
       await db.sequelize.transaction(async transaction => {
       if (capitalBaseMode==='NEW_BASE') {
         await bot.reload({transaction,lock:transaction.LOCK.UPDATE});
-        if (bot.state!=='STOPPED' || req.body.revision==null || Number(req.body.revision)!==Number(bot.revision))
+        if (!['STOPPED','PAUSED'].includes(bot.state) || req.body.revision==null || Number(req.body.revision)!==Number(bot.revision))
           throw fault('La configuración cambió. Recargue antes de confirmar el saldo inicial.', 'CONFIG_CONTEXT_CHANGED',409);
+        const capitalBaseSafety=await capitalResetSafety(bot,true,transaction);
+        await require('./services/accounting').validateCapitalBaseReset(bot,capitalBaseEvidence,capitalBaseSafety,transaction);
       }
       await bot.update({
         policy,
@@ -416,7 +429,7 @@ async function main() {
       }, { transaction });
       if (firstFunding) await initializePaper(bot, Number(policy.allocatedCapital), transaction);
       else if (settlementChanged && !modeChanged) await transferPaperSettlement(bot, previousSettlement, transaction);
-      if (capitalBaseMode==='NEW_BASE') await require('./services/accounting').startCapitalBase(bot,capitalBaseEvidence,capitalBaseSafety,transaction);
+      if (capitalBaseMode==='NEW_BASE') await require('./services/accounting').startCapitalBase(bot,capitalBaseEvidence,await capitalResetSafety(bot,true,transaction),transaction);
       if (!firstFunding && !modeChanged && previousAllocation !== Number(policy.allocatedCapital)) await db.Event.create({ mode: bot.mode, type: 'CAPITAL_ALLOCATION_CHANGE', level: 'INFO', message: `Capital asignado actualizado de ${previousAllocation} a ${policy.allocatedCapital} ${nextSettlement}.`, metadata: { mode: bot.mode, settlementAsset: nextSettlement, previousAllocation, allocatedCapital: Number(policy.allocatedCapital), changesPerformance: capitalBaseMode==='NEW_BASE', ...(allocationEvidence?{account:allocationEvidence}: {}) } }, { transaction });
       });
       if (modeChanged) await engine.changeMode();
