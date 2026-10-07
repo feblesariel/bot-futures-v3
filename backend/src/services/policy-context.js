@@ -8,6 +8,7 @@ const category=key=>PAPER_ONLY.includes(key)?'PAPER_ONLY':LIVE_ONLY.includes(key
 const fields=Object.fromEntries([...new Set([...SHARED,...PAPER_ONLY,...LIVE_ONLY,...LIVE_API_DERIVED,...READ_ONLY_RUNTIME,'exitRules'])].map(key=>[key,{category:category(key),source:LIVE_API_DERIVED.includes(key)?'BINANCE':PAPER_ONLY.includes(key)?'PAPER_SIMULATION':LIVE_ONLY.includes(key)?'V3_SAFETY_ESTIMATE':READ_ONLY_RUNTIME.includes(key)?'RUNTIME':'V3_POLICY',editable:['PAPER_ONLY','LIVE_ONLY','SHARED'].includes(category(key))}]));
 function validatePolicyPayload(body,current,targetMode) {
   const values=body?.policy || {};
+  if(Object.hasOwn(values,'strategyEngineVersion')&&values.strategyEngineVersion!=='3.3')throw Object.assign(Error('La configuración estratégica vigente es 3.3. Las versiones anteriores se conservan únicamente en su historial y snapshots.'),{status:400,code:'INVALID_STRATEGY_CONFIGURATION'});
   for(const key of Object.keys(values)) {
     const kind=category(key);
     if(!kind)throw Object.assign(Error(`Campo de política no reconocido: ${key}.`),{status:400,code:'UNKNOWN_POLICY_FIELD'});

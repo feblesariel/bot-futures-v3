@@ -195,13 +195,14 @@ require('./helpers').runIsolatedSuites({
         }
         assert.equal(futures.revision, 3);
         const {factoryPolicy,mergePolicy,policyFingerprint}=require('../src/services/policy'),factory=factoryPolicy();
-        const upgrade={strategyEngineVersion:'3.2',minScore:factory.minScore,topN:factory.topN,watchN:factory.watchN,scanMinutes:factory.scanMinutes,symbolCooldownMinutes:factory.symbolCooldownMinutes,strategyPolicies:factory.strategyPolicies};
+        const upgrade=require('../src/services/policy').strategyPreset();
         for(const state of ['RUNNING','DEGRADED']){futures.state=state;const denied=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:upgrade})});assert.equal(denied.status,409);assert.equal(futures.policy.strategyEngineVersion,'3.1');}
         futures.state='STOPPED';const beforePolicy=structuredClone(futures.policy);
         const upgraded=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:upgrade})});assert.equal(upgraded.status,200);const savedPolicy=(await upgraded.json()).policy;
-        assert.equal(savedPolicy.strategyEngineVersion,'3.2');assert.equal(savedPolicy.policyFingerprint,policyFingerprint(savedPolicy));assert.deepEqual(mergePolicy(JSON.parse(JSON.stringify(futures.policy))),savedPolicy);
+        assert.equal(savedPolicy.strategyEngineVersion,'3.3');assert.equal(savedPolicy.policyFingerprint,policyFingerprint(savedPolicy));assert.deepEqual(mergePolicy(JSON.parse(JSON.stringify(futures.policy))),savedPolicy);
         for(const key of ['allocatedCapital','riskProfile','maxRiskPerTradePct','maxLeverage','maxOpenPositions','maxTotalOpenRiskPct','maxDailyLossPct','maxWeeklyLossPct','maxDrawdownPct','minimumSampleSize','learningWindowTrades','learningHalfLifeDays'])assert.equal(savedPolicy[key],beforePolicy[key],key);
-        assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,58);assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,10);assert.equal(futures.paperBalance,1000);
+        assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,60);assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,10);assert.equal(futures.paperBalance,1000);
+        const obsolete=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:{strategyEngineVersion:'3.2'}})});assert.equal(obsolete.status,400);assert.equal((await obsolete.json()).code,'INVALID_STRATEGY_CONFIGURATION');
         const invalid=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:{strategyPolicies:{...savedPolicy.strategyPolicies,TREND_PULLBACK:{...savedPolicy.strategyPolicies.TREND_PULLBACK,recoveryFreshnessMinutes:0}}}})});assert.equal(invalid.status,400);
         // Real HTTP configuration flow, with only synthetic account reads and
         // in-memory financial persistence. Ordinary saves never create a stage.
@@ -486,7 +487,7 @@ require('./helpers').runIsolatedSuites({
       assert.equal(tables.size,2);assert.equal(configurations.length,1);
       assert.equal(configurations[0].mode,'PAPER');assert.equal(configurations[0].state,'STOPPED');
       assert.equal(configurations[0].paperBalance,0);assert.equal(configurations[0].policy.riskProfile,'BALANCED');
-      assert.equal(configurations[0].policy.strategyEngineVersion,'3.2');assert.equal(configurations[0].policy.topN,75);assert.equal(configurations[0].policy.minQuoteVolume,5000000);assert.equal(configurations[0].policy.allocatedCapital,0);assert.equal(configurations[0].policy.policyFingerprint,require('../src/services/policy').policyFingerprint(configurations[0].policy));
+      assert.equal(configurations[0].policy.strategyEngineVersion,'3.3');assert.equal(configurations[0].policy.topN,75);assert.equal(configurations[0].policy.minQuoteVolume,5000000);assert.equal(configurations[0].policy.allocatedCapital,0);assert.equal(configurations[0].policy.policyFingerprint,require('../src/services/policy').policyFingerprint(configurations[0].policy));
       configurations[0].policy=require('../src/services/policy').mergePolicy({strategyEngineVersion:'3.1',allocatedCapital:98});await initialize(db);assert.equal(configurations[0].policy.strategyEngineVersion,'3.1','db:init never upgrades an existing configuration');
       assert.equal(indexes.get('Positions').length,2);
       delete tables.get('Configurations').policy;

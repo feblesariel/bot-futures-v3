@@ -249,6 +249,11 @@ export const futuresFields = {
     "0 a 1",
     "Aumentarlo exige movimientos menos erráticos.",
   ),
+  regimeMinTimeframeEfficiency: field(
+    "Eficiencia mínima por timeframe",
+    "Piso individual de 1h y 4h para Retroceso en tendencia y Ruptura de rango en 3.3. La reversión a la media conserva su contexto RANGE.",
+    "coeficiente", "0,10 a 1", "Aumentarlo exige más dirección en ambos timeframes.",
+  ),
   dynamicScoreEnabled: field(
     "Evaluación adaptativa",
     "Utiliza la evaluación productiva de calidad de señal según su contexto.",
@@ -313,6 +318,10 @@ const strategyLabels = {
   minPullbackDurationSeconds: "Duración mínima del retroceso",
   maxCompression: "Compresión máxima del rango",
   maxExtensionAtr: "Extensión máxima de ruptura",
+  minExtensionAtr: "Extensión mínima de ruptura",
+  viabilityCloseLocation: "Cierre mínimo viable de ruptura",
+  maxRangePositionLong: "Posición máxima en rango LONG",
+  minRangePositionShort: "Posición mínima en rango SHORT",
   minAtrExpansionRatio: "Referencia de expansión ATR",
   minBodyToRange: "Referencia de cuerpo de vela",
   minCloseLocation: "Referencia de ubicación de cierre",
@@ -336,7 +345,11 @@ const strategyHelp = {
   requireStructuralSwing:
     "Requiere una estructura de precio compatible con la entrada.",
   minCloseLocation:
-    "Ubicación del cierre dentro del rango de la vela de ruptura.",
+    "Referencia de calidad del cierre favorable dentro de la vela; por encima del piso viable, modifica Score.",
+  viabilityCloseLocation: "Piso de cierre favorable: LONG cerca de la parte superior, SHORT cerca de la inferior. No añade una penalización de Score.",
+  minExtensionAtr: "Distancia mínima más allá del nivel roto, medida en ATR5m. Se verifica nuevamente con datos actuales antes de ejecutar.",
+  maxRangePositionLong: "LONG debe originarse en la parte inferior del rango 15m vigente: (precio − mínimo) / amplitud. El centro no es un setup viable.",
+  minRangePositionShort: "SHORT debe originarse en la parte superior del rango 15m vigente. Se recalcula con el precio y rango actuales antes de ejecutar.",
 };
 export function strategyField(key, value) {
   const unit =
@@ -388,4 +401,12 @@ export function strategyField(key, value) {
       : "La selección modifica únicamente este comportamiento de la estrategia.",
     key === "partialFraction" ? 100 : 1,
   );
+}
+// Apply only strategic settings. A preset cannot replace financial authorization,
+// risk, costs, Learning, scanner settings or connection credentials.
+export function applyStrategyPreset(current, preset) {
+  if (!preset || preset.strategyEngineVersion !== '3.3') return current;
+  const keys=['strategyEngineVersion','minScore','regimeMinSeparationAtr','regimeMinEfficiency','regimeMinTimeframeEfficiency','dynamicScoreEnabled','useRelativeAtr','strategyPolicies'];
+  const patch=Object.fromEntries(keys.filter(key=>preset[key]!==undefined).map(key=>[key,structuredClone(preset[key])]));
+  return {...current,...patch};
 }

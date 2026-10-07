@@ -13,7 +13,7 @@ function historyWhere(bot,query={},now=Date.now()) {
   if(query.direction){if(!['LONG','SHORT'].includes(query.direction))throw invalid('Seleccione una dirección válida.');filtered.side=query.direction;}
   if(query.closeReason){if(!/^[A-Z0-9_]{1,64}$/.test(query.closeReason))throw invalid('Seleccione un motivo válido.');filtered[Op.and]=[...(filtered[Op.and]||[]),sqlWhere(literal(closeReasonSql),query.closeReason)];}
   if(query.strategyEngineVersion){
-    if(!['3','3.1','3.2'].includes(query.strategyEngineVersion))throw invalid('Seleccione una versión estratégica válida.');
+    if(!['3','3.1','3.2','3.3'].includes(query.strategyEngineVersion))throw invalid('Seleccione una versión estratégica válida.');
     const versionSql="COALESCE(JSON_UNQUOTE(JSON_EXTRACT(`versionSnapshot`, '$.strategyEngineVersion')),JSON_UNQUOTE(JSON_EXTRACT(`policySnapshot`, '$.strategyEngineVersion')),'3')";
     filtered[Op.and]=[...(filtered[Op.and]||[]),sqlWhere(literal(versionSql),query.strategyEngineVersion)];
   }

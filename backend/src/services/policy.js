@@ -15,6 +15,7 @@ const proStrategies={TREND_PULLBACK:{requireStructuralSwing:true,allowEma50Struc
 const SCORE_WEIGHTS=Object.freeze({
   '3.1':Object.freeze({regime:15,setup:20,momentum:20,structure:15,rewardRisk:15,liquidity:10,volume:5}),
   '3.2':Object.freeze({regime:10,setup:15,momentum:30,structure:10,rewardRisk:20,liquidity:10,volume:5}),
+  '3.3':Object.freeze({regime:10,setup:15,momentum:30,structure:10,rewardRisk:20,liquidity:10,volume:5}),
 });
 const legacyStrategies=Object.fromEntries(Object.entries(legacyStrategyDefaults).map(([name,value])=>[name,{...value,...proDefaults,...proStrategies[name]}]));
 const strategyDefaults={
@@ -23,18 +24,29 @@ const strategyDefaults={
   BREAKOUT:{...legacyStrategies.BREAKOUT,minScore:55,confirmationSeconds:10,minParticipationRatio:.08,maxCompression:.95,minVolumeRatio:1,minAtrExpansionRatio:.90,minBodyToRange:.40,minCloseLocation:.60,viabilityCloseLocation:.25,stopAtrBuffer:.50,targetR:2,partialAtR:.8,breakEvenAtR:.8,trailingAtR:1.25,trailingAtr:1.75,timeStopHours:8},
 };
 defaults.strategyPolicies=strategyDefaults;defaults.exitRules=strategyDefaults;defaults.scoreWeights=SCORE_WEIGHTS['3.2'];
+const experimentalStrategies={
+  TREND_PULLBACK:{...strategyDefaults.TREND_PULLBACK,minScore:60,confirmationSeconds:15,minPullbackDepthAtr:.40,pullbackAtr:1,minPullbackDurationSeconds:30,recoveryRsiLong:48,recoveryRsiShort:52,minVolumeRatio:.35},
+  MEAN_REVERSION:{...strategyDefaults.MEAN_REVERSION,minScore:58,confirmationSeconds:15,overbought:72,oversold:28,shortMediumThreshold:77,shortExtremeThreshold:82,longMediumThreshold:23,longExtremeThreshold:18,fixedTrail:5,trailMin:5,trailMed:7,trailMax:9,maxRangePositionLong:.35,minRangePositionShort:.65},
+  BREAKOUT:{...strategyDefaults.BREAKOUT,minScore:58,minExtensionAtr:.15},
+};
+const historicalDefaults={...defaults};
+defaults.strategyEngineVersion='3.3';defaults.regimeMinTimeframeEfficiency=.10;
+defaults.strategyPolicies=experimentalStrategies;defaults.exitRules=experimentalStrategies;defaults.scoreWeights=SCORE_WEIGHTS['3.3'];
 const isProVersion=version=>Object.hasOwn(SCORE_WEIGHTS,version);
 const strategyMinScore=(policy,strategy)=>Number(policy.strategyPolicies?.[strategy]?.minScore??policy.minScore);
 function policyFingerprint(policy){const {policyFingerprint:ignored,...values}=policy;return require('./score-snapshot').fingerprint(values);}
 function mergePolicy(policy={}){
-  // Stored 3.1 policies retain their defaults and version. No startup migration.
+  // 3.3 is the current configuration. Stored policies and position snapshots
+  // keep their original version until configuration is explicitly saved.
   const version=policy.strategyEngineVersion==='3'?'3.1':policy.strategyEngineVersion??defaults.strategyEngineVersion;
-  const legacy=version==='3.1',base=legacy?{...defaults,topN:50,watchN:10,minScore:60,scanMinutes:5,symbolCooldownMinutes:30}:defaults;
+  const legacy=version==='3.1',experimental=version==='3.3',base=legacy?{...historicalDefaults,topN:50,watchN:10,minScore:60,scanMinutes:5,symbolCooldownMinutes:30}:experimental?defaults:historicalDefaults;
   const merged={...base,...policy,strategyEngineVersion:version,scoreWeights:SCORE_WEIGHTS[version]};
   merged.strategyPolicies={};
-  for(const [name,value] of Object.entries(legacy?legacyStrategies:strategyDefaults))merged.strategyPolicies[name]={...value,...(policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{})};
+  for(const [name,value] of Object.entries(legacy?legacyStrategies:experimental?experimentalStrategies:strategyDefaults))merged.strategyPolicies[name]={...value,...(policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{})};
   delete merged.strategyPolicies.MEAN_REVERSION.weakTrendAllowed;delete merged.correlationScorePenalty;
   merged.exitRules=merged.strategyPolicies;merged.policyFingerprint=policyFingerprint(merged);return merged;
 }
-function factoryPolicy() { return mergePolicy({...structuredClone(defaults),...require('./risk-profiles').presets[defaults.riskProfile],reinvestmentMode:defaults.autoCompound?'AUTOMATIC':'OFF'}); }
-module.exports={defaults,strategyDefaults,mergePolicy,factoryPolicy,SCORE_WEIGHTS,isProVersion,strategyMinScore,policyFingerprint};
+function factoryPolicy(version=defaults.strategyEngineVersion) { return mergePolicy({...structuredClone(version==='3.3'?defaults:historicalDefaults),strategyEngineVersion:version,strategyPolicies:structuredClone(version==='3.3'?experimentalStrategies:version==='3.1'?legacyStrategies:strategyDefaults),...require('./risk-profiles').presets[defaults.riskProfile],reinvestmentMode:defaults.autoCompound?'AUTOMATIC':'OFF'}); }
+const strategyPresetFields=Object.freeze(['strategyEngineVersion','minScore','regimeMinSeparationAtr','regimeMinEfficiency','regimeMinTimeframeEfficiency','dynamicScoreEnabled','useRelativeAtr','strategyPolicies']);
+function strategyPreset(version='3.3') { const policy=factoryPolicy(version);return structuredClone(Object.fromEntries(strategyPresetFields.filter(key=>policy[key]!==undefined).map(key=>[key,policy[key]]))); }
+module.exports={defaults,strategyDefaults:experimentalStrategies,mergePolicy,factoryPolicy,strategyPreset,SCORE_WEIGHTS,isProVersion,strategyMinScore,policyFingerprint};

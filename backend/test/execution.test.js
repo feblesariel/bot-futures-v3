@@ -1094,7 +1094,7 @@ require('./helpers').runIsolatedSuites({
       const p=row({id:70,symbol:'TESTUSDT',mode:'LIVE',managedByBot:true,status:'OPEN_PROTECTED',strategy,side,
         entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*20,
         quantity:10,remainingQuantity:10,partialTaken:false,openedAt:new Date(now-1000),highestPrice:100,lowestPrice:100,
-        policySnapshot:legacy?{exitRules:{[strategy]:rules}}:{strategyEngineVersion:'3.2',strategyPolicies:{[strategy]:rules}},
+        policySnapshot:legacy?{exitRules:{[strategy]:rules}}:{strategyEngineVersion:'3.3',strategyPolicies:{[strategy]:rules}},
         thesis:{},exitState:{stopUpdates:[]},liveFeeEstimate:{ratePct:0}});
       const orders=[],calls=[],events={add:async()=>{}},e=new Execution(noNetwork,events,noNetwork);
       resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({mode:'LIVE'})},
@@ -1119,8 +1119,8 @@ require('./helpers').runIsolatedSuites({
         for(let i=0;i<5;i++)await f.manager.onPrice(f.p.symbol,100+f.sign*.1,f.now+i+1);
         assert.deepEqual(f.calls,['PARTIAL','BREAK_EVEN']);
       });
-    test('reversal and restart retain BE eligibility without repeating the partial',async()=>{
-      const f=fixture();f.fail(true);await f.manager.onPrice(f.p.symbol,101.7,f.now);
+    for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])test(`${strategy} reversal and restart retain BE eligibility without repeating the partial`,async()=>{
+      const f=fixture(strategy);f.fail(true);await f.manager.onPrice(f.p.symbol,101.7,f.now);
       assert.equal(f.p.currentStop,98);assert.equal(f.p.exitState.breakEven.eligible,true);assert.ok(Math.abs(f.p.remainingQuantity-6.7)<1e-10);
       f.fail(false);const restarted=new ExitManager(f.e,{add:async()=>{}});
       await restarted.onPrice(f.p.symbol,100.1,f.now+1000);
@@ -1150,7 +1150,7 @@ require('./helpers').runIsolatedSuites({
       const f=fixture();f.rules.breakEvenAtR=1.5;
       await f.manager.onPrice(f.p.symbol,101.7,f.now);assert.deepEqual(f.calls,['PARTIAL']);assert.equal(f.p.exitState.breakEven,undefined);
     });
-    for(const version of ['3.1','3.2'])for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])
+    for(const version of ['3.1','3.2','3.3'])for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])
       test(`${version} ${strategy}: management honors the actual snapshot thresholds and fraction`,async()=>{
         const f=fixture(strategy),snapshot=service('policy').mergePolicy({strategyEngineVersion:version});
         f.p.policySnapshot=snapshot;

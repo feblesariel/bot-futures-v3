@@ -1,6 +1,6 @@
 # Trading Bot V3
 
-Sistema exclusivo de Binance USD-M Futures: contexto válido, setup real, trigger simple, calidad medible y riesgo duro. La configuración de fábrica es **3.2 — EXPERIMENTAL LIVE**: LIVE real se utiliza como fase experimental, sin afirmar rentabilidad ni aumentar riesgo o leverage. Una instalación nueva comienza PAPER/STOPPED y requiere autorización explícita para LIVE.
+Sistema exclusivo de Binance USD-M Futures: contexto válido, setup real, trigger simple, calidad medible y riesgo duro. La única configuración estratégica actual es **3.3 — EXPERIMENTAL LIVE**: LIVE real se utiliza como fase experimental, sin afirmar rentabilidad ni aumentar riesgo o leverage. Una instalación nueva comienza PAPER/STOPPED y requiere autorización explícita para LIVE.
 
 ## Inicio rápido
 
@@ -32,9 +32,9 @@ npm start
 
 Dejá esa terminal abierta. El servidor sirve la API y la interfaz compilada; iniciar el servidor no activa nuevas entradas de trading. Para operar, iniciá sesión, configurá Futuros y utilizá PLAY.
 
-### Activar la configuración 3.2 en una instalación existente
+### Actualizar una instalación existente a Strategy 3.3
 
-STOP → reiniciar el backend para cargar este código → recargar Configuración → **Cargar estrategia 3.2 experimental** → establecer Volumen diario mínimo en **5.000.000** (Scanner/Liquidez) → **Guardar cambios** → revisar policy efectiva 3.2 y scanner 75/15/3 → PLAY. La carga modifica únicamente parámetros estratégicos; conserva capital, riesgo, costos y Learning. No usar restauración completa si se quiere preservar esos límites. Una configuración guardada 3.1 no se actualiza automáticamente. Cada Position conserva su `policySnapshot` de entrada: posiciones existentes 3.1 mantienen todas sus reglas y las nuevas 3.2 guardan versión, parámetros y fingerprint. El historial admite `strategyEngineVersion=3.1` o `3.2` para consultar resultados por versión.
+STOP → cargar el backend actualizado → recargar Configuración → revisar los parámetros 3.3 → **Guardar cambios** → PLAY. Configuración ofrece únicamente 3.3, sin selector de versión. Una policy 3.1/3.2 guardada se conserva en DB hasta guardar explícitamente: la UI prepara un borrador 3.3 que conserva capital, perfil/límites de riesgo, scanner, costos, Learning y credenciales. **Restablecer parámetros estratégicos** carga sólo los valores estratégicos 3.3; no usar la restauración completa para esta actualización. Cada Position conserva su `policySnapshot` de entrada: las posiciones existentes mantienen versión y exits; las nuevas 3.3 guardan policy completa y fingerprint efectivo. Historial y analytics distinguen `strategyEngineVersion=3.1`, `3.2` y `3.3`; las versiones anteriores se conservan para auditoría, no como opciones de configuración. No se migra silenciosamente una policy guardada al iniciar el backend.
 
 ### 4. Abrir la aplicación
 
@@ -187,6 +187,8 @@ La pendiente compara EMA20 actual con cuatro velas atrás. La claridad actual us
 
 La eficiencia es desplazamiento neto dividido por suma de movimientos absolutos de cierre sobre las últimas 21 velas. Calidad queda en 0–100. Una tendencia pasa a UNCERTAIN si separación < **0,20 ATR** o eficiencia < **0,20**. Confidence es esa calidad para contextos válidos; en UNCERTAIN se limita a 40 y con features incompletas vale 0.
 
+En 3.3, Pullback y Breakout requieren además eficiencia direccional individual **1h ≥ 0,10 y 4h ≥ 0,10**. El promedio sigue requiriendo 0,20 y la separación media 0,20 ATR; EMA20/50 y pendientes permanecen alineadas. Este gate estratégico no cambia la clasificación de régimen ni el ranking del Watch y no se aplica a Mean Reversion. La evidencia utilizada se guarda en `featuresSnapshot.viabilityEvidence` y en la revalidación final.
+
 **Confidence mide claridad/calidad del contexto; no es probabilidad de ganar.**
 
 | Volatilidad | Umbral sobre 1h |
@@ -215,20 +217,22 @@ Busca recuperación de un extremo RSI dentro de un rango. No compra sólo porque
 | Parámetro | Valor de fábrica |
 | --- | --- |
 | RSI | Período 14 sobre 5m |
-| Sobrecompra / sobreventa | ≥ 70 / ≤ 30 |
+| Sobrecompra / sobreventa | ≥ 72 / ≤ 28 |
 | RSI dinámico | Activado |
-| SHORT medio / extremo | ≥ 75 / ≥ 80 |
-| LONG medio / extremo | ≤ 25 / ≤ 20 |
-| Recuperación normal / media / extrema | 4 / 6 / 8 puntos de RSI |
-| Recuperación fija si dinámico está desactivado | 4 puntos de RSI |
+| SHORT medio / extremo | ≥ 77 / ≥ 82 |
+| LONG medio / extremo | ≤ 23 / ≤ 18 |
+| Recuperación normal / media / extrema | 5 / 7 / 9 puntos de RSI |
+| Recuperación fija si dinámico está desactivado | 5 puntos de RSI |
 | Vigencia del extremo | 15 minutos desde armado |
 | Cooldown tras cierre | 20 minutos |
 | Buffer de stop | 0,35 × ATR15m |
 | Target | 1,6R |
 
-En LONG guarda RSI mínimo; en SHORT, máximo. Un extremo más profundo dentro de zona actualiza extremo y trail dinámico, sin renovar los 15 minutos. Un LONG con mínimo RSI 14 debe recuperar 8 puntos, hasta al menos 22.
+En LONG guarda RSI mínimo; en SHORT, máximo. Un extremo más profundo dentro de zona actualiza extremo y trail dinámico, sin renovar los 15 minutos. Un LONG con mínimo RSI 14 debe recuperar 9 puntos, hasta al menos 23.
 
-Después del disparador exige 10 segundos de persistencia: recuperación vigente, RANGE, precio dentro del rango 15m, stop intacto y R:R actual ≥ 1,5. La evidencia RSI debe seguir dentro de los 15 minutos originales; ese plazo es distinto del TTL de Opportunity.
+Después del disparador exige 15 segundos de persistencia: recuperación vigente, RANGE, precio dentro del extremo viable del rango 15m, stop intacto y R:R actual ≥ 1,5. La evidencia RSI debe seguir dentro de los 15 minutos originales; ese plazo es distinto del TTL de Opportunity.
+
+Mean Reversion exige además `rangePosition = (precio5m actual − rangeLow15m) / (rangeHigh15m − rangeLow15m)`. Rango y números deben ser válidos, con amplitud positiva. **LONG ≤ 0,35; SHORT ≥ 0,65**; el precio debe permanecer dentro del rango. Es un HARD viability gate, no otra penalización de Score. Se recalcula inmediatamente antes de ejecutar y guarda `rangeLow`, `rangeHigh`, `rangePosition` y timestamp en la evidencia final, conservando el timestamp original del candidato RSI.
 
 Con extremos recientes de las cinco velas 15m anteriores a la última:
 
@@ -260,15 +264,15 @@ Busca corrección y recuperación a favor de tendencia. **Sí exige un retroceso
 | --- | --- |
 | Tendencia 1h/4h | TREND_UP LONG; TREND_DOWN SHORT |
 | Estructura 15m | Higher Low LONG; Lower High SHORT |
-| Distancia absoluta cierre 15m a EMA20 | ≤ 1,10 × ATR15m |
-| Profundidad observada de corrección | ≥ 0,35 × ATR15m |
-| Duración hasta recuperación | ≥ 20 segundos; recuperación posterior al inicio |
+| Distancia absoluta cierre 15m a EMA20 | ≤ 1,00 × ATR15m |
+| Profundidad observada de corrección | ≥ 0,40 × ATR15m |
+| Duración hasta recuperación | ≥ 30 segundos; recuperación posterior al inicio |
 | Vigencia de recuperación | Máximo 10 minutos desde el evento real |
 | EMA50 como fallback estructural | Desactivado; swing estructural requerido |
 | Precio 5m frente a EMA20 5m | Por encima LONG; por debajo SHORT |
 | ROC5 | Positivo LONG; negativo SHORT |
-| RSI14 5m | Referencia de calidad: 47 LONG / 53 SHORT; no bloquea por sí solo |
-| Volume pace 5m | Piso 0,08; referencia de calidad 0,30 |
+| RSI14 5m | Referencia de calidad: 48 LONG / 52 SHORT; no bloquea por sí solo |
+| Volume pace 5m | Piso 0,08; referencia de calidad 0,35 |
 | Stop | Extremo reciente 15m con buffer 0,45 ATR; al menos 1 ATR desde entrada |
 | Target | 2,0R |
 
@@ -286,7 +290,7 @@ El recovery de Trend Pullback conserva el timestamp del evento observado, tambi�
 
 ## 9. Breakout
 
-Rompe un rango comprimido **a favor de tendencia 1h/4h**, con participación y momentum direccional; evita perseguir una ruptura excesivamente extendida. Expansión ATR, cuerpo y ubicación de cierre graduan calidad, sin constituir tres rechazos adicionales.
+Rompe un rango comprimido **a favor de tendencia 1h/4h**, con participación y momentum direccional; evita perseguir una ruptura excesivamente extendida. Expansión ATR y cuerpo siguen graduando calidad sin nuevos pisos duros. El cierre favorable conserva el piso viable 0,25 y la referencia de calidad 0,60.
 
 | Parámetro | Regla de fábrica |
 | --- | --- |
@@ -296,9 +300,9 @@ Rompe un rango comprimido **a favor de tendencia 1h/4h**, con participación y m
 | Volume pace 5m | Piso 0,08; referencia de calidad 1,00 |
 | Expansión ATR 5m | Referencia de calidad: ATR14 / media de 20 ATR anteriores = 0,90 |
 | Cuerpo de vela 5m / rango de vela | Referencia de calidad 0,40 |
-| Ubicación direccional del cierre | Referencia de calidad 0,60: LONG cerca de máximo; SHORT cerca de mínimo |
+| Ubicación direccional del cierre | HARD floor ≥ 0,25; referencia de calidad 0,60: LONG cerca de máximo; SHORT cerca de mínimo |
 | ROC5 | Acompaña dirección |
-| Extensión desde nivel roto | > 0 y ≤ 1,80 × ATR5m |
+| Extensión desde nivel roto | HARD floor ≥ 0,15 y máximo ≤ 1,80 × ATR5m |
 | Stop | Nivel roto ∓ 0,50 × ATR15m |
 | Target | 2,0R |
 
@@ -328,7 +332,7 @@ Una ejecución en vuelo conserva ownership del episodio; una observación tardí
 
 ## 11. Confirmación
 
-Las tres estrategias usan **PERSISTENCE de 10 segundos** por defecto. El reloj comienza cuando el setup completo es válido.
+En 3.3, Pullback y Mean Reversion usan **PERSISTENCE de 15 segundos** y Breakout **10 segundos** por defecto. El reloj comienza cuando el setup completo es válido.
 
 | Estrategia | Qué debe mantenerse |
 | --- | --- |
@@ -361,7 +365,7 @@ El score mide calidad heurística entre 0 y 100. **No es probabilidad de ganar.*
 
 Contexto combina 85% claridad del régimen y 15% adecuación de volatilidad. Liquidez/costos combina 50% liquidez, 30% spread y 20% funding esperado según dirección y horizonte. R:R satura a 3R. Funding favorable no genera un premio ilimitado. Volumen utiliza una saturación gradual sobre su referencia de calidad. Learning ajusta como máximo −2 a +2 puntos y el resultado final se acota a 0–100. Correlación se controla en PortfolioRisk, sin otra penalización en score.
 
-**minScore global fallback = 55**; por estrategia: **Trend Pullback 58, Mean Reversion 55, Breakout 55**. Se aplica el umbral de la estrategia tanto en admisión como antes de ejecutar. Por debajo, la misma Opportunity puede seguir en evaluación mientras conserve su tesis y TTL. Superar el mínimo no evita controles de riesgo ni ejecución. Los pesos son una decisión experimental de producto, no una probabilidad calibrada ni evidencia de rentabilidad.
+**minScore global fallback = 55**; por estrategia: **Trend Pullback 60, Mean Reversion 58, Breakout 58**. Se aplica el umbral de la estrategia tanto en admisión como antes de ejecutar. Por debajo, la misma Opportunity puede seguir en evaluación mientras conserve su tesis y TTL. Superar el mínimo no evita controles de riesgo ni ejecución. Los pesos son una decisión experimental de producto, no una probabilidad calibrada ni evidencia de rentabilidad.
 
 ## 13. Batch / selección
 
@@ -497,7 +501,7 @@ Cada posición conserva su policy de entrada; cambiar configuración no reescrib
 
 **R** de gestión es movimiento favorable dividido por distancia inicial entrada–stop. Entrada 100 y stop 98: 1R = 2 unidades de precio; precio 103 = 1,5R. R contable realizado es PnL neto dividido por riesgo monetario inicial.
 
-Parcial ocurre una sola vez respetando filtros. BE lleva stop hacia entrada más buffer de fees: PAPER estima ida/vuelta; LIVE usa estimación conservadora guardada y comisiones conocidas. No garantiza neto cero ante slippage/funding.
+Parcial ocurre una sola vez respetando filtros. La secuencia global para las tres estrategias es **parcial confirmado → cantidad restante y milestone/eligibilidad BE persistidos → BE en el mismo ciclo → STOP confirmado**. No requiere otro tick ni volver a alcanzar el umbral después de revertir. Si Node reinicia entre parcial y BE, retoma la protección y no repite el parcial confirmado, usando la saga existente. Si el precio ya cruzó el candidato BE antes de cancelar, mantiene el STOP anterior y la elegibilidad pendiente; no inventa una protección aplicada. Fallos ambiguos o pérdida del hard STOP conservan el emergency path y bloqueos existentes. BE lleva stop hacia entrada más buffer de fees: PAPER estima ida/vuelta; LIVE usa estimación conservadora guardada y comisiones conocidas. No garantiza neto cero ante slippage/funding.
 
 Trailing ATR sigue máximo favorable LONG o mínimo SHORT con ATR15m. SWING requiere estructura **actual** y buffer 0,25 ATR; sin ella mantiene stop. También existe R_BASED configurable para proteger escalones de R.
 
@@ -536,7 +540,7 @@ En LIVE estar flat no alcanza para reconstruir un trade: confirma órdenes/fills
 
 Guarda entrada esperada/real, salida, cantidad inicial/restante, nocional, margen, leverage, stop inicial/actual, target y riesgo inicial. Conserva tesis, features, Score/desglose, policy, ranking y decisiones, vinculando Opportunity, posición, órdenes y fills.
 
-Registra stop updates, parcial, precios/cantidades de fills, fees, funding, PnL bruto/neto realizado, R, MFE, MAE y close reason. MFE es máxima excursión favorable; MAE, adversa. Se observan con precios recibidos y se persisten periódicamente: no reconstruyen perfectamente cada movimiento intratick.
+Registra stop updates, parcial, precios/cantidades de fills, fees, funding, PnL bruto/neto realizado, R, MFE, MAE y close reason. MFE es máxima excursión favorable; MAE, adversa. Se observan únicamente con exposición propia restante, conservan timestamps de extremos y se congelan al fill final confirmado. El cierre filtra observaciones posteriores a su timestamp y considera el precio de cierre confirmado; un checkpoint tardío no sobrescribe el freeze. Los snapshots antiguos sin timestamps no inventan precisión histórica. El muestreo sigue sin reconstruir perfectamente cada movimiento intratick y MFE/MAE no cambian decisiones.
 
 `PnL neto = PnL bruto realizado − comisiones + funding firmado`
 
@@ -682,7 +686,7 @@ Ejemplo **ilustrativo** de ETHUSDT; valores redondeados, sin representar un trad
 2. Watch Priority lo lleva a Active Watch.
 3. Contexto 1h/4h indica TREND_UP, volatilidad NORMAL.
 4. Corrección real y recuperación cumplen Trend Pullback LONG, estructura, momentum y volumen.
-5. Persiste 10 segundos y confirma; Opportunity conserva episodio. **Score 74**.
+5. Persiste 15 segundos y confirma; Opportunity conserva episodio. **Score 74**.
 6. Batch/revalidación/cooldown/Risk aprueban. Capital **1.000 USDT**, stop **2%**, techo riesgo **0,5% = 5 USDT**.
 7. Sin multiplicadores, nocional aproximado `5 / 0,02 = 250 USDT`. Con Score 74, calidad `(74 − 55) / 35 ≈ 0,543`: si los demás factores son 1, solicita **2,71 USDT de riesgo** y **135,71 USDT de nocional** antes de presupuestos, costos y cuantización.
 8. A entrada **2.000 USDT**, cantidad antes de cuantizar ≈ **0,0679 ETH**. Margen suficiente a 1×; no usa necesariamente máximo 3× del perfil Moderado.
@@ -735,7 +739,7 @@ Los grupos backend se ejecutan en procesos separados dentro de cinco archivos de
 | Contabilidad / historial | [accounting.js](backend/src/services/accounting.js), [position-history.js](backend/src/services/position-history.js) |
 | Learning | [learning.js](backend/src/services/learning.js), [learning-confidence.js](backend/src/services/learning-confidence.js) |
 
-Checks documentales: `npm run docs:check` y `git diff --check`. Identificador técnico persistido de estrategia: `3.2` — EXPERIMENTAL LIVE; producto: Trading Bot V3.
+Checks documentales: `npm run docs:check` y `git diff --check`. Identificador técnico persistido de estrategia actual: `3.3` — EXPERIMENTAL LIVE; producto: Trading Bot V3.
 
 ## Base de datos y credenciales
 

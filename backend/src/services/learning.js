@@ -25,7 +25,7 @@ class LearningEngine {
     if (policy.settlementAsset) where.settlementAsset = policy.settlementAsset;
     const requested=mode==='LIVE'&&attributes?[...new Set([...attributes,'thesis'])]:attributes;
     const version=policy.strategyEngineVersion||filters.strategyEngineVersion||'3';
-    if(!['3','3.1','3.2'].includes(version))throw Error('Versión Learning inválida.');
+    if(!['3','3.1','3.2','3.3'].includes(version))throw Error('Versión Learning inválida.');
     where[Op.and]=[require('sequelize').literal(`COALESCE(JSON_UNQUOTE(JSON_EXTRACT(\`versionSnapshot\`, '$.strategyEngineVersion')),JSON_UNQUOTE(JSON_EXTRACT(\`policySnapshot\`, '$.strategyEngineVersion')),'3') = '${version}'`)];
     const fields=requested?[...new Set([...requested,'versionSnapshot','policySnapshot'])]:requested;
     const rows=(await db.Position.findAll({ where, attributes:fields, order: [['closedAt', 'DESC']], limit: n(policy.learningWindowTrades || 500) })).filter(p=>versionOf(p)===version);

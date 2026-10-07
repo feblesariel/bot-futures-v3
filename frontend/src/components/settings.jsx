@@ -2,7 +2,7 @@ import {inputLimits,limitsText} from '../input-limits.mjs';
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useApiResource, useTrading } from "../trading-context";
-import { futuresFields, strategyField } from "../settings-schema";
+import { futuresFields, strategyField, applyStrategyPreset } from "../settings-schema";
 import { num, bps, elapsed, money } from "../format";
 import {
   PageHeader,
@@ -183,7 +183,8 @@ export function FuturesSettings({ connections }) {
     if (['allocatedCapital','riskProfile','maxRiskPerTradePct','strategyEngineVersion'].every(key => r.data?.policy?.[key]!=null)) {
       const context=JSON.stringify([r.data.mode,r.data.revision,r.data.settlementAsset,r.data.policy]);
       if (loadedContext.current!==context) {
-        setDraft(structuredClone(r.data.policy));
+        setDraft(r.data.policy.strategyEngineVersion === '3.3'
+          ? structuredClone(r.data.policy) : applyStrategyPreset(r.data.policy,r.data.strategyDefaults));
         setAsset(r.data.settlementAsset);
         loadedContext.current=context;
       }
@@ -211,7 +212,12 @@ export function FuturesSettings({ connections }) {
       <Card title="Riesgo"><p>Perfil: —</p></Card>
     </>;
   if (!draft) return null;
+  if (draft.strategyEngineVersion !== '3.3') return <>
+    <PageHeader title="Configuración" description="Strategy 3.3 — EXPERIMENTAL LIVE" />
+    <Card title="Actualización del backend"><p>Cargá el backend actualizado para configurar Strategy 3.3.</p></Card>
+  </>;
   const c = r.data,
+    strategicDefaults = c.factoryPolicy,
     disabled = c.configurationAccess?.editable === false,
     set = (key, value) => {
       setDraft((p) => ({ ...p, [key]: value }));
@@ -223,7 +229,7 @@ export function FuturesSettings({ connections }) {
         name={key}
         value={draft[key]}
         set={(v) => set(key, v)}
-        defaults={c.factoryPolicy[key]}
+        defaults={strategicDefaults[key]}
         meta={futuresFields[key]}
         limits={key==='allocatedCapital' && c.mode==='LIVE' && capitalAvailable?.settlementAsset===asset
           ? {...c.policyLimits?.[key],max:capitalAvailable.maxAssignableCapital} : c.policyLimits?.[key]}
@@ -505,6 +511,12 @@ export function FuturesSettings({ connections }) {
         title="Estrategias"
         description="Activá las estrategias y revisá sus parámetros."
       >
+        <p>Strategy 3.3 — EXPERIMENTAL LIVE</p>
+        <Button variant="ghost" disabled={disabled || busy || !c.strategyDefaults}
+          onClick={() => { setDraft(p => applyStrategyPreset(p,c.strategyDefaults)); setSaved(false); }}>
+          Restablecer parámetros estratégicos
+        </Button>
+        <p>Guardá los cambios para aplicar la configuración. Las posiciones abiertas conservan sus parámetros de entrada.</p>
         <div className="strategy-list">
           {Object.entries(draft.strategyPolicies).map(([name, policy]) => (
             <AdvancedSection
@@ -532,7 +544,7 @@ export function FuturesSettings({ connections }) {
                           [name]: { ...policy, [key]: v },
                         })
                       }
-                      defaults={c.factoryPolicy.strategyPolicies[name][key]}
+                      defaults={strategicDefaults.strategyPolicies[name][key]}
                       meta={strategyField(key, value)}
                       limits={{...c.strategyLimits?.[key],...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),...(policy.exitMode==="PARTIAL_RUNNER"?c.strategyRunnerLimits?.[key]:{})}}
                       values={policy}
@@ -569,6 +581,7 @@ export function FuturesSettings({ connections }) {
             "learningHalfLifeDays",
             "regimeMinSeparationAtr",
             "regimeMinEfficiency",
+            ...(draft.strategyEngineVersion === '3.3' ? ['regimeMinTimeframeEfficiency'] : []),
             "dynamicScoreEnabled",
             "useRelativeAtr",
             "learningConfidenceAware",

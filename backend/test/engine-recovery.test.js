@@ -1002,7 +1002,7 @@ require('./helpers').runIsolatedSuites({
       const f = fixture(), e = f.e, p = service('policy').mergePolicy({ strategyPolicies: { TREND_PULLBACK: { enabled: false }, MEAN_REVERSION: { enabled: false } } });
       e.strategies = new (service('strategies').StrategyEngine)(); e.policy = () => p;
       const regime = { name: 'TREND_UP', confidence: 85, regimeQuality: 80, volatility: 'NORMAL' };
-      const context = { close: 101.2, open: 100, high: 102, low: 99, ema20: 101.1, ema50: 99, ema20Slope: .3, atr: 2, atrPct: 1, atrPercentile: 50, relativeAtrPercentile: 50, emaSeparationAtr: 1.05, directionalEfficiency: .8, rsi: 55, roc5: .3, volumeRatio: 1, volumeRatioRaw: 1, openTime: f.now - 60000, rangeHigh: 101, rangeLow: 95, recentLow: 99, recentHigh: 103, higherLow: true, lowerHigh: false, compression: .6, atrExpansionRatio: 1.3, currentAtr: 2, referenceAtr: 2 / 1.3, bodyToRange: .8, closeLocation: .9, returns: [] };
+      const context = { close: 101.4, open: 100, high: 102, low: 99, ema20: 101.1, ema50: 99, ema20Slope: .3, atr: 2, atrPct: 1, atrPercentile: 50, relativeAtrPercentile: 50, emaSeparationAtr: 1.05, directionalEfficiency: .8, rsi: 55, roc5: .3, volumeRatio: 1, volumeRatioRaw: 1, openTime: f.now - 60000, rangeHigh: 101, rangeLow: 95, recentLow: 99, recentHigh: 103, higherLow: true, lowerHigh: false, compression: .6, atrExpansionRatio: 1.3, currentAtr: 2, referenceAtr: 2 / 1.3, bodyToRange: .8, closeLocation: .9, returns: [] };
       const features = Object.fromEntries(['5m', '15m', '1h', '4h'].map(frame => [frame, { ...context }]));
       const market = { settlementAsset: 'USDT', quoteVolume: 1e9, liquidityProxy: 1e9, spreadPct: .01, funding: 0, filters: [{ filterType: 'PRICE_FILTER', tickSize: '.01' }] };
       const evaluate = async at => {
@@ -1017,7 +1017,7 @@ require('./helpers').runIsolatedSuites({
       await evaluate(f.now + 15000); assert.equal(f.records[0].status, 'WATCHING');
       features['5m'].close = 101; await evaluate(f.now + 20000);
       assert.equal(f.records[0].status, 'DETECTED');
-      features['5m'].close = 101.2; const b = (await evaluate(f.now + 25000)).detected[0];
+      features['5m'].close = 101.4; const b = (await evaluate(f.now + 25000)).detected[0];
       assert.notEqual(b.id, a.id); assert.equal(b.dbId, a.dbId);
       features['5m'].volumeRatioRaw = 1.1; await evaluate(f.now + 40000);
       assert.equal(f.records.length, 1); assert.equal(b.validUntil, f.now + 300000);

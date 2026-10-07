@@ -162,7 +162,7 @@ test(
                   const patch=JSON.parse(body);
                   capitalBaseWrites.push(patch);
                   if(patch.resetInitialBalance===true)Object.assign(f.capital,{accountingGeneration:2,initialEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,netPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0,closedNetPnlToday:0});
-                  if(patch.policy?.strategyEngineVersion==='3.2'){
+                  if(patch.policy?.strategyEngineVersion==='3.3'){
                     strategyConfigWrites.push(patch);
                     f.policy=require('../../backend/src/services/policy').mergePolicy({...f.policy,...patch.policy});
                   }
@@ -185,6 +185,7 @@ test(
                     settlementAsset: "USDT",
                     policy: configurationPolicy || f.policy,
                     factoryPolicy: p,
+                    strategyDefaults: require('../../backend/src/services/policy').strategyPreset(),
                     liveAvailable: false,
                     riskProfiles:
                       require("../../backend/src/services/risk-profiles")
@@ -439,12 +440,13 @@ test(
         if(route==='/configuration') {
           await until('document.querySelectorAll("details").length>0');
           await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');
-          assert.deepEqual(await evaluate('[...document.querySelectorAll("input")].filter(e=>e.getAttribute("aria-label")==="Score mínimo de la estrategia").map(e=>Number(e.value)).sort((a,b)=>a-b)'),[55,55,58]);
+          assert.deepEqual(await evaluate('[...document.querySelectorAll("input")].filter(e=>e.getAttribute("aria-label")==="Score mínimo de la estrategia").map(e=>Number(e.value)).sort((a,b)=>a-b)'),[58,58,60]);
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").value'),'10');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").max'),'60');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").value'),'5000000');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").min'),'5000000');
-          assert.equal(await evaluate('document.body.innerText.includes("EXPERIMENTAL LIVE")||document.body.innerText.includes("Policy efectiva guardada")||document.body.innerText.includes("Borrador:")'),false);
+          assert.equal(await evaluate('document.body.innerText.includes("Strategy 3.3 — EXPERIMENTAL LIVE")'),true);
+          assert.equal(await evaluate('[...document.querySelectorAll("select")].some(e=>[...e.options].some(o=>o.value==="3.2"||o.value==="3.3"))'),false,'configuration has no version selector');
           assert.equal(await evaluate('[...document.querySelectorAll("button")].some(e=>e.textContent.includes("Cargar estrategia"))'),false);
           assert.equal(strategyConfigWrites.length,0,'opening settings never writes configuration');
         }
