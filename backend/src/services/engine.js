@@ -71,13 +71,16 @@ class AutonomousEngine {
     this.market = new MarketService(
       binance,
       (symbol, candle) => this.onTick(symbol, candle),
-      (state, reason, error) => this.onMarketStatus(state, reason, error),
+      (state, reason, error, details) => this.onMarketStatus(state, reason, error, details),
     );
     this.features = new Map();
     this.regimes = new Map();
     this.watchRows = [];
     this.watchResidence = new Map();
     this.opportunities = new Map();
+    this.entryAdmissions = new Map();
+    this.entryAdmissionEpoch = 0;
+    binance.entryAdmission = (position, params, intent) => this.prepareEntryAdmission(position, params, intent);
     this.pendingTicks = new Map();
     this.tickBusy = new Set();
     this.analysisBusy = new Set();
@@ -289,6 +292,8 @@ class AutonomousEngine {
     }
   }
   async setState(value, message, metadata = {}) {
+    // Invalidate in-flight admission before the queued DB transition can await.
+    if (value !== 'RUNNING') this.entryAdmissionEpoch=(this.entryAdmissionEpoch||0)+1;
     const task = (this.stateTransitionQueue || Promise.resolve()).then(() => this.transitionState(value, message, metadata));
     this.stateTransitionQueue = task.catch(() => {});
     return task;
@@ -389,8 +394,8 @@ class AutonomousEngine {
   recoveryStatus(bot, market = this.market.snapshot()) {
     const warningCode=this.accountingWarnings?.some(item=>item.valuationStatus==='FILL_UNKNOWN')?'BINANCE_FILL_UNKNOWN':'COMMISSION_VALUATION_PENDING';
     const d = this.degradation || (this.unresolvedExecutionOrders?.length ? {reason:'EXECUTION_STATE_UNKNOWN',component:'EXECUTION',errorCode:'ORDER_UNCERTAIN',requiresManualStart:true,since:this.lastReconciliation} : warningCode==='BINANCE_FILL_UNKNOWN' ? {reason:warningCode,component:'ACCOUNTING',errorCode:warningCode,requiresManualStart:true,since:this.lastReconciliation} : null);
-    const fresh = market.state === 'CONNECTED' && market.watched.length > 0 &&
-      market.watched.every(symbol => this.market.fresh(symbol) && this.market.features(symbol));
+    const fresh = market.globalFresh ?? (market.state === 'CONNECTED' && market.watched.length > 0 &&
+      market.watched.every(symbol => this.market.fresh(symbol) && this.market.features(symbol)));
     const effectiveReason = d?.reason || (bot.state === 'DEGRADED' ? 'UNKNOWN_PREVIOUS_INCIDENT' : bot.state === 'RUNNING' && !fresh ? 'MARKET_WS_STALE' : null);
     return {
       reconciliation: this.reconciliationStatus(bot),
@@ -511,7 +516,7 @@ class AutonomousEngine {
       Date.now() - new Date(this.lastScan).getTime() <= 2 * scanIntervalMs(this.policy(bot)) &&
       this.watchRows.every(row => market.watched.includes(row.symbol)) &&
       open.every(p => !p.managedByBot || (p.status === 'OPEN_PROTECTED' && market.watched.includes(p.symbol) &&
-        this.market.fresh(p.symbol) && this.market.features(p.symbol))) &&
+        (market.globalFresh === true || this.market.fresh(p.symbol) && this.market.features(p.symbol)))) &&
       this.recoveryStatus(bot, market).marketFresh &&
       (bot.mode !== 'LIVE' || (cfg.liveEnabled === true && (validationOnly || !d.requiresManualStart &&
         canAutoRecover(bot.mode, d.reason, d.component, d.autoRecoverable))));
@@ -747,13 +752,28 @@ class AutonomousEngine {
     }
     finally { this.recoveryBusy = false; }
   }
-  onMarketStatus(state, reason, error) {
+  onMarketStatus(state, reason, error, details = {}) {
+    if(state==='CONNECTED'&&details.recoveredAt)void this.events.add('MARKET_GLOBAL_RECOVERED',reason,'INFO',details).catch(()=>{});
+    if (['SYMBOL_STALE','SYMBOL_RECOVERED','SYMBOL_RECONNECTING','CONTEXT_REFRESHING','SYMBOL_RECOVERY_FAILED'].includes(state)) {
+      if (state === 'SYMBOL_STALE') {
+        this.observePendingReset('FRESHNESS_LOST', details.cause || reason, reason);
+        this.strategies.invalidate(reason);
+        for (const [id, op] of this.opportunities) if (op.symbol === reason) {
+          this.opportunities.delete(id);
+          void this.rejectOpportunity(op, 'REJECTED_STALE', `Datos no utilizables: ${details.cause || 'SYMBOL_STALE'}.`).catch(error => this.fail(error, 'DECISION'));
+        }
+      }
+      void this.events.add(`MARKET_${state}`, `${reason}: ${details.cause || state}`, state === 'SYMBOL_RECOVERED' ? 'INFO' : 'WARN',
+        { ...details, symbol: reason, ...(error ? { error: safeException(error) } : {}) }).catch(() => {});
+      return;
+    }
     this.marketState = state;
     if (state === 'TICK_ERROR') {
       void this.fail(error || Error(reason)).catch(() => {});
       return;
     }
-    if (["STALE", "ERROR", "RECONNECTING"].includes(state)) {
+    if (["STALE", "ERROR", "RECONNECTING", "GLOBAL_MARKET_STALE"].includes(state)) {
+      this.entryAdmissionEpoch=(this.entryAdmissionEpoch||0)+1;
       this.observePendingReset('FRESHNESS_LOST', reason || state);
       this.strategies.invalidate();
       this.marketRecoveryPending = true;
@@ -762,11 +782,11 @@ class AutonomousEngine {
           "MARKET_DEGRADED",
           `Datos de mercado ${state}: ${reason || ""}`,
           "WARN",
-          { component: 'MARKET_WS', operation: state, ...(error ? { error: safeException(error) } : {}) },
+          { component: 'MARKET_WS', operation: state, ...details, ...(error ? { error: safeException(error) } : {}) },
         )
         .catch(() => {});
       this.marketDegradePromise = this.marketDegradePromise.then(async () => {
-          if (this.market.snapshot().state === 'CONNECTED') return;
+          if (this.marketReady()) return;
           await this.degrade('MARKET_WS_STALE', 'MARKET_WS', null, true,
             `Datos de mercado ${state}: ${reason || ''}`);
         })
@@ -796,7 +816,7 @@ class AutonomousEngine {
     try {
       await this.marketDegradePromise;
       await this.recoverDegraded();
-      if (this.market.snapshot().state === 'CONNECTED' && !this.degradation?.autoRecoverable)
+      if (this.marketReady() && !this.degradation?.autoRecoverable)
         this.marketRecoveryPending = false;
     } finally {
       this.marketRecoveryBusy = false;
@@ -1326,7 +1346,7 @@ class AutonomousEngine {
           bot.state !== "RUNNING" ||
           !this.market.fresh(symbol) ||
           !this.market.timeframeFresh(symbol) ||
-          this.market.lock
+          this.market.lock || !this.marketReady() || this.market.diagnose?.(symbol).fresh === false
         )
           continue;
         const policy = this.policy(bot),
@@ -1400,7 +1420,7 @@ class AutonomousEngine {
         status: "EXPIRED",
         reason: "La oportunidad venció.",
       };
-    if (!this.market.fresh(op.symbol) || !this.market.timeframeFresh(op.symbol))
+    if (!this.market.fresh(op.symbol) || !this.market.timeframeFresh(op.symbol) || this.market.diagnose?.(op.symbol).fresh === false)
       return {
         valid: false,
         status: "REJECTED_STALE",
@@ -1525,6 +1545,64 @@ class AutonomousEngine {
     this.lastFinancialState = { at: new Date().toISOString(), mode: bot.mode, state: bot.state, settlementAsset: bot.settlementAsset,
       account, financial, positions: views.map(p => ({ id: p.id, symbol: p.symbol, status: p.status, remainingQuantity: p.remainingQuantity, margin: p.margin, currentStop: p.currentStop, targetPrice: p.targetPrice, recovery: p.exitState?.recovery })) };
     return financial;
+  }
+  marketReady() {
+    const state = this.market.snapshot();
+    return state.globalFresh ?? (state.state === 'CONNECTED');
+  }
+  async prepareEntryAdmission(position, params, intent) {
+    const reject = reason => { throw Object.assign(Error(`Entrada abortada antes de POST: ${reason}.`),
+      { code: 'REJECTED_ENTRY_ADMISSION', admissionReason: reason, postNotSent: true }); };
+    const admission = this.entryAdmissions?.get(position.thesis?.opportunity?.id);
+    if (!admission) reject('ADMISSION_MISSING');
+    const { op, policy, exchange } = admission, executionRevision = this.execution.revision || 0;
+    const bot = await this.config();
+    const persisted = op.dbId ? await db.Opportunity.findByPk(op.dbId) : null;
+    const owned = await db.Position.findByPk(position.id);
+    const orders = await db.Order.findAll({ where: liveExecutionState.pendingWhere });
+    const positions = (await db.Position.findAll({ where: { mode: 'LIVE', settlementAsset: bot.settlementAsset, status: activeStatuses } }))
+      .filter(p => p.id !== position.id);
+    const portfolio = await this.portfolio.state('LIVE', policy, await this.financial(bot, positions), positions);
+    const proofAt = Date.now(), account = this.liveAccount, reconciliation = this.lastReconciliation;
+    // The returned checker is synchronous. It is called at the actual HTTP
+    // dispatch boundary after credentials, timestamp, signing and lease waits.
+    return () => {
+      if (bot.mode !== 'LIVE' || bot.state !== 'RUNNING' || this.degradation || this.stopping || this.starting ||
+          this.contextBusy || this.closeAll?.busy || this.execution.entriesPausedByCloseAll ||
+          admission.epoch !== this.entryAdmissionEpoch || admission.stateEpoch !== this.stateEpoch ||
+          admission.revision !== bot.revision) reject('ENGINE_OR_CONFIGURATION_CHANGED');
+      if (this.databaseBlocked || this.leaseLossPending || cfg.databaseLeaseReady !== true || !cfg.liveEnabled ||
+          !this.execution.lock || executionRevision !== (this.execution.revision || 0) ||
+          this.execution.reconciling || this.execution.recoveryGate || this.execution.closing?.size ||
+          this.entryAdmissions.get(op.id) !== admission || !this.opportunityHandoffs?.has(op.id) ||
+          !owned?.managedByBot || owned.mode !== 'LIVE' || owned.symbol !== op.symbol || owned.status !== 'PENDING_ENTRY' ||
+          intent.positionId !== position.id || intent.status !== 'SUBMITTING' || intent.clientOrderId !== params.newClientOrderId)
+        reject('OWNERSHIP_OR_ADMISSION_LOST');
+      if (!this.marketReady() || this.market.lock || !this.market.fresh(op.symbol) || !this.market.timeframeFresh(op.symbol) ||
+          this.market.diagnose?.(op.symbol).fresh === false || !this.market.features(op.symbol) ||
+          admission.symbolRevision !== (this.market.symbolRevision?.get(op.symbol) || 0)) reject('MARKET_NOT_FRESH');
+      if (op.lifecycleTerminal || op.dbId && (!persisted || opportunityLifecycle.isTerminal(persisted) ||
+          persisted.decisionHistory?.activeInstance !== op.id || !Number.isFinite(new Date(persisted.validUntil).getTime()) ||
+          new Date(persisted.validUntil).getTime() <= Date.now()) ||
+          this.observationJobs?.size || this.persistenceHealth().snapshot().state === 'DEGRADED') reject('DECISION_NOT_CURRENT');
+      const valid = this.validateOpportunity(op, policy);
+      if (!valid.valid) reject(valid.status);
+      if (this.liveReconciliationPromise || this.lastReconciliation !== reconciliation || this.liveAccount !== account ||
+          Date.now() - proofAt > cfg.staleMs || Date.now() < proofAt || this.liveRecoveryBlocker(positions, true) ||
+          (this.unresolvedExecutionOrders || []).some(o => o.clientOrderId !== params.newClientOrderId) ||
+          orders.some(o => o.clientOrderId !== params.newClientOrderId && liveExecutionState.unresolved(o))) reject('RECONCILIATION_BLOCKER');
+      const plan = this.portfolio.plan(op, policy, portfolio, positions, this.features, exchange);
+      if (!plan.accepted || Number(plan.quantity) + 1e-9 < Number(params.quantity) ||
+          Number(plan.leverage) !== Number(position.leverage)) reject(plan.reason || 'RISK_ADMISSION_CHANGED');
+      const liquidity = op.executionLiquidity, price = Number(op.entryReference);
+      if (!liquidity?.accepted || ![liquidity.at,liquidity.worstPrice,liquidity.maxSlippagePct,price].every(Number.isFinite) ||
+          Date.now() - liquidity.at > cfg.staleMs || liquidity.at > Date.now() + 1000 ||
+          (liquidity.worstPrice - price) * (op.direction === 'LONG' ? 1 : -1) / price * 100 > liquidity.maxSlippagePct)
+        reject('EXECUTION_CONTEXT_EXPIRED');
+      // Synchronous calculation can consume the last milliseconds of validity.
+      if (!this.marketReady() || !this.market.fresh(op.symbol) || !this.market.timeframeFresh(op.symbol)) reject('MARKET_NOT_FRESH');
+      if (op.validUntil <= Date.now()) reject('EXPIRED');
+    };
   }
   async decide(explicit = null) {
     if (this.decisionBusy) {
@@ -1735,6 +1813,8 @@ class AutonomousEngine {
             op.executionLiquidity=liquidity;
           }
           { this.opportunityHandoffs ||= new Set(); this.opportunityHandoffs.add(op.id); }
+          if (bot.mode === 'LIVE') (this.entryAdmissions ||= new Map()).set(op.id, { op, plan, policy, exchange, revision: bot.revision,
+            stateEpoch: this.stateEpoch, epoch: this.entryAdmissionEpoch, symbolRevision: this.market.symbolRevision?.get(op.symbol) || 0 });
           const position = await this.execution.open(
             op,
             plan,
@@ -1786,10 +1866,12 @@ class AutonomousEngine {
           await this.rejectOpportunity(op, status, error.message, {
             portfolio, plan, risk: error.risk,
           });
+          if (error.postNotSent) continue;
           await this.fail(error, 'EXECUTION');
           if (status !== "REJECTED_POST_FILL_RISK") break;
         } finally {
           this.opportunityHandoffs?.delete(op.id);
+          this.entryAdmissions?.delete(op.id);
         }
       }
     } finally {
@@ -2017,9 +2099,9 @@ class AutonomousEngine {
     const task = this.persistenceHealth().run(context, job, false).catch(() => {}).finally(() => this.observationJobs.delete(task));
     this.observationJobs.add(task);
   }
-  observePendingReset(code, reason) {
+  observePendingReset(code, reason, symbol = null) {
     const at = new Date().toISOString();
-    for (const { raw } of this.strategies.alphaPending?.values() || []) this.observeOpportunity(raw, {
+    for (const { raw } of this.strategies.alphaPending?.values() || []) if (!symbol || raw.symbol === symbol) this.observeOpportunity(raw, {
       key: `reset:${raw.id}:${raw.confirmation?.conditionValidSince}`, type: 'CONFIRMATION_RESET', at, code, reason,
       evidence: { previousStage: raw.signalStage, conditionValidSince: raw.confirmation?.conditionValidSince },
     });
@@ -2930,7 +3012,7 @@ class AutonomousEngine {
     if (cfg.databaseLeaseReady === false) return;
     if (
       this.marketRecoveryPending &&
-      this.market.snapshot().state === "CONNECTED"
+      this.marketReady()
     )
       await this.recoverMarket();
     const bot = await this.config();
@@ -3092,7 +3174,7 @@ class AutonomousEngine {
     const health =
       !risk || (bot.mode==='LIVE' && this.unresolvedExecutionOrders?.length) || open.some(p => p.managedByBot && ['OPEN_UNPROTECTED', 'RECONCILING', 'MANUAL_REVIEW_REQUIRED'].includes(p.status)) ? 'UNSAFE' :
         decisionPersistence.state === 'DEGRADED' || ["DEGRADED", "RECONCILING", "ERROR"].includes(bot.state) ||
-            (requiresMarket && market.state !== "CONNECTED")
+            (requiresMarket && !(market.globalFresh ?? (market.state === "CONNECTED")))
           ? "DEGRADED"
           : !requiresMarket && bot.state === 'STOPPED' ? 'READY' : "HEALTHY";
     const [events, privateCredentials, activeDecisionSnapshot, incidentEvents] = await Promise.all([
@@ -3113,7 +3195,7 @@ class AutonomousEngine {
       settlementAsset: bot.settlementAsset || "USDT",
       configured: Number(bot.policy.allocatedCapital)>0 && (bot.mode==='LIVE'||Number(bot.paperInitialEquity)>0),
       state:
-        bot.state === "RUNNING" && market.state !== "CONNECTED"
+        bot.state === "RUNNING" && !(market.globalFresh ?? (market.state === "CONNECTED"))
           ? "DEGRADED"
           : bot.state,
       engineState: bot.state,

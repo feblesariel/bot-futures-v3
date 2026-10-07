@@ -11,6 +11,8 @@ function executionFixture(faults=new FaultInjector()){
       const o=row({...defaults,...where,id:orders.length+1}),update=o.update;o.update=async v=>{faults.check('ackWrite');return update.call(o,v);};orders.push(o);return[o,true];}}});
   const b=new Binance({binance:()=>assert.fail('real credentials forbidden')},{add:async()=>{}});
   b.get=async()=>({futuresOrder:params=>venue.post(params)});b.orderByClientId=async(_,id)=>venue.lookup(id);b.lookupWait=async()=>{};
+  b.writeKeys={apiKey:'offline-key',apiSecret:'offline-secret'};b.signedTime=async()=>Date.now();b.entryAdmission=async()=>()=>{};
+  b.dispatchEntry=async(query,_,check)=>{const client=await b.get(true);check();return client.futuresOrder(Object.fromEntries(query));};
   b.positions=()=>venue.positions();b.qQty=async(_,q)=>String(q);b.auditWrite=async()=>{};b.poll=async(_,__,id)=>venue.lookup(id);
   const e=new Execution(b,{add:async()=>{}},{send:async()=>{}});
   return {venue,p,orders,b,e};

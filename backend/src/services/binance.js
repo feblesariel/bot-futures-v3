@@ -22,7 +22,7 @@ class BinanceService{
     this.timeSyncPromise=(async()=>{const start=Date.now();const server=Number(await observe('binance-rest','futuresTime','fapi.binance.com',()=>deadline(this.publicClient.futuresTime())));if(!Number.isFinite(server))throw fail('Hora Binance no disponible.','BINANCE_TIME',503);this.timeOffset=server-(start+Date.now())/2;this.timeSyncedAt=Date.now();})().finally(()=>{this.timeSyncPromise=null;});return this.timeSyncPromise;
   }
   async signedTime(){const wall=Date.now(),monotonic=require('node:perf_hooks').performance.now();if(Math.abs(wall-this.timeSyncedAt)>60000||this.lastSignedWall!=null&&Math.abs((wall-this.lastSignedWall)-(monotonic-this.lastSignedMono))>1000)await this.syncTime();this.lastSignedWall=Date.now();this.lastSignedMono=require('node:perf_hooks').performance.now();return Math.floor(Date.now()+this.timeOffset-250);}
-  async get(write=false){const key=write?'writeClient':'client';if(!this[key]){const keys=await this.secrets.binance();this[key]=Binance({...keys,getTime:async()=>{const stamp=await this.signedTime();if(write)await this.assertWriteLease();return stamp;},httpFutures:'https://fapi.binance.com'});}return this[key];}
+  async get(write=false){const key=write?'writeClient':'client';if(!this[key]){const keys=await this.secrets.binance();if(write)this.writeKeys=keys;this[key]=Binance({...keys,getTime:async()=>{const stamp=await this.signedTime();if(write)await this.assertWriteLease();return stamp;},httpFutures:'https://fapi.binance.com'});}return this[key];}
   async read(method,args={},publicOnly=false){
     if(!['futuresTime','futuresCandles','futuresMarkPrice','futuresAccountInfo','futuresPositionRisk','futuresPositionMode','futuresUserTrades','futuresIncome','futuresOpenOrders','futuresGetOpenAlgoOrders','futuresGetAlgoOrder','futuresGetOrder','futuresExchangeInfo','futuresLeverageBracket','futuresCommissionRate','futuresAllOrders'].includes(method))throw fail('Este endpoint no está permitido como lectura.','READ_ONLY_GUARD');
     for(let attempt=0;attempt<3;attempt++){
@@ -182,6 +182,64 @@ class BinanceService{
   snapshot() { return { cooldownUntil: this.cooldownUntil > Date.now() ? new Date(this.cooldownUntil).toISOString() : null,
     retryAfterMs: Math.max(0,this.cooldownUntil-Date.now()), timeSyncedAt: this.timeSyncedAt || null,
     lastFailure: this.lastFailure || null, filtersUpdatedAt: this.filtersUpdatedAt || null }; }
+  async sendEntry(params, context, intent) {
+    try {
+      if (!this.entryAdmission) throw fail('Falta el verificador final de entrada.','REJECTED_ENTRY_ADMISSION');
+      const check = await this.entryAdmission(context, params, intent);
+      const keys = this.writeKeys || await this.secrets.binance();
+      const timestamp = await this.signedTime();
+      await this.assertWriteLease();
+      const query = new URLSearchParams({newOrderRespType:'RESULT', ...params, recvWindow:5000, timestamp});
+      query.set('signature', require('node:crypto').createHmac('sha256', keys.apiSecret).update(query.toString()).digest('hex'));
+      return this.dispatchEntry(query, keys.apiKey, () => {
+        if (typeof check !== 'function') throw fail('Verificador final inválido.','REJECTED_ENTRY_ADMISSION');
+        if (this.cooldownUntil > Date.now() || require('../config').databaseLeaseReady !== true)
+          throw fail('Transporte u ownership bloqueado antes de POST.','REJECTED_ENTRY_ADMISSION');
+        check();
+      });
+    } catch (error) {
+      // All awaits above precede dispatch. Do not treat their failure as an
+      // ambiguous POST. Dispatch errors use the normal resolution path below.
+      throw Object.assign(error, {postNotSent:true});
+    }
+  }
+  dispatchEntry(query, apiKey, check) {
+    let timer;
+    return new Promise((resolve, reject) => {
+      try { check(); } catch (error) { reject(Object.assign(error,{postNotSent:true})); return; }
+      let dispatched=false,finished=false;
+      // Creating the request establishes DNS/TLS but does not send HTTP headers
+      // until end(). Recheck on the ready TLS socket before releasing the POST.
+      const request = require('node:https').request(`https://fapi.binance.com/fapi/v1/order?${query}`, {
+        method:'POST', headers:{'X-MBX-APIKEY':apiKey},
+      }, response => {
+        let body='';
+        response.on('data', chunk => {body+=chunk; if(body.length>1048576)request.destroy(Error('Respuesta Binance demasiado grande.'));});
+        response.on('error', reject);
+        response.on('end', () => {
+          finished=true;
+          try {
+            const data=require('json-bigint')({storeAsString:true}).parse(body);
+            if(response.statusCode>=200&&response.statusCode<300)resolve(data);
+            else reject(Object.assign(Error(data.msg || 'Binance rechazó la solicitud.'), {code:data.code,
+              response:{status:response.statusCode,headers:response.headers}}));
+          } catch(error) { reject(Object.assign(error,{response:{status:response.statusCode,headers:response.headers}})); }
+        });
+      });
+      request.on('error', error => {finished=true;if(!dispatched)error.postNotSent=true;reject(error);});
+      const commit=()=>{
+        if(finished||dispatched)return;
+        try{check();}
+        catch(error){finished=true;error.postNotSent=true;request.destroy(error);reject(error);return;}
+        dispatched=true;request.end(); // No await after this final coherent check.
+      };
+      request.on('socket',socket=>{
+        if(socket.encrypted&&!socket.authorized)socket.once('secureConnect',commit);
+        else commit();
+      });
+      timer=setTimeout(() => request.destroy(Object.assign(Error('Binance request timeout'),{code:'ETIMEDOUT'})),12000);
+    }).finally(()=>clearTimeout(timer));
+  }
   async submit(params,context,purpose='ENTRY'){
     if(params.symbol !== context.symbol)throw fail('Contrato de orden y posición no coinciden.','ORDER_OWNERSHIP');
     if(!params.newClientOrderId?.startsWith(`BOTV3_${context.id}_`))throw fail('Identificador de orden ajeno a esta posición.','ORDER_OWNERSHIP');
@@ -197,8 +255,9 @@ class BinanceService{
     const started=Date.now();
     await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,status:'SUBMITTING'});
     const writeClient = await this.get(true); await this.assertWriteLease();
-    try{const response=normalizeOrder(await deadline(writeClient.futuresOrder({...orderParams,...(algo?{clientAlgoId:id}:{}),recvWindow:5000})),algo);await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,orderId:response.orderId,status:response.status,elapsedMs:Date.now()-started});return response;}
+    try{const response=normalizeOrder(await (purpose==='ENTRY'?this.sendEntry(orderParams,context,intent):deadline(writeClient.futuresOrder({...orderParams,...(algo?{clientAlgoId:id}:{}),recvWindow:5000}))),algo);await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,orderId:response.orderId,status:response.status,elapsedMs:Date.now()-started});return response;}
     catch(error){
+      if(error.postNotSent){await this.auditWrite(purpose,{symbol:params.symbol,clientOrderId:id,status:'NOT_SENT',errorCode:error.admissionReason||error.code});throw error;}
       this.responseFailure(error);
       // Never POST again after an ambiguous response; the persisted intent survives restart.
       const rejectionCode=require('./order-resolution').rejectionCode(error);

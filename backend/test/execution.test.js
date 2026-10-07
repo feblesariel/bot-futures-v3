@@ -1,6 +1,133 @@
 // Canonical domain suite. Each case group has its own process because it replaces
 // the CommonJS model/config cache; financial mocks must never leak between groups.
 require('./helpers').runIsolatedSuites({
+  "final-entry-dispatch-gate": () => {
+    const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
+    const {service,resetModels,row}=require('./helpers'),Binance=service('binance'),Engine=service('engine'),Execution=service('execution');
+    const cfg=require('../src/config'),https=require('node:https'),crypto=require('node:crypto');
+    function fixture(t) {
+      cfg.liveEnabled=true;cfg.databaseLeaseReady=true;
+      const bot=row({mode:'LIVE',state:'RUNNING',settlementAsset:'USDT',revision:1}),events=[],orders=[],positions=[],posts=[],lookup=[];
+      const now=Date.now(),fresh=new Map(['ACEUSDT','BTCUSDT','ETHUSDT'].map(s=>[s,now])),revisions=new Map(),frames=new Map();
+      const op={id:'op1',symbol:'ACEUSDT',strategy:'TEST',direction:'LONG',entryReference:2,stopPrice:1.9,targetCandidates:[2.2],
+        validUntil:now+60000,settlementAsset:'USDT',executionLiquidity:{accepted:true,at:now,worstPrice:2,maxSlippagePct:.1}};
+      const plan={accepted:true,quantity:2,leverage:5,margin:.8,notional:4,riskUsd:.2};
+      let risk=true,persisted=row({id:42,status:'READY'}),mutation=()=>{},transportMutation=()=>{},postFailure=null;
+      const b=new Binance({binance:async()=>assert.fail('production credentials forbidden')},{add:async(...args)=>events.push(args)});
+      b.get=async()=>({futuresOrder:()=>assert.fail('ENTRY must use the guarded HTTP boundary')});
+      b.writeKeys={apiKey:'offline-key',apiSecret:'offline-secret'};b.signedTime=async()=>{await Promise.resolve();mutation();return Date.now();};
+      b.orderByClientId=async(_,id)=>{lookup.push(id);return null;};b.assertPositionExposure=async()=>{};b.qQty=async(_,q)=>String(q);
+      const e=Object.create(Engine.prototype),execution=new Execution(b,{add:async(...args)=>events.push(args)},{send:async()=>{}});
+      const market={symbolRevision:revisions,lock:false,fresh:s=>Date.now()-(fresh.get(s)||0)<60000,
+        timeframeFresh:s=>!frames.has(s),features:()=>({'5m':{close:2}}),
+        diagnose:s=>({fresh:market.fresh(s)&&market.timeframeFresh(s)}),
+        snapshot:()=>({globalFresh:[...fresh.keys()].filter(s=>market.diagnose(s).fresh).length>fresh.size/2})};
+      Object.assign(e,{market,execution,entryAdmissions:new Map(),entryAdmissionEpoch:0,stateEpoch:0,opportunityHandoffs:new Set([op.id]),
+        config:async()=>bot,liveAccount:{updatedAt:new Date(now)},lastReconciliation:new Date(now),financial:async()=>({}),
+        portfolio:{state:async()=>({}),plan:()=>({...plan,accepted:risk})},features:new Map(),persistenceHealth:()=>({snapshot:()=>({state:'HEALTHY'})}),
+        validateOpportunity:proposal=>({valid:!proposal.lifecycleTerminal&&proposal.validUntil>Date.now(),status:'EXPIRED'}),
+        liveRecoveryBlocker:()=>e.lastMismatchEventAt?{reason:'EXPOSURE_MISMATCH'}:null});
+      const admission={op,plan,policy:{},exchange:{},revision:1,stateEpoch:0,epoch:0,symbolRevision:0};e.entryAdmissions.set(op.id,admission);
+      b.entryAdmission=(...args)=>e.prepareEntryAdmission(...args);
+      resetModels({Configuration:{findOne:async()=>bot},Opportunity:{findByPk:async()=>persisted},
+        Position:{findByPk:async id=>positions.find(p=>p.id===id),findAll:async()=>positions,count:async()=>0,
+          create:async values=>{const p=row({id:1,managedByBot:true,...values});positions.push(p);return p;}},
+        Order:{findAll:async()=>orders,findOne:async({where})=>orders.find(o=>o.clientOrderId===where.clientOrderId),
+          findOrCreate:async({where,defaults})=>{const found=orders.find(o=>o.clientOrderId===where.clientOrderId);if(found)return[found,false];const o=row({...defaults,...where});orders.push(o);return[o,true];}}});
+      t.mock.method(https,'request',(url,options,callback)=>{
+        const query=new URL(url).searchParams,request=new EventEmitter();
+        request.setTimeout=()=>request;request.destroy=error=>request.emit('error',error);
+        request.end=()=>{posts.push({url,options,query});queueMicrotask(()=>{
+          if(postFailure){request.emit('error',postFailure);return;}
+          const response=new EventEmitter();response.statusCode=200;response.headers={};callback(response);
+          response.emit('data',JSON.stringify({symbol:op.symbol,clientOrderId:query.get('newClientOrderId'),orderId:'9007199254740993',status:'FILLED',executedQty:'2',avgPrice:'2'}));response.emit('end');
+        });};queueMicrotask(()=>{const socket=new EventEmitter();socket.encrypted=true;socket.authorized=false;
+          request.emit('socket',socket);transportMutation();socket.authorized=true;socket.emit('secureConnect');});return request;
+      });
+      execution.openLive=async p=>{await execution.order(p,'ENTRY',{type:'MARKET',side:'BUY',quantity:'2'});await p.update({status:'OPEN_PROTECTED'});};
+      b.poll=async(_,orderId,id)=>({orderId,clientOrderId:id,status:'FILLED',executedQty:'2',avgPrice:'2'});
+      const open=()=>execution.open(op,plan,{maxOpenPositions:15},'LIVE',{});
+      return {b,e,execution,op,plan,bot,market,fresh,revisions,frames,events,orders,positions,posts,lookup,open,
+        mutate:fn=>mutation=fn,transportMutate:fn=>transportMutation=fn,postFail:error=>postFailure=error,risk:value=>risk=value,persist:value=>persisted=value};
+    }
+    test('CRITICAL: initial freshness -> async preparation -> symbol stale before HTTP -> ZERO POST, NOT_SENT and no close',async t=>{
+      const f=fixture(t);assert.equal(f.market.fresh('ACEUSDT'),true);
+      f.mutate(()=>f.fresh.set('ACEUSDT',Date.now()-66844));
+      await assert.rejects(f.open(),{code:'REJECTED_ENTRY_ADMISSION',admissionReason:'MARKET_NOT_FRESH',postNotSent:true});
+      assert.equal(f.posts.length,0);assert.equal(f.orders.length,1);assert.equal(f.orders[0].status,'NOT_SENT');assert.equal(f.orders[0].filledQuantity,0);
+      assert.equal(f.positions[0].status,'ENTRY_FAILED');assert.equal(f.positions[0].remainingQuantity,0);assert.equal(f.positions[0].margin,0);
+      assert.equal(f.positions[0].thesis.executionState.reconciliationPending,false);assert.equal(f.execution.lock,false);
+      assert.equal(f.lookup.length,2,'only pre-POST identity reads, no ambiguous lookup or flatten after abort');
+      assert.ok(f.events.some(([type,,,data])=>type==='ENTRY_ADMISSION_REJECTED'&&data.postSent===false));
+      const reads=f.lookup.length;
+      await assert.rejects(f.execution.order(f.positions[0],'ENTRY',{type:'MARKET',side:'BUY',quantity:'2'}),{code:'ORDER_UNCERTAIN'});
+      assert.equal(f.posts.length,0,'same persisted intent cannot be resubmitted');assert.equal(f.lookup.length,reads+1);
+    });
+    test('fresh symbol executes with another isolated stale, preserving client ID, signature and exact order ID',async t=>{
+      const f=fixture(t);f.fresh.set('BTCUSDT',Date.now()-66844);
+      const p=await f.open();assert.equal(f.posts.length,1);assert.equal(p.status,'OPEN_PROTECTED');
+      const {query,options,url}=f.posts[0];assert.equal(options.method,'POST');assert.equal(options.headers['X-MBX-APIKEY'],'offline-key');
+      assert.equal(query.get('newClientOrderId'),f.orders[0].clientOrderId);assert.equal(query.get('newOrderRespType'),'RESULT');assert.match(url,/^https:\/\/fapi.binance.com\/fapi\/v1\/order\?/);
+      const signature=query.get('signature');query.delete('signature');assert.equal(signature,crypto.createHmac('sha256','offline-secret').update(query.toString()).digest('hex'));
+      assert.equal(f.orders[0].exchangeOrderId,'9007199254740993');
+    });
+    test('CRITICAL: freshness lost during DNS/TLS after initial dispatch admission causes ZERO HTTP POST',async t=>{
+      const f=fixture(t);f.transportMutate(()=>f.fresh.set('ACEUSDT',Date.now()-66844));
+      await assert.rejects(f.open(),{postNotSent:true,admissionReason:'MARKET_NOT_FRESH'});
+      assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');assert.equal(f.positions[0].status,'ENTRY_FAILED');
+    });
+    test('guarded HTTPS error after request.end remains ambiguous and resolves the original intent with exactly one POST',async t=>{
+      const f=fixture(t);f.postFail(Object.assign(Error('response lost'),{code:'ECONNRESET'}));let reads=0;
+      f.b.orderByClientId=async(_,id)=>++reads<=2?null:{symbol:'ACEUSDT',orderId:'123',clientOrderId:id,status:'FILLED',executedQty:'2',avgPrice:'2'};
+      f.b.lookupWait=async()=>{};const p=await f.open();assert.equal(p.status,'OPEN_PROTECTED');
+      assert.equal(f.posts.length,1);assert.equal(reads,3);assert.equal(f.orders[0].status,'FILLED');assert.equal(f.orders[0].exchangeOrderId,'123');
+    });
+    const blockers={
+      'global quorum lost':f=>{f.fresh.set('BTCUSDT',Date.now()-66844);f.fresh.set('ETHUSDT',Date.now()-66844);},
+      'engine DEGRADED':f=>{f.bot.state='DEGRADED';f.e.entryAdmissionEpoch++;},
+      'queued degradation before its DB update':f=>{f.e.transitionState=async()=>{};void f.e.setState('DEGRADED','test');},
+      'opportunity expired':f=>f.op.validUntil=Date.now()-1,
+      'opportunity invalidated':f=>f.op.lifecycleTerminal=true,
+      'symbol recovered with a different token':f=>f.revisions.set('ACEUSDT',2),
+      'REST 15m context expired':f=>f.frames.set('ACEUSDT','15m'),
+      'reconciliation blocker appeared':f=>f.e.lastMismatchEventAt=new Date(),
+      'reconciliation started':f=>f.e.liveReconciliationPromise=Promise.resolve(),
+      'risk admission rejected':f=>f.risk(false),
+      'execution ownership revision changed':f=>f.execution.revision++,
+      'DB ownership lost':f=>cfg.databaseLeaseReady=false,
+      'close-all admission revoked':f=>f.execution.entriesPausedByCloseAll=true,
+      'liquidity expired':f=>f.op.executionLiquidity.at=Date.now()-60001,
+      'liquidity timestamp invalid':f=>f.op.executionLiquidity.at=NaN,
+      'provisional ownership lost':f=>f.positions[0].managedByBot=false,
+      'intent invalidated':f=>f.orders[0].status='CANCELED',
+      'unresolved foreign intent':f=>f.orders.push({kind:'ENTRY',status:'SUBMITTING',clientOrderId:'other'}),
+    };
+    for(const [name,mutate] of Object.entries(blockers))test(`final dispatch blocks ${name} after preparation with ZERO POST`,async t=>{
+      const f=fixture(t);f.mutate(()=>mutate(f));try{await assert.rejects(f.open(),error=>error.postNotSent===true);assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');}
+      finally{cfg.databaseLeaseReady=true;}
+    });
+    test('stale arising in the last asynchronous lease verification still produces ZERO POST',async t=>{
+      const f=fixture(t);let checks=0;
+      cfg.verifyDatabaseLease=async()=>{await Promise.resolve();if(++checks===2)f.fresh.set('ACEUSDT',Date.now()-60001);return true;};
+      try{await assert.rejects(f.open(),{postNotSent:true,admissionReason:'MARKET_NOT_FRESH'});assert.equal(f.posts.length,0);assert.equal(checks,2);}
+      finally{delete cfg.verifyDatabaseLease;}
+    });
+    test('terminal persisted decision and invalid ownership are rejected before POST without inventing ambiguity',async t=>{
+      const f=fixture(t);f.op.dbId=42;f.persist(row({id:42,status:'EXECUTED'}));
+      await assert.rejects(f.open(),{postNotSent:true,admissionReason:'DECISION_NOT_CURRENT'});assert.equal(f.posts.length,0);
+    });
+    test('persisted Decision must reference the same current instance and expiry at the final gate',async t=>{
+      const f=fixture(t);f.op.dbId=42;f.persist(row({id:42,status:'READY',validUntil:f.op.validUntil,decisionHistory:{activeInstance:'replaced-instance'}}));
+      await assert.rejects(f.open(),{postNotSent:true,admissionReason:'DECISION_NOT_CURRENT'});assert.equal(f.posts.length,0);
+    });
+    test('matching persisted Decision instance retains healthy admission',async t=>{
+      const f=fixture(t);f.op.dbId=42;f.persist(row({id:42,status:'READY',validUntil:f.op.validUntil,decisionHistory:{activeInstance:f.op.id}}));
+      await f.open();assert.equal(f.posts.length,1);
+    });
+    test('an absent final verifier fails closed with ZERO POST',async t=>{
+      const f=fixture(t);delete f.b.entryAdmission;await assert.rejects(f.open(),{postNotSent:true,code:'REJECTED_ENTRY_ADMISSION'});assert.equal(f.posts.length,0);
+    });
+  },
   "execution": () => {
     const {test}=require('node:test');
     const assert=require('node:assert/strict');
@@ -205,6 +332,8 @@ require('./helpers').runIsolatedSuites({
       b.assertTrading=async()=>{};b.assertPositionExposure=async()=>{};b.qQty=async()=> '2.3';
       b.orderByClientId=async()=>lookups[reads++]||null;
       b.get=async()=>({futuresOrder:async params=>{posts.push(params);if(postResult instanceof Error)throw postResult;return postResult;}});
+      b.writeKeys={apiKey:'offline-key',apiSecret:'offline-secret'};b.signedTime=async()=>Date.now();b.entryAdmission=async()=>()=>{};
+      b.dispatchEntry=(query,_,check)=>{check();posts.push(Object.fromEntries(query));return postResult instanceof Error?Promise.reject(postResult):Promise.resolve(postResult);};
       return {b,events,posts,params:{symbol:'LITUSDT',type:'MARKET',side:'SELL',quantity:'2.3000000000000003',newClientOrderId:'BOTV3_1_ENTRY'},context:{id:1,mode:'LIVE',symbol:'LITUSDT',managedByBot:true}};
     }
 

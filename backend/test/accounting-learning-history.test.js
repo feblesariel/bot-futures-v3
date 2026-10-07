@@ -606,6 +606,8 @@ require('./helpers').runIsolatedSuites({
     test('A: accepted ENTRY whose POST times out is found by the same ID and reaches SL then TP with one fill/accounting application',async()=>{
       const f=executionFixture({asset:'USDC'}),b=f.execution.binance,originalSubmit=b.submit;
       const transport=new (service('binance'))({}, {add:async()=>{}});
+      transport.writeKeys={apiKey:'offline-key',apiSecret:'offline-secret'};transport.signedTime=async()=>Date.now();transport.entryAdmission=async()=>()=>{};
+      transport.dispatchEntry=async(query,_,check)=>{const client=await transport.get(true);check();return client.futuresOrder(Object.fromEntries(query));};
       Object.assign(transport,{assertTrading:async()=>{},assertPositionExposure:async()=>{},qQty:b.qQty,orderByClientId:b.orderByClientId,
         get:async()=>({futuresOrder:async params=>{await originalSubmit(params,{id:5},'ENTRY');throw Object.assign(Error('response timeout after accepted POST'),{code:'ETIMEDOUT'});}})});
       require('../src/models').Order.findOne=async({where})=>f.intents.find(o=>o.clientOrderId===where.clientOrderId);

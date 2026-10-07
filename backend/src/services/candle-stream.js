@@ -4,27 +4,45 @@ const WebSocket = require('ws');
 // attached through close/terminate, including failed or timed-out handshakes.
 function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = WebSocket, url } = {}) {
   const socket = new WebSocketClass(url || `wss://fstream.binance.com/market/ws/${symbol.toLowerCase()}@kline_${interval}`, { handshakeTimeout: 4000 });
-  let closed = false;
+  let closed = false, failed = false, openedAt = null, lastMessageAt = null,
+    lastHeartbeatAt = null, lastPingAt = null, lastPongAt = null, probeAt = null;
   const report = error => {
-    if (!closed) onError(error);
+    if (!closed && !failed) { if(error.code !== 'WS_INVALID_PAYLOAD') failed = true; onError(error); }
   };
+  socket.on('open', () => { openedAt = Date.now(); lastHeartbeatAt = openedAt; });
+  socket.on('ping', () => { lastPingAt = Date.now(); lastHeartbeatAt = lastPingAt; probeAt = null; });
+  socket.on('pong', () => { lastPongAt = Date.now(); lastHeartbeatAt = lastPongAt; probeAt = null; });
+  socket.on('close', (code) => report(Object.assign(Error(`WebSocket closed (${code})`), { code: 'WS_CLOSED' })));
   socket.on('error', report);
   socket.on('message', buffer => {
     if (closed) return;
+    lastMessageAt = Date.now(); lastHeartbeatAt = lastMessageAt; probeAt = null;
     let candle;
     try {
       const message = JSON.parse(buffer.toString()), k = message.k;
-      if (message.e !== 'kline' || message.s !== symbol || k?.i !== interval ||
+      if (message.e !== 'kline' || message.s !== symbol || k?.i !== interval || !Number.isFinite(Number(message.E)) || Number(message.E)<=0 ||
           !['t', 'o', 'h', 'l', 'c', 'v'].every(key => Number.isFinite(Number(k[key]))) ||
           Number(k.c) <= 0 || Number(k.t) <= 0) throw Object.assign(Error('Invalid kline payload'), { code: 'WS_INVALID_PAYLOAD' });
       candle = { startTime: k.t, open: k.o, high: k.h, low: k.l, close: k.c, volume: k.v, eventTime: message.E };
-    } catch (error) { report(error); return; }
+    } catch (error) { error.code='WS_INVALID_PAYLOAD'; report(error); return; }
     // Unexpected application exceptions remain fatal; malformed transport data
     // and socket failures are handled locally before invoking application code.
     Promise.resolve().then(() => onCandle(candle)).catch(error => { setImmediate(() => { throw error; }); });
   });
-  const close = () => { closed = true; socket.close(); };
+  const close = () => { closed = true; if(socket.terminate)socket.terminate();else socket.close(); };
+  close.probe = (now, timeoutMs) => {
+    if(closed || failed || socket.readyState !== WebSocket.OPEN)return;
+    if(probeAt && now-probeAt >= timeoutMs) {
+      report(Object.assign(Error('WebSocket heartbeat timeout'), {code:'WS_HEARTBEAT_TIMEOUT'}));
+      socket.terminate?.();return;
+    }
+    if(!probeAt && now-(lastHeartbeatAt||openedAt||now)>=timeoutMs && socket.ping) {
+      probeAt=now;socket.ping(undefined,undefined,error=>{if(error)report(error);});
+    }
+  };
   close.diagnostics = () => ({ readyState: socket.readyState,
+    state: closed || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING ? 'CLOSED' : failed ? 'ERROR' : socket.readyState === WebSocket.CONNECTING ? 'CONNECTING' : 'OPEN',
+    openedAt,lastMessageAt,lastHeartbeatAt,lastPingAt,lastPongAt,probeAt,
     listeners: Object.fromEntries(socket.eventNames().filter(name=>typeof name==='string').map(name=>[name,socket.listenerCount(name)])) });
   return close;
 }

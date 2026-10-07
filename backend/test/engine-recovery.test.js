@@ -1,6 +1,157 @@
 // Canonical domain suite. Each case group has its own process because it replaces
 // the CommonJS model/config cache; financial mocks must never leak between groups.
 require('./helpers').runIsolatedSuites({
+  "market-selective-recovery": () => {
+    const {test}=require('node:test'),assert=require('node:assert/strict');
+    const {service,resetModels,row}=require('./helpers'),Market=service('market'),Engine=service('engine');
+    const cfg=require('../src/config'),{EventEmitter}=require('node:events');
+    const tick=()=>new Promise(resolve=>setImmediate(resolve));
+    async function fixture(symbols=['ACEUSDT','BTCUSDT','ETHUSDT','POSUSDT']) {
+      const calls=[],sockets=[],events=[];
+      const b={candles:async args=>{calls.push(args);const ms={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[args.interval];return Array.from({length:120},(_,i)=>({openTime:Date.now()-(120-i)*ms,open:1,high:2,low:1,close:2,volume:10}));},
+        candlesWs:(symbol,frame,callback,error)=>{
+          const s={symbol,frame,callback,error,closed:false,messages:Date.now(),heartbeat:Date.now()};
+          const close=()=>{s.closed=true;};close.diagnostics=()=>({state:s.closed?'CLOSED':'OPEN',lastMessageAt:s.messages,lastHeartbeatAt:s.heartbeat});
+          sockets.push(s);return close;
+        }};
+      const m=new Market(b,()=>{},(...args)=>events.push(args));
+      await m.watch(symbols);clearInterval(m.watchdog);m.watchdog=null;
+      for(const s of sockets)s.callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:10,eventTime:Date.now()});
+      await tick();calls.length=0;events.length=0;
+      const stale=symbol=>{m.last.set(symbol,Date.now()-66844);m.accepted.set(symbol,m.last.get(symbol));m.frameUpdated.get(symbol)['5m']=m.last.get(symbol);};
+      return {m,b,calls,sockets,events,stale};
+    }
+    test('66.8 seconds without trades on a healthy transport excludes only ACE, with no reconnect or artificial market heartbeat',async()=>{
+      const f=await fixture();try{
+        f.stale('ACEUSDT');await f.m.check();
+        const state=f.m.snapshot(),ace=state.symbols.ACEUSDT;
+        assert.equal(state.health,'SYMBOL_STALE');assert.equal(state.globalFresh,true);assert.equal(ace.cause,'MARKET_INACTIVITY');
+        assert.ok(ace.ageMs>=66844);assert.equal(ace.transport.state,'OPEN');assert.ok(ace.lastMessageAt);assert.ok(ace.lastValidDataAt);
+        assert.equal(f.calls.length,0);assert.equal(f.sockets.length,4);assert.ok(f.sockets.every(s=>!s.closed));assert.equal(f.m.reconnects,0);
+        const events=f.events.length;await f.m.check();assert.equal(f.events.length,events,'no tick/watchdog event noise');
+        assert.equal(f.m.diagnose('BTCUSDT').fresh,true);
+        f.sockets[0].callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
+        assert.equal(f.m.diagnose('ACEUSDT').fresh,true);assert.ok(f.m.snapshot().symbols.ACEUSDT.lastIncident.durationMs>=0);
+      }finally{f.m.stop();}
+    });
+    test('disconnected symbol recovers alone, discards old callbacks and has exactly one active subscription',async()=>{
+      const f=await fixture();try{
+        const old=f.sockets[0],price=f.m.books.get('ACEUSDT')['5m'].at(-1).close;
+        old.closed=true;old.error(Object.assign(Error('disconnected'),{code:'WS_CLOSED'}));
+        await Promise.all([f.m.check(),f.m.check()]);
+        assert.equal(f.m.selectiveReconnects,1);assert.equal(f.m.streams.size,4);assert.equal(f.m.subscriptions.size,4);
+        assert.ok(f.sockets.slice(1,4).every(s=>!s.closed));assert.equal(f.calls.length,4);assert.ok(f.calls.every(c=>c.symbol==='ACEUSDT'));
+        old.callback({startTime:Date.now(),open:1,high:999,low:1,close:999,volume:1,eventTime:Date.now()});
+        assert.equal(f.m.books.get('ACEUSDT')['5m'].at(-1).close,price);assert.equal(f.m.fresh('ACEUSDT'),false,'REST cannot certify WS freshness');
+        f.sockets.at(-1).callback({startTime:Date.now()-300000,open:1,high:3,low:1,close:3,volume:1,eventTime:Date.now()+1});
+        assert.equal(f.m.diagnose('ACEUSDT').fresh,true);assert.equal(f.m.snapshot().globalFresh,true);
+        assert.equal(f.sockets.filter(s=>s.symbol==='ACEUSDT'&&!s.closed).length,1);
+      }finally{f.m.stop();}
+    });
+    test('expired 15m context refreshes just 15m and preserves the healthy 5m socket and accepted data',async()=>{
+      const f=await fixture();try{
+        const last=f.m.last.get('ACEUSDT');f.m.frameUpdated.get('ACEUSDT')['15m']=Date.now()-35*60000-1;
+        await f.m.check();assert.deepEqual(f.calls.map(c=>[c.symbol,c.interval]),[['ACEUSDT','15m']]);
+        assert.equal(f.sockets.length,4);assert.ok(f.sockets.every(s=>!s.closed));assert.equal(f.m.last.get('ACEUSDT'),last);
+        assert.equal(f.m.contextRefreshes,1);assert.equal(f.m.diagnose('ACEUSDT').fresh,true);assert.equal(f.m.reconnects,0);
+      }finally{f.m.stop();}
+    });
+    test('delayed scanner REST hydration cannot overwrite a newer valid WS candle or fabricate freshness',async()=>{
+      const f=await fixture();try{
+        const oldRows=await f.b.candles({symbol:'ACEUSDT',interval:'5m'});let release;
+        f.b.candles=()=>new Promise(r=>release=r);const hydrate=f.m.hydrate('ACEUSDT',['5m']);
+        const openTime=f.m.books.get('ACEUSDT')['5m'].at(-1).openTime;
+        f.sockets[0].callback({startTime:openTime,open:1,high:3,low:1,close:3,volume:11,eventTime:Date.now()+1});
+        const accepted=f.m.last.get('ACEUSDT'),updated=f.m.frameUpdated.get('ACEUSDT')['5m'];
+        release(oldRows);await hydrate;
+        assert.equal(f.m.books.get('ACEUSDT')['5m'].at(-1).close,3);assert.equal(f.m.last.get('ACEUSDT'),accepted);
+        assert.equal(f.m.frameUpdated.get('ACEUSDT')['5m'],updated);assert.equal(f.sockets.length,4);
+      }finally{f.m.stop();}
+    });
+    test('a minority is PARTIAL; loss of strict healthy majority and entire source fail closed without closing healthy sockets',async()=>{
+      const f=await fixture(['ACEUSDT','BTCUSDT','ETHUSDT','POSUSDT','SOLUSDT']);try{
+        f.stale('ACEUSDT');f.stale('BTCUSDT');await f.m.check();assert.equal(f.m.snapshot().health,'PARTIAL_MARKET_STALE');assert.equal(f.m.snapshot().globalFresh,true);
+        f.stale('ETHUSDT');await f.m.check();assert.equal(f.m.snapshot().globalFresh,false);assert.ok(f.events.some(([s])=>s==='GLOBAL_MARKET_STALE'));
+        f.stale('POSUSDT');f.stale('SOLUSDT');await f.m.check();assert.equal(f.m.snapshot().health,'GLOBAL_MARKET_STALE');
+        assert.ok(f.sockets.every(s=>!s.closed));assert.equal(f.calls.length,0);
+      }finally{f.m.stop();}
+    });
+    test('an exact healthy quorum tie blocks, and real global transport loss recovers failed sockets once each',async()=>{
+      const f=await fixture();try{
+        f.stale('ACEUSDT');f.stale('BTCUSDT');await f.m.check();assert.equal(f.m.snapshot().globalFresh,false);
+        for(const s of f.sockets){s.closed=true;s.error(Object.assign(Error('source lost'),{code:'ECONNRESET'}));}
+        await f.m.check();assert.equal(f.m.selectiveReconnects,4);assert.equal(f.m.streams.size,4);assert.equal(f.m.subscriptions.size,4);
+        for(const s of f.sockets.slice(4))s.callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:10,eventTime:Date.now()+1});
+        assert.equal(f.m.snapshot().globalFresh,true);assert.equal(f.sockets.filter(s=>!s.closed).length,4);
+        assert.ok(f.events.some(([state,,,data])=>state==='CONNECTED'&&data.startedAt&&data.recoveredAt&&data.durationMs>=0));
+      }finally{f.m.stop();}
+    });
+    test('symbol stale invalidates its own certificates/opportunities; global stale invalidates all and requests degradation',async()=>{
+      const f=await fixture(),invalidations=[],rejections=[];
+      const e=Object.create(Engine.prototype);Object.assign(e,{market:f.m,opportunities:new Map([['ace',{id:'ace',symbol:'ACEUSDT'}],['btc',{id:'btc',symbol:'BTCUSDT'}]]),
+        strategies:{invalidate:s=>invalidations.push(s)},observePendingReset:()=>{},rejectOpportunity:async op=>rejections.push(op.id),events:{add:async()=>{}},
+        marketDegradePromise:Promise.resolve(),entryAdmissionEpoch:0,degrade:async()=>invalidations.push('DEGRADED')});
+      try{
+        f.stale('ACEUSDT');e.onMarketStatus('SYMBOL_STALE','ACEUSDT',null,f.m.diagnose('ACEUSDT'));await tick();
+        assert.deepEqual(invalidations,['ACEUSDT']);assert.deepEqual(rejections,['ace']);assert.ok(e.opportunities.has('btc'));assert.equal(e.marketRecoveryPending,undefined);
+        const valid=e.validateOpportunity({symbol:'ACEUSDT',validUntil:Date.now()+60000},{});assert.equal(valid.status,'REJECTED_STALE');
+        f.stale('BTCUSDT');e.onMarketStatus('GLOBAL_MARKET_STALE','PARTIAL_MARKET_STALE');await e.marketDegradePromise;
+        assert.ok(invalidations.includes(undefined));assert.ok(invalidations.includes('DEGRADED'));assert.equal(e.marketRecoveryPending,true);
+      }finally{f.m.stop();}
+    });
+    test('union retains the open position stream/protections and fresh ExitManager management during another symbol incident',async()=>{
+      const f=await fixture(),prices=[],p=row({symbol:'POSUSDT',status:'OPEN_PROTECTED',exchangeSnapshot:{slOrderId:'sl',tpOrderId:'tp'}});
+      const e=Object.create(Engine.prototype);Object.assign(e,{market:f.m,pendingTicks:new Map(),tickBusy:new Set(),analysisBusy:new Set(),
+        execution:{},universe:{get:()=>({})},exits:{onPrice:async symbol=>prices.push(symbol)},config:async()=>({state:'DEGRADED'})});
+      try{
+        await f.m.watch(['ACEUSDT','BTCUSDT','ETHUSDT',p.symbol]);clearInterval(f.m.watchdog);f.m.watchdog=null;
+        f.stale('ACEUSDT');await f.m.check();await e.onTick('POSUSDT',{close:2});await e.onTick('ACEUSDT',{close:2});
+        assert.deepEqual(prices,['POSUSDT']);assert.equal(f.sockets.find(s=>s.symbol==='POSUSDT').closed,false);
+        assert.deepEqual(p.exchangeSnapshot,{slOrderId:'sl',tpOrderId:'tp'});assert.equal(p.status,'OPEN_PROTECTED');
+        f.stale('POSUSDT');await e.onTick('POSUSDT',{close:2});assert.deepEqual(prices,['POSUSDT'],'no exits based on stale own prices');
+      }finally{f.m.stop();}
+    });
+    test('failed selective REST recovery applies backoff and cannot duplicate or resurrect a removed/ stopped subscription',async()=>{
+      const f=await fixture();try{
+        f.b.candles=async()=>{throw Error('REST unavailable');};f.sockets[0].error(Object.assign(Error('lost'),{code:'WS_CLOSED'}));
+        await f.m.check();assert.equal(f.m.streams.size,3);assert.ok(f.m.retries.get('ACEUSDT').nextAt>Date.now());
+        await f.m.check();assert.equal(f.sockets.length,4);
+        let release;const waiting=new Promise(r=>release=r);f.b.candles=()=>waiting;f.m.retries.delete('ACEUSDT');
+        const work=f.m.recoverSymbol('ACEUSDT','TRANSPORT');await tick();f.m.stop();release([]);
+        await work;
+        assert.equal(f.m.streams.size,0);
+      }finally{f.m.stop();}
+    });
+    test('concurrent Watch and selective recovery retain one subscription and stop discards late REST completions',async()=>{
+      const f=await fixture();try{
+        let release;const pending=new Promise(r=>release=r),original=f.b.candles;f.b.candles=()=>pending;
+        f.sockets[0].error(Object.assign(Error('lost'),{code:'WS_CLOSED'}));const recovery=f.m.check();await tick();
+        await f.m.watch(['ACEUSDT','BTCUSDT','ETHUSDT','POSUSDT']);clearInterval(f.m.watchdog);f.m.watchdog=null;
+        assert.equal(f.m.lock,false);assert.equal(f.sockets.length,4);assert.equal(f.m.diagnose('BTCUSDT').fresh,true);
+        release(await original({symbol:'ACEUSDT',interval:'4h'}));await recovery;
+        assert.equal(f.sockets.filter(s=>s.symbol==='ACEUSDT'&&!s.closed).length,1);assert.equal(f.m.subscriptions.size,4);
+      }finally{f.m.stop();}
+    });
+    test('clock discontinuity fails closed globally until all streams deliver new valid events without rebuilding sockets',async()=>{
+      const f=await fixture();try{
+        f.m.checkedWall=Date.now()-30000;f.m.checkedMono=require('node:perf_hooks').performance.now();await f.m.check();
+        assert.equal(f.m.snapshot().globalFresh,false);assert.equal(f.m.snapshot().health,'GLOBAL_MARKET_STALE');assert.equal(f.sockets.length,4);
+        assert.ok(f.events.some(([state,,,data])=>state==='GLOBAL_MARKET_STALE'&&data.cause==='CLOCK_UNCERTAIN'));
+        for(const s of f.sockets)s.callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
+        await f.m.check();assert.equal(f.m.snapshot().globalFresh,true);assert.equal(f.m.reconnects,0);
+      }finally{f.m.stop();}
+    });
+    test('real ping/pong proves transport liveness without advancing accepted market data; missed pong is TRANSPORT',()=>{
+      const stream=service('candle-stream');let socket;
+      class Socket extends EventEmitter {constructor(){super();socket=this;this.readyState=1;this.pings=0;}ping(_,__,cb){this.pings++;cb();}terminate(){this.readyState=3;this.emit('close',1006);}}
+      const errors=[],candles=[],close=stream('ACEUSDT','5m',c=>candles.push(c),e=>errors.push(e),{WebSocketClass:Socket});
+      socket.emit('open');const opened=close.diagnostics().openedAt;
+      close.probe(opened+60001,60000);assert.equal(socket.pings,1);socket.emit('pong');
+      assert.equal(close.diagnostics().state,'OPEN');assert.equal(close.diagnostics().lastMessageAt,null);assert.equal(candles.length,0);
+      close.probe(opened+120002,60000);close.probe(opened+180003,60000);
+      assert.equal(errors.length,1);assert.equal(errors[0].code,'WS_HEARTBEAT_TIMEOUT');assert.equal(close.diagnostics().state,'CLOSED');close();
+    });
+  },
   "engine-recovery": () => {
     const { test } = require('node:test');
     const assert = require('node:assert/strict');
@@ -310,9 +461,16 @@ require('./helpers').runIsolatedSuites({
       market.streams.set('TESTUSDT', () => {});
       market.last.set('TESTUSDT', Date.now());
       market.frameUpdated.set('TESTUSDT', { '5m': Date.now(), '15m': 0, '1h': Date.now(), '4h': Date.now() });
-      market.reconnect = async () => {};
+      market.desiredSymbols.add('TESTUSDT');
+      market.hydrate = async (symbol, frames) => {
+        assert.deepEqual(frames, ['15m']);
+        market.frameUpdated.set(symbol, {...market.frameUpdated.get(symbol),'15m':Date.now()});
+      };
       await market.check();
-      assert.deepEqual(statuses, [['STALE', 'TESTUSDT']]);
+      assert.ok(statuses.some(([state])=>state==='GLOBAL_MARKET_STALE'));
+      assert.ok(statuses.some(([state])=>state==='SYMBOL_RECOVERED'));
+      assert.equal(market.contextRefreshes,1);
+      assert.equal(market.reconnects,0);
     });
 
     test('restart restores each persisted open PAPER position once and keeps one maintenance timer', async () => {
@@ -1115,7 +1273,7 @@ require('./helpers').runIsolatedSuites({
       const errors = [], candles = [];
       const close = stream('TESTUSDT', '5m', candle => candles.push(candle), e => errors.push(e), { WebSocketClass: FakeSocket });
       socket.emit('message', Buffer.from('{'));
-      socket.emit('message', Buffer.from(JSON.stringify({ e: 'kline', s: 'TESTUSDT', k: { i: '5m', t: 1, o: '100', h: '102', l: '99', c: '101', v: '5' } })));
+      socket.emit('message', Buffer.from(JSON.stringify({ e: 'kline', E:Date.now(), s: 'TESTUSDT', k: { i: '5m', t: 1, o: '100', h: '102', l: '99', c: '101', v: '5' } })));
       await turn(); assert.equal(errors.length, 1); assert.equal(candles.length, 1); assert.equal(candles[0].close, '101');
       close(); socket.emit('error', Error('late callback')); assert.equal(errors.length, 1);
     });
@@ -1513,7 +1671,7 @@ require('./helpers').runIsolatedSuites({
       m.last.set('TESTUSDT',now+30000);assert.equal(m.fresh('TESTUSDT'),false);m.stop();
     });
     test('rotating subscriptions release symbol caches and stop releases timers',async()=>{
-      const m=new Market({candles:async()=>[],candlesWs:()=>()=>{}},()=>{});
+      const m=new Market({candles:async()=>Array.from({length:120},(_,i)=>({openTime:Date.now()-(120-i)*14400000,open:1,high:2,low:1,close:2,volume:1})),candlesWs:()=>()=>{}},()=>{});
       for(let i=0;i<40;i++)await m.watch(['SYM'+i]);assert.equal(m.books.size,1);assert.equal(m.frameUpdated.size,1);assert.equal(m.streams.size,1);
       m.stop();assert.equal(m.books.size,0);assert.equal(m.frameUpdated.size,0);assert.equal(m.watchdog,null);assert.equal(m.recycle,null);
     });

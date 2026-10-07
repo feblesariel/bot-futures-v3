@@ -3,17 +3,18 @@ class EngineActivity {
   read(engine,bot,policy,positions,market,risk,now=Date.now()) {
     const own=positions.filter(p=>p.managedByBot===true&&p.strategy!=='IMPORTED'&&!p.external&&p.mode===bot.mode&&p.settlementAsset===bot.settlementAsset);
     const count=own.length;
-    const managing=count>0&&!engine.databaseBlocked&&require('../config').databaseLeaseReady===true&&engine.market.active&&market.state==='CONNECTED'&&own.every(p=>p.status==='OPEN_PROTECTED'&&engine.market.fresh(p.symbol));
+    const marketReady=market.globalFresh??(market.state==='CONNECTED');
+    const managing=count>0&&!engine.databaseBlocked&&require('../config').databaseLeaseReady===true&&engine.market.active&&marketReady&&own.every(p=>p.status==='OPEN_PROTECTED'&&engine.market.fresh(p.symbol));
     const management=managing?`Gestionando ${count} ${count===1?'posición abierta':'posiciones abiertas'}`:null;
     const nextActionAt=engine.scanTimer&&engine.nextScanAt>now?new Date(engine.nextScanAt).toISOString():null;
     const wait=nextActionAt?`Próximo escaneo en ~${Math.max(1,Math.ceil((engine.nextScanAt-now)/60000))} min`:null;
     let type,message,detail=null,symbol=null;
-    if(engine.databaseBlocked||require('../config').databaseLeaseReady===false||bot.state==='DEGRADED'||bot.state==='ERROR'||(bot.state==='RUNNING'&&market.state!=='CONNECTED')){
+    if(engine.databaseBlocked||require('../config').databaseLeaseReady===false||bot.state==='DEGRADED'||bot.state==='ERROR'||(bot.state==='RUNNING'&&!marketReady)){
       type='DEGRADED';message='Funcionamiento degradado'; // Existing degradation notice retains its detailed cause.
     }else if(engine.closeAll?.busy||bot.state==='PAUSED'){
       type='PAUSED';message='Entradas pausadas';detail=managing?'Las posiciones abiertas continúan gestionándose':count?'Gestión pendiente de confirmar datos y protecciones':null;
     }else if(engine.stopping||bot.state==='STOPPED'){
-      type='STOPPED';message='Motor detenido';detail=management||(market.state==='CONNECTED'?'Market Data conectado · esperando inicio':null);
+      type='STOPPED';message='Motor detenido';detail=management||(marketReady?'Market Data conectado · esperando inicio':null);
     }else if(bot.state==='RECONCILING'||engine.liveReconciliationPromise||own.some(p=>['RECONCILING','MANUAL_REVIEW_REQUIRED','OPEN_UNPROTECTED'].includes(p.status))){
       type='RECONCILING';message=bot.mode==='LIVE'?'Reconciliando estado con Binance':'Verificando estado de las posiciones';
     }else if(bot.state!=='RUNNING'){

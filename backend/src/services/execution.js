@@ -107,7 +107,7 @@ class ExecutionService {
         if (error.code === 'BINANCE_ORDER_REJECTED') await local.update({status:'REJECTED',filledQuantity:0});
         // These guards fail before POST. Preserve the intent without claiming an
         // ambiguous network response was a rejection.
-        if (['LIVE_POSITION_FLAT','LIVE_OWNERSHIP_CONFLICT','DATABASE_LEASE_LOST','LIVE_TRADING_GUARD','EXCHANGE_FILTER','EXTERNAL_POSITION_CONFLICT'].includes(error.code))
+        if (error.postNotSent || ['LIVE_POSITION_FLAT','LIVE_OWNERSHIP_CONFLICT','DATABASE_LEASE_LOST','LIVE_TRADING_GUARD','EXCHANGE_FILTER','EXTERNAL_POSITION_CONFLICT'].includes(error.code))
           await local.update({status:'NOT_SENT',filledQuantity:0});
         Object.assign(error,{positionIds:[position.id],clientOrderId,operation:kind});
         error.localStatus=local.status;
@@ -231,6 +231,18 @@ class ExecutionService {
         );
         return position;
       } catch (error) {
+        if (mode === 'LIVE' && error.postNotSent) {
+          // The ENTRY intent was never dispatched. No lookup/flatten is needed;
+          // preserve the intent and a terminal, zero-exposure local outcome.
+          await position.update({status:'ENTRY_FAILED',remainingQuantity:0,quantity:0,notional:0,margin:0,
+            plannedRiskUsd:0,initialRiskUsd:0,closedAt:new Date(),closeReason:'ENTRY_NOT_SENT',
+            thesis:{...position.thesis,executionFailure:{code:error.code,reason:error.admissionReason,message:error.message,at:new Date().toISOString()},
+              executionState:{orderStatus:'NOT_SENT',exposure:'NONE',fillConfirmed:false,historicalFillState:'NO_FILL',
+                orderResolutionState:'NO_FILL_CONFIRMED',reconciliationPending:false}}});
+          await this.events.add('ENTRY_ADMISSION_REJECTED', `${position.symbol}: ${error.admissionReason || error.code}`, 'WARN',
+            {positionId:position.id,symbol:position.symbol,clientOrderId:error.clientOrderId,reason:error.admissionReason||error.code,postSent:false});
+          throw error;
+        }
         if (mode === "LIVE") {
           error.positionIds = [position.id];
           await position.update({thesis:{...position.thesis,executionFailure:{code:error.code || 'UNKNOWN',binanceCode:error.binanceCode||null,clientOrderId:error.clientOrderId||null,message:error.message,at:new Date().toISOString()},executionState:{...position.thesis?.executionState,orderStatus:error.code==='BINANCE_ORDER_REJECTED'?'REJECTED':position.thesis?.executionState?.orderStatus||'SUBMITTING',fillConfirmed:false,historicalFillState:'UNKNOWN',orderResolutionState:'AWAITING_RECONCILIATION'}}});
