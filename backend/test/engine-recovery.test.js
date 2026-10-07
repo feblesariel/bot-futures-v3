@@ -301,6 +301,44 @@ require('./helpers').runIsolatedSuites({
     const cfg = require('../src/config');
     const Activity=service('engine-activity');
 
+    test('configuration reads preserve persisted LIVE policy and never create defaults when it is missing',async()=>{
+      const engine=Object.create(Engine.prototype), policy=service('policy').mergePolicy({allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1});
+      let bot=row({mode:'LIVE',settlementAsset:'USDT',state:'STOPPED',policy});
+      resetModels({Configuration:{findOne:async()=>bot}});
+      assert.equal((await engine.config()).policy,policy);
+      const stored=structuredClone(policy);
+      bot=null;await assert.rejects(engine.config(),{code:'CONFIGURATION_UNVERIFIED'});
+      bot=row({mode:'LIVE',settlementAsset:'USDT',policy:{riskProfile:'AGGRESSIVE'}});
+      await assert.rejects(engine.config(),{code:'CONFIGURATION_UNVERIFIED'});
+      assert.deepEqual(policy,stored);
+    });
+
+    test('financial read failure keeps its exact code without inventing an execution incident',async()=>{
+      const engine=new Engine({}, {add:async()=>{throw Error('Unexpected event write');}}, {}, {});
+      const bot=row({mode:'LIVE',settlementAsset:'USDT',state:'STOPPED',policy:service('policy').mergePolicy({allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1})});
+      resetModels({Event:{findAll:async()=>[]},ExchangeCredential:{count:async()=>0},Opportunity:{findAll:async()=>[]}});
+      engine.accounting.presentationInput=async()=>({bot,positions:[],history:[],fills:[],orders:[],now:new Date()});
+      engine.accounting.presentation=async()=>({});engine.hasUnresolvedLiveOrders=async()=>false;
+      engine.learning.report=async()=>({});engine.learningStatistics=async()=>({stats:{},at:Date.now()});
+      engine.learning.status=()=>({state:'NO_DATA'});
+      engine.financial=async()=>{throw Object.assign(Error('Configure primero las credenciales Binance.'),{code:'BINANCE_CREDENTIALS_REQUIRED'});};
+      const failed=await engine.snapshot();
+      assert.equal(failed.lastError.code,'BINANCE_CREDENTIALS_REQUIRED');
+      assert.equal(failed.lastError.message,'Configure primero las credenciales Binance.');
+      assert.equal(failed.accountingState,'UNCONFIRMED');assert.equal(failed.activeIncident.component,'ACCOUNTING');
+      assert.equal(failed.configured,true);assert.equal(failed.policy.allocatedCapital,97.83);
+      assert.equal(failed.reconciliation.state,'NOT_REQUIRED');assert.deepEqual(failed.reconciliation.blockers,[]);
+      engine.lastError='Configure primero las credenciales Binance.';
+      const legacyFailure=await engine.snapshot();assert.equal(legacyFailure.lastError.code,'BINANCE_CREDENTIALS_REQUIRED');
+      engine.financialError=null;engine.reconciliationHealth().fail({code:'-2015'});
+      assert.equal(engine.recoveryStatus(bot).lastError.code,'-2015','startup reconciliation code survives without a degradation object');
+      engine.reconciliationHealth().finish();
+      await engine.snapshot();
+      engine.financial=async()=>({});engine.portfolio.state=async()=>({state:'NORMAL'});
+      const confirmed=await engine.snapshot();
+      assert.equal(confirmed.lastError,null);assert.equal(confirmed.activeIncident,null);assert.equal(confirmed.accountingState,'CONFIRMED');
+    });
+
     function incidentFixture() {
       const engine=Object.create(Engine.prototype);
       engine.lastRunningAt='2026-10-06T15:51:00.211Z';

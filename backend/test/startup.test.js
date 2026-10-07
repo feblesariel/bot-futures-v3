@@ -77,6 +77,7 @@ require('./helpers').runIsolatedSuites({
           this.liveAccount={updatedAt:new Date(Date.now()-(calls.balanceAge || 0)),assets:[{asset:'USDT',walletBalance:'97.63424933',accountEquity:'97.63424933',availableBalance:'97.63424933'}]};
         }
         async liveCapitalAvailability(settlementAsset) {
+          if(calls.capitalReadError)throw calls.capitalReadError;
           return {...require('../src/services/accounting').capitalAvailability({walletBalance:'97.63424933',accountEquity:'97.63424933',accountAvailable:'97.63424933',observedAt:new Date(Date.now()-(calls.balanceAge || 0)).toISOString()}),settlementAsset};
         }
         currentLiveSafety(){return calls.resetSafety || {state:'CONFIRMED'};}
@@ -213,6 +214,28 @@ require('./helpers').runIsolatedSuites({
         const maximumResponse=await fetch(url+'/api/config',{headers});assert.equal(maximumResponse.status,200,JSON.stringify(calls.lastError));
         const maximumConfig=await maximumResponse.json();assert.equal(maximumConfig.capitalAvailability.maxAssignableCapital,97.63);
         assert.equal(maximumConfig.policyLimits.allocatedCapital.max,97.63);
+        const persistedPolicy=structuredClone(futures.policy),persistedRevision=futures.revision;
+        for(const [state,code] of [['NOT_REQUIRED','LIVE_RECONCILIATION_NOT_VERIFIED'],['BLOCKED','LIVE_RECONCILIATION_REQUIRED']]) {
+          calls.resetReconciliation=state;
+          const pending=(await (await fetch(url+'/api/config',{headers})).json());
+          assert.equal(pending.capitalAvailability,null);assert.equal(pending.capitalAvailabilityError.code,code);
+          assert.equal(pending.capitalBaseAccess.reasonCode,code);
+          assert.deepEqual(pending.policy,persistedPolicy);assert.equal(futures.revision,persistedRevision);
+          if(state==='NOT_REQUIRED')assert.ok(!pending.capitalBaseAccess.reason.includes('operación pendiente'));
+        }
+        calls.capitalReadError=Object.assign(Error('Configure primero las credenciales Binance.'),{code:'BINANCE_CREDENTIALS_REQUIRED'});
+        const noCredentials=await (await fetch(url+'/api/config',{headers})).json();
+        assert.equal(noCredentials.capitalAvailabilityError.code,'BINANCE_CREDENTIALS_REQUIRED');
+        assert.equal(noCredentials.capitalBaseAccess.reasonCode,'BINANCE_CREDENTIALS_REQUIRED');
+        delete calls.capitalReadError;delete calls.resetReconciliation;
+        calls.engine.financialError={code:'SETTLEMENT_BALANCE_UNAVAILABLE',message:'Binance no devuelve saldo USDT.'};
+        const unconfirmedAccounting=await (await fetch(url+'/api/config',{headers})).json();
+        assert.equal(unconfirmedAccounting.capitalAvailability,null);
+        assert.equal(unconfirmedAccounting.capitalBaseAccess.reasonCode,'SETTLEMENT_BALANCE_UNAVAILABLE');
+        calls.engine.financialError=null;
+        const recoveredMaximum=await (await fetch(url+'/api/config',{headers})).json();
+        assert.equal(recoveredMaximum.capitalAvailability.maxAssignableCapital,97.63);
+        assert.equal(calls.initialize,1,'capital recovers on a GET without restarting');
         const tooMuch=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,
           body:JSON.stringify({revision:futures.revision,policy:{allocatedCapital:97.64},resetInitialBalance:true,confirmResetInitialBalance:true})});
         assert.equal(tooMuch.status,409);const capitalError=await tooMuch.json();assert.equal(capitalError.code,'LIVE_ALLOCATION_EXCEEDS_AVAILABLE');

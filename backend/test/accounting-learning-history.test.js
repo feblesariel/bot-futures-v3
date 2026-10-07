@@ -188,7 +188,7 @@ require('./helpers').runIsolatedSuites({
       const stages=[],baseEvents=[];
       resetModels({
         sequelize: { authenticate: async () => {}, transaction: async (options, work) => (work || options)({ LOCK: { UPDATE: 'UPDATE' } }) },
-        Configuration: { findOrCreate: async () => [bot] },
+        Configuration: { findOne: async () => bot },
         Position: { findAll: async ({ where }) => history.filter(p => matches(p, where)), count: async ({ where }) => history.filter(p => matches(p, where)).length },
         FinancialAccount: { findOne: async options => typeof options.where.accountKey==='object' ? stages.at(-1) || null : ({id:ledger.id}),
           findOrCreate: async () => [ledger], create:async values=>{const stage=row({...values,id:stages.length+2});stage.reload=async()=>stage;stages.push(stage);return stage;} },

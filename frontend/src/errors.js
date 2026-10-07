@@ -1,4 +1,7 @@
 const messages = {
+  CONFIGURATION_UNVERIFIED: ['Configuración pendiente de verificación', 'No se habilita la edición hasta confirmar los valores persistidos.'],
+  BINANCE_CREDENTIALS_REQUIRED: ['Credenciales Binance pendientes', 'No hay credenciales Binance guardadas en esta instalación. No se pudo verificar el saldo ni la exposición.'],
+  LIVE_RECONCILIATION_NOT_VERIFIED: ['Verificación de Binance pendiente', 'La cuenta LIVE todavía no fue verificada con Binance.'],
   MARKET_NOT_READY: ['Datos de mercado pendientes', 'Los datos de mercado todavía no están actualizados.'],
   PRIVATE_VALIDATION_REQUIRED: ['Validación de Binance pendiente', 'Binance todavía está validando la conexión.'],
   RECONCILIATION_REQUIRED: ['Verificación de Binance pendiente', 'El estado de Binance todavía se está verificando.'],

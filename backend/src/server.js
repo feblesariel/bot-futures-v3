@@ -255,9 +255,22 @@ async function main() {
       const transitioning = Boolean(engine.contextBusy || engine.starting || engine.stopping);
       const managedOpenPositions = await db.Position.count({ where: { mode: bot.mode, managedByBot: true, status: active } });
       const editable = bot.state === 'STOPPED' && !transitioning;
-      let capitalAvailability=null;
+      let capitalAvailability=null, capitalAvailabilityError=null;
       if (bot.mode==='LIVE') {
-        try {capitalAvailability=await engine.liveCapitalAvailability(bot.settlementAsset);} catch { /* Unconfirmed balances never grant authorization. */ }
+        try {
+          const available=await engine.liveCapitalAvailability(bot.settlementAsset);
+          const reconciliation=engine.reconciliationStatus(bot), safety=engine.currentLiveSafety(bot);
+          if (reconciliation.state!=='CONFIRMED') throw fault(
+            ['NOT_REQUIRED','NOT_VERIFIED'].includes(reconciliation.state) ? 'La cuenta LIVE todavía no fue verificada con Binance.' : 'El estado de Binance todavía se está verificando.',
+            ['NOT_REQUIRED','NOT_VERIFIED'].includes(reconciliation.state) ? 'LIVE_RECONCILIATION_NOT_VERIFIED' : reconciliation.blocker || 'LIVE_RECONCILIATION_REQUIRED',409);
+          if (engine.accountingWarnings?.length || engine.financialError) throw fault(
+            engine.financialError?.message || 'El estado financiero todavía se está verificando.',engine.financialError?.code || 'LIVE_ACCOUNTING_INVALID',409);
+          if (safety?.state!=='CONFIRMED') throw fault('El estado de ejecución todavía se está verificando.',safety?.blocker || 'LIVE_RECONCILIATION_REQUIRED',409);
+          capitalAvailability=available;
+        } catch (error) {
+          const failure=safeException(error);
+          capitalAvailabilityError={code:failure.code || 'LIVE_ACCOUNT_UNAVAILABLE',message:failure.message};
+        }
       }
       const reasonCode = transitioning ? 'CONTEXT_BUSY' : bot.state !== 'STOPPED' ? 'ENGINE_MUST_STOP' : null;
       const reason = transitioning ? 'Espere a que termine la transición del motor.' : bot.state === 'PAUSED' ? 'Las entradas están pausadas.' : bot.state !== 'STOPPED' ? `Detenga el motor para editar; está ${bot.state === 'RUNNING' ? 'en marcha' : 'en estado ' + bot.state}.` : null;
@@ -265,6 +278,7 @@ async function main() {
       let capitalBaseAccess={eligible:false,reason:null,reasonCode:null};
       if (bot.mode==='LIVE') {
         try {
+          if (capitalAvailabilityError) throw fault(capitalAvailabilityError.message,capitalAvailabilityError.code,409);
           await require('./services/accounting').validateCapitalBaseReset(bot,capitalAvailability,await capitalResetSafety(bot));
           capitalBaseAccess={eligible:true,reason:bot.state==='PAUSED' ? 'Las entradas están pausadas. Podés iniciar una nueva medición.' : null,reasonCode:null};
         } catch(error) {
@@ -280,6 +294,7 @@ async function main() {
         configurationAccess: { editable, reasonCode, reason, managedOpenPositions, canChangeMode: editable && !managedOpenPositions, canChangeSettlement: editable && !managedOpenPositions, contextChangeReason: reason || positionReason },
         capitalBaseAccess: {...capitalBaseAccess,reconciliation:bot.mode==='LIVE' ? engine.reconciliationStatus(bot).state : null},
         capitalAvailability,
+        capitalAvailabilityError,
         resetInitialBalanceSupported: true,
         revision: bot.revision,
         settlementAsset: bot.settlementAsset || "USDT",

@@ -90,6 +90,8 @@ async function validateCapitalBaseReset(bot, account, safety, transaction) {
     throw fault('Hay órdenes o entradas pendientes de confirmar.', 'ORDER_UNCERTAIN');
   if (history.some(p=>p.status==='ENTRY_FAILED' && (n(p.quantity)>0 || !['NOT_SENT','NO_FILL_CONFIRMED'].includes(p.thesis?.executionState?.orderResolutionState))))
     throw fault('Hay una entrada pendiente de conciliación.', 'MANAGED_POSITION_OPEN');
+  if (['NOT_REQUIRED','NOT_VERIFIED'].includes(safety?.reconciliationState))
+    throw fault('La cuenta LIVE todavía no fue verificada con Binance.', 'LIVE_RECONCILIATION_NOT_VERIFIED');
   if (safety?.reconciliationState !== 'CONFIRMED') throw fault('Hay una operación pendiente de conciliación.', 'LIVE_RECONCILIATION_REQUIRED');
   if (safety?.accountingWarnings?.length) throw fault('El estado financiero todavía se está verificando.', 'LIVE_ACCOUNTING_INVALID');
   if (safety?.state !== 'CONFIRMED') throw fault('El estado financiero o el ownership todavía se están verificando.', safety?.blocker || 'LIVE_RECONCILIATION_REQUIRED');

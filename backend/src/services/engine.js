@@ -118,16 +118,14 @@ class AutonomousEngine {
     this.stateTransitionQueue = Promise.resolve();
   }
   async config() {
-    const [bot] = await db.Configuration.findOrCreate({
-      where: { singletonKey: 1 },
-      defaults: {
-        mode: "PAPER",
-        state: "STOPPED",
-        settlementAsset: "USDT",
-        paperBalance: 0,
-        policy: require("./policy").factoryPolicy(),
-      },
-    });
+    return this.confirmedConfig(await db.Configuration.findOne({ where: { singletonKey: 1 } }));
+  }
+  confirmedConfig(bot) {
+    if (!bot || !['PAPER','LIVE'].includes(bot.mode) || !['USDT','USDC'].includes(bot.settlementAsset) ||
+        !['allocatedCapital','riskProfile','maxRiskPerTradePct','strategyEngineVersion'].every(key =>
+          Object.hasOwn(bot.policy || {}, key) && bot.policy[key] != null))
+      throw Object.assign(Error('Configuración pendiente de verificación. No se habilita la edición hasta confirmar los valores persistidos.'),
+        {code:'CONFIGURATION_UNVERIFIED',status:409});
     return bot;
   }
   policy(bot) {
@@ -394,11 +392,12 @@ class AutonomousEngine {
   recoveryStatus(bot, market = this.market.snapshot()) {
     const warningCode=this.accountingWarnings?.some(item=>item.valuationStatus==='FILL_UNKNOWN')?'BINANCE_FILL_UNKNOWN':'COMMISSION_VALUATION_PENDING';
     const d = this.degradation || (this.unresolvedExecutionOrders?.length ? {reason:'EXECUTION_STATE_UNKNOWN',component:'EXECUTION',errorCode:'ORDER_UNCERTAIN',requiresManualStart:true,since:this.lastReconciliation} : warningCode==='BINANCE_FILL_UNKNOWN' ? {reason:warningCode,component:'ACCOUNTING',errorCode:warningCode,requiresManualStart:true,since:this.lastReconciliation} : null);
+    const reconciliation=this.reconciliationStatus(bot),errorCode=d?.errorCode || this.financialError?.code || reconciliation.lastError?.code;
     const fresh = market.globalFresh ?? (market.state === 'CONNECTED' && market.watched.length > 0 &&
       market.watched.every(symbol => this.market.fresh(symbol) && this.market.features(symbol)));
     const effectiveReason = d?.reason || (bot.state === 'DEGRADED' ? 'UNKNOWN_PREVIOUS_INCIDENT' : bot.state === 'RUNNING' && !fresh ? 'MARKET_WS_STALE' : null);
     return {
-      reconciliation: this.reconciliationStatus(bot),
+      reconciliation,
       startup: this.startAttempt ? { ...this.startAttempt } : null,
       currentSafety: this.currentLiveSafety(bot),
       recoveryTimers: { scanTimerReady: Boolean(this.scanTimer), reconciliationTimerReady: Boolean(this.reconcileTimer),
@@ -419,14 +418,14 @@ class AutonomousEngine {
       ownershipStatus: cfg.databaseLeaseReady === true ? 'CONFIRMED' : 'UNCONFIRMED',
       marketState: market.state, marketFresh: fresh,
       databaseState: cfg.databaseLeaseReady === true ? 'CONNECTED' : 'DEGRADED',
-      accountingState: this.accountingWarnings?.length ? warningCode==='BINANCE_FILL_UNKNOWN'?'FILL_UNKNOWN':'PARTIALLY_VALUED' : 'CONFIRMED',
+      accountingState: this.accountingWarnings?.length ? warningCode==='BINANCE_FILL_UNKNOWN'?'FILL_UNKNOWN':'PARTIALLY_VALUED' : this.financialError ? 'UNCONFIRMED' : 'CONFIRMED',
       accountingWarnings: this.accountingWarnings || [],
       executionState: this.unresolvedExecutionOrders?.length || this.executionIncidents?.some(item=>item.reconciliationPending || ['UNKNOWN','UNPROTECTED'].includes(item.exposure)) ? 'RECONCILIATION_REQUIRED' : d?.component==='EXECUTION' && !d.infrastructureRecovered ? 'FAILED' : 'CONFIRMED',
       executionIncidents: [...(this.executionIncidents || []), ...(this.unresolvedExecutionOrders || []).map(liveExecutionState.incident)],
       lastHealthyAt: this.lastHealthyAt, lastRunningAt: this.lastRunningAt,
       lastRecoveryAt: this.lastRecoveryAt,
-      lastError: this.lastError && d?.reason !== 'START_FAILED' ? { code: /^[A-Z0-9_-]{1,64}$/.test(String(d?.errorCode || '')) ? d.errorCode : null,
-        message: ['COMMISSION_VALUATION_PENDING','COMMISSION_CONVERSION_REQUIRED'].includes(d?.errorCode) ? require('./commissions').pendingMessage : d?.errorCode==='BINANCE_FILL_UNKNOWN'?'Binance confirmó una orden pero aún faltan fills por verificar en userTrades. Nuevas entradas bloqueadas.':d?.reason || 'ENGINE_ERROR' } : null,
+      lastError: this.lastError && d?.reason !== 'START_FAILED' ? { code: /^[A-Za-z0-9_-]{1,64}$/.test(String(errorCode || '')) ? errorCode : null,
+        message: ['COMMISSION_VALUATION_PENDING','COMMISSION_CONVERSION_REQUIRED'].includes(errorCode) ? require('./commissions').pendingMessage : errorCode==='BINANCE_FILL_UNKNOWN'?'Binance confirmó una orden pero aún faltan fills por verificar en userTrades. Nuevas entradas bloqueadas.':d?.reason || this.financialError?.message || safeException(this.lastError).message } : this.financialError ? {code:this.financialError.code,message:this.financialError.message} : null,
     };
   }
   incidentStatus(bot, health, events, positions, recovery) {
@@ -453,7 +452,7 @@ class AutonomousEngine {
     const currentFailure=recovery.degradedReason || health==='UNSAFE' || health==='DEGRADED';
     const activeIncident=currentFailure && recovery.lastError ? {
       ...incidents.find(e=>e.state==='ACTIVE'), state:'ACTIVE', ...recovery.lastError,
-      component:recovery.degradedComponent||'ENGINE', occurredAt:timestamp(recovery.degradedSince),
+      component:recovery.degradedComponent||(this.financialError ? 'ACCOUNTING' : 'ENGINE'), occurredAt:timestamp(recovery.degradedSince || this.financialError?.at),
     } : incidents.find(e=>e.state==='ACTIVE')||null;
     return {activeIncident,lastRecoveredIncident,lastError:currentFailure && recovery.lastError ? recovery.lastError :
       activeIncident ? {code:activeIncident.code,message:activeIncident.message} :
@@ -3196,6 +3195,7 @@ class AutonomousEngine {
   }
   async snapshot() {
     const frozen = await this.accounting.presentationInput(), bot = frozen.bot;
+    this.confirmedConfig(bot);
     if(bot.mode==='LIVE')await this.hasUnresolvedLiveOrders();
     const policy = this.policy(bot);
     let policyValidation = { valid: true };
@@ -3208,7 +3208,16 @@ class AutonomousEngine {
       const priceAt = bot.mode === 'LIVE' ? p.exchangeSnapshot?.lastSync : this.market.last?.get(p.symbol);
       return { ...this.positionView(p), asOf:frozen.now.toISOString(), priceAsOf:priceAt ? new Date(priceAt).toISOString() : null };
     });
-    const equity = await this.financial(bot, open, frozen).catch((error) => { this.lastError = error.message; return null; });
+    let equity;
+    try {
+      equity = await this.financial(bot, open, frozen);
+      if (this.lastError===this.financialError?.message && !this.degradation && !this.reconciliationStatus(bot).blocker) this.lastError=null;
+      this.financialError = null;
+    } catch (error) {
+      const failure = safeException(error);
+      this.financialError = {code:failure.code,message:failure.message,at:this.financialError?.code===failure.code ? this.financialError.at : new Date().toISOString()};
+      equity = null;
+    }
     const risk =
       equity === null
         ? null

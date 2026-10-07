@@ -1,5 +1,5 @@
 import {inputLimits,limitsText} from '../input-limits.mjs';
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useApiResource, useTrading } from "../trading-context";
 import { futuresFields, strategyField } from "../settings-schema";
@@ -163,8 +163,9 @@ function Saved({ children }) {
   );
 }
 export function FuturesSettings({ connections }) {
-  const r = useApiResource("/config"),
-    { refresh } = useTrading(),
+  const { refresh, lastUpdatedAt } = useTrading(),
+    r = useApiResource("/config", lastUpdatedAt),
+    loadedContext = useRef(null),
     [draft, setDraft] = useState(null),
     [asset, setAsset] = useState("USDT"),
     [busy, setBusy] = useState(false),
@@ -179,15 +180,25 @@ export function FuturesSettings({ connections }) {
     [confirmCapitalBase, setConfirmCapitalBase] = useState(false),
     [capitalAvailable,setCapitalAvailable]=useState(null);
   useEffect(() => {
-    if (r.data) {
-      setDraft(structuredClone(r.data.policy));
-      setAsset(r.data.settlementAsset);
+    if (['allocatedCapital','riskProfile','maxRiskPerTradePct','strategyEngineVersion'].every(key => r.data?.policy?.[key]!=null)) {
+      const context=JSON.stringify([r.data.mode,r.data.revision,r.data.settlementAsset,r.data.policy]);
+      if (loadedContext.current!==context) {
+        setDraft(structuredClone(r.data.policy));
+        setAsset(r.data.settlementAsset);
+        loadedContext.current=context;
+      }
       setCapitalAvailable(r.data.capitalAvailability || null);
     }
   }, [r.data]);
   if (r.loading && !r.data) return <LoadingState />;
-  if (r.error && !r.data)
-    return <ErrorState error={r.error} retry={r.reload} />;
+  if (r.error || !['allocatedCapital','riskProfile','maxRiskPerTradePct','strategyEngineVersion'].every(key =>
+      r.data?.policy?.[key]!=null))
+    return <>
+      <PageHeader title="Configuración" description="Configuración pendiente de verificación" />
+      {r.error && <ErrorState error={r.error} retry={r.reload} />}
+      <Card title="Capital"><p>Capital asignado: —</p><p>Máximo asignable: Verificando…</p></Card>
+      <Card title="Riesgo"><p>Perfil: —</p></Card>
+    </>;
   if (!draft) return null;
   const c = r.data,
     disabled = c.configurationAccess?.editable === false,
@@ -215,7 +226,7 @@ export function FuturesSettings({ connections }) {
       const config=await api.get('/config'),available=config.capitalAvailability;
       if (config.mode!=='LIVE' || config.state!=='STOPPED' || config.configurationAccess?.editable===false ||
           available?.settlementAsset!==asset || !(available.maxAssignableCapital>0))
-        throw Object.assign(Error('No se confirmó un máximo utilizable. Actualizá la cuenta antes de guardar.'),{code:'LIVE_ACCOUNT_UNAVAILABLE'});
+        throw Object.assign(Error(config.capitalAvailabilityError?.message || 'No se confirmó un máximo utilizable. Actualizá la cuenta antes de guardar.'),{code:config.capitalAvailabilityError?.code || 'LIVE_ACCOUNT_UNAVAILABLE'});
       setCapitalAvailable(available);set('allocatedCapital',available.maxAssignableCapital);
     } catch(e){setError(e);}finally{setBusy(false);}
   }
@@ -318,7 +329,7 @@ export function FuturesSettings({ connections }) {
             effect="La reinversión automática amplía el capital operativo con beneficios realizados."
           >
             <select
-              value={draft.reinvestmentMode || "AUTOMATIC"}
+              value={draft.reinvestmentMode || (draft.autoCompound===false ? 'OFF' : 'AUTOMATIC')}
               disabled={disabled}
               onChange={(e) => set("reinvestmentMode", e.target.value)}
             >
@@ -347,10 +358,11 @@ export function FuturesSettings({ connections }) {
         </div>
         {c.mode==='LIVE' && <div className="capital-availability">
           <div>
-            <p>Máximo asignable: <strong>{capitalAvailable?.settlementAsset===asset ? money(capitalAvailable.maxAssignableCapital,asset) : 'Pendiente de confirmar'}</strong></p>
+            <p>Máximo asignable: <strong>{capitalAvailable?.settlementAsset===asset ? money(capitalAvailable.maxAssignableCapital,asset) : 'Verificando…'}</strong></p>
             {capitalAvailable?.settlementAsset===asset && <small>Disponible Binance: {num(capitalAvailable.accountAvailable,8,8)} {asset}. El máximo incluye el capital reservado por posiciones propias y se redondea hacia abajo.</small>}
+            {c.capitalAvailabilityError && <small>{c.capitalAvailabilityError.message} ({c.capitalAvailabilityError.code})</small>}
           </div>
-          <Button variant="ghost" disabled={disabled || busy} onClick={loadMaximumCapital}>Usar máximo disponible</Button>
+          <Button variant="ghost" disabled={disabled || busy || capitalAvailable?.settlementAsset!==asset || !(capitalAvailable?.maxAssignableCapital>0)} onClick={loadMaximumCapital}>Usar máximo disponible</Button>
         </div>}
         {c.mode==='LIVE' && <div className="configuration-note">
           <Button variant="stop" disabled={busy || c.resetInitialBalanceSupported!==true || !c.capitalBaseAccess?.eligible || asset!==c.settlementAsset} onClick={prepareInitialReset}>Resetear saldo inicial</Button>

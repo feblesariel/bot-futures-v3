@@ -33,6 +33,7 @@ test(
     const capitalBaseWrites=[];
     let startFailure = null, startDelay = 0;
     let liveMaximum=null;
+    let configReadFailure=null, configurationPolicy=null;
     const startConfirmations = [];
     for(const [code,message] of [
       ['PRIVATE_VALIDATION_REQUIRED','validando la conexión'],
@@ -113,6 +114,9 @@ test(
                 requests.push(u.pathname);
                 if(u.pathname==='/api/session'&&!sessionAuthenticated){res.statusCode=401;res.end('{}');return;}
                 if (u.pathname === '/api/overview' && backendOffline) { req.socket.destroy(); return; }
+                if (u.pathname === '/api/config' && req.method==='GET' && configReadFailure) {
+                  res.statusCode=503;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(configReadFailure));return;
+                }
                 if(!known.has(u.pathname)){res.statusCode=404;res.end('{}');return;}
                 let value = { rows: [], total: 0, pages: 1 };
                 if(u.pathname==='/api/positions/1/paper-review'){
@@ -179,7 +183,7 @@ test(
                     revision:1,
                     capitalAvailability:liveMaximum,
                     settlementAsset: "USDT",
-                    policy: f.policy,
+                    policy: configurationPolicy || f.policy,
                     factoryPolicy: p,
                     liveAvailable: false,
                     riskProfiles:
@@ -1011,8 +1015,32 @@ test(
       assert.equal(requests.filter(x=>x==='/api/engine/start').length,startRequests+3,'each retry sends one fresh START');
       assert.equal(f.state,'RUNNING');startDelay=0;f.state='STOPPED';
       f.policy={...f.policy,allocatedCapital:98.13};
+      const capitalInput = `document.querySelector('input[aria-label="Capital asignado"]')`;
+      await call('Page.navigate',{url:origin+'/configuration'});await until('!!'+capitalInput);
+      const maximumButton='[...document.querySelectorAll("button")].find(b=>b.textContent==="Usar máximo disponible")';
+      assert.equal(await evaluate(maximumButton+'.disabled'),true,'unconfirmed capital cannot be applied');
+      assert.equal(await evaluate(`Number(${capitalInput}.value.replace(',','.'))`),98.13,'persisted capital survives unavailable Binance balance');
+      await evaluate(`(()=>{const e=${capitalInput};Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"96");e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+      await until(capitalInput+'.value==="96"');
       liveMaximum={settlementAsset:'USDT',walletBalance:98.11792171,accountEquity:98.46890767,
         accountAvailable:56.59573719,ownedReservedMargin:41.542956,maxAssignableCapital:98.11,observedAt:new Date().toISOString()};
+      await until(maximumButton+' && !'+maximumButton+'.disabled');
+      assert.equal(await evaluate(capitalInput+'.value'),'96','automatic capital refresh preserves unsaved draft');
+      const writesBeforeUnverified=capitalBaseWrites.length;
+      configReadFailure={code:'DATABASE_UNAVAILABLE',message:'No se pudo confirmar la configuración.'};
+      await until('document.body.innerText.includes("Configuración pendiente de verificación")');
+      assert.equal(await evaluate(`!!${capitalInput}||!!document.querySelector('select[aria-label="Perfil de riesgo"]')`),false,'failed authoritative read removes editable fields');
+      assert.ok(await evaluate('document.body.innerText.includes("Capital asignado: —")&&document.body.innerText.includes("Perfil: —")'));
+      assert.equal(capitalBaseWrites.length,writesBeforeUnverified);
+      configReadFailure=null;
+      await until('!!'+capitalInput);
+      assert.equal(await evaluate(capitalInput+'.value'),'96');
+      configurationPolicy={};
+      await until('document.body.innerText.includes("Configuración pendiente de verificación")');
+      assert.equal(await evaluate('document.querySelectorAll(".content input,.content select").length'),0,'incomplete policy never renders merged defaults');
+      configurationPolicy=null;
+      await until('!!'+capitalInput);
+      assert.equal(await evaluate(capitalInput+'.value'),'96','incomplete responses preserve the authoritative draft');
       startFailure={code:'LIVE_PREFLIGHT_FAILED',message:'Capital configurado superior al máximo utilizable de Binance.',
         details:{checks:[{code:'ALLOCATED_CAPITAL',ok:false,details:{...liveMaximum,allocatedCapital:98.13}}]}};
       await call('Page.navigate',{url:origin+'/configuration'});await until('document.body.innerText.includes("Máximo asignable:")');
