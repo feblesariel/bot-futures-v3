@@ -103,6 +103,7 @@ class MarketService {
     this.recoverySymbols.delete(symbol);this.bump(symbol);
   }
   async watch(symbols) {
+    if(this.shuttingDown)return;
     this.initialized=true;const stopToken=this.stopToken;
     while(this.lock)await new Promise(resolve=>setTimeout(resolve,25));
     if(stopToken!==this.stopToken)return;

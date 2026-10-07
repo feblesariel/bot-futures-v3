@@ -1435,6 +1435,73 @@ require('./helpers').runIsolatedSuites({
     });
 
   },
+  "shutdown-lifecycle": () => {
+    const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
+    const {service,resetModels}=require('./helpers'),Engine=service('engine'),Market=service('market'),Lease=service('database-lease'),Events=service('events');
+    const turn=()=>new Promise(r=>setImmediate(r));
+    const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
+    test('engine shutdown stops all producers and waits reconciliation, market jobs, audit, persistence and checkpoints once',async()=>{
+      const engine=Object.create(Engine.prototype),jobs=Array.from({length:7},deferred),order=[];let timerCalls=0,closedSockets=0;
+      const market=new Market({},()=>{throw Error('late tick');},(...args)=>engine.onMarketStatus(...args));
+      Object.assign(engine,{market,pendingTicks:new Map([['TESTUSDT',{}]]),tickBusy:new Set(),manualPositionActions:0,
+        execution:{closing:new Set(),paperAccountingQueue:jobs[5].promise},exits:{flushAll:async()=>order.push('checkpoint')},
+        config:async()=>{throw Error('shutdown reached DB');},
+        events:{add:()=>jobs[6].promise},liveReconciliationPromise:jobs[0].promise,stateTransitionQueue:jobs[1].promise});
+      engine.scanTimer=setInterval(()=>timerCalls++,2);engine.reconcileTimer=setInterval(()=>timerCalls++,2);
+      engine.marketRecoveryTimers=new Set([setTimeout(()=>timerCalls++,10),setTimeout(()=>timerCalls++,15)]);
+      engine.liveReconciliationHealth={timer:setTimeout(()=>timerCalls++,10)};
+      market.watchdog=setInterval(()=>timerCalls++,2);market.recycle=setInterval(()=>timerCalls++,2);
+      market.active=true;market.streams.set('TESTUSDT',()=>closedSockets++);market.jobs.set('TESTUSDT',jobs[2].promise);
+      engine.observationJobs=new Set();const observation=jobs[3].promise.finally(()=>engine.observationJobs.delete(observation));engine.observationJobs.add(observation);
+      engine.opportunityWrites=new Map();const write=jobs[4].promise.finally(()=>engine.opportunityWrites.delete('test'));engine.opportunityWrites.set('test',write);
+      engine.onMarketStatus('SYMBOL_RECOVERED','TESTUSDT',null,{});
+      let done=false;const pending=engine.shutdown().then(()=>{done=true;});
+      assert.equal(engine.shutdownPromise,engine.shutdown());
+      try {
+        assert.equal(engine.shuttingDown,true);assert.equal(engine.pendingTicks.size,0);assert.equal(closedSockets,1);
+        assert.equal(engine.scanTimer,null);assert.equal(engine.reconcileTimer,null);assert.equal(market.watchdog,null);assert.equal(market.recycle,null);
+        await engine.scan();await engine.maintenance();await engine.decide();await engine.onTick('TESTUSDT',{});
+        const reconciling=engine.reconcileLive();engine.onMarketStatus('CONNECTED');await market.watch(['TESTUSDT']);
+        assert.equal(market.active,false);assert.equal(closedSockets,1);
+        await new Promise(r=>setTimeout(r,20));assert.equal(timerCalls,0);assert.equal(done,false);
+        for(const job of jobs.slice(0,5)){job.resolve();await turn();assert.equal(done,false);}
+        jobs[6].resolve();await turn();assert.equal(done,false,'accounting persistence must drain before checkpoint');
+        jobs[5].resolve();await pending;await reconciling;assert.deepEqual(order,['checkpoint']);
+        await engine.shutdown();assert.deepEqual(order,['checkpoint']);
+      } finally {for(const job of jobs)job.resolve();await pending;}
+    });
+    test('audit events drain their async DB chain and reject late writes after DB closure',async()=>{
+      const gate=deferred();let closed=false,reads=0,writes=0;
+      resetModels({Configuration:{findOne:async()=>{assert.equal(closed,false);reads++;await gate.promise;return {mode:'LIVE'};}},
+        Event:{create:async values=>{assert.equal(closed,false);writes++;return values;}}});
+      const events=new Events(),write=events.add('SHUTDOWN_AUDIT'),pending=events.shutdown();
+      assert.equal(pending,events.shutdown());await turn();assert.equal(writes,0);assert.equal(events.closed,undefined);
+      gate.resolve();await write;await pending;assert.equal(writes,1);closed=true;
+      assert.equal(await events.add('LATE_CALLBACK'),null);assert.equal(reads,1);assert.equal(writes,1);
+    });
+    test('shutdown also drains the recovery handler of a failed timer job',async()=>{
+      const engine=Object.create(Engine.prototype),entered=deferred(),recovery=deferred();let checkpoint=false;
+      Object.assign(engine,{market:{stop(){},lock:false},pendingTicks:new Map(),tickBusy:new Set(),
+        execution:{closing:new Set()},exits:{flushAll:async()=>{checkpoint=true;}}});
+      const job=engine.runBackgroundTask(()=>{throw Error('timer failed');},async()=>{entered.resolve();await recovery.promise;});
+      await entered.promise;const pending=engine.shutdown();await turn();assert.equal(checkpoint,false);
+      assert.equal(engine.runBackgroundTask(()=>{throw Error('late timer ran');},()=>{}),undefined);
+      recovery.resolve();await job;await pending;assert.equal(checkpoint,true);
+    });
+    test('lease release waits an in-flight heartbeat and does not reschedule or publish loss after stop',async()=>{
+      const gate=deferred(),changes=[];let ended=0;
+      const connection=new EventEmitter();connection.destroy=()=>{};connection.end=async()=>ended++;
+      connection.query=async({sql})=>sql.includes('GET_LOCK')?[[{ok:1,id:7,idleTimeout:28800}]]:gate.promise;
+      const lease=new Lease({host:'unused'},'test',(ready,code)=>changes.push([ready,code]),async()=>connection);
+      await lease.start();const timer=lease.timer;
+      try {
+        const tick=lease.tick(),stopped=lease.stop();assert.equal(stopped,lease.stop());await turn();assert.equal(ended,0);
+        gate.resolve([[{owner:99}]]);await tick;await stopped;
+        assert.equal(ended,1);assert.equal(lease.closed,true);assert.equal(lease.ready,false);assert.equal(timer._destroyed,true);
+        assert.deepEqual(changes,[[true,'DATABASE_LEASE_ACQUIRED']]);await lease.tick();assert.equal(ended,1);
+      } finally {gate.resolve([[{owner:7}]]);await lease.stop();}
+    });
+  },
   "process-crash": () => {
     const { test } = require('node:test');
     const assert = require('node:assert/strict');
@@ -1514,6 +1581,19 @@ require('./helpers').runIsolatedSuites({
       assert.equal(safeException('string rejection').message, 'string rejection');
     });
 
+    for(const signal of ['SIGINT','SIGTERM'])test(`real Node ${signal} closes admission synchronously and exits cleanly after one shutdown`,()=>{
+      const runtime=require.resolve('../src/services/runtime-safety');
+      const source=`const {installProcessHandlers}=require(${JSON.stringify(runtime)});let shuttingDown=false,calls=0;
+        setInterval(()=>{},1000);
+        installProcessHandlers({exitOnComplete:true,logger:{fatal:()=>{throw Error('unexpected fatal');}},shutdown:reason=>{
+          shuttingDown=true;calls++;console.log('shutdown started '+reason);
+          return new Promise(resolve=>setTimeout(()=>{if(calls!==1)throw Error('double cleanup');console.log('shutdown complete');resolve();},5));
+        }});
+        process.emit(${JSON.stringify(signal)});if(!shuttingDown)throw Error('late admission gate');process.emit(${JSON.stringify(signal)});`;
+      const result=spawnSync(process.execPath,['-e',source],{encoding:'utf8',timeout:3000,windowsHide:true});
+      assert.equal(result.status,0,result.stderr);assert.equal(result.error,undefined);
+      assert.equal((result.stdout.match(/shutdown started/g)||[]).length,1);assert.match(result.stdout,/shutdown complete/);assert.equal(result.stderr,'');
+    });
     for (const trigger of ['throw', 'reject']) test(`real Node ${trigger} exits with failure after ordered shutdown`, () => {
       const runtime = require.resolve('../src/services/runtime-safety');
       const source = `const {installProcessHandlers}=require(${JSON.stringify(runtime)});

@@ -163,7 +163,7 @@ class AutonomousEngine {
     this.cycleId = null; this.lastError = null; this.marketRecoveryPending = false;
     this.lastReconciliation = null; this.liveAccount = null;
     this.accountingWarnings = []; this.executionIncidents = [];
-    this.stopping = false;
+    this.stopping = Boolean(this.shuttingDown);
   }
   async changeMode() {
     await this.clearContext();
@@ -227,7 +227,7 @@ class AutonomousEngine {
     }
     clearInterval(this.reconcileTimer);
     this.reconcileTimer = setInterval(
-      taskBoundary(() => this.maintenance(), error => this.fail(error, 'MAINTENANCE'), fatalTask),
+      () => this.runBackgroundTask(() => this.maintenance(), error => this.fail(error, 'MAINTENANCE')),
       cfg.reconcileMs,
     );
   }
@@ -661,7 +661,7 @@ class AutonomousEngine {
         expectedFrom: 'RECONCILING', expectedIncident: d, blocker });
   }
   async recoverDegraded() {
-    if (this.recoveryBusy || this.starting || this.stopping || this.contextBusy ||
+    if (this.shuttingDown || this.recoveryBusy || this.starting || this.stopping || this.contextBusy ||
         this.databaseBlocked || cfg.databaseLeaseReady !== true) return;
     const d = this.degradation;
     if (!d) return;
@@ -751,24 +751,35 @@ class AutonomousEngine {
     }
     finally { this.recoveryBusy = false; }
   }
+  trackShutdownJob(job) {
+    this.shutdownJobs ||= new Set();
+    const task = Promise.resolve(job).finally(() => this.shutdownJobs.delete(task));
+    this.shutdownJobs.add(task);
+    return task;
+  }
+  runBackgroundTask(task, recover) {
+    if (this.shuttingDown) return;
+    return this.trackShutdownJob(taskBoundary(task, recover, fatalTask)());
+  }
   onMarketStatus(state, reason, error, details = {}) {
-    if(state==='CONNECTED'&&details.recoveredAt)void this.events.add('MARKET_GLOBAL_RECOVERED',reason,'INFO',details).catch(()=>{});
+    if (this.shuttingDown) return;
+    if(state==='CONNECTED'&&details.recoveredAt)void this.trackShutdownJob(this.events.add('MARKET_GLOBAL_RECOVERED',reason,'INFO',details).catch(()=>{}));
     if (['SYMBOL_STALE','SYMBOL_RECOVERED','SYMBOL_RECONNECTING','CONTEXT_REFRESHING','SYMBOL_RECOVERY_FAILED'].includes(state)) {
       if (state === 'SYMBOL_STALE') {
         this.observePendingReset('FRESHNESS_LOST', details.cause || reason, reason);
         this.strategies.invalidate(reason);
         for (const [id, op] of this.opportunities) if (op.symbol === reason) {
           this.opportunities.delete(id);
-          void this.rejectOpportunity(op, 'REJECTED_STALE', `Datos no utilizables: ${details.cause || 'SYMBOL_STALE'}.`).catch(error => this.fail(error, 'DECISION'));
+          void this.trackShutdownJob(this.rejectOpportunity(op, 'REJECTED_STALE', `Datos no utilizables: ${details.cause || 'SYMBOL_STALE'}.`).catch(error => this.fail(error, 'DECISION')));
         }
       }
-      void this.events.add(`MARKET_${state}`, `${reason}: ${details.cause || state}`, state === 'SYMBOL_RECOVERED' ? 'INFO' : 'WARN',
-        { ...details, symbol: reason, ...(error ? { error: safeException(error) } : {}) }).catch(() => {});
+      void this.trackShutdownJob(this.events.add(`MARKET_${state}`, `${reason}: ${details.cause || state}`, state === 'SYMBOL_RECOVERED' ? 'INFO' : 'WARN',
+        { ...details, symbol: reason, ...(error ? { error: safeException(error) } : {}) }).catch(() => {}));
       return;
     }
     this.marketState = state;
     if (state === 'TICK_ERROR') {
-      void this.fail(error || Error(reason)).catch(() => {});
+      void this.trackShutdownJob(this.fail(error || Error(reason)).catch(() => {}));
       return;
     }
     if (["STALE", "ERROR", "RECONNECTING", "GLOBAL_MARKET_STALE"].includes(state)) {
@@ -776,14 +787,14 @@ class AutonomousEngine {
       this.observePendingReset('FRESHNESS_LOST', reason || state);
       this.strategies.invalidate();
       this.marketRecoveryPending = true;
-      void this.events
+      void this.trackShutdownJob(this.events
         .add(
           "MARKET_DEGRADED",
           `Datos de mercado ${state}: ${reason || ""}`,
           "WARN",
           { component: 'MARKET_WS', operation: state, ...details, ...(error ? { error: safeException(error) } : {}) },
         )
-        .catch(() => {});
+        .catch(() => {}));
       this.marketDegradePromise = this.marketDegradePromise.then(async () => {
           if (this.marketReady()) return;
           await this.degrade('MARKET_WS_STALE', 'MARKET_WS', null, true,
@@ -793,17 +804,23 @@ class AutonomousEngine {
           this.lastError = error.message;
         });
     }
-    if (state === "CONNECTED" && this.marketRecoveryPending)
-      setTimeout(
-        () =>
+    if (state === "CONNECTED" && this.marketRecoveryPending) {
+      this.marketRecoveryTimers ||= new Set();
+      const timer = setTimeout(
+        () => {
+          this.marketRecoveryTimers.delete(timer);
           void this.recoverMarket().catch((error) => {
             this.lastError = error.message;
-          }),
+          });
+        },
         100,
       );
+      this.marketRecoveryTimers.add(timer);
+    }
   }
   async recoverMarket() {
     if (
+      this.shuttingDown ||
       this.databaseBlocked || cfg.databaseLeaseReady === false ||
       this.marketRecoveryBusy ||
       this.starting ||
@@ -869,6 +886,7 @@ class AutonomousEngine {
     try{return await pending;}finally{if(this.startPromise===pending)this.startPromise=null;}
   }
   async performStart(confirmLive = false) {
+    if (this.shuttingDown) throw Object.assign(Error('El proceso se está apagando.'), { code: 'SHUTTING_DOWN', status: 503, expectedGuard: true });
     if (this.databaseBlocked || cfg.databaseLeaseReady === false) throw Object.assign(Error('La conexión exclusiva con MySQL no está confirmada.'), { status: 503, code: 'DATABASE_LEASE_LOST' });
     if (this.starting || this.stopping || this.contextBusy || this.closeAll?.busy)
       throw Object.assign(Error("El motor ya está iniciando o deteniéndose."), {
@@ -954,10 +972,10 @@ class AutonomousEngine {
         await this.setState("RUNNING", "Autonomous Engine iniciado.",{expectedFrom:'STARTING',expectedEpoch:startEpoch,expectedExecutionRevision:startRevision});
         if(bot.mode==='LIVE' && this.stateEpoch===startEpoch+1)this.lastResolvedExecutionRevision=startRevision;
       } finally {this.execution.recoveryGate=false;}
-      if ((await this.config()).state === 'RUNNING' && this.stateEpoch === startEpoch + 1) {
+      if ((await this.config()).state === 'RUNNING' && this.stateEpoch === startEpoch + 1 && !this.shuttingDown) {
         clearInterval(this.scanTimer);
         this.scanTimer = setInterval(
-          taskBoundary(() => { this.nextScanAt=Date.now()+scanIntervalMs(policy); return this.scan(); }, error => this.fail(error, 'SCANNER'), fatalTask),
+          () => this.runBackgroundTask(() => { this.nextScanAt=Date.now()+scanIntervalMs(policy); return this.scan(); }, error => this.fail(error, 'SCANNER')),
           scanIntervalMs(policy),
         );
         this.nextScanAt=Date.now()+scanIntervalMs(policy);
@@ -1230,11 +1248,12 @@ class AutonomousEngine {
       if (watched.length) await this.market.watch(watched);
       else this.market.stop();
     } finally {
-      this.stopping = false;
+      this.stopping = Boolean(this.shuttingDown);
     }
     return this.snapshot();
   }
   async scan(administrative = false) {
+    if (this.shuttingDown) return { canceled: true };
     if (this.scanPromise) return this.scanPromise;
     this.scanPromise = this.performScan(administrative).finally(() => {
       this.scanPromise = null;
@@ -1388,6 +1407,7 @@ class AutonomousEngine {
     };
   }
   async onTick(symbol, candle) {
+    if (this.shuttingDown) return;
     this.pendingTicks.set(symbol, candle);
     if (cfg.databaseLeaseReady === false) return;
     if(this.execution?.reconciling)return;
@@ -1671,6 +1691,7 @@ class AutonomousEngine {
     };
   }
   async decide(explicit = null) {
+    if (this.shuttingDown) return;
     if (this.decisionBusy) {
       if (explicit)
         throw Object.assign(Error("Ya se está evaluando otra decisión."), {
@@ -2624,7 +2645,8 @@ class AutonomousEngine {
   reconciliationHealth() {
     return this.liveReconciliationHealth ||= new (require('./live-reconciliation-health'))({
       retryMs: cfg.reconcileMs,
-      onTimeout: async () => {
+      onTimeout: () => this.trackShutdownJob((async () => {
+        if (this.shuttingDown) return;
         const attempt = this.liveReconciliationPromise, epoch = this.stateEpoch, incident = this.degradation;
         try {
           await this.events.add('LIVE_RECONCILIATION_TIMEOUT',
@@ -2637,7 +2659,7 @@ class AutonomousEngine {
           await this.setState('DEGRADED', 'Conciliación excedió el plazo; revisión manual requerida.',
             { reason: 'RECONCILIATION_TIMEOUT', component: 'LIVE_RECONCILIATION', code: 'RECONCILIATION_TIMEOUT',
               expectedFrom: bot.state, expectedIncident: incident, expectedEpoch: epoch });
-      },
+      })()),
     });
   }
   reconciliationStatus(bot) {
@@ -2652,6 +2674,7 @@ class AutonomousEngine {
   }
   async reconcileLive({ safetyActions = true } = {}) {
     if(this.liveReconciliationPromise)return this.liveReconciliationPromise;
+    if(this.shuttingDown)return;
     if(this.execution?.lock || this.execution?.closing?.size || this.execution?.recoveryGate)return;
     // Hold the execution gate across all REST reads and DB updates, not just
     // at the start: a tick cannot mutate exposure against an older snapshot.
@@ -3079,7 +3102,7 @@ class AutonomousEngine {
     return this.liveAccount;
   }
   async maintenance() {
-    if (this.stopping || this.contextBusy) return;
+    if (this.shuttingDown || this.stopping || this.contextBusy) return;
     if (this.maintenancePromise) return this.maintenancePromise;
     this.maintenancePromise = this.performMaintenance().finally(()=>{this.maintenancePromise=null;});
     return this.maintenancePromise;
@@ -3344,17 +3367,41 @@ class AutonomousEngine {
       recentEvents: events,
     };
   }
-  async shutdown() {
+  beginShutdown() {
+    if (this.shuttingDown) return;
+    this.shuttingDown = true;
     this.stopping = true;
     clearInterval(this.scanTimer);
     clearInterval(this.reconcileTimer);
     this.scanTimer = null;
     this.reconcileTimer = null;
+    for (const timer of this.marketRecoveryTimers || []) clearTimeout(timer);
+    this.marketRecoveryTimers?.clear();
+    clearTimeout(this.liveReconciliationHealth?.timer);
+    // An admitted request may still call watch after an await. Closing the
+    // market lifecycle prevents it from restarting sockets or watchdogs.
+    this.market.shuttingDown = true;
+    this.marketShutdownJobs = [...(this.market.jobs?.values() || [])];
     this.market.stop();
     this.pendingTicks.clear();
-    await Promise.allSettled([this.scanPromise, this.decidePromise, this.maintenancePromise, this.marketDegradePromise]);
+  }
+  shutdown() {
+    if (this.shutdownPromise) return this.shutdownPromise;
+    this.beginShutdown();
+    this.shutdownPromise = this.drainShutdown();
+    return this.shutdownPromise;
+  }
+  async drainShutdown() {
+    await Promise.allSettled([this.startPromise, this.scanPromise, this.decidePromise, this.maintenancePromise,
+      this.marketDegradePromise, this.liveReconciliationPromise, ...(this.marketShutdownJobs || [])]);
     // DB remains open until market callbacks already in flight finish.
-    while (this.decisionBusy || this.tickBusy.size || this.manualPositionActions || this.execution.lock || this.execution.closing.size) await wait(25);
+    while (this.decisionBusy || this.tickBusy.size || this.manualPositionActions || this.execution.lock || this.execution.closing.size ||
+        this.recoveryBusy || this.marketRecoveryBusy || this.closeAll?.busy || this.market.lock) await wait(25);
+    await this.stateTransitionQueue;
+    while (this.shutdownJobs?.size || this.observationJobs?.size || this.opportunityPersistence?.size || this.opportunityWrites?.size || this.proDecisionWrites?.size) {
+      await Promise.allSettled([...(this.shutdownJobs || []), ...(this.observationJobs || []), ...(this.opportunityPersistence?.values() || []),
+        ...(this.opportunityWrites?.values() || []), ...(this.proDecisionWrites?.values() || [])]);
+    }
     await this.execution.paperAccountingQueue;
     await this.exits.flushAll();
   }

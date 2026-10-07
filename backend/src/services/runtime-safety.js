@@ -21,7 +21,7 @@ function taskBoundary(task, recover, fatal) {
   }))
     .catch(error => fatal(error));
 }
-function installProcessHandlers({ target = process, logger, shutdown, context = () => ({}), record = () => {} }) {
+function installProcessHandlers({ target = process, logger, shutdown, exitOnComplete = false, context = () => ({}), record = () => {} }) {
   let terminating = false;
   const terminate = (reason, error, origin) => {
     const identifiers = {};
@@ -38,11 +38,17 @@ function installProcessHandlers({ target = process, logger, shutdown, context = 
     }
     if (terminating) return;
     terminating = true;
-    Promise.resolve().then(() => shutdown(reason)).catch(failure => {
+    // Signal admission closes in this stack, before another request/timer runs.
+    let pending;
+    try { pending = shutdown(reason); } catch (failure) { pending = Promise.reject(failure); }
+    Promise.resolve(pending).then(() => {
+      if (exitOnComplete) target.exit(target.exitCode || 0);
+    }).catch(failure => {
       const details = { reason: 'SHUTDOWN_FAILED', error: safeException(failure) };
       try { record(details); } catch {}
       try { logger.fatal(details, 'shutdown failed'); } catch {}
       target.exitCode = 1;
+      if (exitOnComplete) target.exit(1);
     });
   };
   const handlers = {

@@ -90,6 +90,7 @@ require('./helpers').runIsolatedSuites({
         validatePolicy(policy, options) {
           require('../src/services/policy-validation').validateRiskPolicy(policy, options);
         }
+        beginShutdown() { this.shuttingDown = true; }
         async shutdown() {
           calls.shutdown++;
         }
@@ -344,6 +345,124 @@ require('./helpers').runIsolatedSuites({
       assert.equal(calls.shutdown, 1);
     });
 
+  },
+  "shutdown": () => {
+    const {test}=require('node:test'),assert=require('node:assert/strict');
+    const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),http=require('node:http');
+    const {EventEmitter}=require('node:events');
+    const turn=()=>new Promise(resolve=>setImmediate(resolve));
+    const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
+    async function fixture() {
+      const order=[],logs=[],exits=[],cfg={port:0,db:{host:'unused',database:'test'},sessionSecret:'test',frontendUrl:'http://localhost'};
+      const target=new EventEmitter();Object.assign(target,{env:{},stdout:new EventEmitter(),stderr:new EventEmitter(),uptime:()=>0,exit:code=>exits.push(code)});
+      const controls={dbClosed:false,dbAfterClose:0,snapshotCalls:0};
+      const useDb=()=>{if(controls.dbClosed){controls.dbAfterClose++;throw Error('DB accessed after close');}};
+      const bot={mode:'PAPER',state:'STOPPED',settlementAsset:'USDT',policy:{}};
+      const engineGate=deferred(),notificationsGate=deferred();
+      class Engine {
+        constructor(){controls.engine=this;this.market={snapshot:()=>({})};this.binance={snapshot:()=>({})};this.closeAll={busy:false};}
+        async initialize(){}
+        async config(){useDb();if(controls.configGate){controls.configEntered.resolve();await controls.configGate.promise;useDb();}return bot;}
+        async snapshot(){controls.snapshotCalls++;useDb();controls.entered?.resolve();if(controls.requestGate)await controls.requestGate.promise;useDb();order.push('request done');return {ok:true};}
+        beginShutdown(){order.push('quiesce');this.shuttingDown=true;clearInterval(this.timer);}
+        async shutdown(){order.push('engine drain');await engineGate.promise;order.push('engine done');}
+      }
+      class Lease {
+        constructor(options,name,onChange){this.onChange=onChange;controls.lease=this;}
+        async start(){this.onChange(true);}
+        async stop(){order.push('lease released');}
+        snapshot(){return {status:'HELD'};}
+      }
+      const db={sequelize:{authenticate:async()=>useDb(),close:async()=>{order.push('DB closed');controls.dbClosed=true;}}};
+      const logger=Object.fromEntries(['info','warn','error','fatal'].map(level=>[level,(details,message)=>logs.push({level,details,message:message || (typeof details==='string' ? details : undefined)})]));
+      const localRequire=name=>{
+        if(name==='./models')return db;if(name==='./config')return cfg;
+        if(name==='express')return require('express');
+        if(name==='pino')return Object.assign(()=>logger,{multistream(){}});
+        if(name==='./services/runtime-safety')return {...require('../src/services/runtime-safety'),journal:()=>({last:()=>null,record(){}})};
+        if(name==='./services/operational-logging')return {resilientDestination:()=>({stream:{write(){}},status:{},failed(){}}),resilientLogger:l=>l};
+        if(name==='./services/runtime-observability')return {runtimeObservability:()=>({snapshot:()=>({}),close:()=>order.push('metrics stopped')})};
+        if(name==='./services/connection-diagnostics')return {configure(){},snapshot:()=>[]};
+        if(name==='./services/engine')return Engine;if(name==='./services/database-lease')return Lease;
+        if(name==='./services/schema')return {verify:async()=>{}};
+        if(name==='./services/session')return {writeGuard:(req,res,next)=>next(),identity:()=>({id:1})};
+        if(name==='./services/dashboard')return {overview:(db,e)=>e.snapshot()};
+        if(name==='./services/product')return {PRODUCT_DISPLAY_NAME:'Test'};
+        if(name==='./services/operational-notifications')return class {
+          constructor(){this.queue=notificationsGate.promise.then(()=>order.push('notifications done'));}
+          start(){}stop(){order.push('notifications stopped');}
+        };
+        if(['./services/events','./services/secrets','./services/binance','./services/telegram'].includes(name))return class {};
+        if(name.startsWith('./services/'))return {};
+        return require(name);
+      };
+      const module={exports:{}};
+      vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/server.js'),'utf8'),{require:localRequire,module,__dirname:path.join(__dirname,'../src'),process:target,console:{log(){}},setTimeout,clearTimeout});
+      const runtime=await module.exports();
+      if(!runtime.server.listening)await new Promise(r=>runtime.server.once('listening',r));
+      const url=`http://127.0.0.1:${runtime.server.address().port}`;
+      return {runtime,url,target,cfg,controls,order,logs,exits,engineGate,notificationsGate};
+    }
+    test('shutdown refuses polling with 503 before DB/auth and repeated signals share one cleanup',async()=>{
+      const f=await fixture(),close=f.runtime.server.close.bind(f.runtime.server);let closeCallback;
+      // Keep the listener open briefly to reproduce polling on admitted sockets.
+      f.runtime.server.close=callback=>{closeCallback=callback;return f.runtime.server;};
+      try {
+        f.target.emit('SIGINT');assert.equal(f.cfg.shuttingDown,true);assert.equal(f.controls.engine.shuttingDown,true);
+        const pending=f.runtime.shutdown('SIGINT');assert.equal(pending,f.runtime.shutdown('SIGTERM'));
+        f.target.emit('SIGINT');f.target.emit('SIGTERM');
+        for(const route of ['/health','/api/overview','/api/login']) {
+          const response=await fetch(f.url+route);
+          assert.equal(response.status,503);assert.deepEqual(await response.json(),{shuttingDown:true});
+        }
+        assert.equal(f.controls.snapshotCalls,0);assert.equal(f.controls.dbClosed,false);
+        f.runtime.server.close=close;await new Promise(resolve=>close(error=>{closeCallback(error);resolve();}));
+        await assert.rejects(fetch(f.url+'/health'));
+        f.engineGate.resolve();await turn();assert.equal(f.controls.dbClosed,false,'notification queue still owns DB work');
+        f.notificationsGate.resolve();await pending;await turn();
+        assert.equal(f.order.filter(x=>x==='quiesce').length,1);assert.equal(f.order.filter(x=>x==='DB closed').length,1);
+        assert.ok(f.order.indexOf('engine done')<f.order.indexOf('lease released'));
+        assert.ok(f.order.indexOf('notifications done')<f.order.indexOf('lease released'));
+        assert.equal(f.order.at(-1),'DB closed');assert.equal(f.controls.dbAfterClose,0);assert.deepEqual(f.exits,[0]);
+        assert.equal(f.logs.filter(x=>x.message==='shutdown complete').length,1);
+        assert.equal(f.logs.filter(x=>x.level==='error'||x.level==='fatal').length,0);
+      } finally {f.engineGate.resolve();f.notificationsGate.resolve();f.runtime.server.close=close;if(closeCallback)close(closeCallback);await f.runtime.shutdown('TEST');}
+    });
+    for(const disconnected of [false,true])test(`shutdown drains async HTTP work even when client disconnected=${disconnected}`,async()=>{
+      const f=await fixture();f.controls.entered=deferred();f.controls.requestGate=deferred();let response;
+      const request=http.get(f.url+'/api/overview',res=>{response=res;res.resume();});request.on('error',()=>{});
+      try {
+        await f.controls.entered.promise;
+        if(disconnected){request.destroy();await turn();}
+        const pending=f.runtime.shutdown('SIGINT');await turn();
+        assert.equal(f.runtime.server.listening,false);assert.equal(f.controls.dbClosed,false);
+        f.engineGate.resolve();f.notificationsGate.resolve();await turn();
+        assert.equal(f.order.includes('engine drain'),false,'HTTP work must finish before final engine drain');
+        f.controls.requestGate.resolve();await pending;
+        assert.ok(f.order.indexOf('request done')<f.order.indexOf('engine drain'));
+        assert.equal(f.order.at(-1),'DB closed');assert.equal(f.controls.dbAfterClose,0);
+        assert.equal(f.logs.some(x=>x.details?.code==='SERVER_ERROR'),false);
+      } finally {f.controls.requestGate.resolve();f.engineGate.resolve();f.notificationsGate.resolve();request.destroy();response?.destroy();await f.runtime.shutdown('TEST');}
+    });
+    test('middleware admitted before shutdown cannot start its DB-backed endpoint afterwards',async()=>{
+      const f=await fixture();f.controls.configEntered=deferred();f.controls.configGate=deferred();
+      const request=fetch(f.url+'/api/overview');
+      try {
+        await f.controls.configEntered.promise;const pending=f.runtime.shutdown('SIGINT');
+        f.controls.configGate.resolve();const response=await request;
+        assert.equal(response.status,503);assert.deepEqual(await response.json(),{shuttingDown:true});
+        assert.equal(f.controls.snapshotCalls,0);f.engineGate.resolve();f.notificationsGate.resolve();await pending;
+        assert.equal(f.controls.dbAfterClose,0);assert.equal(f.logs.some(x=>x.level==='error'),false);
+      } finally {f.controls.configGate.resolve();f.engineGate.resolve();f.notificationsGate.resolve();await f.runtime.shutdown('TEST');}
+    });
+    test('failed engine persistence exits as failure without prematurely closing DB or releasing ownership',async()=>{
+      const f=await fixture();f.controls.engine.shutdown=async()=>{throw Error('checkpoint failed');};
+      try {
+        f.target.emit('SIGTERM');await assert.rejects(f.runtime.shutdown('TEST'),/checkpoint failed/);await turn();
+        assert.deepEqual(f.exits,[1]);assert.equal(f.controls.dbClosed,false);
+        assert.equal(f.order.includes('lease released'),false);assert.equal(f.logs.some(x=>x.message==='shutdown complete'),false);
+      } finally {f.engineGate.resolve();f.notificationsGate.resolve();f.runtime.server.closeAllConnections();}
+    });
   },
   "schema": () => {
     const {test}=require('node:test');

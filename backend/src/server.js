@@ -49,11 +49,10 @@ const logger = resilientLogger(pino({
     "CLOSING",
     "RECONCILING",
   ],
-  wrap = (fn) => (req, res, next) =>
-    Promise.resolve(fn(req, res, next)).catch(next),
   fault = (message, code = "INVALID_REQUEST", status = 400) =>
     Object.assign(Error(message), { code, status });
 async function main() {
+  cfg.shuttingDown = false;
   connectionDiagnostics.configure({ mysqlHost: cfg.db.host, mysqlPort: cfg.db.port });
   await db.sequelize.authenticate();
   await require('./services/schema').verify(db);
@@ -70,9 +69,9 @@ async function main() {
   }
   const lock = new (require('./services/database-lease'))({ host: cfg.db.host, port: cfg.db.port, user: cfg.db.username, password: cfg.db.password, database: cfg.db.database }, `trading_v3_${cfg.db.database}`.slice(0, 64), (ready, code) => {
     leaseReady = ready; cfg.databaseLeaseReady = ready;
-    if (!engine) return;
+    if (!engine || cfg.shuttingDown) return;
     engine.databaseBlocked = !ready;
-    leaseChangePromise = leaseChangePromise.then(() => engine.onLeaseChange(ready, code))
+    leaseChangePromise = leaseChangePromise.then(() => cfg.shuttingDown ? undefined : engine.onLeaseChange(ready, code))
       .catch(error => logger.error({ code: error.code }, 'lease transition failed'));
     if (!ready) {
       logger.error({ code }, 'database lease lost; entries blocked');
@@ -91,13 +90,30 @@ async function main() {
   const operationalNotifications = new (require('./services/operational-notifications'))(engine, telegram);
   engine.operationalNotifications = operationalNotifications;
   operationalNotifications.start();
-  let closing = false,
-    requests = 0;
+  let shutdownPromise, requests = 0;
+  const requestTasks = new Set();
+  const shuttingDownResponse = res => {
+    if (res.destroyed || res.writableEnded) return;
+    if (res.headersSent) return res.end();
+    res.set('Connection', 'close').status(503).json({ shuttingDown: true });
+  };
+  // A disconnected client does not cancel its async handler. Track the work
+  // separately from HTTP connections, including asynchronous middleware.
+  const wrap = fn => (req, res, next) => {
+    const task = Promise.resolve().then(() => cfg.shuttingDown ? shuttingDownResponse(res) : fn(req, res, next))
+      .catch(next).finally(() => requestTasks.delete(task));
+    requestTasks.add(task);
+    return task;
+  };
   const app = express();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
+    if (cfg.shuttingDown) return shuttingDownResponse(res);
     requests++;
-    res.once("close", () => requests--);
+    res.once("close", () => {
+      requests--;
+      if (cfg.shuttingDown) server.closeIdleConnections();
+    });
     next();
   });
   app.use(cors({ origin: cfg.frontendUrl, credentials:true }));
@@ -830,6 +846,8 @@ async function main() {
     app.get("*", (req, res) => res.sendFile(path.join(dist, "index.html")));
   }
   app.use((error, req, res, next) => {
+    if (cfg.shuttingDown && (error.code === 'SHUTTING_DOWN' || error.expectedGuard))
+      return shuttingDownResponse(res);
     logger.error(
       { code: error.code || "SERVER_ERROR", message: error.message, validationErrors: error.validationErrors,
         ...(error.code==='LIVE_PREFLIGHT_FAILED' || error.code==='LIVE_ALLOCATION_EXCEEDS_AVAILABLE' ? {details:error.details} : {}),
@@ -854,38 +872,44 @@ async function main() {
       `${require("./services/product").PRODUCT_DISPLAY_NAME}\nWeb: http://localhost:${cfg.port}\nHealth: http://localhost:${cfg.port}/health`,
     ),
   );
-  const shutdown = async (reason) => {
-    runtimeMetrics.close();
-    if (closing) return;
-    closing = true;
+  const shutdown = (reason) => {
+    if (shutdownPromise) return shutdownPromise;
+    // Set the process-wide gate synchronously, before any cleanup awaits.
+    cfg.shuttingDown = true;
     logger.warn({ reason }, "shutdown started");
     const watchdog = setTimeout(() => {
-      const details = { reason: 'SHUTDOWN_TIMEOUT', trigger: reason, requests };
+      const details = { reason: 'SHUTDOWN_TIMEOUT', trigger: reason, requests, requestTasks: requestTasks.size };
       incidents.record(details); logger.fatal(details, 'shutdown deadline exceeded');
       server.closeAllConnections(); process.exit(1);
     }, 30000);
-    watchdog.unref();
-    server.close();
-    try {
-    operationalNotifications.stop();
-    await engine.shutdown();
-    await operationalNotifications.queue;
-    const deadline = Date.now() + 30000;
-    while (requests && Date.now() < deadline) await wait(100);
-    if (requests) {
-      logger.fatal({ requests }, "active requests remain");
-      process.exit(1);
-    }
-    await lock.stop();
-    await db.sequelize.close();
-    logger.info("shutdown complete");
-    } catch (error) {
-      server.closeAllConnections();
-      await Promise.allSettled([lock.stop(), db.sequelize.close()]);
-      throw error;
-    } finally { clearTimeout(watchdog); }
+    // Keep the deadline referenced so an unresolved drain cannot silently exit.
+    shutdownPromise = (async () => {
+      try {
+        const httpClosed = new Promise((resolve, reject) => server.close(error => {
+          if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error); else resolve();
+        }));
+        server.closeIdleConnections();
+        runtimeMetrics.close();
+        operationalNotifications.stop();
+        engine.beginShutdown();
+        await httpClosed;
+        while (requestTasks.size) await Promise.allSettled([...requestTasks]);
+        await leaseChangePromise;
+        // Requests already admitted can spawn persistence; drain the engine
+        // after those handlers finish, while ownership and DB remain available.
+        await engine.shutdown();
+        await Promise.allSettled([binance.timeSyncPromise, ...(binance.privateDiagnostics?.values() || [])]);
+        await operationalNotifications.queue;
+        await events.shutdown?.();
+        await lock.stop();
+        await db.sequelize.close();
+        logger.info("shutdown complete");
+        if (logger.flush) await new Promise(resolve => logger.flush(resolve));
+      } finally { clearTimeout(watchdog); }
+    })();
+    return shutdownPromise;
   };
-  installProcessHandlers({ logger, shutdown, record: incidents.record, context: () => ({
+  installProcessHandlers({ target: process, logger, shutdown, exitOnComplete: true, record: incidents.record, context: () => ({
     component: 'PROCESS', asynchronousOperation: connectionDiagnostics.currentContext?.(), processStartedAt, recentConnections: connectionDiagnostics.snapshot(),
     market: engine.market.snapshot(), lastScan: engine.lastScan, lastReconciliation: engine.lastReconciliation,
     lastError: engine.lastError, stopping: engine.stopping, databaseLease: lock.snapshot(),
