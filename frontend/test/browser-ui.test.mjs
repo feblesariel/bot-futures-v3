@@ -25,6 +25,9 @@ test(
   async () => {
     const binary = await browserBinary();
     assert.ok(binary, "Local Edge/Chromium required");
+    // Backend projection helpers consume synthetic rows only. Keep this UI
+    // suite independent of .env, Sequelize and the productive account.
+    require("../../backend/test/helpers");
     const dir = await mkdtemp(path.join(os.tmpdir(), "v3-ui-")),
       errors = [],
       requests = [], opportunityRequests = [];
@@ -444,6 +447,10 @@ test(
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").max'),'60');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").value'),'5000000');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").min'),'5000000');
+          for(const [label,value,max] of [['Mercados a analizar','100','100'],['Seguimiento activo','25','25']]){
+            assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==='+JSON.stringify(label)+').value'),value);
+            assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==='+JSON.stringify(label)+').max'),max);
+          }
           assert.equal(await evaluate('document.body.innerText.includes("EXPERIMENTAL LIVE")'),false);
           assert.equal(await evaluate('document.body.innerText.includes("Strategy ")'),false);
           assert.equal(await evaluate('document.body.innerText.includes("Activá las estrategias y revisá sus parámetros.")'),true);
@@ -463,7 +470,7 @@ test(
           await pause(70);
           assert.equal(await evaluate('document.querySelector(".topbar [aria-label=Conexiones]")===null'),true);
           await checkSharedChrome(route,width);
-          if(route==='/configuration') {await until('!!document.querySelector(".field-limits")');assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Mercados a analizar").getAttribute("max")'), '75');}
+          if(route==='/configuration') {await until('!!document.querySelector(".field-limits")');assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Mercados a analizar").getAttribute("max")'), '100');}
           assert.equal(await evaluate('[...document.querySelectorAll(".sidebar nav a")].some(a=>a.textContent.includes("Portafolio"))'),false);
           if(route==='/configuration')assert.equal(await evaluate('[...document.querySelectorAll(".form-field")].filter(x=>x.querySelector("select,input[type=checkbox],input[type=radio]")).every(x=>!x.querySelector(".field-limits"))'),true,'no limits on choice controls');
           if(route==='/connections')await checkConnectionModals(width);

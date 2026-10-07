@@ -87,13 +87,13 @@ require('./helpers').runIsolatedSuites({
       assert.equal(f.sent.length,0);assert.equal(f.events.length,0);
     });
     test('START only after RUNNING preparation finishes; lifecycle is once per durable transition, including restart',async()=>{
-      const f=fixture(),context={policy:{allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1},analyzedMarkets:75,activeWatch:15};
+      const f=fixture(),context={policy:{allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1},analyzedMarkets:100,activeWatch:25};
       await f.n.riskTransition(f.bot,{state:'NORMAL',operatingCapital:97.82});
       const e={id:100,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'STARTING',to:'RUNNING',notificationContext:context}};
       f.bot.state='RUNNING';f.engine.starting=true;await f.n.onEvent(e);assert.equal(f.sent.length,0);
       f.engine.starting=false;await f.n.sweep();await f.n.onEvent(e);assert.equal(f.sent.length,1);
       assert.match(f.sent[0],/LIVE ACTIVO/);assert.match(f.sent[0],/Capital operativo: 97,82 USDT/);
-      assert.match(f.sent[0],/Perfil: Agresivo/);assert.match(f.sent[0],/Riesgo\/trade: 1,00 %/);assert.match(f.sent[0],/Scanner: 75 mercados\nWatch: 15/);
+      assert.match(f.sent[0],/Perfil: Agresivo/);assert.match(f.sent[0],/Riesgo\/trade: 1,00 %/);assert.match(f.sent[0],/Scanner: 100 mercados\nWatch: 25/);
       const restart=new Notifications(f.engine,{send:async text=>{f.sent.push(render(text));return {ok:true};}},{now:f.now});
       await restart.onEvent(e);assert.equal(f.sent.length,1);
       f.bot.state='PAUSED';await restart.onEvent({id:101,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'RUNNING',to:'PAUSED',notificationContext:context}});
@@ -268,10 +268,10 @@ require('./helpers').runIsolatedSuites({
       assert.match(render(formatNotification('CLOSE',{position:closed(short,'TIME_STOP',0,0)})),/^⚪/);
       assert.match(render(formatNotification('CLOSE',{position:closed(short,'TRAILING_STOP',.1,.5)})),/Motivo: Trailing Stop/);
     });
-    const lifecycle={mode:'LIVE',settlementAsset:'USDT',operatingCapital:96.47,policy:{allocatedCapital:100,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1},analyzedMarkets:75,activeWatch:15};
+    const lifecycle={mode:'LIVE',settlementAsset:'USDT',operatingCapital:96.47,policy:{allocatedCapital:100,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1},analyzedMarkets:100,activeWatch:25};
     test('RUNNING snapshot reports actual operating capital and concise scan/watch context',()=>{
       assert.equal(render(formatNotification('START',lifecycle)),['▶️ Trading Bot V3 · LIVE ACTIVO','Capital operativo: 96,47 USDT','Perfil: Agresivo','Riesgo/trade: 1,00 %','',
-        'Scanner: 75 mercados','Watch: 15','','Buscando oportunidades.'].join('\n'));
+        'Scanner: 100 mercados','Watch: 25','','Buscando oportunidades.'].join('\n'));
     });
     test('STOP snapshot reports owned positions and preserves safe management wording',()=>{
       assert.equal(render(formatNotification('STOP',{...lifecycle,openPositions:2,managingPositions:true,protectionsConfirmed:true})),[
@@ -343,6 +343,35 @@ require('./helpers').runIsolatedSuites({
       const stale=symbol=>{m.last.set(symbol,Date.now()-66844);m.accepted.set(symbol,m.last.get(symbol));m.frameUpdated.get(symbol)['5m']=m.last.get(symbol);};
       return {m,b,calls,sockets,events,stale};
     }
+    test('Watch25 preserves strict majority, single-symbol isolation and selective recovery',async()=>{
+      const symbols=Array.from({length:25},(_,i)=>'WATCH'+i+'USDT'),f=await fixture(symbols);try{
+        assert.equal(f.m.streams.size,25);assert.equal(f.m.subscriptions.size,25);assert.equal(f.m.snapshot().globalFresh,true);
+        f.stale(symbols[0]);await f.m.check();assert.equal(f.m.snapshot().health,'SYMBOL_STALE');assert.equal(f.m.snapshot().globalFresh,true);
+        assert.equal(f.calls.length,0);assert.equal(f.sockets.length,25);assert.ok(f.sockets.every(s=>!s.closed));
+        for(const symbol of symbols.slice(1,12))f.stale(symbol);await f.m.check();
+        assert.equal(f.m.snapshot().quorum.fresh,13);assert.equal(f.m.snapshot().globalFresh,true,'13 fresh versus 12 stale is a strict majority');
+        f.stale(symbols[12]);await f.m.check();assert.equal(f.m.snapshot().quorum.fresh,12);assert.equal(f.m.snapshot().globalFresh,false,'12 fresh versus 13 stale blocks');
+        const failed=f.sockets[0];failed.closed=true;failed.error(Object.assign(Error('lost'),{code:'WS_CLOSED'}));
+        await Promise.all([f.m.check(),f.m.check()]);assert.equal(f.m.selectiveReconnects,1);assert.equal(f.calls.length,4);assert.ok(f.calls.every(c=>c.symbol===symbols[0]));
+        assert.ok(f.sockets.slice(1,25).every(s=>!s.closed));assert.equal(f.m.streams.size,25);assert.equal(f.m.subscriptions.size,25);
+        f.sockets.at(-1).callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
+        assert.equal(f.m.snapshot().quorum.fresh,13);assert.equal(f.m.snapshot().globalFresh,true);assert.equal(f.sockets.filter(s=>!s.closed).length,25);
+      }finally{f.m.stop();}
+    });
+    test('Watch25 plus positions exceeds 25 subscriptions, includes positions in quorum and retains exit management',async()=>{
+      const watch=Array.from({length:25},(_,i)=>'WATCH'+i+'USDT'),f=await fixture([...watch,'POSUSDT']),prices=[];
+      const e=Object.create(Engine.prototype);Object.assign(e,{market:f.m,pendingTicks:new Map(),tickBusy:new Set(),analysisBusy:new Set(),execution:{},universe:{get:()=>({})},exits:{onPrice:async symbol=>prices.push(symbol)},config:async()=>({state:'DEGRADED'})});
+      try{
+        assert.equal(f.m.streams.size,26);assert.equal(f.m.subscriptions.size,26);assert.equal(f.m.snapshot().globalFresh,true);
+        for(const symbol of watch.slice(0,13))f.stale(symbol);await f.m.check();
+        assert.equal(f.m.snapshot().quorum.fresh,13);assert.equal(f.m.snapshot().globalFresh,false,'13/26 is a tie and must block entries');
+        await e.onTick('POSUSDT',{close:2});assert.deepEqual(prices,['POSUSDT']);assert.equal(f.sockets.find(s=>s.symbol==='POSUSDT').closed,false);
+        await f.m.watch([...watch,'POSUSDT','SECOND_POSITION']);clearInterval(f.m.watchdog);f.m.watchdog=null;
+        f.sockets.at(-1).callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
+        assert.equal(f.m.streams.size,27);assert.equal(f.m.subscriptions.size,27);assert.equal(f.m.snapshot().quorum.fresh,14);assert.equal(f.m.snapshot().globalFresh,true);
+        assert.ok(f.sockets.slice(0,26).every(s=>!s.closed));assert.equal(f.m.selectiveReconnects,0);
+      }finally{f.m.stop();}
+    });
     test('66.8 seconds without trades on a healthy transport excludes only ACE, with no reconnect or artificial market heartbeat',async()=>{
       const f=await fixture();try{
         f.stale('ACEUSDT');await f.m.check();

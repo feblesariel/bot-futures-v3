@@ -101,8 +101,8 @@ El universo incluye contratos **PERPETUAL**, en estado **TRADING**, cuyo quote a
 | Parámetro | Valor de fábrica | Función |
 | --- | --- | --- |
 | Stablecoin | USDT; admite USDC | Define contratos y liquidación |
-| Top N | 75 | Máximo de elegibles para análisis amplio, por prioridad técnica; configurable hasta 75 |
-| Active Watch / Watch N | 15 | Máximo seleccionado para seguimiento activo; configurable hasta 15 y nunca mayor que Top N |
+| Top N | 100 | Máximo de elegibles para análisis amplio, por prioridad técnica; configurable hasta 100 |
+| Active Watch / Watch N | 25 | Máximo seleccionado para seguimiento activo; configurable hasta 25 y nunca mayor que Top N |
 | Intervalo de scanner | 3 minutos | Renueva universo/ranking; mínimo operativo 1 minuto |
 | Volumen mínimo 24 h | 5.000.000 de la stablecoin | Piso configurable desde 5M; filtro barato del universo |
 | Spread máximo | 0,12% | Diferencia bid/ask respecto de su punto medio |
@@ -122,11 +122,13 @@ Blacklist tiene prioridad sobre whitelist. Universe liquidity exige volumen coti
 
 Los contratos con posiciones abiertas siguen suscritos para gestión; el total de suscripciones puede superar Watch N.
 
-La selección previa de Top75 usa spread (40%), actividad por cantidad de trades 24 h (20%), rango de precio 24 h útil (25%) y liquidez suficiente (15%). El volumen deja de aportar prioridad por encima de 20M; el desempate es por símbolo. Es un ranking técnico de atención, separado del Strategy Score. Tras hidratar cuatro timeframes, Active Watch considera régimen, proximidad al setup, ATR y actividad actuales. Mantiene residencia 10 minutos y permite reemplazo si el residente queda más de ocho puntos por debajo del corte.
+La selección previa de Top100 usa spread (40%), actividad por cantidad de trades 24 h (20%), rango de precio 24 h útil (25%) y liquidez suficiente (15%). El volumen deja de aportar prioridad por encima de 20M; el desempate es por símbolo. Es un ranking técnico de atención, separado del Strategy Score. Tras hidratar cuatro timeframes, Active Watch considera régimen, proximidad al setup, ATR y actividad actuales. Mantiene residencia 10 minutos y permite reemplazo si el residente queda más de ocho puntos por debajo del corte.
 
 Execution liquidity: inmediatamente antes de una nueva entrada LIVE se consulta un único order book de 20 niveles. Exige libro fresco y ordenado, spread dentro del mismo límite y orden ≤ 10% de la profundidad visible dentro de un deslizamiento adverso máximo de 0,12% (o el spread máximo configurado si es menor). Comprueba también el VWAP estimado frente al precio de referencia y revalida la oportunidad después de la consulta. Cantidad, minNotional, tickSize, stepSize y controles post-fill siguen usando los filtros/riesgo existentes. Este preflight estima ejecución; el libro puede cambiar antes del fill. No se consulta profundidad de todos los mercados ni se modifica gestión de posiciones abiertas.
 
 GET /api/scanner y el evento estructurado SCAN_COMPLETED exponen descartes por status/settlement, datos, volumen, spread, funding y listas, además de duración, CPU/memoria y análisis fallidos. Los descartes principales son mutuamente excluyentes por primer gate fallido; cada mercado conserva todos sus motivos en exclusionReasons. Analizados cuenta únicamente evaluaciones con datos válidos, no intentos fallidos. Los ciclos se serializan, sin solaparse.
+
+La hidratación conserva cuatro workers de símbolos y cuatro timeframes por símbolo: Top100 requiere 400 consultas de 120 velas, con hasta 16 requests REST simultáneas. El seguimiento mantiene hasta 25 streams de mercado, más los contratos de posiciones abiertas que no estén ya en Watch. Ampliar cobertura no aumenta los límites de riesgo ni garantiza más operaciones.
 
 **Watch Priority** suma componentes normalizados entre 0 y 100, con estos pesos:
 
@@ -159,7 +161,9 @@ Features incluye EMA20/50, RSI14, ATR14, ROC de cinco velas, volumen relativo, r
 
 En modo configurable **CANDLE_CLOSE**, el disparador usa 5m cerrada; la ejecución revalida igualmente mercado y precio actuales. En el modo predeterminado el volumen intrabar se ajusta al tiempo transcurrido y sólo es fiable después de **60 segundos**; una vela cerrada ya es fiable. Durante ese primer minuto se utiliza el volumen de la última 5m cerrada, si está disponible; no se extrapolan los primeros segundos.
 
-Datos stale, recuperación en curso o contextos incompletos bloquean entradas del símbolo afectado y reinician su confirmación. `SYMBOL_STALE` identifica un símbolo; `PARTIAL_MARKET_STALE`, varios; `GLOBAL_MARKET_STALE`, toda la fuente o incertidumbre del reloj. La admisión global exige una **mayoría estricta de símbolos íntegros** de la unión Watch + posiciones: sin esa mayoría (incluido el empate), se degrada el motor y se bloquean todas las entradas. Es un quórum mínimo de evidencia independiente, no un porcentaje ajustado a Watch15. Conservar el quórum permite continuar sólo en símbolos íntegros; nunca habilita el símbolo stale. Una incertidumbre global del reloj bloquea aunque exista mayoría.
+Datos stale, recuperación en curso o contextos incompletos bloquean entradas del símbolo afectado y reinician su confirmación. `SYMBOL_STALE` identifica un símbolo; `PARTIAL_MARKET_STALE`, varios; `GLOBAL_MARKET_STALE`, toda la fuente o incertidumbre del reloj. La admisión global exige una **mayoría estricta de símbolos íntegros** de la unión Watch + posiciones: sin esa mayoría (incluido el empate), se degrada el motor y se bloquean todas las entradas. Es un quórum mínimo de evidencia independiente, no un porcentaje ajustado a Watch25. Conservar el quórum permite continuar sólo en símbolos íntegros; nunca habilita el símbolo stale. Una incertidumbre global del reloj bloquea aunque exista mayoría.
+
+Con 25 símbolos, 13 íntegros frente a 12 stale cumplen el quorum; 12 frente a 13 bloquean globalmente. Si posiciones adicionales llevan el total a 26, un empate 13/13 también bloquea. Los símbolos de posiciones siguen suscritos y su gestión requiere datos propios frescos.
 
 `MARKET_INACTIVITY` significa falta de datos aceptados durante el umbral 5m existente (60 s); ping/pong y mensajes recibidos prueban transporte, **no** renuevan datos de mercado. `TRANSPORT` requiere close/error/timeout de handshake (4 s) o de pong: tras 60 s sin evidencia de transporte se envía un ping real y se conceden 60 s para confirmar liveness. Sólo un fallo de transporte reemplaza el socket afectado y rehidrata sus cuatro contextos. Backoff por símbolo: 15 s exponencial, máximo 5 min. REST nunca certifica por sí solo un stream WS recuperado: se exige un nuevo dato WS válido. `CONTEXT_EXPIRED` refresca únicamente los contextos REST vencidos (15m: 35 min; 1h: 130 min; 4h: 9 h), sin cerrar WS 5m. El watchdog sigue en 1 s; el reciclado programado conserva su intervalo y rota sockets individualmente. No se agregan subscriptions por una recuperación concurrente; tokens descartan callbacks anteriores.
 

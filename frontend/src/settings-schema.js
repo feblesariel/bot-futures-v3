@@ -97,14 +97,14 @@ export const futuresFields = {
     "Mercados a analizar",
     "Cantidad máxima de contratos líquidos evaluados en cada escaneo.",
     "contratos",
-    "1 a 75",
+    "1 a 100",
     "Más mercados amplían la búsqueda y el costo de consultas; menos la acotan.",
   ),
   watchN: field(
-    "Mercados en seguimiento",
+    "Seguimiento activo",
     "Cantidad de contratos observados de forma continua después del ranking.",
     "contratos",
-    "1 a 15; no mayor al universo",
+    "1 a 25; no mayor al universo",
     "Más contratos amplían el seguimiento; menos reducen las suscripciones.",
   ),
   watchMinResidenceMinutes: field(

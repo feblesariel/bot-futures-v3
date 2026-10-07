@@ -17,6 +17,15 @@ test('canonical strategy settings are editable without a load/restore preset',as
   for(const key of ['viabilityCloseLocation','minExtensionAtr','maxRangePositionLong','minRangePositionShort'])assert.notEqual(schema.strategyField(key,.25).label,'Control de estrategia');
   assert.equal(Object.keys(schema).some(key=>/preset/i.test(key)),false);
 });
+test('scanner inputs share backend maxima and enforce Watch within Top without changing factory strategy',async()=>{
+  const require=createRequire(import.meta.url),{factoryPolicy}=require('../../backend/src/services/policy'),{policyLimits}=require('../../backend/src/services/policy-validation'),p=factoryPolicy();
+  const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8'),schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  assert.deepEqual([p.topN,p.watchN,p.scanMinutes,p.minQuoteVolume],[100,25,3,5e6]);
+  assert.equal(inputLimits(policyLimits.topN,p).max,100);assert.equal(inputLimits(policyLimits.watchN,p).max,25);
+  assert.equal(inputLimits(policyLimits.watchN,{...p,topN:10}).max,10);assert.equal(inputLimits(policyLimits.watchN,p).min,1);
+  assert.equal(schema.futuresFields.topN.label,'Mercados a analizar');assert.equal(schema.futuresFields.watchN.label,'Seguimiento activo');
+  assert.equal(schema.futuresFields.topN.range,'1 a 100');assert.equal(schema.futuresFields.watchN.range,'1 a 25; no mayor al universo');
+});
 
 // data-freshness
 {

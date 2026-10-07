@@ -195,11 +195,16 @@ require('./helpers').runIsolatedSuites({
         }
         assert.equal(futures.revision, 3);
         const {factoryPolicy,mergePolicy,policyFingerprint}=require('../src/services/policy'),factory=factoryPolicy();
-        const settingsPatch={strategyPolicies:{...factory.strategyPolicies,TREND_PULLBACK:{...factory.strategyPolicies.TREND_PULLBACK,minScore:61}}};
+        const settingsPatch={topN:100,watchN:25,strategyPolicies:{...factory.strategyPolicies,TREND_PULLBACK:{...factory.strategyPolicies.TREND_PULLBACK,minScore:61}}};
         for(const state of ['RUNNING','DEGRADED']){futures.state=state;const denied=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:settingsPatch})});assert.equal(denied.status,409);assert.equal(futures.policy.strategyPolicies.TREND_PULLBACK.minScore,60);}
         futures.state='STOPPED';const beforePolicy=structuredClone(futures.policy);
         const upgraded=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:settingsPatch})});assert.equal(upgraded.status,200);const savedPolicy=(await upgraded.json()).policy;
         assert.equal(savedPolicy.policyFingerprint,policyFingerprint(savedPolicy));assert.deepEqual(mergePolicy(JSON.parse(JSON.stringify(futures.policy))),savedPolicy);
+        assert.deepEqual([savedPolicy.topN,savedPolicy.watchN,savedPolicy.scanMinutes,savedPolicy.minQuoteVolume],[100,25,3,5e6]);
+        for(const patch of [{topN:101},{watchN:26},{topN:24,watchN:25}]){
+          const rejected=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:patch})});assert.equal(rejected.status,400);
+          assert.equal(futures.policy.topN,100);assert.equal(futures.policy.watchN,25);
+        }
         for(const key of ['allocatedCapital','riskProfile','maxRiskPerTradePct','maxLeverage','maxOpenPositions','maxTotalOpenRiskPct','maxDailyLossPct','maxWeeklyLossPct','maxDrawdownPct','minimumSampleSize','learningWindowTrades','learningHalfLifeDays'])assert.equal(savedPolicy[key],beforePolicy[key],key);
         assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,61);assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,10);assert.equal(futures.paperBalance,1000);
         const invalid=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:{strategyPolicies:{...savedPolicy.strategyPolicies,TREND_PULLBACK:{...savedPolicy.strategyPolicies.TREND_PULLBACK,recoveryFreshnessMinutes:0}}}})});assert.equal(invalid.status,400);
@@ -214,6 +219,8 @@ require('./helpers').runIsolatedSuites({
         futures.mode='LIVE';futures.state='STOPPED';futures.policy=mergePolicy({...futures.policy,allocatedCapital:97});
         const maximumResponse=await fetch(url+'/api/config',{headers});assert.equal(maximumResponse.status,200,JSON.stringify(calls.lastError));
         const maximumConfig=await maximumResponse.json();assert.equal(maximumConfig.capitalAvailability.maxAssignableCapital,97.63);
+        assert.equal(maximumConfig.policy.topN,100);assert.equal(maximumConfig.policy.watchN,25);
+        assert.equal(maximumConfig.policyLimits.topN.max,100);assert.equal(maximumConfig.policyLimits.watchN.max,25);assert.equal(maximumConfig.policyLimits.watchN.maxField,'topN');
         assert.equal(maximumConfig.policyLimits.allocatedCapital.max,97.63);
         const persistedPolicy=structuredClone(futures.policy),persistedRevision=futures.revision;
         for(const [state,code] of [['NOT_REQUIRED','LIVE_RECONCILIATION_NOT_VERIFIED'],['BLOCKED','LIVE_RECONCILIATION_REQUIRED']]) {
@@ -488,7 +495,7 @@ require('./helpers').runIsolatedSuites({
       assert.equal(configurations[0].paperBalance,0);assert.equal(configurations[0].policy.riskProfile,'BALANCED');
       assert.deepEqual(configurations[0].policy.strategyPolicies,require('../src/services/policy').factoryPolicy().strategyPolicies,'fresh db:init creates the canonical strategic defaults directly');
       assert.equal(configurations[0].policy.regimeMinTimeframeEfficiency,.1);
-      assert.equal(configurations[0].policy.topN,75);assert.equal(configurations[0].policy.minQuoteVolume,5000000);assert.equal(configurations[0].policy.allocatedCapital,0);assert.equal(configurations[0].policy.policyFingerprint,require('../src/services/policy').policyFingerprint(configurations[0].policy));
+      assert.equal(configurations[0].policy.topN,100);assert.equal(configurations[0].policy.watchN,25);assert.equal(configurations[0].policy.scanMinutes,3);assert.equal(configurations[0].policy.watchMinResidenceMinutes,10);assert.equal(configurations[0].policy.minQuoteVolume,5000000);assert.equal(configurations[0].policy.allocatedCapital,0);assert.equal(configurations[0].policy.policyFingerprint,require('../src/services/policy').policyFingerprint(configurations[0].policy));
       configurations[0].policy=require('../src/services/policy').mergePolicy({allocatedCapital:98,strategyPolicies:{TREND_PULLBACK:{minScore:61}}});await initialize(db);assert.equal(configurations[0].policy.strategyPolicies.TREND_PULLBACK.minScore,61,'db:init preserves explicitly saved settings');
       assert.equal(indexes.get('Positions').length,2);
       delete tables.get('Configurations').policy;

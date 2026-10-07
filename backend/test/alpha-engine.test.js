@@ -295,7 +295,7 @@ require('./helpers').runIsolatedSuites({
     test('canonical defaults have fixed Score weights, current strategic values and unchanged risk/scanner/Learning',()=>{
      const {factoryPolicy,policyFingerprint,SCORE_WEIGHTS}=service('policy'),p=factoryPolicy();
      assert.equal(p.minScore,55);assert.deepEqual(SCORE_WEIGHTS,{regime:10,setup:15,momentum:30,structure:10,rewardRisk:20,liquidity:10,volume:5});
-     assert.equal(p.topN,75);assert.equal(p.watchN,15);assert.equal(p.scanMinutes,3);assert.equal(p.minQuoteVolume,5e6);assert.equal(p.symbolCooldownMinutes,20);
+     assert.equal(p.topN,100);assert.equal(p.watchN,25);assert.equal(p.scanMinutes,3);assert.equal(p.minQuoteVolume,5e6);assert.equal(p.symbolCooldownMinutes,20);
      assert.equal(p.minimumSampleSize,50);assert.equal(p.learningWindowTrades,500);assert.equal(p.learningHalfLifeDays,90);assert.equal(p.learningConfidenceAware,true);
      for(const [key,value]of Object.entries(service('risk-profiles').presets.BALANCED))assert.equal(p[key],value,key);
      assert.equal(p.policyFingerprint,policyFingerprint(p));assert.equal(policyIssues(p).length,0);
@@ -513,15 +513,23 @@ require('./helpers').runIsolatedSuites({
       assert.equal(observed.some(event=>event.type==='SCORE_APPROVED'),phase!=='BELOW_ADMISSION');
      }
     });
-    test('Top75 hydration stays at 300 bounded public calls with four scanner workers',async()=>{
+    test('Top100 hydration stays at 400 bounded public calls with four scanner workers',async()=>{
      const Market=service('market'),p=service('policy').factoryPolicy(),now=Date.now(),rows=Array.from({length:120},(_,i)=>({openTime:now-(120-i)*14400000,open:100+i*.1,high:101+i*.1,low:99+i*.1,close:100.5+i*.1,volume:100}));let calls=0,active=0,peak=0,index=0;
      const market=new Market({candles:async args=>{assert.equal(args.limit,120);calls++;active++;peak=Math.max(peak,active);await new Promise(resolve=>setImmediate(resolve));active--;return rows;}},()=>{},()=>{});
      await Promise.all(Array.from({length:4},async()=>{while(index<p.topN)await market.hydrate('TEST'+index++);}));
-     assert.equal(calls,300);assert.ok(peak<=16);assert.equal(calls*2,600);assert.equal(market.books.size,75);
+     assert.equal(calls,400);assert.ok(peak<=16);assert.equal(calls*2,800);assert.equal(market.books.size,100);
+    });
+    test('scanner limits accept 100/25 and enforce integer counts and Watch within Top',()=>{
+     const p=service('policy').factoryPolicy(),{policyLimits}=service('policy-validation');
+     assert.equal(policyLimits.topN.max,100);assert.equal(policyLimits.watchN.max,25);
+     assert.equal(policyIssues(p).length,0);
+     for(const patch of [{topN:101},{watchN:26},{topN:24,watchN:25},{topN:0},{watchN:0},{topN:99.5},{watchN:24.5},{topN:NaN},{watchN:Infinity}])assert.ok(policyIssues({...p,...patch}).length,JSON.stringify(patch));
+     for(const patch of [{topN:25,watchN:25},{topN:1,watchN:1},{topN:100,watchN:25}])assert.equal(policyIssues({...p,...patch}).length,0);
+     assert.deepEqual([p.scanMinutes,p.minQuoteVolume,p.watchMinResidenceMinutes,p.maxSpreadPct,p.maxFundingAbs],[3,5e6,10,.12,.002]);
     });
     test('universe admits 5M, diagnoses every gate and ranks suitability without megacap volume dominance',async()=>{
       const Universe=service('universe'),p=service('policy').factoryPolicy(),symbols=[],tickers=[],books=[],funding=[];
-      assert.equal(p.minQuoteVolume,5e6);assert.equal(p.topN,75);assert.equal(p.watchN,15);assert.equal(p.scanMinutes,3);
+      assert.equal(p.minQuoteVolume,5e6);assert.equal(p.topN,100);assert.equal(p.watchN,25);assert.equal(p.scanMinutes,3);
       const filters=[{filterType:'PRICE_FILTER',tickSize:'.01'},{filterType:'LOT_SIZE',minQty:'.01',maxQty:'1000',stepSize:'.01'},{filterType:'MIN_NOTIONAL',notional:'5'}];
       assert.equal(Universe.validFilters([...filters,{filterType:'MARKET_LOT_SIZE',stepSize:'0'}]),true,'matches Binance LOT_SIZE fallback');
       assert.equal(Universe.validFilters([...filters.slice(0,2),{filterType:'NOTIONAL',minNotional:'5'}]),true);
@@ -542,10 +550,10 @@ require('./helpers').runIsolatedSuites({
     test('Watch uses capped liquidity, replaces clearly inferior residents and retains stable close candidates',()=>{
       const Scanner=service('scanner'),scanner=new Scanner(),f=features(),regime={confidence:70},preview={proximity:60};
       assert.deepEqual(scanner.priority({...market,quoteVolume:20e6},f,regime,preview),scanner.priority({...market,quoteVolume:1e10},f,regime,preview));
-      const rows=Array.from({length:20},(_,i)=>({symbol:'TEST'+String(i).padStart(2,'0'),watchPriorityScore:90-i}));
-      const selected=scanner.choose([...rows,rows[0]],new Map([['TEST19',start-1000],['TEST15',start-1000]]),15,600000,start);
-      assert.equal(selected.length,15);assert.equal(new Set(selected.map(x=>x.symbol)).size,15);assert.equal(selected.some(x=>x.symbol==='TEST15'),true);
-      const inferior={symbol:'WORST',watchPriorityScore:20};assert.equal(scanner.choose([...rows,inferior],new Map([['WORST',start-1000]]),15,600000,start).some(x=>x.symbol==='WORST'),false);
+      const rows=Array.from({length:35},(_,i)=>({symbol:'TEST'+String(i).padStart(2,'0'),watchPriorityScore:90-i}));
+      const selected=scanner.choose([...rows,rows[0]],new Map([['TEST29',start-1000],['TEST25',start-1000]]),25,600000,start);
+      assert.equal(selected.length,25);assert.equal(new Set(selected.map(x=>x.symbol)).size,25);assert.equal(selected.some(x=>x.symbol==='TEST25'),true);assert.equal(selected.some(x=>x.symbol==='TEST29'),true);
+      const inferior={symbol:'WORST',watchPriorityScore:20};assert.equal(scanner.choose([...rows,inferior],new Map([['WORST',start-1000]]),25,600000,start).some(x=>x.symbol==='WORST'),false);
     });
     test('execution depth validates order size, both sides, spread, slippage and freshness with one public GET',async()=>{
       const Binance=service('binance'),{assessDepth}=Binance,p=service('policy').factoryPolicy();
@@ -574,6 +582,18 @@ require('./helpers').runIsolatedSuites({
         strategies:{preview:()=>({selections:[],proximity:30})},scanner:new Scanner(),watchRows:[],watchResidence:new Map(),features:new Map(),regimes:new Map(),journal:async()=>{},events:{add:async()=>{}}});
       const scan=await e.scan();assert.equal(scan.analyzed,1);assert.equal(e.lastAnalyzedCount,1);assert.equal(saved.length,1);assert.equal(scan.eligible,1);
       assert.equal(e.scanDiagnostics.analyzedAttempted,2);assert.equal(e.scanDiagnostics.excludedByData,1);assert.deepEqual(e.scanDiagnostics.analysisDataFailures,['BAD']);assert.equal(rows[1].reason,'INSUFFICIENT_DATA');
+    });
+    test('Top100 scan coalesces, keeps four workers and subscribes Watch25 plus open positions',async()=>{
+      const Engine=service('engine'),Scanner=service('scanner'),p=service('policy').factoryPolicy(),e=Object.create(Engine.prototype),saved=[],watched=[];
+      const rows=Array.from({length:100},(_,i)=>({...market,symbol:'TEST'+i,eligible:true,exclusionReasons:[]}));let calls=0,active=0,peak=0;
+      resetModels({Position:{findAll:async()=>[{symbol:'PROTECTED_A'},{symbol:'PROTECTED_B'},{symbol:'TEST0'}]},MarketSnapshot:{create:async x=>saved.push(x)}});
+      Object.assign(e,{binance:{publicRequestCount:0},config:async()=>({mode:'PAPER',state:'PAUSED',settlementAsset:'USDT',policy:p}),
+        universe:{total:100,rows,diagnostics:{eligibleByLiquidity:100,excludedByData:0},refresh:async policy=>{assert.equal(policy.topN,100);return rows;}},
+        market:{active:true,streams:new Map(),hydrate:async()=>{calls++;active++;peak=Math.max(peak,active);await new Promise(resolve=>setImmediate(resolve));active--;},features:()=>features(),watch:async symbols=>watched.push(symbols)},
+        strategies:{preview:()=>({selections:[],proximity:30})},scanner:new Scanner(),watchRows:[],watchResidence:new Map(),features:new Map(),regimes:new Map(),journal:async()=>{},events:{add:async()=>{}}});
+      const results=await Promise.all([e.scan(),e.scan()]);assert.deepEqual(results[0],results[1]);assert.equal(results[0].analyzed,100);assert.equal(calls,100);assert.equal(saved.length,100);assert.equal(peak,4);
+      assert.equal(e.watchRows.length,25);assert.equal(new Set(e.watchRows.map(x=>x.symbol)).size,25);assert.equal(watched.length,1);assert.equal(watched[0].length,27);assert.equal(new Set(watched[0]).size,27);
+      for(const symbol of ['PROTECTED_A','PROTECTED_B','TEST0'])assert.ok(watched[0].includes(symbol));assert.equal(e.scanPromise,null);
     });
 
   },
