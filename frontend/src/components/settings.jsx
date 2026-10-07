@@ -175,14 +175,13 @@ export function FuturesSettings({ connections }) {
     [reset, setReset] = useState(false),
     [resetCapital, setResetCapital] = useState(100),
     [restore, setRestore] = useState(false),
-    [capitalBaseMode, setCapitalBaseMode] = useState('CONTINUE'),
+    [resetQuote,setResetQuote] = useState(null),
     [confirmCapitalBase, setConfirmCapitalBase] = useState(false),
     [capitalAvailable,setCapitalAvailable]=useState(null);
   useEffect(() => {
     if (r.data) {
       setDraft(structuredClone(r.data.policy));
       setAsset(r.data.settlementAsset);
-      setCapitalBaseMode('CONTINUE');
       setCapitalAvailable(r.data.capitalAvailability || null);
     }
   }, [r.data]);
@@ -233,7 +232,6 @@ export function FuturesSettings({ connections }) {
         revision: c.revision,
         settlementAsset: asset,
         policy: patch,
-        capitalBaseMode,
       });
       setConfirmCapitalBase(false);
       await r.reload();
@@ -244,6 +242,22 @@ export function FuturesSettings({ connections }) {
     } finally {
       setBusy(false);
     }
+  }
+  async function prepareInitialReset() {
+    setBusy(true);setError(null);
+    try {
+      const quote=await api.get('/config');
+      if (quote.resetInitialBalanceSupported!==true || !quote.capitalBaseAccess?.eligible || quote.capitalAvailability?.settlementAsset!==asset || !(quote.capitalAvailability?.maxAssignableCapital>0))
+        throw Object.assign(Error('Detenga el motor, espere la conciliación y confirme el saldo Binance.'),{code:'LIVE_RECONCILIATION_REQUIRED'});
+      setResetQuote(quote);setResetCapital(Math.min(Number(draft.allocatedCapital)||quote.capitalAvailability.maxAssignableCapital,quote.capitalAvailability.maxAssignableCapital));setConfirmCapitalBase(true);
+    }catch(e){setError(e);}finally{setBusy(false);}
+  }
+  async function resetInitialBalance() {
+    setBusy(true);setError(null);
+    try {
+      await api.put('/config',{revision:resetQuote.revision,settlementAsset:asset,policy:{allocatedCapital:Number(resetCapital)},resetInitialBalance:true,confirmResetInitialBalance:true});
+      setConfirmCapitalBase(false);await r.reload();await refresh();setSaved(true);
+    }catch(e){setError(e);}finally{setBusy(false);}
   }
   async function changeMode() {
     setBusy(true);
@@ -326,27 +340,23 @@ export function FuturesSettings({ connections }) {
             </h3>
             <p>
               {c.mode === "PAPER"
-                ? "La primera asignación crea una cuenta simulada. Una vez iniciada, cambiar su capital requiere reiniciar únicamente PAPER Futuros."
-                : "Capital asignado es una autorización. Guardarlo conserva el capital inicial y el PnL de la etapa actual."}
+                ? "La primera asignación establece el saldo inicial simulado. Cambiar el capital asignado conserva el rendimiento."
+                : "Guardar capital o perfil conserva el saldo inicial, el resultado y las estadísticas. STOP y PLAY pausan y reanudan la misma medición."}
             </p>
           </div>
         </div>
         {c.mode==='LIVE' && <div className="capital-availability">
           <div>
-            <p>Disponible para asignar: <strong>{capitalAvailable?.settlementAsset===asset ? money(capitalAvailable.maxAssignableCapital,asset) : 'Pendiente de confirmar'}</strong></p>
-            {capitalAvailable?.settlementAsset===asset && <small>Saldo libre Binance: {num(capitalAvailable.accountAvailable,8,8)} {asset}. El máximo incluye el capital reservado por posiciones propias y se redondea hacia abajo.</small>}
+            <p>Máximo asignable: <strong>{capitalAvailable?.settlementAsset===asset ? money(capitalAvailable.maxAssignableCapital,asset) : 'Pendiente de confirmar'}</strong></p>
+            {capitalAvailable?.settlementAsset===asset && <small>Disponible Binance: {num(capitalAvailable.accountAvailable,8,8)} {asset}. El máximo incluye el capital reservado por posiciones propias y se redondea hacia abajo.</small>}
           </div>
           <Button variant="ghost" disabled={disabled || busy} onClick={loadMaximumCapital}>Usar máximo disponible</Button>
         </div>}
-        {c.mode==='LIVE' && <FormField label="Base de rendimiento" description="Una nueva base conserva el historial y los límites de seguridad. Binance confirma el capital al guardar.">
-          <select aria-label="Base de rendimiento" value={capitalBaseMode}
-            disabled={disabled || busy || !c.capitalBaseAccess?.eligible || asset!==c.settlementAsset}
-            onChange={e=>{setCapitalBaseMode(e.target.value);setSaved(false);}}>
-            <option value="CONTINUE">Mantener historial actual</option>
-            <option value="NEW_BASE">Iniciar nueva base con este capital</option>
-          </select>
+        {c.mode==='LIVE' && <div className="configuration-note">
+          <Button variant="stop" disabled={disabled || busy || c.resetInitialBalanceSupported!==true || !c.capitalBaseAccess?.eligible || asset!==c.settlementAsset} onClick={prepareInitialReset}>Resetear saldo inicial</Button>
+          <p>Comienza una medición desde cero. Conserva el historial y los bloqueos de seguridad.</p>
           {!c.capitalBaseAccess?.eligible && c.capitalBaseAccess?.reason && <small>{c.capitalBaseAccess.reason}</small>}
-        </FormField>}
+        </div>}
       </Card>
       <Card title="Riesgo">
         <FormField
@@ -576,7 +586,7 @@ export function FuturesSettings({ connections }) {
           </>
         )}
       </AdvancedSection>
-      {error && <ErrorState error={error} />}{" "}
+      {error && !confirmCapitalBase && <ErrorState error={error} />}{" "}
       {saved && <Saved>Configuración Futuros guardada.</Saved>}
       <div className="save-bar">
         <span>Guardar no inicia el motor.</span>
@@ -584,15 +594,17 @@ export function FuturesSettings({ connections }) {
           variant="primary"
           disabled={disabled}
           loading={busy}
-          onClick={()=>capitalBaseMode==='NEW_BASE' ? setConfirmCapitalBase(true) : save()}
+          onClick={save}
         >
           Guardar cambios
         </Button>
       </div>
-      {confirmCapitalBase && <ConfirmModal title="Nueva base de capital" close={()=>!busy && setConfirmCapitalBase(false)}
-        loading={busy} onConfirm={save} confirmLabel="Guardar nueva base">
-        <p>La nueva etapa comenzará con {money(draft.allocatedCapital,asset)} y PnL cero, si Binance confirma los fondos.</p>
-        <p>El historial y los bloqueos de riesgo se conservan.</p>
+      {confirmCapitalBase && <ConfirmModal title="Resetear saldo inicial" close={()=>!busy && setConfirmCapitalBase(false)}
+        loading={busy} disabled={busy || !(Number(resetCapital)>0) || Number(resetCapital)>resetQuote?.capitalAvailability?.maxAssignableCapital} onConfirm={resetInitialBalance} confirmLabel="Comenzar desde este saldo">
+        <p>Resultado, costos, estadísticas y contadores de esta medición comenzarán desde cero. El historial y los bloqueos financieros se conservan.</p>
+        <p>Disponible Binance: {money(resetQuote?.capitalAvailability?.accountAvailable,asset)} · Máximo asignable: {money(resetQuote?.capitalAvailability?.maxAssignableCapital,asset)}</p>
+        <FormField label="Capital inicial"><NumericInput aria-label="Capital inicial" value={resetCapital} min={0.01}
+          max={resetQuote?.capitalAvailability?.maxAssignableCapital} disabled={busy} onValueChange={setResetCapital} /></FormField>
         {error && <ErrorState error={error} />}
       </ConfirmModal>}
       <AdvancedSection

@@ -561,7 +561,7 @@ require('./helpers').runIsolatedSuites({
       exitExecution.closePaper = async (p, price, reason, fraction) => { closes.push({ id: p.id, reason, fraction }); await p.update({ partialTaken: fraction < 1, remainingQuantity: p.remainingQuantity * (1 - fraction) }); };
       const exits = new ExitManager(exitExecution, events);
       const engine = Object.create(Engine.prototype);
-      Object.assign(engine, { config: async () => bot, events, exits, binance: {}, opportunities: new Map(), stateEpoch: 0, execution: {}, market: { connected: true, watch: async symbols => watched.push(symbols), fresh: () => true, features: () => ({ '5m': {} }), stop: () => assert.fail('positions must remain subscribed') }, scan: async () => {}, snapshot: async () => ({ state: bot.state }), watchRows: [], restoreCooldowns: async () => {} });
+      Object.assign(engine, { config: async () => bot, events, exits, binance: {}, opportunities: new Map(), stateEpoch: 0, execution: {}, market: { connected: true, snapshot:()=>({state:'CONNECTED',globalFresh:true}),watch: async symbols => watched.push(symbols), fresh: () => true, features: () => ({ '5m': {} }), stop: () => assert.fail('positions must remain subscribed') }, scan: async () => {}, snapshot: async () => ({ state: bot.state }), watchRows: [], restoreCooldowns: async () => {} });
       const risk = new PortfolioRiskEngine();
       const state = () => risk.state('PAPER', engine.policy(bot), { capital: 10000, accountEquity: 10000, botEquity: 10000, initialEquity: 10000, accountAvailable: 10000, peakBotEquity: 10000 }, positions);
       const plan = async (candidate = op) => risk.plan(candidate, engine.policy(bot), await state(), positions, new Map(), exchange);

@@ -15,7 +15,7 @@ const db = require("./models"),
   { mergePolicy } = require("./services/policy");
 const { scope, resetPaper, decisionsPage, validateAllocation } = require('./services/environment');
 const { opportunitiesCounts, opportunitiesPage, opportunityDetail } = require('./services/decision-view');
-const { initializePaper, transferPaperSettlement } = require('./services/accounting');
+const { initializePaper, transferPaperSettlement, reportingStatistics } = require('./services/accounting');
 const { scannerView } = require('./services/scanner-view');
 const connectionDiagnostics = require('./services/connection-diagnostics');
 const { safeException, installProcessHandlers, journal } = require('./services/runtime-safety');
@@ -253,15 +253,21 @@ async function main() {
       const reasonCode = transitioning ? 'CONTEXT_BUSY' : bot.state !== 'STOPPED' ? 'ENGINE_MUST_STOP' : null;
       const reason = transitioning ? 'Espere a que termine la transición del motor.' : bot.state !== 'STOPPED' ? `Detenga el motor para editar; está ${bot.state === 'RUNNING' ? 'en marcha' : bot.state === 'PAUSED' ? 'pausado' : 'en estado ' + bot.state}.` : null;
       const positionReason = managedOpenPositions ? 'V3 mantiene posiciones propias abiertas. Ciérrelas antes de cambiar el entorno o la moneda.' : null;
+      const resetSafety=bot.mode==='LIVE' ? engine.currentLiveSafety(bot) : null;
+      const resetReady=bot.mode==='LIVE' && editable && !managedOpenPositions && cfg.databaseLeaseReady===true &&
+        resetSafety?.state==='CONFIRMED' && engine.reconciliationStatus(bot).state==='CONFIRMED' && !engine.accountingWarnings?.length &&
+        !engine.execution?.lock && !engine.execution?.closing?.size && !engine.manualPositionActions && !engine.decisionBusy && !engine.scanPromise &&
+        capitalAvailability && Date.now()-Date.parse(capitalAvailability.observedAt)<=30000;
       res.json({
         mode: bot.mode,
         state: bot.state,
         engineTransition: engine.starting ? 'STARTING' : engine.stopping ? 'STOPPING' : engine.contextBusy ? 'CONFIGURING' : null,
         liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER',
         configurationAccess: { editable, reasonCode, reason, managedOpenPositions, canChangeMode: editable && !managedOpenPositions, canChangeSettlement: editable && !managedOpenPositions, contextChangeReason: reason || positionReason },
-        capitalBaseAccess: { eligible: bot.mode==='LIVE' && editable && !managedOpenPositions,
-          reason: reason || positionReason || null, reconciliation: bot.mode==='LIVE' ? engine.reconciliationStatus(bot).state : null },
+        capitalBaseAccess: { eligible: Boolean(resetReady),
+          reason: reason || positionReason || (!resetReady && bot.mode==='LIVE' ? 'Espere la conciliación, contabilidad y saldo Binance confirmados.' : null), reconciliation: bot.mode==='LIVE' ? engine.reconciliationStatus(bot).state : null },
         capitalAvailability,
+        resetInitialBalanceSupported: true,
         revision: bot.revision,
         settlementAsset: bot.settlementAsset || "USDT",
         configured: Number(bot.policy.allocatedCapital)>0 && (bot.mode==='LIVE'||Number(bot.paperInitialEquity)>0),
@@ -309,10 +315,16 @@ async function main() {
           409,
         );
       const nextMode = req.body.mode || bot.mode, modeChanged = nextMode !== bot.mode;
-      const capitalBaseMode=req.body.capitalBaseMode || 'CONTINUE';
+      const resetInitialBalance=req.body.resetInitialBalance===true;
+      if ((resetInitialBalance || req.body.capitalBaseMode==='NEW_BASE') &&
+          (!resetInitialBalance || req.body.confirmResetInitialBalance!==true))
+        throw fault('Confirme explícitamente Resetear saldo inicial.', 'INITIAL_BALANCE_CONFIRMATION_REQUIRED',409);
+      if (resetInitialBalance && (req.body.applyRiskProfile || Object.keys(req.body.policy || {}).some(key=>key!=='allocatedCapital')))
+        throw fault('Resetear saldo inicial es una acción separada de los demás cambios.', 'INITIAL_BALANCE_RESET_ONLY',409);
+      const capitalBaseMode=resetInitialBalance ? 'NEW_BASE' : req.body.capitalBaseMode || 'CONTINUE';
       if (!['CONTINUE','NEW_BASE'].includes(capitalBaseMode)) throw fault('Seleccione cómo conservar el rendimiento.', 'INVALID_CAPITAL_BASE_MODE');
       if (capitalBaseMode==='NEW_BASE' && (nextMode!=='LIVE' || modeChanged || requestedSettlement!==bot.settlementAsset))
-        throw fault('Seleccione primero el contexto LIVE y su moneda antes de iniciar una nueva base.', 'CAPITAL_BASE_CONTEXT_REQUIRED',409);
+        throw fault('Seleccione primero LIVE y su moneda antes de resetear el saldo inicial.', 'CAPITAL_BASE_CONTEXT_REQUIRED',409);
       if (!["PAPER", "LIVE"].includes(nextMode)) throw fault("Modo inválido.");
       const saved = bot.environmentPolicies?.[nextMode];
       require('./services/policy-context').validatePolicyPayload(req.body,modeChanged ? saved?.policy || mergePolicy({}) : mergePolicy(bot.policy),nextMode);
@@ -320,10 +332,6 @@ async function main() {
       const profiles = require('./services/risk-profiles');
       if (req.body.applyRiskProfile) policy = profiles.applyPreset(policy,req.body.applyRiskProfile);
       policy.riskProfile = profiles.profileName(policy);
-      if(nextMode==='PAPER' && bot.paperInitialEquity!=null && Number(bot.paperInitialEquity)>0) {
-        if(req.body.policy?.allocatedCapital!=null && Number(req.body.policy.allocatedCapital)!==Number(bot.paperInitialEquity))throw fault('Para cambiar el capital PAPER utilice Reiniciar PAPER. Guardar límites no modifica el saldo ni el experimento actual.','PAPER_CAPITAL_REQUIRES_RESET',409);
-        policy.allocatedCapital=Number(bot.paperInitialEquity);
-      }
       policy=mergePolicy(policy);
       engine.validatePolicy(policy, { allowUnallocatedCapital: true });
       const nextSettlement = requestedSettlement;
@@ -369,8 +377,8 @@ async function main() {
         if (engine.execution?.lock || engine.execution?.closing?.size || engine.manualPositionActions || engine.decisionBusy || engine.scanPromise || engine.databaseBlocked)
           throw fault('Espere a que termine la operación pendiente del motor.', 'CONTEXT_BUSY',409);
         const own=await db.Position.findAll({where:{mode:'LIVE',managedByBot:true}});
-        if (own.some(p=>p.status!=='CLOSED' || Number(p.remainingQuantity || 0)!==0))
-          throw fault('La nueva base requiere no tener posiciones propias ni entradas pendientes.', 'MANAGED_POSITION_OPEN',409);
+        if (own.some(p=>!['CLOSED','ENTRY_FAILED'].includes(p.status) || Number(p.remainingQuantity || 0)!==0))
+          throw fault('Resetear saldo inicial requiere no tener posiciones propias ni entradas pendientes.', 'MANAGED_POSITION_OPEN',409);
       }
       if (nextMode === 'LIVE' && Number(policy.allocatedCapital) > 0) {
         // Selecting the read-only LIVE context is not permission to trade.
@@ -397,7 +405,7 @@ async function main() {
       if (capitalBaseMode==='NEW_BASE') {
         await bot.reload({transaction,lock:transaction.LOCK.UPDATE});
         if (bot.state!=='STOPPED' || req.body.revision==null || Number(req.body.revision)!==Number(bot.revision))
-          throw fault('La configuración cambió. Recargue antes de confirmar la nueva base.', 'CONFIG_CONTEXT_CHANGED',409);
+          throw fault('La configuración cambió. Recargue antes de confirmar el saldo inicial.', 'CONFIG_CONTEXT_CHANGED',409);
       }
       await bot.update({
         policy,
@@ -698,7 +706,7 @@ async function main() {
         positions,
         assets: snapshot.accountAssets,
         finances: snapshot.finances,
-        statistics: await engine.learning.stats(snapshot.policy.minimumSampleSize, {...snapshot.policy,mode:snapshot.mode,settlementAsset:snapshot.settlementAsset}),
+        statistics: await reportingStatistics(engine.learning,snapshot),
         costs: snapshot.costs,
         watchlist: snapshot.scan.watchlist,
         systemHealth: snapshot.systemHealth,

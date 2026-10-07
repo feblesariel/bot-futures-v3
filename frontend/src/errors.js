@@ -120,7 +120,7 @@ export function presentStartError(error) {
     BINANCE_RATE_LIMIT: 'Binance limitó las consultas. Esperá unos segundos antes de reintentar.',
     RECONCILIATION_IN_PROGRESS: 'El estado de Binance todavía se está verificando.',
     LIVE_RECONCILIATION_REQUIRED: 'El estado de Binance todavía requiere verificación antes de iniciar.',
-    MARKET_NOT_READY: 'Los datos de mercado todavía no están actualizados.',
+    MARKET_NOT_READY: 'No fue posible obtener datos de mercado actualizados.',
     MARKET_WS_STALE: 'Los datos de mercado todavía no están actualizados.',
     FUTURES_NOT_CONFIGURED: 'Asigná capital y revisá la configuración antes de iniciar.',
     LIVE_ACCOUNT_UNAVAILABLE: 'No se pudo confirmar el capital de Binance. Actualizá la cuenta antes de iniciar.',

@@ -893,11 +893,11 @@ class AutonomousEngine {
       const policy = this.policy(bot);
       if (!(Number(bot.policy.allocatedCapital)>0)) throw Object.assign(Error('Configure el capital de Futuros antes de iniciar.'), {code:'FUTURES_NOT_CONFIGURED',status:409});
       this.validatePolicy(policy);
-      let startRevision;
-      if (bot.mode === "LIVE") {await this.livePreflight(confirmLive, policy);startRevision=this.execution.revision||0;}
-      await this.events.add('ENGINE_START_PREFLIGHT_CONFIRMED', 'Preflight de inicio confirmado.', 'INFO',
-        { attemptId: this.startAttempt.id, at: new Date().toISOString(), executionRevision: startRevision,
-          configurationRevision: bot.revision, reconciliation: bot.mode === 'LIVE' ? this.reconciliationStatus(bot) : null });
+      const startRevision=bot.mode==='LIVE' ? this.execution.revision || 0 : undefined;
+      if (bot.mode === 'LIVE') {
+        if (!confirmLive) throw Object.assign(Error('Confirme el uso de fondos reales.'), {code:'LIVE_CONFIRMATION_REQUIRED',status:409});
+        if (!cfg.liveEnabled) throw Object.assign(Error('LIVE no está autorizado por el servidor.'), {code:'LIVE_TRADING_GUARD',status:409});
+      }
       await db.sequelize.authenticate();
       await this.setState("STARTING", "Cargando mercado y cartera.");
       startEpoch=this.stateEpoch;
@@ -918,17 +918,7 @@ class AutonomousEngine {
           { code: "NO_ELIGIBLE_SETTLEMENT_CONTRACTS", status: 409 },
         );
       await this.market.watch(watch);
-      for (let i = 0; i < 120 && !this.market.connected; i++) await wait(250);
-      if (
-        !this.market.connected ||
-        !watch.every(
-          (symbol) => this.market.fresh(symbol) && this.market.features(symbol),
-        )
-      )
-        throw Object.assign(
-          Error("Market WS no entregó datos multi-timeframe recientes."),
-          { status: 503, code: "MARKET_NOT_READY" },
-        );
+      await this.waitForStartMarket(watch, startEpoch);
       if (this.databaseBlocked || cfg.databaseLeaseReady !== true)
         throw Object.assign(Error('El lease se perdió durante START.'), { code: 'DATABASE_LEASE_LOST' });
       if (bot.mode === 'LIVE') {
@@ -937,8 +927,12 @@ class AutonomousEngine {
         // financial evidence rather than treating an overlapping read as failure.
         await this.livePreflight(confirmLive, policy);
       }
-      if (!this.market.connected || !watch.every(symbol => this.market.fresh(symbol) && this.market.features(symbol)))
-        throw Object.assign(Error('Market WS perdió frescura durante la validación final.'), { status: 503, code: 'MARKET_NOT_READY' });
+      await this.waitForStartMarket(watch, startEpoch);
+      // Preserve the second financial authorization and the original revision
+      // fence. Preparing market data never authorizes an execution mutation.
+      if (bot.mode==='LIVE') await this.livePreflight(confirmLive,policy);
+      await this.events.add('ENGINE_START_PREFLIGHT_CONFIRMED', 'Preflight de inicio confirmado.', 'INFO',
+        {attemptId:this.startAttempt.id,at:new Date().toISOString(),executionRevision:startRevision,configurationRevision:bot.revision});
       this.startAttempt.phase = 'COMMIT';
       this.execution.recoveryGate=true;
       try {
@@ -953,6 +947,7 @@ class AutonomousEngine {
             throw Object.assign(Error('El estado de ejecución cambió durante START. Se debe volver a verificar.'),
               { code: 'LIVE_RECONCILIATION_REQUIRED', status: 409, startGate: gate, details: gate });
         }
+        if (!this.startMarketReady(watch)) throw Object.assign(Error('No fue posible obtener datos de mercado actualizados.'), {code:'MARKET_NOT_READY',status:503,expectedGuard:true});
         await this.setState("RUNNING", "Autonomous Engine iniciado.",{expectedFrom:'STARTING',expectedEpoch:startEpoch,expectedExecutionRevision:startRevision});
         if(bot.mode==='LIVE' && this.stateEpoch===startEpoch+1)this.lastResolvedExecutionRevision=startRevision;
       } finally {this.execution.recoveryGate=false;}
@@ -1011,6 +1006,25 @@ class AutonomousEngine {
     } finally {
       this.starting = false;
     }
+  }
+  startMarketReady(watch) {
+    // Same strict healthy majority as runtime. Minority stale symbols remain
+    // ineligible through the unchanged per-symbol admission / final POST gate.
+    const ready=watch.filter(symbol=>this.market.fresh(symbol) && this.market.features(symbol)).length;
+    return this.marketReady() && ready > watch.length-ready;
+  }
+  async waitForStartMarket(watch, epoch, timeoutMs = this.startMarketTimeoutMs ?? 30000) {
+    // Keep the existing 30s market budget, but wait for actual usable context,
+    // not a transport flag that becomes true before every subscription loads.
+    const deadline=this.startAttempt.marketDeadlineAt ? Date.parse(this.startAttempt.marketDeadlineAt) : Date.now()+timeoutMs;
+    this.startAttempt.marketDeadlineAt=new Date(deadline).toISOString();
+    this.startAttempt.phase='MARKET';
+    while (!this.startMarketReady(watch)) {
+      if (this.stateEpoch!==epoch || this.stopping) throw Object.assign(Error('Inicio cancelado por un cambio de estado.'), {code:'ENGINE_BUSY',status:409,expectedGuard:true});
+      if (Date.now()>=deadline) throw Object.assign(Error('No fue posible obtener datos de mercado actualizados.'), {code:'MARKET_NOT_READY',status:503,expectedGuard:true});
+      await wait(Math.min(250,Math.max(1,deadline-Date.now())));
+    }
+    this.startAttempt.phase='VALIDATING';
   }
   async waitForLiveStartReconciliation(timeoutMs = 15000) {
     const pending = this.liveReconciliationPromise;
@@ -3064,7 +3078,7 @@ class AutonomousEngine {
         db.sequelize.literal('NOT EXISTS (SELECT 1 FROM Decisions AS retainedDecision WHERE retainedDecision.opportunityId = Opportunities.id)'),
       ] }, limit: 1000, transaction });
       await db.MarketSnapshot.destroy({ where: { mode, createdAt: cutoff(retentionDays.snapshots), [Op.or]: [{ cycleId: null }, { cycleId: { [Op.ne]: this.cycleId || '' } }] }, limit: 1000, transaction });
-      await db.Event.destroy({ where: { mode, createdAt: cutoff(retentionDays.operationalEvents), type: { [Op.notIn]: ['CAPITAL_ALLOCATION_CHANGE', 'PAPER_SETTLEMENT_CHANGE', 'REINVESTMENT_SIMPLIFIED', 'TELEGRAM_DELIVERY', 'TELEGRAM_RISK_STATE', 'POLICY_DEFAULTS_RESTORED'] }, [Op.and]: db.sequelize.literal("JSON_EXTRACT(metadata, '$.positionId') IS NULL") }, limit: 1000, transaction });
+      await db.Event.destroy({ where: { mode, createdAt: cutoff(retentionDays.operationalEvents), type: { [Op.notIn]: ['CAPITAL_ALLOCATION_CHANGE', 'PAPER_SETTLEMENT_CHANGE', 'REINVESTMENT_SIMPLIFIED', 'TELEGRAM_DELIVERY', 'TELEGRAM_RISK_STATE', 'TELEGRAM_INCIDENT', 'TELEGRAM_PENDING', 'CAPITAL_BASE_STARTED', 'POLICY_DEFAULTS_RESTORED'] }, [Op.and]: db.sequelize.literal("JSON_EXTRACT(metadata, '$.positionId') IS NULL") }, limit: 1000, transaction });
     });
     this.lastRetentionAt.set(mode, now);
   }

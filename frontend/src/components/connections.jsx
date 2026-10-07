@@ -3,7 +3,7 @@ import { api } from '../api';
 import { useApiResource } from '../trading-context';
 import { PageHeader, Card, Badge, Button, FormField, ErrorState, LoadingState, AdvancedSection, Alert, Modal, DataTimestamp } from './ui';
 
-const notifications = { engine: 'Inicio, detención y recuperación', entry: 'Posición abierta', partial: 'Parcial realizada', protection: 'Stop y protección', close: 'Posición cerrada', risk: 'Bloqueo de riesgo', incident: 'Incidentes importantes' };
+const notifications = { engine: 'Recuperación de problemas importantes', entry: 'Posición abierta', partial: 'Parcial realizada', close: 'Posición cerrada', risk: 'Bloqueo de riesgo', incident: 'Incidentes importantes' };
 function ConnectionFacts({ rows }) {
   return <dl className="compact-details connection-facts">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
 }

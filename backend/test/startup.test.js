@@ -74,7 +74,7 @@ require('./helpers').runIsolatedSuites({
           this.liveAccount={updatedAt:new Date(),assets:[{asset:'USDT',walletBalance:'97.63424933',accountEquity:'97.63424933',availableBalance:'97.63424933'}]};
         }
         async liveCapitalAvailability(settlementAsset) {
-          return {...require('../src/services/accounting').capitalAvailability({walletBalance:'97.63424933',accountEquity:'97.63424933',accountAvailable:'97.63424933'}),settlementAsset};
+          return {...require('../src/services/accounting').capitalAvailability({walletBalance:'97.63424933',accountEquity:'97.63424933',accountAvailable:'97.63424933',observedAt:new Date().toISOString()}),settlementAsset};
         }
         currentLiveSafety(){return {state:'CONFIRMED'};}
         reconciliationStatus() {
@@ -202,7 +202,7 @@ require('./helpers').runIsolatedSuites({
         // in-memory financial persistence. Ordinary saves never create a stage.
         const savedContext={mode:futures.mode,policy:futures.policy};capitalBasePhase=true;
         const {resetModels,row}=require('./helpers');
-        resetModels({Position:{findAll:async()=>capitalHistory},FinancialAccount:{
+        resetModels({Order:{findAll:async()=>[]},Position:{findAll:async()=>capitalHistory},FinancialAccount:{
           findOne:async()=>capitalStages.at(-1)||null,
           create:async values=>{const stage=row(values);capitalStages.push(stage);return stage;}},
           Event:db.Event});
@@ -211,11 +211,11 @@ require('./helpers').runIsolatedSuites({
         const maximumConfig=await maximumResponse.json();assert.equal(maximumConfig.capitalAvailability.maxAssignableCapital,97.63);
         assert.equal(maximumConfig.policyLimits.allocatedCapital.max,97.63);
         const tooMuch=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,
-          body:JSON.stringify({revision:futures.revision,policy:{allocatedCapital:97.64},capitalBaseMode:'NEW_BASE'})});
+          body:JSON.stringify({revision:futures.revision,policy:{allocatedCapital:97.64},resetInitialBalance:true,confirmResetInitialBalance:true})});
         assert.equal(tooMuch.status,409);const capitalError=await tooMuch.json();assert.equal(capitalError.code,'LIVE_ALLOCATION_EXCEEDS_AVAILABLE');
         assert.equal(capitalError.details.maxAssignableCapital,97.63);assert.equal(capitalStages.length,0);
         const saveCapital=(capitalBaseMode,revision=futures.revision)=>fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,
-          body:JSON.stringify({revision,policy:{allocatedCapital:97.63},capitalBaseMode})});
+          body:JSON.stringify({revision,policy:{allocatedCapital:97.63},capitalBaseMode,...(capitalBaseMode==='NEW_BASE'?{resetInitialBalance:true,confirmResetInitialBalance:true}:{})})});
         let capitalResponse=await saveCapital('CONTINUE');assert.equal(capitalResponse.status,200);assert.equal(capitalStages.length,0);
         assert.equal(calls.reconcileOptions.safetyActions,true);
         capitalHistory[0].status='OPEN_PROTECTED';capitalResponse=await saveCapital('NEW_BASE');

@@ -1,6 +1,83 @@
 // Canonical domain suite. Each case group has its own process because it replaces
 // the CommonJS model/config cache; financial mocks must never leak between groups.
 require('./helpers').runIsolatedSuites({
+  "telegram-simple": () => {
+    const {test}=require('node:test'),assert=require('node:assert/strict');
+    const {service,resetModels,row}=require('./helpers'),Notifications=service('operational-notifications'),{formatNotification}=service('notification-formatters'),{Op}=require('sequelize');
+    function fixture() {
+      let now=Date.now();const sent=[],events=[],positions=[],orders=[],fills=[],bot={mode:'LIVE',settlementAsset:'USDT',state:'DEGRADED'};
+      const matches=(e,w)=>{
+        if(w.type && e.type!==w.type || w.mode && e.mode!==w.mode)return false;
+        const compare=c=>e.metadata[c.attribute.path.split('.').at(-1)]===c.logic;
+        const and=w[Op.and];if(and && !(Array.isArray(and)?and.every(compare):compare(and)))return false;
+        const or=w[Op.or];return !or || or.some(compare);
+      };
+      resetModels({sequelize:{transaction:async fn=>fn({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({})},
+        TelegramConfiguration:{findOne:async()=>({notificationPreferences:{}})},
+        Event:{findOne:async({where})=>events.filter(e=>matches(e,where)).at(-1)||null,findAll:async({where})=>events.filter(e=>matches(e,where)),create:async data=>{const e=row({...data,id:events.length+1,createdAt:new Date(now)});events.push(e);return e;}},
+        Position:{findAll:async()=>positions,findOne:async()=>positions.find(p=>p.status==='OPEN_PROTECTED')||null,findByPk:async id=>positions.find(p=>p.id===id)},
+        Order:{findAll:async()=>orders},Fill:{findAll:async()=>fills}});
+      const engine={config:async()=>bot,execution:{lock:false},market:{fresh:()=>false},marketReady:()=>false,currentLiveSafety:()=>({state:'CONFIRMED'}),positionView:p=>p};
+      const n=new Notifications(engine,{send:async text=>{sent.push(text);return {ok:true};}},{now:()=>now});
+      return {n,engine,bot,sent,events,positions,orders,fills,advance:ms=>now+=ms,now:()=>now};
+    }
+    const data={mode:'LIVE',settlementAsset:'USDT',reason:'MARKET_WS_STALE',market:true};
+    test('important problem is emitted once after grace, one recovery, cooldown and restart retain deduplication',async()=>{
+      const f=fixture();await f.n.incident('market',data);
+      for(let i=0;i<20;i++)await f.n.incident('market',data);
+      assert.equal(f.sent.length,0);f.advance(10001);await f.n.incident('market',data);await f.n.incident('market',data);
+      assert.equal(f.sent.length,1);assert.match(f.sent[0],/Datos de mercado no disponibles/);
+      const restart=new Notifications(f.engine,{send:async text=>{f.sent.push(text);return {ok:true};}},{now:f.now});
+      await restart.incident('market',data);assert.equal(f.sent.length,1);
+      await restart.incident('market',{...data,normalOperation:true},{recovered:true});await restart.incident('market',data,{recovered:true});
+      assert.equal(f.sent.length,2);assert.match(f.sent[1],/Operación normal restablecida/);
+      await restart.incident('market',data);f.advance(11000);await restart.incident('market',data);assert.equal(f.sent.length,2);
+    });
+    test('micro incident has neither alert nor recovery; safety critical incident alerts immediately',async()=>{
+      const f=fixture();await f.n.incident('market',data);f.advance(10);await f.n.incident('market',data,{recovered:true});
+      assert.equal(f.sent.length,0);
+      await f.n.incident('lease',{...data,market:false,reason:'LEASE_LOST'},{immediate:true,type:'CRITICAL'});assert.equal(f.sent.length,1);
+    });
+    test('ambiguous Telegram delivery does not retry or duplicate across sweep/restart',async()=>{
+      const f=fixture();let posts=0;f.n.telegram.send=async()=>{posts++;throw Error('timeout after acceptance');};
+      await f.n.incident('lease',{...data,market:false,reason:'LEASE_LOST'},{immediate:true,type:'CRITICAL'});
+      await f.n.incident('lease',data);await f.n.flushIncident(f.events.find(e=>e.type==='TELEGRAM_INCIDENT'));
+      assert.equal(posts,1);assert.equal(f.events.find(e=>e.type==='TELEGRAM_DELIVERY').metadata.status,'DELIVERY_UNCONFIRMED');
+    });
+    function trade(f) {
+      const p=row({id:1,mode:'LIVE',managedByBot:true,symbol:'XPLUSDT',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'SHORT',status:'OPEN_PROTECTED',quantity:100,remainingQuantity:100,entryPrice:.09111,currentStop:.09301,targetPrice:.08769,initialRiskUsd:.19,
+        fees:.01,grossPnl:0,netPnl:-.01,funding:0,openedAt:new Date(f.now()+1),updatedAt:new Date(f.now()+1),
+        thesis:{executionState:{fillConfirmed:true,protectionsConfirmed:true,historicalFillState:'CONFIRMED'},commissionAccounting:{status:'VALUED'}}});
+      f.positions.push(p);f.orders.push({id:1,kind:'ENTRY',filledQuantity:100});f.fills.push({id:1,orderId:1,quantity:100,price:.09111,commission:.01,commissionAsset:'USDT',realizedPnl:0,executedAt:p.openedAt});return p;
+    }
+    test('one opening and one message per actual partial; no stop/score/opportunity noise or guessed partial net',async()=>{
+      const f=fixture(),p=trade(f);await f.n.observePosition(p);await f.n.observePosition(p);
+      assert.equal(f.sent.length,1);assert.match(f.sent[0],/^🟢 XPLUSDT · SHORT/);assert.match(f.sent[0],/Retroceso en tendencia/);
+      assert.doesNotMatch(f.sent[0],/Score|UUID|orderId|Leverage|Riesgo|3\.2/);
+      f.orders.push({id:2,kind:'PARTIAL',createdAt:new Date(f.now()+2)});f.fills.push({id:2,orderId:2,quantity:33,price:.09,commission:.01,commissionAsset:'USDT',realizedPnl:.1,executedAt:new Date(f.now()+2)});
+      p.remainingQuantity=67;p.fees=.02;p.grossPnl=.1;p.netPnl=.08;
+      await f.n.observePosition(p);await f.n.observePosition(p);
+      assert.equal(f.sent.length,2);assert.match(f.sent[1],/Cerrado: 33 %/);assert.match(f.sent[1],/Queda abierta: 67 %/);assert.doesNotMatch(f.sent[1],/Resultado:|R:/);
+      for(const type of ['START','STOPPED','PAUSE','STOP','OPPORTUNITY','SCORE','RECONCILIATION'])assert.equal(formatNotification(type,{position:p}),null);
+    });
+    test('close waits for canonical accounting, survives observer restart, sends confirmed NET exactly once',async()=>{
+      const f=fixture(),p=trade(f);f.orders.push({id:2,kind:'CLOSE',createdAt:new Date(f.now()+2)});
+      f.fills.push({id:2,orderId:2,quantity:100,price:.09,commission:.01,commissionAsset:'USDT',realizedPnl:.23,executedAt:new Date(f.now()+2)});
+      Object.assign(p,{status:'CLOSED',remainingQuantity:0,closedAt:new Date(f.now()+2),closeReason:'TAKE_PROFIT',grossPnl:.23,fees:.02,funding:0,netPnl:.21,realizedR:1.95});
+      Object.assign(p.thesis.executionState,{exchangeFlatConfirmed:true,orderResolutionState:'CLOSE_CONFIRMED'});p.thesis.commissionAccounting.status='PENDING';
+      await f.n.observePosition(p);assert.equal(f.sent.length,0);assert.equal(f.events.find(e=>e.type==='TELEGRAM_PENDING').metadata.state,'WAITING');
+      f.advance(20000);const restart=new Notifications(f.engine,{send:async text=>{f.sent.push(text);return {ok:true};}},{now:f.now});
+      p.thesis.commissionAccounting.status='VALUED';await restart.sweep();await restart.sweep();
+      assert.equal(f.sent.length,1);assert.equal(f.sent[0],'✅ XPLUSDT · Cerrada\n\nTake Profit\nResultado: +0,21 USDT\nR: +1,95');
+      assert.equal(f.events.find(e=>e.type==='TELEGRAM_PENDING').metadata.state,'DONE');
+    });
+    test('normal engine transitions and scanner/internal events never notify',async()=>{
+      const f=fixture();
+      for(const type of ['SCANNER_DONE','OPPORTUNITY_CREATED','RECONCILIATION_CONFIRMED'])await f.n.onEvent({type,metadata:{},mode:'LIVE'});
+      for(const to of ['STARTING','STOPPED','PAUSED','RECONCILING'])await f.n.onEvent({type:'ENGINE_STATE_CHANGED',metadata:{to},mode:'LIVE'});
+      assert.equal(f.sent.length,0);assert.equal(f.events.length,0);
+    });
+  },
   "market-selective-recovery": () => {
     const {test}=require('node:test'),assert=require('node:assert/strict');
     const {service,resetModels,row}=require('./helpers'),Market=service('market'),Engine=service('engine');
@@ -421,7 +498,7 @@ require('./helpers').runIsolatedSuites({
       let scans = 0, watches = 0;
       Object.assign(engine, {
         scan: async () => { scans++; }, watchRows: [{ symbol: 'TESTUSDT' }],
-        market: { connected: true, fresh: () => true, features: () => ({ '5m': {} }), watch: async () => { watches++; } },
+        market: { connected: true, snapshot:()=>({state:'CONNECTED',globalFresh:true}),fresh: () => true, features: () => ({ '5m': {} }), watch: async () => { watches++; } },
         telegram: { send: async () => {} }, universe: { rows: [] },
         snapshot: async () => ({ state: bot.state }),
       });
@@ -744,6 +821,38 @@ require('./helpers').runIsolatedSuites({
       require('../src/models').Position.count=async()=>0;
       return f;
     }
+    test('START waits for usable multi-timeframe context after transport connects; later readiness continues once with ZERO ENTRY POST',async()=>{
+      const f=startFixture();let ready=false,validations=0,posts=0;
+      f.engine.startMarketTimeoutMs=1000;
+      f.engine.market.features=()=>ready?{'5m':{}}:null;
+      const validate=f.engine.liveReadiness;
+      f.engine.liveReadiness=async policy=>{validations++;return validate(policy);};
+      f.engine.execution.open=async()=>{posts++;};
+      const starting=f.engine.start(true);
+      try {
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(f.bot.state,'STARTING');assert.equal(f.engine.startAttempt.phase,'MARKET');assert.equal(validations,0);assert.equal(posts,0);
+        await assert.rejects(f.engine.start(true),{code:'ENGINE_BUSY'});
+        ready=true;await starting;
+        assert.equal(f.bot.state,'RUNNING');assert.ok(validations>0);assert.equal(posts,0);
+        assert.equal(f.records.filter(([type])=>type==='ENGINE_START_REQUESTED').length,1);
+      }finally{clearInterval(f.engine.scanTimer);}
+    });
+    test('START uses runtime strict majority; one stale symbol does not reject the other two, a tie blocks',async()=>{
+      const f=startFixture();f.engine.watchRows=['ACEUSDT','BTCUSDT','ETHUSDT'].map(symbol=>({symbol}));
+      f.engine.market.snapshot=()=>({state:'PARTIAL',globalFresh:true});
+      f.engine.market.fresh=symbol=>symbol!=='ACEUSDT';
+      try{await f.engine.start(true);assert.equal(f.bot.state,'RUNNING');
+        assert.equal(f.engine.market.fresh('ACEUSDT'),false);assert.equal(f.engine.startMarketReady(['ACEUSDT','BTCUSDT']),false);
+      }finally{clearInterval(f.engine.scanTimer);}
+    });
+    test('real market preparation timeout fails once, restores STOPPED, preserves baseline and performs ZERO POST',async()=>{
+      const f=startFixture();f.engine.startMarketTimeoutMs=5;f.engine.market.features=()=>null;
+      let validations=0;f.engine.liveReadiness=async()=>{validations++;};
+      await assert.rejects(f.engine.start(true),{code:'MARKET_NOT_READY'});
+      assert.equal(f.bot.state,'STOPPED');assert.equal(validations,0);assert.equal(f.bot.policy.allocatedCapital,100);
+      assert.equal(f.engine.startPromise,null);assert.equal(f.engine.startAttempt.state,'FAILED');
+    });
     test('START awaits the pending private validation, shares its read and reaches RUNNING without orders',async()=>{
       const f=startFixture();let release,reads=0;
       const waiting=new Promise(resolve=>{release=resolve;});
@@ -754,7 +863,7 @@ require('./helpers').runIsolatedSuites({
       const starting=f.engine.start(true);
       try{
         await new Promise(resolve=>setImmediate(resolve));
-        assert.equal(f.bot.state,'STOPPED');assert.equal(reads,1);
+        assert.equal(f.bot.state,'STARTING');assert.equal(reads,1);
         assert.equal(f.engine.binance.privateValidation.state,'VALIDATING');
         await assert.rejects(f.engine.start(true),{code:'ENGINE_BUSY'});
         release();await existing;await starting;
@@ -1682,7 +1791,7 @@ require('./helpers').runIsolatedSuites({
     });
     test('lease/auth/stuck reconciliation generate specific critical notifications even without another engine transition',async()=>{
       const Notifications=service('operational-notifications'),sent=[],bot={mode:'LIVE',settlementAsset:'USDT',state:'DEGRADED'};
-      resetModels({Position:{findAll:async()=>[]}});const n=new Notifications({config:async()=>bot,reconcileTimer:1},{});n.deliver=async(...args)=>sent.push(args);
+      resetModels({Position:{findAll:async()=>[]}});const n=new Notifications({config:async()=>bot,reconcileTimer:1},{});n.deliver=async(...args)=>sent.push(args);n.incident=async(key,data,options)=>n.deliver(key,options.type,data);
       for(const type of ['LEASE_LOST','BINANCE_AUTH_FAILURE','LIVE_RECONCILIATION_TIMEOUT'])await n.onEvent({id:type,type,mode:'LIVE',metadata:{},createdAt:new Date()});
       assert.equal(sent.length,3);assert.deepEqual(sent.map(s=>s[2].reason),['LEASE_LOST','BINANCE_AUTH_FAILURE','RECONCILIATION_TIMEOUT']);assert.ok(sent.every(s=>s[1]==='CRITICAL'));
     });

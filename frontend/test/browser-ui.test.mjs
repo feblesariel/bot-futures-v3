@@ -157,7 +157,7 @@ test(
                   let body='';for await(const chunk of req)body+=chunk;
                   const patch=JSON.parse(body);
                   capitalBaseWrites.push(patch);
-                  if(patch.capitalBaseMode==='NEW_BASE')Object.assign(f.capital,{accountingGeneration:2,initialEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,netPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0,closedNetPnlToday:0});
+                  if(patch.resetInitialBalance===true)Object.assign(f.capital,{accountingGeneration:2,initialEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,netPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0,closedNetPnlToday:0});
                   if(patch.policy?.strategyEngineVersion==='3.2'){
                     strategyConfigWrites.push(patch);
                     f.policy=require('../../backend/src/services/policy').mergePolicy({...f.policy,...patch.policy});
@@ -173,6 +173,7 @@ test(
                     mode: f.mode,
                     state: f.state,
                     configurationAccess: { editable: f.state === 'STOPPED', reason: f.state === 'STOPPED' ? null : 'Usá STOP para editar; PAUSE no alcanza.' },
+                    resetInitialBalanceSupported:true,
                     capitalBaseAccess:{eligible:f.mode==='LIVE' && f.state==='STOPPED' && !f.positions.length,
                       reason:f.positions.length?'Hay posiciones propias abiertas.':null},
                     revision:1,
@@ -517,7 +518,7 @@ test(
             assert.ok(finances['Comisiones acumuladas'].includes('0,27'), 'fees come from overview, not independent portfolio response');
             assert.ok(finances['PnL acumulado'].includes('2,73'));
             assert.equal(await evaluate('document.body.innerText.includes("Neto hoy · UTC")'), true);
-            assert.equal(await evaluate('document.body.innerText.includes("generación PAPER 1")'), true);
+            assert.equal(await evaluate('document.body.innerText.includes("medición actual")'), true);
             await checkFinancialCard(width);
           }
           if (['/','/opportunities'].includes(route)) {
@@ -627,28 +628,30 @@ test(
       }
       f.positions=savedPositions;historyPresentationProbe=false;
       const originalFinancialFixture = structuredClone(f);
+      const previousMaximum=liveMaximum;
       Object.assign(f,{mode:'LIVE',state:'STOPPED',positions:[]});
+      liveMaximum={settlementAsset:f.settlementAsset,walletBalance:f.policy.allocatedCapital,accountEquity:f.policy.allocatedCapital,
+        accountAvailable:f.policy.allocatedCapital,maxAssignableCapital:f.policy.allocatedCapital,observedAt:new Date().toISOString()};
       f.finances.selected.realizedPnlToday=.30;
-      const capitalControl=`document.querySelector('[aria-label="Base de rendimiento"]')`;
-      await call('Page.navigate',{url:origin+'/configuration'});await until(`!!${capitalControl}`);
-      assert.equal(await evaluate(`${capitalControl}.value`),'CONTINUE');
-      assert.equal(capitalBaseWrites.length,0,'opening capital controls never rebases performance');
-      await evaluate(`(()=>{const input=${capitalControl};Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value").set.call(input,"NEW_BASE");input.dispatchEvent(new Event("change",{bubbles:true}));})()`);
-      await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Guardar cambios").click()');
-      await until('!!document.querySelector("[role=dialog]")');assert.equal(capitalBaseWrites.length,0,'new base requires explicit confirmation');
-      assert.ok(await evaluate('document.querySelector("[role=dialog]").textContent.includes("historial y los bloqueos de riesgo se conservan")'));
-      await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent==="Guardar nueva base").click()');
-      await until(`!document.querySelector("[role=dialog]") && ${capitalControl}?.value==="CONTINUE"`);assert.equal(capitalBaseWrites.length,1);assert.equal(capitalBaseWrites[0].capitalBaseMode,'NEW_BASE');
-      assert.equal(await evaluate(`${capitalControl}.value`),'CONTINUE');
-      await call('Page.navigate',{url:origin+'/'});await until('document.body.innerText.includes("resultado de la etapa 2")');
+      const resetButton='[...document.querySelectorAll("button")].find(b=>b.textContent==="Resetear saldo inicial")';
+      await call('Page.navigate',{url:origin+'/configuration'});await until('!!('+resetButton+')');
+      assert.equal(await evaluate(`!!document.querySelector('[aria-label="Base de rendimiento"]')`),false);
+      assert.equal(capitalBaseWrites.length,0,'opening capital controls preserves performance');
+      await evaluate(resetButton+'.click()');await until('!!document.querySelector("[role=dialog]")');
+      assert.equal(capitalBaseWrites.length,0,'reset requires explicit confirmation');
+      assert.ok(await evaluate('document.querySelector("[role=dialog]").textContent.includes("historial y los bloqueos financieros se conservan")'));
+      await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent==="Comenzar desde este saldo").click()');
+      await until('!document.querySelector("[role=dialog]")');assert.equal(capitalBaseWrites.length,1);assert.equal(capitalBaseWrites[0].resetInitialBalance,true);assert.equal(capitalBaseWrites[0].confirmResetInitialBalance,true);
+      await call('Page.navigate',{url:origin+'/'});await until('document.body.innerText.includes("resultado de la medición actual")');
       const todayValue='[...document.querySelectorAll(".financial-results > div")].find(e=>e.querySelector("dt").textContent==="Neto hoy · UTC").querySelector("dd").textContent';
       assert.equal(await evaluate(todayValue),signedMoney(0,f.settlementAsset),'new stage excludes prior-stage daily profit');
       Object.assign(f.capital,{closedNetPnlToday:.20,netPnl:.20,accumulatedPnl:.20});
       f.finances.selected.realizedPnlToday=.50;
       await call('Page.navigate',{url:origin+'/'});
-      await until('document.body.innerText.includes("resultado de la etapa 2")');
+      await until('document.body.innerText.includes("resultado de la medición actual")');
       assert.equal(await evaluate(todayValue),signedMoney(.20,f.settlementAsset),'daily result uses current stage instead of account-wide fills');
       Object.assign(f,originalFinancialFixture);
+      liveMaximum=previousMaximum;
       const financialCases = [
         {name:'zero-paper',mode:'PAPER',today:0,capital:{initialEquity:1000,realizedCapital:1000,botEquity:1000,cashFreeCapital:1000,reservedMargin:0,netPnl:0,unrealizedPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0}},
         {name:'large-live',mode:'LIVE',today:-12345.67,capital:{initialEquity:123456789000,realizedCapital:123469134678.9,botEquity:123469134580.14,cashFreeCapital:123468134678.9,reservedMargin:1000000,netPnl:12345678.9,unrealizedPnl:-98.76,accumulatedPnl:12345580.14,feesAccumulated:9876.54,fundingAccumulated:-12.34}},
@@ -767,7 +770,7 @@ test(
           assert.equal(timestamp.fontSize,'12px'); assert.equal(timestamp.fontWeight,'400'); assert.equal(timestamp.lineHeight,'18px');
           assert.equal(timestamp.color,timestamps[0].color,'shared timestamp styling');
         }
-        assert.ok(rendered.description.includes(f.mode==='PAPER'?'generación PAPER':`resultado de la etapa ${f.capital.accountingGeneration ?? 1}`));
+        assert.ok(rendered.description.includes('resultado de la medición actual'));
         for(const [label,value]of Object.entries({'Patrimonio del bot':c.botEquity,'Capital disponible':c.cashFreeCapital,'Margen reservado':c.reservedMargin})) {
           assert.equal(rendered.metrics[label].value,money(value,asset));
           assert.ok(!/positive|negative/.test(rendered.metrics[label].tone),'neutral capital '+label);
@@ -917,19 +920,26 @@ test(
       assert.ok((await evaluate('document.querySelector(".start-error").innerText')).includes('Validación de Binance pendiente'));
       assert.equal(await evaluate('document.querySelector(".start-error details").open'),false);
       assert.equal(await evaluate('!!document.querySelector(".start-error > .error-state")'),false);
+      startFailure='MARKET_NOT_READY';
+      await evaluate(begin+'.click()');
+      await until('!document.querySelector(".start-error")');
+      assert.ok(await evaluate('[...document.querySelectorAll("[role=dialog] [role=status]")].some(e=>e.textContent.includes("Preparando datos de mercado"))'));
+      await until('!!document.querySelector(".start-error")');
+      assert.ok(await evaluate('document.querySelector(".start-error").textContent.includes("No fue posible obtener datos de mercado actualizados.")'));
+      assert.equal(await evaluate('document.querySelectorAll(".start-error [role=alert],.start-error .error-state").length'),0,'one compact error, no nested red notices');
       startFailure=null;
       await evaluate('(()=>{const b='+begin+';b.click();b.click();})()');
       await until('!document.querySelector(".start-error")');
       assert.equal(await evaluate('[...document.querySelectorAll("[role=dialog] button")].some(b=>b.textContent.trim()==="Iniciando…"&&b.disabled)'),true);
       await until('!document.querySelector("[role=dialog]")');
-      assert.equal(requests.filter(x=>x==='/api/engine/start').length,startRequests+2,'retry sends one fresh START');
+      assert.equal(requests.filter(x=>x==='/api/engine/start').length,startRequests+3,'each retry sends one fresh START');
       assert.equal(f.state,'RUNNING');startDelay=0;f.state='STOPPED';
       f.policy={...f.policy,allocatedCapital:98.13};
       liveMaximum={settlementAsset:'USDT',walletBalance:98.11792171,accountEquity:98.46890767,
         accountAvailable:56.59573719,ownedReservedMargin:41.542956,maxAssignableCapital:98.11,observedAt:new Date().toISOString()};
       startFailure={code:'LIVE_PREFLIGHT_FAILED',message:'Capital configurado superior al máximo utilizable de Binance.',
         details:{checks:[{code:'ALLOCATED_CAPITAL',ok:false,details:{...liveMaximum,allocatedCapital:98.13}}]}};
-      await call('Page.navigate',{url:origin+'/configuration'});await until('document.body.innerText.includes("Disponible para asignar:")');
+      await call('Page.navigate',{url:origin+'/configuration'});await until('document.body.innerText.includes("Máximo asignable:")');
       assert.ok(await evaluate('document.body.innerText.includes("98,11 USDT")&&document.body.innerText.includes("56,59573719 USDT")'));
       const savesBeforeMaximum=capitalBaseWrites.length;
       await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Usar máximo disponible").click()');
@@ -950,7 +960,7 @@ test(
       await evaluate('[...document.querySelectorAll(".start-error button")].find(b=>b.textContent==="Usar máximo disponible").click()');
       await until('!document.querySelector(".start-error")&&document.querySelector("[role=dialog] .confirmation-summary").textContent.includes("98,11 USDT")');
       const maximumSave=capitalBaseWrites.at(-1);
-      assert.deepEqual(maximumSave.policy,{allocatedCapital:98.11});assert.equal(maximumSave.capitalBaseMode,'CONTINUE');
+      assert.deepEqual(maximumSave.policy,{allocatedCapital:98.11});assert.equal(maximumSave.resetInitialBalance,undefined);
       assert.equal(requests.filter(x=>x==='/api/engine/start').length,attemptsBeforeMaximum,'applying maximum never automatically starts LIVE');
       assert.equal(await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").checked'),false,'capital change requires new LIVE confirmation');
       await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');

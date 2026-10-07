@@ -29,9 +29,7 @@ function CapitalAndPerformance({ data }) {
     <Card
       title="Capital y rendimiento"
       className="financial-card"
-      description={data.mode === "PAPER"
-        ? `Estado financiero actual y resultado de la generación PAPER ${data.paperGeneration ?? 'actual'}.`
-        : `Capital y resultado de la etapa ${c.accountingGeneration ?? 1}. El historial completo se conserva.`}
+      description="Capital y resultado de la medición actual. El historial completo se conserva."
       extra={<DataMetadata><Badge tone={data.mode === "LIVE" ? "live" : "paper"}>{data.mode}</Badge><DataTimestamp timestamp={data.asOf} /></DataMetadata>}
     >
       <div className="financial-overview">
@@ -49,14 +47,14 @@ function CapitalAndPerformance({ data }) {
       <section className="financial-result" aria-labelledby="financial-result-title">
         <h3 id="financial-result-title">Resultado</h3>
         <dl className="financial-results">
-          <div><dt title="Neto de la etapa actual: bruto menos comisiones más funding. Incluye parciales y costos de posiciones abiertas.">PnL neto realizado</dt><dd className={pnlTone(c.netPnl)}>{signedMoney(c.netPnl, asset)}</dd></div>
+          <div><dt title="Neto de la medición actual: bruto menos comisiones más funding. Incluye parciales y costos de posiciones abiertas.">PnL neto realizado</dt><dd className={pnlTone(c.netPnl)}>{signedMoney(c.netPnl, asset)}</dd></div>
           <div><dt title="Neto realizado más PnL flotante del mismo corte financiero.">PnL acumulado</dt><dd className={pnlTone(c.accumulatedPnl)}>{signedMoney(c.accumulatedPnl, asset)}</dd></div>
-          <div><dt title="PnL neto de operaciones de la etapa actual cerradas hoy UTC. Incluye sus comisiones y funding; excluye posiciones abiertas y etapas anteriores.">Neto hoy · UTC</dt><dd className={pnlTone(dayPnl)}>{signedMoney(dayPnl, asset)}</dd></div>
+          <div><dt title="PnL neto de operaciones de la medición actual cerradas hoy UTC. Incluye sus comisiones y funding; excluye posiciones abiertas y mediciones anteriores.">Neto hoy · UTC</dt><dd className={pnlTone(dayPnl)}>{signedMoney(dayPnl, asset)}</dd></div>
         </dl>
       </section>
       <footer className="financial-footer">
         <dl className="financial-secondary financial-base" aria-label="Base del capital">
-        <div><dt title="Capital inicial de la etapa actual. Cambiar la autorización no lo reinicia.">Capital inicial</dt><dd>{money(c.initialEquity, asset)}</dd></div>
+        <div><dt title="Capital inicial de la medición actual. Cambiar la autorización no lo reinicia.">Capital inicial</dt><dd>{money(c.initialEquity, asset)}</dd></div>
         <div><dt title="Fondos realizados dentro del techo autorizado; menos margen reservado da Capital disponible.">Capital realizado</dt><dd>{money(c.realizedCapital, asset)}</dd></div>
         </dl>
         <dl className="financial-secondary financial-costs" aria-label="Costos acumulados">
@@ -260,7 +258,8 @@ export function CommandCenter({ navigate }) {
   );
 }
 function StrategyResults({ data }) {
-  const report = useApiResource("/portfolio", data.capital?.closedPositionCount);
+  const report = useApiResource("/portfolio", [data.mode,data.settlementAsset,data.capital?.accountingGeneration,data.capital?.closedPositionCount,
+    data.capital?.netPnl,data.capital?.feesAccumulated,data.capital?.fundingAccumulated].join(':'));
   return <>
       <Card title="Resultados por estrategia" description={"Ventana de hasta "+(data.policy?.learningWindowTrades ?? 500)+" operaciones cerradas. Estadísticas descriptivas; no prueban rentabilidad futura."}>
         <DataTable loading={report.loading} error={report.error} headers={["Estrategia","Muestra","PnL neto","Win rate","Profit Factor","Expectancy R","Ganadora media","Perdedora media"]} rows={(report.data?.statistics || []).filter(x=>x.key.startsWith("strategy:")).map(x=><tr key={x.key}><td>{status(x.key.split(":")[1])}</td><td>{x.count} operaciones<small>{x.eligibleForAdjustment ? "Muestra disponible" : "Muestra insuficiente"}</small></td><td className={pnlTone(x.netPnl)}>{signedMoney(x.netPnl,data.settlementAsset)}</td><td>{x.eligibleForAdjustment ? percent(x.winRate) : "—"}</td><td>{x.eligibleForAdjustment ? num(x.profitFactor,2) : "—"}</td><td>{x.eligibleForAdjustment ? num(x.expectancyR,2) : "—"}</td><td className={x.eligibleForAdjustment ? pnlTone(x.averageWinner) : ""}>{x.eligibleForAdjustment ? money(x.averageWinner,data.settlementAsset) : "—"}</td><td className={x.eligibleForAdjustment ? pnlTone(x.averageLoser) : ""}>{x.eligibleForAdjustment ? money(x.averageLoser,data.settlementAsset) : "—"}</td></tr>)} empty="Todavía no hay operaciones cerradas suficientes para evaluar resultados."/>

@@ -67,11 +67,19 @@ function validateCapitalAllocation(amount,account,ownedReservedMargin=0) {
   return availability;
 }
 function capitalBaseLimit(account) { return capitalAvailability(account).maxAssignableCapital; }
+async function reportingStatistics(learning,snapshot) {
+  const policy={...snapshot.policy,mode:snapshot.mode,settlementAsset:snapshot.settlementAsset};
+  if (snapshot.mode!=='LIVE' || !(snapshot.capital?.accountingGeneration>1)) return learning.stats(policy.minimumSampleSize,policy);
+  const rows=await learning.closedTrades(policy);
+  // Presentation only: trading's learning cache / score adjustments retain
+  // their canonical historical sample and are never reset by this action.
+  return learning.statistics(rows.filter(p=>Number(p.thesis?.accountingPeriod?.generation || 1)===Number(snapshot.capital.accountingGeneration)),policy.minimumSampleSize,policy);
+}
 
 // Separate reporting ledgers reuse the existing schema. The original ledger
 // remains the safety curve: no daily/weekly baselines, peaks or locks are reset.
 async function startCapitalBase(bot, account, safety, transaction) {
-  if (bot.mode !== 'LIVE' || bot.state !== 'STOPPED') throw fault('Detenga el motor LIVE para iniciar una nueva base.', 'CAPITAL_BASE_REQUIRES_STOPPED');
+  if (bot.mode !== 'LIVE' || bot.state !== 'STOPPED') throw fault('Detenga el motor LIVE para resetear el saldo inicial.', 'CAPITAL_BASE_REQUIRES_STOPPED');
   if (require('../config').databaseLeaseReady !== true) throw fault('No se confirmó ownership de la base.', 'DATABASE_LEASE_LOST');
   if (safety?.state !== 'CONFIRMED' || safety.reconciliationState !== 'CONFIRMED' || safety.accountingWarnings?.length)
     throw fault('La conciliación y la contabilidad deben estar confirmadas.', 'LIVE_RECONCILIATION_REQUIRED');
@@ -79,21 +87,25 @@ async function startCapitalBase(bot, account, safety, transaction) {
   if (!Number.isFinite(age) || age<0 || age>30000) throw fault('Actualice el capital de Binance antes de confirmar.', 'LIVE_ACCOUNT_UNAVAILABLE');
   const amount=Number(bot.policy.allocatedCapital), availability=validateCapitalAllocation(amount,account),limit=availability.maxAssignableCapital;
   const history=await db.Position.findAll({where:{mode:'LIVE',managedByBot:true,strategy:{[Op.ne]:'IMPORTED'}},transaction});
-  if (history.some(p=>p.status!=='CLOSED' || n(p.remainingQuantity)!==0))
-    throw fault('La nueva base requiere no tener posiciones propias ni entradas pendientes.', 'MANAGED_POSITION_OPEN');
+  const intents=require('./live-execution-state');
+  if ((await db.Order.findAll({where:intents.pendingWhere,transaction})).some(intents.unresolved))
+    throw fault('Hay órdenes o entradas pendientes de confirmar.', 'ORDER_UNCERTAIN');
+  if (history.some(p=>!['CLOSED','ENTRY_FAILED'].includes(p.status) || n(p.remainingQuantity)!==0 ||
+      p.status==='ENTRY_FAILED' && (n(p.quantity)>0 || !['NOT_SENT','NO_FILL_CONFIRMED'].includes(p.thesis?.executionState?.orderResolutionState))))
+    throw fault('Resetear saldo inicial requiere no tener posiciones propias ni entradas pendientes.', 'MANAGED_POSITION_OPEN');
   if (history.some(p=>['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status)))
     throw fault('La valoración de los fills debe estar confirmada.', 'LIVE_ACCOUNTING_INVALID');
-  if (history.some(p=>['grossPnl','netPnl','fees','funding'].some(key=>p[key]==null || !Number.isFinite(Number(p[key]))) ||
+  if (history.filter(p=>p.status==='CLOSED').some(p=>['grossPnl','netPnl','fees','funding'].some(key=>p[key]==null || !Number.isFinite(Number(p[key]))) ||
       Math.abs(n(p.netPnl)-(n(p.grossPnl)-n(p.fees)+n(p.funding)))>1e-8))
-    throw fault('El historial financiero debe estar completo antes de iniciar una base.', 'LIVE_ACCOUNTING_INVALID');
+    throw fault('El historial financiero debe estar completo antes de resetear el saldo inicial.', 'LIVE_ACCOUNTING_INVALID');
   const previous=await capitalStage(bot,transaction), generation=stageGeneration(previous)+1, startedAt=new Date();
   const original=await db.FinancialAccount.findOne({where:{accountKey:`LIVE:${bot.settlementAsset}`},transaction});
   const previousHistory=history.filter(p=>p.settlementAsset===bot.settlementAsset && (!previous || p.thesis?.accountingPeriod?.generation===stageGeneration(previous)));
   if (!transaction || require('../config').databaseLeaseReady !== true || Date.now()-Date.parse(account.observedAt)>30000)
-    throw fault('No se confirmó ownership o frescura para guardar la nueva base.', 'CAPITAL_BASE_CONFIRMATION_EXPIRED');
+    throw fault('No se confirmó ownership o frescura para guardar el saldo inicial.', 'CAPITAL_BASE_CONFIRMATION_EXPIRED');
   const ledger=await db.FinancialAccount.create({accountKey:`${stagePrefix(bot)}${generation}`,mode:'LIVE',settlementAsset:bot.settlementAsset,
     initialEquity:amount,startedAt,peakEquity:amount,lastEquity:amount}, {transaction});
-  await db.Event.create({mode:'LIVE',type:'CAPITAL_BASE_STARTED',level:'INFO',message:`Nueva base de capital: ${amount} ${bot.settlementAsset}.`,
+  await db.Event.create({mode:'LIVE',type:'CAPITAL_BASE_STARTED',level:'INFO',message:`Saldo inicial actualizado: ${amount} ${bot.settlementAsset}.`,
     metadata:{generation,startedAt:startedAt.toISOString(),initialEquity:amount,previousGeneration:stageGeneration(previous),
       previousInitialEquity:previous?.initialEquity ?? original?.initialEquity ?? null,
       previousNetPnl:previousHistory.reduce((sum,p)=>sum+n(p.netPnl),0),account,limit,historyPreserved:true,safetyReset:false}}, {transaction});
@@ -180,6 +192,10 @@ class AccountingService {
     for (const model of fills) {
       const fill = model.toJSON ? model.toJSON() : model;
       const position = fill.Position || model.Position || {};
+      // Performance today belongs to the selected measurement. Exchange
+      // balances and the continuous safety ledger keep their original scope.
+      if (bot.mode==='LIVE' && financial?.accountingGeneration>1 &&
+          Number(position.thesis?.accountingPeriod?.generation || 1)!==Number(financial.accountingGeneration)) continue;
       const asset = position.settlementAsset;
       if (!asset) continue;
       const key = `${fill.positionId}:${fill.orderId || fill.id}`;
@@ -299,7 +315,7 @@ class AccountingService {
         accountingGeneration:generation,accountingStartedAt:stage?.startedAt || ledger.startedAt || null,
         closedNetPnlToday:valuationPending?null:closedToday.reduce((sum,p)=>sum+n(p.netPnl),0),
         lifetime:{initialEquity:initial,netPnl:valuationPending?null:netPnl,grossPnl:history.reduce((s,p)=>s+n(p.grossPnl),0),fees:valuationPending?null:history.reduce((s,p)=>s+n(p.fees),0),funding:history.reduce((s,p)=>s+n(p.funding),0)},
-        asOf: now.toISOString(), grossRealizedPnl: reportHistory.reduce((sum,p)=>sum+n(p.grossPnl),0), feesAccumulated: valuationPending ? null : reportHistory.reduce((sum,p)=>sum+n(p.fees),0), closedNetPnl: valuationPending ? null : reportHistory.filter(p=>p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), openNetPnl: valuationPending ? null : reportHistory.filter(p=>!p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), closedPositionCount: reportHistory.filter(p=>p.closedAt).length, accountingStatus:valuationPending?'PARTIALLY_VALUED':'VALUED',botEquityEstimated:valuationPending,exactBotEquity:valuationPending?null:reportMetrics.botEquity,estimatedNetPnl:valuationPending?reportNet:null,commissionReserve:feeReserve,pendingCommissionPositions:pending.map(p=>p.id),netPnl:valuationPending?null:reportNet,fundingAccumulated: reportHistory.reduce((sum, p) => sum + n(p.funding), 0), operatingCapital: reportMetrics.capital, realizedPnl: valuationPending?null:reportNet, accumulatedPnl: valuationPending?null:reportNet + unrealized, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
+        asOf: now.toISOString(), grossRealizedPnl: reportHistory.reduce((sum,p)=>sum+n(p.grossPnl),0), feesAccumulated: valuationPending ? null : reportHistory.reduce((sum,p)=>sum+n(p.fees),0), closedNetPnl: valuationPending ? null : reportHistory.filter(p=>p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), openNetPnl: valuationPending ? null : reportHistory.filter(p=>!p.closedAt).reduce((sum,p)=>sum+n(p.netPnl),0), closedPositionCount: reportHistory.filter(p=>p.status==='CLOSED' && p.closedAt).length, accountingStatus:valuationPending?'PARTIALLY_VALUED':'VALUED',botEquityEstimated:valuationPending,exactBotEquity:valuationPending?null:reportMetrics.botEquity,estimatedNetPnl:valuationPending?reportNet:null,commissionReserve:feeReserve,pendingCommissionPositions:pending.map(p=>p.id),netPnl:valuationPending?null:reportNet,fundingAccumulated: reportHistory.reduce((sum, p) => sum + n(p.funding), 0), operatingCapital: reportMetrics.capital, realizedPnl: valuationPending?null:reportNet, accumulatedPnl: valuationPending?null:reportNet + unrealized, dailyLocked: changes.dailyLocked, weeklyLocked: changes.weeklyLocked, settlementAsset: asset, dailyKey: keys.dailyKey, weeklyKey: keys.weeklyKey };
     });
   }
 }
@@ -331,4 +347,4 @@ function positionMetrics(position, marketPrice = null, fresh = false) {
   return { ...p, currentPrice: valid ? mark : null, markPrice: valid ? mark : null, unrealizedPnl, pnlPct: unrealizedPnl !== null && n(p.margin) > 0 ? unrealizedPnl / n(p.margin) * 100 : null, currentR: p.managedByBot !== false && unrealizedPnl !== null && n(p.initialRiskUsd) > 0 ? (unrealizedPnl + n(p.netPnl)) / n(p.initialRiskUsd) : null, marketFresh: live ? Date.now() - n(p.exchangeSnapshot?.lastSync) < 60000 : fresh, tickSize: p.exchangeSnapshot?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: p.exchangeSnapshot?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE')?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize, external: p.managedByBot === false, liquidationPrice: p.exchangeSnapshot?.liquidationPrice, marginMode: p.exchangeSnapshot?.marginType || p.policySnapshot?.marginMode };
 }
 
-module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement,riskNet,capitalStage,startCapitalBase,capitalBaseLimit,capitalAvailability,allocationMargin,validateCapitalAllocation };
+module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement,riskNet,capitalStage,startCapitalBase,capitalBaseLimit,capitalAvailability,allocationMargin,validateCapitalAllocation,reportingStatistics };

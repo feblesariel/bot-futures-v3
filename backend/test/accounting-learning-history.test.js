@@ -274,6 +274,39 @@ require('./helpers').runIsolatedSuites({
         near(capital.authorizedCapital,97.63);assert.equal(capital.accountingGeneration,1);assert.equal(f.stages.length,0);
       }finally{f.cleanup();}
     });
+    test('profile change and STOP alone preserve the baseline, history, costs and safety locks',async()=>{
+      const f=fixture({net:-3}),e=f.engine();
+      try {
+        const before=(await e.snapshot()).capital,history=JSON.stringify(f.history);
+        f.bot.policy={...f.bot.policy,riskProfile:'CUSTOM',maxLeverage:2};await e.stop();
+        const after=(await e.snapshot()).capital;
+        for(const key of ['initialEquity','netPnl','accumulatedPnl','feesAccumulated','fundingAccumulated','accountingGeneration','dailyLocked','weeklyLocked','drawdownPct'])assert.equal(after[key],before[key]);
+        assert.equal(JSON.stringify(f.history),history);assert.equal(f.stages.length,0);
+      }finally{f.cleanup();}
+    });
+    test('reset rejects durable intents even on a flat CLOSED position; a definitive NOT_SENT entry does not orphan exposure',async()=>{
+      const f=fixture({net:-3});
+      const db=require('../src/models');db.Order.findAll=async()=>[{status:'SUBMITTING',kind:'ENTRY'}];
+      await assert.rejects(beginBase(f),{code:'ORDER_UNCERTAIN'});assert.equal(f.stages.length,0);
+      db.Order.findAll=async()=>[];
+      f.history.push(row({id:9,status:'ENTRY_FAILED',quantity:0,remainingQuantity:0,thesis:{executionState:{orderResolutionState:'NOT_SENT'}}}));
+      await beginBase(f);assert.equal(f.history.length,2);assert.equal(f.stages.length,1);
+      f.history.push(row({id:10,status:'ENTRY_FAILED',quantity:0,remainingQuantity:0,closedAt:new Date(),thesis:{accountingPeriod:{generation:2},executionState:{orderResolutionState:'NOT_SENT'}}}));
+      assert.equal((await f.engine().snapshot()).capital.closedPositionCount,0);
+    });
+    test('reset scopes strategy reporting and daily fills to the current measurement without changing learning history',async()=>{
+      const {reportingStatistics}=service('accounting'),Learning=service('learning');
+      const learning=new Learning(),rows=[{strategy:'TREND_PULLBACK',closedAt:new Date(),netPnl:1,realizedR:1,thesis:{},versionSnapshot:{strategyEngineVersion:'3.2'}}];
+      learning.closedTrades=async()=>rows;
+      const snapshot={mode:'LIVE',settlementAsset:'USDT',policy:{strategyEngineVersion:'3.2',minimumSampleSize:50},capital:{accountingGeneration:2}};
+      assert.deepEqual(await reportingStatistics(learning,snapshot),[]);assert.equal(rows.length,1);
+      rows.push({...rows[0],thesis:{accountingPeriod:{generation:2}}});
+      assert.equal((await reportingStatistics(learning,snapshot)).find(s=>s.key==='strategy:TREND_PULLBACK').count,1);
+      const accounting=new AccountingService(),now=new Date(),bot={mode:'LIVE',settlementAsset:'USDT'};
+      const fill=generation=>({id:generation,positionId:generation,orderId:generation,realizedPnl:1,commission:.1,commissionAsset:'USDT',executedAt:now,Position:{settlementAsset:'USDT',thesis:{accountingPeriod:{generation}}}});
+      const result=await accounting.presentation(bot,{accountingGeneration:2},[{asset:'USDT'}],now,{fills:[fill(1)],orders:[]});
+      near(result.selected.realizedPnlToday,0);assert.equal(result.selected.realizedMovementsToday.length,0);
+    });
     test('explicit capital stage preserves history, starts net/costs at zero and survives restart with new PnL',async()=>{
       const f=fixture({net:-3}),e=f.engine();f.bot.policy={...f.bot.policy,allocatedCapital:97.63};
       const history=JSON.stringify(f.history),safety=JSON.stringify(f.ledger);
@@ -744,9 +777,10 @@ require('./helpers').runIsolatedSuites({
     });
     test('START after missing fill evidence blocks before timers or a new MARKET',async()=>{
       const f=reconciliationFixture(),engine=f.engine;
+      require('../src/config').liveEnabled=true;
       f.bot.state='DEGRADED';f.bot.policy=mergePolicy({allocatedCapital:100});
-      Object.assign(engine,{validatePolicy:()=>{},livePreflight:async()=>{await engine.reconcileLive();throw Object.assign(Error('missing fills'),{code:'BINANCE_FILL_UNKNOWN'});},market:{stop:()=>{}}});
-      resetModels({Position:{findAll:async()=>[f.p],count:async()=>0},Order:{findAll:async()=>f.intents},Fill:{findOrCreate:async({defaults})=>[row(defaults),true]}});
+      Object.assign(engine,{validatePolicy:()=>{},scan:async()=>{},watchRows:[{symbol:'SOLUSDC'}],livePreflight:async()=>{await engine.reconcileLive();throw Object.assign(Error('missing fills'),{code:'BINANCE_FILL_UNKNOWN'});},market:{watch:async()=>{},snapshot:()=>({globalFresh:true}),fresh:()=>true,features:()=>({'5m':{}}),stop:()=>{}}});
+      resetModels({sequelize:{authenticate:async()=>{}},Position:{findAll:async()=>[f.p],count:async()=>0},Order:{findAll:async()=>f.intents},Fill:{findOrCreate:async({defaults})=>[row(defaults),true]}});
       await assert.rejects(engine.start(true),{code:'BINANCE_FILL_UNKNOWN'});
       assert.equal(engine.scanTimer,undefined);assert.equal(f.p.status,'CLOSED');assert.equal(engine.starting,false);assert.equal(f.bot.state,'DEGRADED');
     });

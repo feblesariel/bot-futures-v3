@@ -50,7 +50,7 @@ export function EngineControls({ navigate, compact = false }) {
     try {
       await api.post(start ? "/engine/start" : "/engine/stop", {
         confirmLive: f.mode === "LIVE" && accepted,
-      });
+      }, start ? {timeout:240000} : undefined);
       setModal(false);
       await refresh();
     } catch (e) {
@@ -169,11 +169,10 @@ export function EngineControls({ navigate, compact = false }) {
               <details className="technical">
                 <summary>Ver detalle</summary>
                 <p><code>{startError.code}</code></p>
-                {error?.message && <p>{error.message}</p>}
-                <ExecutionSafetyNotice error={visibleError} />
               </details>
             </div>
           ) : <ExecutionSafetyNotice error={visibleError} />)}
+          {busy && <p role="status">Iniciando Futures {f.mode}…<br />Preparando datos de mercado y verificando seguridad…</p>}
           <div className="modal-actions">
             <Button
               variant="ghost"

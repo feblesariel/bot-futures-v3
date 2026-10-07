@@ -766,7 +766,7 @@ require('./helpers').runIsolatedSuites({
       if (invariant === 'risk') f.e.liveReadiness = async () => ({ checks: [{ code: 'RISK_UNLOCKED', ok: false }] });
       if (invariant === 'lease') cfg.databaseLeaseReady = false;
       if (invariant === 'revision') f.e.market.watch = async () => { f.e.market.connected = true; f.e.execution.revision++; };
-      if (invariant === 'market') f.e.market.fresh = () => false;
+      if (invariant === 'market') {f.e.market.fresh = () => false;f.e.startMarketTimeoutMs=5;}
       try { await assert.rejects(f.e.start(true)); assert.notEqual(f.bot.state, 'RUNNING'); }
       finally { f.cleanup(); }
     });
