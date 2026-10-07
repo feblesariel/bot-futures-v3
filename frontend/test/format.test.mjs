@@ -6,7 +6,7 @@ import { executionSafetyError, operationalError } from '../src/execution-safety.
 import {opportunityPresentation,humanSentence} from '../src/opportunity-presentation.mjs';
 import {inputLimits,limitsText} from '../src/input-limits.mjs';
 import { positionTimelineEvents } from '../src/position-timeline.mjs';
-import { systemStatusRows } from '../src/system-status.mjs';
+import { systemStatusRows, systemPresentation } from '../src/system-status.mjs';
 
 // data-freshness
 {
@@ -41,11 +41,11 @@ test('STOP replacement and safety close uncertainty explain the action without i
 
 test('normal startup reconciliation and real LIVE blockers have distinct error messages', () => {
   const waiting = presentError({ code: 'RECONCILIATION_IN_PROGRESS' });
-  assert.match(waiting.title, /conciliando/); assert.match(waiting.message, /validación/);
-  assert.match(waiting.message, /PLAY/); assert.doesNotMatch(waiting.title, /No se pudo completar/);
+  assert.match(waiting.title, /Verificación de Binance pendiente/); assert.match(waiting.message, /verificando/);
+  assert.doesNotMatch(waiting.message, /PLAY/); assert.doesNotMatch(waiting.title, /No se pudo completar/);
   const blocked = presentError({ code: 'LIVE_RECONCILIATION_REQUIRED' });
-  assert.match(blocked.title, /requiere validación/); assert.match(blocked.message, /diagnóstico/);
-  assert.match(blocked.message, /no repitas órdenes/);
+  assert.equal(blocked.title,waiting.title); assert.equal(blocked.message,waiting.message);
+  assert.match(presentError({code:'RECONCILIATION_TIMEOUT'}).message,/plazo esperado/);
 });
 }
 
@@ -220,6 +220,34 @@ test('legacy events get a stable semantic key when ordering changes',()=>{
 
 // system-status
 {
+test('paused flat is expected standby; canonical reconciliation outranks unrelated global health',()=>{
+  const data={state:'PAUSED',systemHealth:'HEALTHY',positions:[],currentSafety:{state:'CONFIRMED'},market:{state:'DISCONNECTED'},
+    reconciliation:{state:'NOT_REQUIRED'},system:{state:'ATTENTION',reconciliation:'PENDING'}};
+  assert.equal(systemPresentation(data).systemText,'Sistema: en espera');assert.equal(systemPresentation(data).systemTone,'neutral');
+  assert.equal(systemStatusRows(data).find(r=>r.label==='Precios de mercado · Futuros').text,'En espera');
+  assert.equal(systemStatusRows(data).find(r=>r.label==='Conciliación').text,'Pendiente de inicio');
+  assert.equal(operationalError(data),null);
+  data.reconciliation.state='IN_PROGRESS';data.currentSafety={state:'VERIFYING',orders:[]};data.startup={lastError:{code:'ORDER_UNCERTAIN'}};
+  assert.equal(operationalError(data),null,'routine verification does not reactivate a historical order error');
+  assert.equal(systemPresentation(data).systemText,'Sistema: verificando');
+  data.currentSafety={state:'CONFIRMED'};
+  data.reconciliation.state='CONFIRMED';data.systemHealth='UNSAFE';
+  assert.equal(systemStatusRows(data).find(r=>r.label==='Conciliación').text,'Verificada');assert.equal(systemPresentation(data).systemText,'Sistema: atención');
+  data.positions=[{status:'OPEN_PROTECTED',managedByBot:true}];
+  assert.equal(systemStatusRows(data).find(r=>r.label==='Precios de mercado · Futuros').text,'Sin conexión');
+});
+test('STARTING and reconciliation in progress are neutral, but real execution uncertainty remains visible',()=>{
+  const data={state:'STARTING',startup:{phase:'WAITING_FOR_RECONCILIATION'},reconciliation:{state:'IN_PROGRESS'},
+    currentSafety:{state:'VERIFYING',blocker:'RECONCILIATION_REQUIRED'},market:{state:'DISCONNECTED'},positions:[]};
+  assert.equal(systemPresentation(data).systemText,'Sistema: verificando');assert.match(systemPresentation(data).progress,/Binance/);
+  assert.equal(systemStatusRows(data).find(r=>r.label==='Conciliación').text,'Verificando');
+  assert.equal(systemStatusRows(data).find(r=>r.label==='Precios de mercado · Futuros').tone,'neutral');
+  assert.equal(operationalError(data,{code:'RECONCILIATION_REQUIRED'}),null);
+  data.currentSafety={state:'BLOCKED',blocker:'ORDER_UNCERTAIN',orders:[{symbol:'JSTUSDT'}]};
+  assert.equal(operationalError(data).code,'ORDER_UNCERTAIN');assert.equal(systemPresentation(data).systemText,'Sistema: atención');
+  data.state='DEGRADED';data.reconciliation={state:'MANUAL_REVIEW_REQUIRED',blocker:'RECONCILIATION_TIMEOUT'};
+  assert.equal(systemStatusRows(data).find(r=>r.label==='Conciliación').tone,'warn');
+});
 test('one operational error prioritizes current safety, active incident, START, warning and normal state',()=>{
   const data={state:'DEGRADED',systemHealth:'DEGRADED',currentSafety:{state:'CONFIRMED'},degradedReason:'START_FAILED',
     startup:{lastError:{code:'MARKET_NOT_READY',message:'Market WS no entregó datos multi-timeframe recientes.'}},

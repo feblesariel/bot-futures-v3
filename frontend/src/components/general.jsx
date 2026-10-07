@@ -1,6 +1,6 @@
 import React from "react";
 import { useTrading, useApiResource } from "../trading-context";
-import { systemStatusRows } from "../system-status.mjs";
+import { systemStatusRows, systemPresentation } from "../system-status.mjs";
 import { pnlTone, money, signedMoney, percent, num, status } from "../format";
 import {
   PageHeader,
@@ -68,6 +68,7 @@ export function CommandCenter({ navigate }) {
   const { data: f, error, stale, now, lastUpdatedAt } = useTrading(),
     c = f.capital || {},
     counters = f.scan?.counters || {};
+  const presentation=systemPresentation(f);
   const startedAt = f.runningSince ? Date.parse(f.runningSince) : NaN;
   const serverNow = Date.parse(f.asOf) + Math.max(0, now - lastUpdatedAt);
   const runningSeconds = Math.max(0, Math.floor((serverNow - startedAt) / 1000));
@@ -85,7 +86,7 @@ export function CommandCenter({ navigate }) {
         description="Contratos perpetuos · Binance USD-M Futures"
         extra={
           <div className="button-group">
-            {stale ? <Badge tone="warn">Sin conexión</Badge> : <StatusBadge state={f.state} configured={f.configured} />}
+            {stale ? <Badge tone="warn">Sin conexión</Badge> : <StatusBadge state={presentation.state} configured={f.configured} />}
             <Badge tone={f.mode === "LIVE" ? "live" : "paper"}>{f.mode}</Badge>
             <Badge>{f.settlementAsset}</Badge>
           </div>
@@ -93,12 +94,12 @@ export function CommandCenter({ navigate }) {
       >
         <EngineControls navigate={navigate} compact>
           <div className="engine-status-summary">
-          <ActivityStatus state={stale ? 'UNKNOWN' : f.state}>
+          <ActivityStatus state={stale ? 'UNKNOWN' : presentation.state}>
             {stale ? 'Estado desconocido. Los datos mostrados son de la última actualización.' : ({
               RUNNING:'Futuros inició su operación.',PAUSED:'Entradas pausadas. Las posiciones existentes continúan administrándose.',
-              STOPPED:'Nuevas entradas detenidas.',STARTING:'Iniciando… Preparando datos de mercado.',
+              STOPPED:'Nuevas entradas detenidas.',STARTING:'Iniciando… '+presentation.progress,
               DEGRADED:'Nuevas entradas bloqueadas por seguridad.',RECONCILING:'Verificando el estado de Binance.',ERROR:'El motor requiere atención.',
-            })[f.state] || 'Esperando el estado del motor.'}
+            })[presentation.state] || 'Esperando el estado del motor.'}
           </ActivityStatus>
           {!stale && f.state === "RUNNING" && Number.isFinite(startedAt) && Number.isFinite(serverNow) && (
             <p className="engine-runtime">Tiempo corriendo <strong>{runningTime}</strong></p>

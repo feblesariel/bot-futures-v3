@@ -375,6 +375,16 @@ require('./helpers').runIsolatedSuites({
     const { test } = require("node:test"),
       assert = require("node:assert/strict");
     const { activityMessage } = require("../src/services/dashboard");
+    test('overview presents canonical reconciliation independently of an unrelated financial or engine blocker',async()=>{
+      const {overview}=require('../src/services/dashboard');
+      const db={ExchangeCredential:{findOne:async()=>null},Event:{findAll:async()=>[]}};
+      for(const state of ['CONFIRMED','IN_PROGRESS','BLOCKED','NOT_REQUIRED']){
+        const snapshot={mode:'LIVE',state:'DEGRADED',systemHealth:'UNSAFE',lastReconciliation:new Date(),reconciliation:{state}};
+        const result=await overview(db,{snapshot:async()=>snapshot,binance:{publicReadHealth:{ok:true}}});
+        assert.equal(result.system.reconciliation,state==='CONFIRMED'?'VERIFIED':state);
+        assert.equal(result.system.state,'ATTENTION','a real blocker is never cleared by presentation');
+      }
+    });
     test("QA notification disable does not send and a strict connection test reports disabled instead of success", async () => {
       const original = process.env.DISABLE_NOTIFICATIONS;
       const cryptoPath = require.resolve("../src/utils/crypto");

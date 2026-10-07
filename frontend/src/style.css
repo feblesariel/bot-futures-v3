@@ -1299,11 +1299,15 @@ td:first-child {
   margin-top: 8px;
 }
 .start-error .technical dd {min-width:0;overflow-wrap:anywhere;white-space:normal}
+.start-error .technical .compact-details {margin:0;gap:8px}
+.start-error .technical dd {text-align:left;max-width:none;margin:0}
+.start-error .technical {padding-top:6px;margin-top:2px}
+.start-error .technical[open] summary {margin-bottom:8px}
 .start-error .technical .compact-details > div {display:block}
 .start-error .technical dt {margin-bottom:4px}
 .start-error.operational-warning {border-color:#f4c36b40;background:#f4c36b08}
 .start-error.operational-warning > strong {color:var(--warning)}
-.engine-card > .start-error {margin-top:16px}
+.engine-card > .start-error {margin-top:12px;width:fit-content;max-width:min(100%,560px);padding:10px 12px}
 .live-start-modal .confirmation-summary {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;

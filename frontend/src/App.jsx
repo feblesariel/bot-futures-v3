@@ -19,6 +19,7 @@ import {
 } from "./components/futures";
 import { FuturesSettings } from "./components/settings";
 import Connections from "./components/connections";
+import { systemPresentation } from './system-status.mjs';
 export function Login({ onLogin }) {
   const [username, setUsername] = useState(""),
     [password, setPassword] = useState(""),
@@ -172,14 +173,12 @@ function Workspace({ logout }) {
           </div>
           <div className="topbar-tools">
             <Badge
-              tone={!stale && data?.system.state === "OPERATIONAL" ? "good" : "warn"}
+              tone={stale?'warn':systemPresentation(data || {}).systemTone}
             >
               <i className="status-dot" />
               {stale
                 ? "Sin conexión · Estado desconocido"
-                : data?.system.state === "OPERATIONAL"
-                  ? "Sistema: operativo"
-                  : "Sistema: atención"}
+                : systemPresentation(data || {}).systemText}
             </Badge>
 
           </div>

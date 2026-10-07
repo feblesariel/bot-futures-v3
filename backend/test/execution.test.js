@@ -758,6 +758,46 @@ require('./helpers').runIsolatedSuites({
       finally { f.cleanup(); }
     });
 
+    test('historical fills unresolved after a completed pass are retried within START; one PLAY and ZERO POST',async()=>{
+      const f=fixture(),first=deferred(),release=deferred();let passes=0,concurrent=0,maxConcurrent=0,posts=0;
+      const reconcile=f.e.reconcileLiveOnce;
+      f.e.reconciliationHealth().retryMs=5;f.e.startReconciliationTimeoutMs=1000;
+      f.e.execution.open=async()=>{posts++;};
+      f.e.reconcileLiveOnce=async()=>{
+        maxConcurrent=Math.max(maxConcurrent,++concurrent);
+        try {if(++passes===1){f.e.latestReconciliationBlockers=[{reason:'TRADES_OR_EXPOSURE_UNRESOLVED',symbol:'JSTUSDT',positionId:16}];first.resolve();}
+          else if(passes===2)await release.promise;
+          return reconcile();
+        }finally{concurrent--;}
+      };
+      let starting;
+      try{starting=f.e.start(true);await first.promise;await new Promise(resolve=>setTimeout(resolve,20));
+        assert.equal(f.bot.state,'STARTING');assert.equal(f.e.startAttempt.phase,'WAITING_FOR_RECONCILIATION');
+        assert.equal(f.e.reconciliationHealth().snapshot().state,'IN_PROGRESS');assert.equal(posts,0);
+        await assert.rejects(f.e.start(true),{code:'ENGINE_BUSY'});
+        release.resolve();await starting;assert.equal(f.bot.state,'RUNNING');assert.equal(maxConcurrent,1);assert.equal(posts,0);
+        assert.equal(f.e.reconciliationHealth().snapshot().state,'CONFIRMED');assert.equal(f.events.filter(([type])=>type==='ENGINE_START_REQUESTED').length,1);
+      }finally{release.resolve();await starting?.catch(()=>{});f.cleanup();}
+    });
+    test('transient reconciliation never confirming expires specifically, preserves its blocker and never enters RUNNING',async()=>{
+      const f=fixture();f.e.reconciliationHealth().retryMs=5;f.e.startReconciliationTimeoutMs=20;
+      const reconcile=f.e.reconcileLiveOnce;
+      f.e.reconcileLiveOnce=async()=>{f.e.latestReconciliationBlockers=[{reason:'TRADES_OR_EXPOSURE_UNRESOLVED'}];return reconcile();};
+      try{await assert.rejects(f.e.start(true),error=>error.code==='RECONCILIATION_TIMEOUT' && error.details.reconciliation.blocker==='TRADES_OR_EXPOSURE_UNRESOLVED');
+        assert.equal(f.bot.state,'DEGRADED');assert.equal(f.e.scanTimer,undefined);assert.equal(f.e.execution.reconciling,false);
+      }finally{f.cleanup();}
+    });
+    test('real reconciliation failure and manual blocker remain fail closed with specific evidence',async()=>{
+      for(const code of ['BINANCE_AUTH_FAILURE','LIVE_OWNERSHIP_CONFLICT','BINANCE_FILL_UNKNOWN']){
+        const f=fixture(),reconcile=f.e.reconcileLiveOnce;
+        f.e.reconcileLiveOnce=async()=>{if(code==='BINANCE_AUTH_FAILURE')throw Object.assign(Error('Denied'),{code});
+          f.e.latestReconciliationBlockers=[{reason:code,symbol:'TESTUSDT'}];return reconcile();};
+        try{await assert.rejects(f.e.start(true),error=>['BINANCE_AUTH_FAILURE','BINANCE_FILL_UNKNOWN'].includes(code)?error.code===code:error.details.checks[0].code===code);
+          assert.notEqual(f.bot.state,'RUNNING');assert.equal(f.e.scanTimer,undefined);
+        }finally{f.cleanup();}
+      }
+    });
+
     for (const invariant of ['fill', 'intent', 'review', 'risk', 'lease', 'revision', 'market']) test(`START still refuses a real ${invariant} blocker`, async () => {
       const f = fixture();
       if (invariant === 'fill') f.e.accountingWarnings = [{ valuationStatus: 'FILL_UNKNOWN' }];

@@ -4,10 +4,12 @@ import { useTrading } from "../trading-context";
 import { money, num, date } from "../format";
 import { operationalError } from "../execution-safety.mjs";
 import { presentError, presentStartError } from "../errors";
+import { systemPresentation } from '../system-status.mjs';
 import { Button, Modal, Alert, Icon, DataTimestamp } from "./ui";
 export function OperationalNotice({ error, start = false, children }) {
   if (!error) return null;
-  const e=start || error.start ? presentStartError(error) : presentError(error);
+  const reconciliation=['RECONCILIATION_REQUIRED','LIVE_RECONCILIATION_REQUIRED','RECONCILIATION_IN_PROGRESS','RECONCILIATION_TIMEOUT'].includes(error.code);
+  const e=start || error.start && !reconciliation ? presentStartError(error) : presentError(error);
   return <div className={'start-error'+(error.tone==='warn'?' operational-warning':'')} role={error.tone==='warn'?'status':'alert'}>
     <strong>{e.title}</strong><p>{e.message}</p>{children}
     <details className="technical" key={e.code}>
@@ -174,7 +176,7 @@ export function EngineControls({ navigate, compact = false, children }) {
               </>}
             </OperationalNotice>
           ) : <OperationalNotice error={visibleError} />)}
-          {busy && <p role="status">Iniciando Futures {f.mode}…<br />Preparando datos de mercado y verificando seguridad…</p>}
+          {(busy || f.state==='STARTING' || f.engineTransition==='STARTING') && <p role="status">Iniciando Futures {f.mode}…<br />{systemPresentation(f).progress}</p>}
           <div className="modal-actions">
             <Button
               variant="ghost"

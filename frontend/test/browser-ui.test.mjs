@@ -38,7 +38,7 @@ test(
       ['PRIVATE_VALIDATION_REQUIRED','validando la conexión'],
       ['LIVE_TRADING_GUARD','deshabilitado en el servidor'],
       ['-2015','credenciales o permisos'],
-      ['LIVE_RECONCILIATION_REQUIRED','requiere verificación'],
+      ['LIVE_RECONCILIATION_REQUIRED','se está verificando'],
       ['MARKET_NOT_READY','datos de mercado'],
       ['UNKNOWN_TEST_CODE','No se pudo completar la operación'],
     ])assert.ok(presentStartError({code}).message.includes(message),code);
@@ -936,6 +936,39 @@ test(
       await call('Page.navigate',{url:origin+'/'});await until('!!document.querySelector(".engine-card")');
       assert.equal(await evaluate('document.querySelectorAll(".engine-card [role=alert]").length'),0,'historical START/lastError/recovered do not occupy dashboard');
       assert.deepEqual(await evaluate('[...document.querySelectorAll(".system-status-row strong")].map(e=>e.textContent)'),['Precios de mercado · Futuros','Ownership de la base','Binance Futures REST','Conciliación']);
+      // Standby is neutral; verification progress and an actual failed START
+      // use the same canonical semantics in the topbar, card and PLAY.
+      Object.assign(f,{state:'PAUSED',positions:[],systemHealth:'HEALTHY',reconciliation:{state:'NOT_REQUIRED'},market:{state:'DISCONNECTED'},currentSafety:{state:'CONFIRMED'}});
+      f.system.state='ATTENTION';f.system.reconciliation='PENDING';
+      await call('Page.navigate',{url:origin+'/'});await until('document.body.innerText.includes("Sistema: en espera")');
+      assert.equal(await evaluate('document.querySelector(".system-status-card").innerText.includes("En espera")'),true);
+      assert.equal(await evaluate('document.querySelector(".system-status-card").innerText.includes("Pendiente de inicio")'),true);
+      assert.equal(await evaluate('document.querySelector(".engine-card").innerText.includes("Funcionamiento degradado")'),false);
+      assert.equal(await evaluate('document.querySelectorAll(".engine-card [role=alert]").length'),0);
+      Object.assign(f,{state:'STARTING',startup:{phase:'WAITING_FOR_RECONCILIATION'},reconciliation:{state:'IN_PROGRESS'},currentSafety:{state:'VERIFYING',blocker:'RECONCILIATION_REQUIRED'}});
+      await call('Page.navigate',{url:origin+'/'});await until('document.querySelector(".engine-card")?.innerText.includes("Verificando estado de Binance")');
+      assert.equal(await evaluate('document.body.innerText.includes("Sistema: verificando")'),true);
+      assert.equal(await evaluate('document.querySelectorAll(".engine-card [role=alert]").length'),0);
+      Object.assign(f,{state:'DEGRADED',systemHealth:'DEGRADED',degradedReason:'START_FAILED',
+        startup:{lastError:{code:'LIVE_RECONCILIATION_REQUIRED'}},currentSafety:{state:'BLOCKED',blocker:'RECONCILIATION_REQUIRED'},
+        activeIncident:{component:'START',code:'LIVE_RECONCILIATION_REQUIRED',state:'ACTIVE'},lastError:{code:'ENGINE_ERROR'},
+        reconciliation:{state:'BLOCKED',blocker:'TRADES_OR_EXPOSURE_UNRESOLVED'}});
+      await call('Page.navigate',{url:origin+'/'});await until('!!document.querySelector(".engine-card .start-error")');
+      assert.equal(await evaluate('document.querySelectorAll(".engine-card [role=alert]").length'),1);
+      assert.ok(await evaluate('document.querySelector(".engine-card .start-error").innerText.includes("Verificación de Binance pendiente")'));
+      assert.equal(await evaluate('document.querySelector(".engine-card .start-error").getBoundingClientRect().width<=560'),true,'compact dashboard notice');
+      await evaluate('document.querySelector(".engine-card .technical summary").click()');
+      assert.equal(await evaluate('(()=>{const dd=document.querySelector(".engine-card .technical dd");return getComputedStyle(dd).textAlign==="left"&&getComputedStyle(dd).marginLeft==="0px";})()'),true,'technical code aligned vertically on the left');
+      await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").click()');
+      await until('!!document.querySelector("[role=dialog] .start-error")');
+      assert.equal(await evaluate('document.querySelectorAll(".engine-card [role=alert]").length'),1);
+      assert.ok(await evaluate('document.querySelector("[role=dialog] .start-error").innerText.includes("No se pudo iniciar Futures LIVE")'));
+      assert.equal(await evaluate('document.querySelector("[role=dialog] .technical").open'),false);
+      await evaluate('document.querySelector("[role=dialog] .technical summary").click()');
+      assert.ok(await evaluate('document.querySelector("[role=dialog] .technical").innerText.includes("RECONCILIATION_REQUIRED")'));
+      assert.equal(await evaluate('document.querySelectorAll("[role=dialog] .technical [role=alert]").length'),0);
+      await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');
+      f.state='STOPPED';f.systemHealth='HEALTHY';f.system.state='OPERATIONAL';delete f.reconciliation;delete f.activeIncident;delete f.degradedReason;
       delete f.system.lease;delete f.system.reconciliation;delete f.market;
       delete f.startup;delete f.lastError;delete f.lastRecoveredIncident;delete f.currentSafety;
       startFailure='PRIVATE_VALIDATION_REQUIRED';startDelay=800;

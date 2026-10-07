@@ -922,6 +922,7 @@ class AutonomousEngine {
       if (this.databaseBlocked || cfg.databaseLeaseReady !== true)
         throw Object.assign(Error('El lease se perdió durante START.'), { code: 'DATABASE_LEASE_LOST' });
       if (bot.mode === 'LIVE') {
+        await this.prepareLiveStartReconciliation(startEpoch);
         await this.waitForLiveStartReconciliation();
         // Market initialization yielded to other callbacks. Revalidate fresh
         // financial evidence rather than treating an overlapping read as failure.
@@ -946,6 +947,9 @@ class AutonomousEngine {
           if (gate.expectedRevision !== gate.observedRevision || gate.executionLocked || gate.reconciliationInProgress || unresolvedOrders)
             throw Object.assign(Error('El estado de ejecución cambió durante START. Se debe volver a verificar.'),
               { code: 'LIVE_RECONCILIATION_REQUIRED', status: 409, startGate: gate, details: gate });
+          if (this.reconciliationHealth().snapshot().state !== 'CONFIRMED')
+            throw Object.assign(Error('La conciliación de Binance no está confirmada.'),
+              {code:'LIVE_RECONCILIATION_REQUIRED',status:409,details:{reconciliation:this.reconciliationStatus()}});
         }
         if (!this.startMarketReady(watch)) throw Object.assign(Error('No fue posible obtener datos de mercado actualizados.'), {code:'MARKET_NOT_READY',status:503,expectedGuard:true});
         await this.setState("RUNNING", "Autonomous Engine iniciado.",{expectedFrom:'STARTING',expectedEpoch:startEpoch,expectedExecutionRevision:startRevision});
@@ -966,7 +970,7 @@ class AutonomousEngine {
       const expectedGuard = error.expectedGuard === true || ['FUTURES_NOT_CONFIGURED', 'PRIVATE_VALIDATION_REQUIRED', 'LIVE_TRADING_GUARD', 'LIVE_CONFIRMATION_REQUIRED'].includes(error.code);
       Object.assign(this.startAttempt, { state: error.code === 'RECONCILIATION_IN_PROGRESS' ? 'RETRY_REQUIRED' : 'FAILED',
         finishedAt: new Date().toISOString(), lastError: { code: safeException(error).code }, gate: error.startGate || null });
-      if (error.code==='LIVE_PREFLIGHT_FAILED') {
+      if (error.details?.checks) {
         this.startAttempt.failedChecks=error.details?.checks || [];
         await this.events.add('ENGINE_START_BLOCKED',error.message,'INFO',
           {attemptId:this.startAttempt.id,at:this.startAttempt.finishedAt,code:error.code,checks:this.startAttempt.failedChecks});
@@ -1026,10 +1030,11 @@ class AutonomousEngine {
     }
     this.startAttempt.phase='VALIDATING';
   }
-  async waitForLiveStartReconciliation(timeoutMs = 15000) {
+  async waitForLiveStartReconciliation(timeoutMs) {
     const pending = this.liveReconciliationPromise;
     if (!pending) return;
-    const deadline = this.startAttempt?.waitDeadlineAt || new Date(Date.now() + timeoutMs).toISOString();
+    const budget=timeoutMs ?? (this.startAttempt?.reconciliationDeadlineAt ? Math.max(0,Date.parse(this.startAttempt.reconciliationDeadlineAt)-Date.now()) : 15000);
+    const deadline = this.startAttempt?.waitDeadlineAt || new Date(Date.now() + budget).toISOString();
     if (this.startAttempt) Object.assign(this.startAttempt, { phase: 'WAITING_FOR_RECONCILIATION', waitDeadlineAt: deadline });
     await this.events.add('ENGINE_START_RECONCILIATION_WAIT', 'Binance todavía se está conciliando; el inicio espera la validación.', 'INFO',
       { attemptId: this.startAttempt?.id, at: new Date().toISOString(), deadlineAt: deadline,
@@ -1043,6 +1048,51 @@ class AutonomousEngine {
     } finally { clearTimeout(timer); }
     if (this.startAttempt) this.startAttempt.phase = 'VALIDATING';
     return true;
+  }
+  async prepareLiveStartReconciliation(epoch) {
+    // Reuse the reconciliation watchdog's existing budget and retry cadence.
+    // A completed pass can still be waiting for historical fills; that is not
+    // confirmation. START owns retries while maintenance yields to starting.
+    const health=this.reconciliationHealth(), deadline=Date.now()+(this.startReconciliationTimeoutMs ?? health.timeoutMs);
+    Object.assign(this.startAttempt,{phase:'WAITING_FOR_RECONCILIATION',reconciliationDeadlineAt:new Date(deadline).toISOString()});
+    const transient=new Set(['TRADES_OR_EXPOSURE_UNRESOLVED','RECONCILIATION_NOT_CONFIRMED']);
+    for (;;) {
+      if(this.stateEpoch!==epoch || this.stopping)
+        throw Object.assign(Error('Inicio cancelado por un cambio de estado.'),{code:'ENGINE_BUSY',status:409,expectedGuard:true});
+      if(Date.now()>=deadline)
+        throw Object.assign(Error('No se confirmó la conciliación de Binance dentro del plazo de preparación.'),
+          {code:'RECONCILIATION_TIMEOUT',status:409,details:{reconciliation:health.snapshot()}});
+      if(!this.liveReconciliationPromise) {
+        // Let the existing owner launch the pass; never bypass execution locks.
+        void this.reconcileLive({safetyActions:false}).catch(()=>{});
+      }
+      await this.waitForLiveStartReconciliation();
+      const status=health.snapshot();
+      if(status.state==='CONFIRMED') {this.startAttempt.phase='VALIDATING';return;}
+      if(status.state==='BLOCKED' && !status.blockers.every(item=>transient.has(item.reason))) {
+        // Preserve the existing ambiguous-order response and its evidence;
+        // coordination must not downgrade an execution-specific blocker.
+        if(status.blockers.some(item=>item.reason==='BINANCE_FILL_UNKNOWN'))
+          throw Object.assign(Error('Binance confirmó una orden pero faltan fills por verificar en userTrades.'),
+            {code:'BINANCE_FILL_UNKNOWN',details:{reconciliation:status}});
+        if(status.blockers.some(item=>item.reason==='ORDER_UNCERTAIN'))
+          throw Object.assign(Error('Hay órdenes propias pendientes de verificar; START no reenvía órdenes.'),
+            {code:'ORDER_UNCERTAIN',status:409,details:{currentSafety:this.currentLiveSafety(await this.config()),reconciliation:status}});
+        throw Object.assign(Error('La conciliación encontró un bloqueo real de Binance.'),
+          {code:'LIVE_RECONCILIATION_REQUIRED',status:409,details:{reconciliation:status,checks:status.blockers.map(item=>({code:item.reason,ok:false,details:item}))}});
+      }
+      if(Date.now()>=deadline)
+        throw Object.assign(Error('No se confirmó la conciliación de Binance dentro del plazo de preparación.'),
+          {code:'RECONCILIATION_TIMEOUT',status:409,details:{reconciliation:status}});
+      // A still-running pass remains owned by its promise even after timeout.
+      const retryAt=Date.parse(status.retryAt);
+      while(Number.isFinite(retryAt) && Date.now()<Math.min(retryAt,deadline)) {
+        if(this.stateEpoch!==epoch || this.stopping)
+          throw Object.assign(Error('Inicio cancelado por un cambio de estado.'),{code:'ENGINE_BUSY',status:409,expectedGuard:true});
+        await wait(Math.min(250,Math.max(1,Math.min(retryAt,deadline)-Date.now())));
+      }
+      if(!Number.isFinite(retryAt))await wait(Math.min(250,Math.max(1,deadline-Date.now())));
+    }
   }
   async livePreflight(confirmLive, policy) {
     if (!confirmLive)
@@ -1072,7 +1122,7 @@ class AutonomousEngine {
       if (failed.some(c=>c.code === 'COMMISSION_VALUATION_PENDING')) throw require('./commissions').pendingError((this.accountingWarnings || []).map(item=>item.positionId));
       if(failed.some(c=>c.code==='ORDER_UNCERTAIN'))throw Object.assign(Error('Hay órdenes propias pendientes de verificar; START no reenvía órdenes.'),
         {code:'ORDER_UNCERTAIN',status:409,details:{currentSafety:this.currentLiveSafety(await this.config())}});
-      if(failed.some(c=>['MANUAL_REVIEW_REQUIRED','POSITION_UNPROTECTED','RECONCILIATION_REQUIRED'].includes(c.code)))throw Object.assign(Error('Existe estado LIVE sin reconciliar o protección incompleta.'),{code:'LIVE_RECONCILIATION_REQUIRED',status:409});
+      if(failed.some(c=>['MANUAL_REVIEW_REQUIRED','POSITION_UNPROTECTED','RECONCILIATION_REQUIRED'].includes(c.code)))throw Object.assign(Error('Existe estado LIVE sin reconciliar o protección incompleta.'),{code:'LIVE_RECONCILIATION_REQUIRED',status:409,details:{checks:failed,reconciliation:this.reconciliationStatus()}});
       const policyGuards = ['SERVER_ENABLED', 'RISK_POLICY', 'ACCOUNT_TRADING', 'POSITION_MODE', 'SINGLE_ASSET_MODE', 'MARGIN_POLICY', 'ALLOCATED_CAPITAL', 'EXTERNAL_POSITIONS', 'RISK_UNLOCKED'];
       throw Object.assign(Error(failed.map(c => c.message).join(' ')), { code: 'LIVE_PREFLIGHT_FAILED', status: 409, riskLockReason: readiness.capital?.riskLockReason || null, details:{checks:failed}, expectedGuard: failed.every(c => policyGuards.includes(c.code)) });
     }

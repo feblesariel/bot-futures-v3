@@ -24,6 +24,14 @@ export function operationalError(data, requestError = null) {
     : {...error,start:true};
   const safetyError = executionSafetyError(data, requestError);
   const current = executionSafetyError(data,requestError?{code:'ORDER_UNCERTAIN',details:requestError.details}:null);
+  const starting=data.state==='STARTING' || data.engineTransition==='STARTING';
+  const routineVerification=!requestError && ['PAUSED','STOPPED'].includes(data.state) && !data.activeIncident &&
+    ['IN_PROGRESS','VERIFYING'].includes(data.reconciliation?.state) && data.currentSafety?.state==='VERIFYING';
+  if(routineVerification && !data.currentSafety.blocker && !data.currentSafety.orders?.length && !data.currentSafety.position)return null;
+  const waiting=starting && !data.currentSafety?.orders?.length && !data.currentSafety?.position &&
+    (!data.activeIncident || data.activeIncident.component==='START') &&
+    (!data.currentSafety?.blocker || ['RECONCILIATION_REQUIRED','RECONCILIATION_IN_PROGRESS'].includes(data.currentSafety.blocker));
+  if(waiting)return null;
   if ((data.currentSafety?.blocker || requestError?.details?.currentSafety?.blocker || ['ORDER_UNCERTAIN','ORDER_RECONCILING'].includes(current?.code)) &&
       current && !['START_FAILURE_RESOLVED','START_FAILED_HISTORY'].includes(current.code)) return current;
   if (data.activeIncident && data.activeIncident.state!=='RECOVERED') {

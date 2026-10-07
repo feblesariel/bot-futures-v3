@@ -866,7 +866,7 @@ require('./helpers').runIsolatedSuites({
         market:{snapshot:()=>({state:'CONNECTED',watched:['TESTUSDT'],retryAfterMs:0}),fresh:()=>true,features:()=>({'5m':{}})},
         scanTimer:1,reconcileTimer:1,lastScan:new Date(),watchRows:[{symbol:'TESTUSDT'}],policy:()=>({scanMinutes:5}),validatePolicy:()=>{},
         financial:async()=>({initialEquity:100}),portfolio:{state:async()=>({state:'NORMAL'})},executionIncidents:[],accountingWarnings:[],
-        reconcileLive:async()=>{engine.lastReconciliation=new Date();engine.liveAccount={updatedAt:engine.lastReconciliation};return engine.liveAccount;},
+        reconcileLive:async()=>{engine.lastReconciliation=new Date();engine.liveAccount={updatedAt:engine.lastReconciliation};engine.reconciliationHealth().finish();return engine.liveAccount;},
         liveReadiness:async()=>{await engine.reconcileLive();return {checks:[{code:'ACCOUNT_TRADING',ok:true},{code:'RISK_UNLOCKED',ok:true}]};},
       });
       const protectedPosition=()=>row({id:2,symbol:'TESTUSDT',status:'OPEN_PROTECTED',managedByBot:true,remainingQuantity:1,
