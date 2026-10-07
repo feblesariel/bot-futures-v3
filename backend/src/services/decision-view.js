@@ -27,7 +27,6 @@ titles.EVALUATION_STARTED = 'Evaluación final iniciada';
 Object.assign(titles, { SCORE_RECALCULATED: 'Score recalculado', SCORE_BELOW_THRESHOLD: 'Score insuficiente: continúa en evaluación', POST_TERMINAL_EVIDENCE: 'Evidencia posterior al resultado' });
 Object.assign(resultNames, { REJECTED_INSUFFICIENT_CAPITAL: 'Capital insuficiente', REJECTED_RISK: 'Riesgo bloqueado', REJECTED_RISK_BUDGET: 'Presupuesto de riesgo insuficiente', REJECTED_DIRECTIONAL_RISK: 'Límite de riesgo por dirección', REJECTED_STRATEGY_RISK: 'Límite de riesgo por estrategia', REJECTED_SYMBOL_CONCENTRATION: 'Concentración por contrato', REJECTED_INSUFFICIENT_MEANINGFUL_RISK: 'Riesgo autorizado insuficiente', REJECTED_LOW_RR: 'R:R insuficiente', REJECTED_LIQUIDATION_SAFETY: 'Margen de seguridad de liquidación insuficiente', REJECTED_EXTERNAL_POSITION_CONFLICT: 'Conflicto con posición externa', REJECTED_EXCHANGE_FILTER: 'Restricción del contrato', REJECTED_POST_FILL_RISK: 'Incidencia de riesgo después del fill' });
 Object.assign(resultNames, {
-  REJECTED_ENGINE_VERSION: 'Versión de estrategia incompatible',
   REJECTED_ENTRY_GUARD: 'Entrada no autorizada',
   REJECTED_ENTRY_NO_FILL: 'Orden sin ejecución',
   REJECTED_PRE_ORDER_RISK: 'Plan de riesgo invalidado',
@@ -64,7 +63,6 @@ function summary(op, decisions = []) {
   const below = isActiveOpportunity(op) && op.decisionHistory?.lastEvaluation?.code === 'SCORE_BELOW_THRESHOLD' && observedScore(op) != null && number(evaluationPolicy(op)?.minScore) != null && observedScore(op) < number(evaluationPolicy(op)?.minScore);
   return { id: op.id, opportunityId: op.id, decisionId: decisions.at(-1)?.id || null, symbol: op.symbol, mode: op.mode, settlementAsset: op.settlementAsset, strategy: op.strategy, strategyName: strategyNames[op.strategy] || op.strategy, direction: op.direction,
     accountingGeneration: Number(op.decisionHistory?.accountingPeriod?.generation || 1),
-    strategyEngineVersion: evaluationPolicy(op)?.strategyEngineVersion || op.features?.strategyEngineVersion || null,
     status: op.status, statusLabel: below ? 'En evaluación' : resultNames[op.status] || (isActiveOpportunity(op) ? 'En evaluación' : 'Descartada'), stage: stage(op), active: isActiveOpportunity(op), detectedAt: op.detectedAt, finalizedAt: isActiveOpportunity(op) ? null : op.finalizedAt, validUntil: op.validUntil, positionId: op.positionId,
     score: observedScore(op), scoreMin: number(evaluationPolicy(op)?.minScore),
     humanReason: isActiveOpportunity(op) ? below ? 'Score insuficiente · continúa en evaluación' : 'En evaluación' : confirmationLost ? 'Confirmación perdida' : op.status === 'EXPIRED' && reason?.includes('no consiguió confirmación') ? 'No confirmó a tiempo' : resultNames[op.status] || reason || 'No disponible',
@@ -127,7 +125,7 @@ function detail(op, decisions = [], candidateEvents = []) {
     checklist: checklist(op, timeline).map(item => ({ ...item, label: presentationText(item.label), reason: presentationText(item.reason) })), scoreBreakdown: data.score == null ? {} : op.scoreBreakdown || {}, policyValues: policy,
     tradePlan: { entry: op.entryReference, stop: op.stopPrice, target: op.targetPrice, rewardRisk: op.expectedRR, ...(evaluatedAllocation ? op.portfolio.plan : {}), riskPct: evaluatedAllocation ? op.portfolio.plan?.riskPct ?? op.portfolio.plan?.sizing?.effectiveRiskPct ?? op.portfolio.sizing?.effectiveRiskPct : null },
     setupExplanation: (Array.isArray(op.reasons) ? op.reasons : op.reasons?.items || []).filter(x => typeof x === "string").map(presentationText),
-    regime: { name: op.regime || null, confidence: number(op.features?.regimeEvidence?.quality ?? op.regimeConfidence), heuristic: require('./policy').isProVersion(data.strategyEngineVersion) }, allocation: evaluatedAllocation ? op.portfolio : null,
+    regime: { name: op.regime || null, confidence: number(op.features?.regimeEvidence?.quality ?? op.regimeConfidence), heuristic: true }, allocation: evaluatedAllocation ? op.portfolio : null,
     tickSize: op.features?.exchangeFilters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize || null,
     participation: number(op.features?.['5m']?.volumePaceNormalized),
     technical: { code: history.terminal?.code || op.status, opportunityKey: op.opportunityKey, decisionIds: decisions.map(item => item.id), reasons: reason, candidateId: op.features?.meanReversionEvidence?.candidateId || null },

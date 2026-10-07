@@ -1,5 +1,4 @@
 // Presentation only: values are canonical accounting / execution evidence.
-const { engineDisplayName } = require('./product');
 const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
 const number = (value, max=2, min=0) => finite(value) ? new Intl.NumberFormat('es-AR',{maximumFractionDigits:max,minimumFractionDigits:min}).format(Number(value)===0?0:Number(value)) : null;
 const signed = (value, text) => text == null ? null : `${Number(value)>0?'+':''}${text}`;
@@ -28,7 +27,6 @@ const isKnownReason = code => Object.hasOwn(reasons,code);
 const reason = code => reasons[code] || 'Incidente pendiente de confirmar';
 const state = code => states[code] || 'Estado pendiente de confirmar';
 const side = value => ['LONG','SHORT'].includes(value) ? value : null;
-const version = p => engineDisplayName(p.strategyEngineVersion||p.versionSnapshot?.strategyEngineVersion||p.policySnapshot?.strategyEngineVersion);
 const strategy = p => [side(p.side) ? `${p.side==='SHORT'?'🔴':'🟢'} ${p.side}` : null,strategies[p.strategy]].filter(Boolean).join(' · ') || null;
 const money = (value, currency, showSign=false) => {
  if(!finite(value)||!asset(currency))return null;
@@ -148,4 +146,4 @@ function formatNotification(type,data={}) {
   return null;
  }catch{return null;}
 }
-module.exports={formatNotification,number,money,price,percent,r,duration,reason,isKnownReason,state,side,version,reconciliationReasons,capitalReasons};
+module.exports={formatNotification,number,money,price,percent,r,duration,reason,isKnownReason,state,side,reconciliationReasons,capitalReasons};

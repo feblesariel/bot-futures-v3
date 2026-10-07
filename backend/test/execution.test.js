@@ -1094,7 +1094,7 @@ require('./helpers').runIsolatedSuites({
       const p=row({id:70,symbol:'TESTUSDT',mode:'LIVE',managedByBot:true,status:'OPEN_PROTECTED',strategy,side,
         entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*20,
         quantity:10,remainingQuantity:10,partialTaken:false,openedAt:new Date(now-1000),highestPrice:100,lowestPrice:100,
-        policySnapshot:legacy?{exitRules:{[strategy]:rules}}:{strategyEngineVersion:'3.3',strategyPolicies:{[strategy]:rules}},
+        policySnapshot:legacy?{exitRules:{[strategy]:rules}}:{strategyPolicies:{[strategy]:rules}},
         thesis:{},exitState:{stopUpdates:[]},liveFeeEstimate:{ratePct:0}});
       const orders=[],calls=[],events={add:async()=>{}},e=new Execution(noNetwork,events,noNetwork);
       resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({mode:'LIVE'})},
@@ -1150,9 +1150,9 @@ require('./helpers').runIsolatedSuites({
       const f=fixture();f.rules.breakEvenAtR=1.5;
       await f.manager.onPrice(f.p.symbol,101.7,f.now);assert.deepEqual(f.calls,['PARTIAL']);assert.equal(f.p.exitState.breakEven,undefined);
     });
-    for(const version of ['3.1','3.2','3.3'])for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])
-      test(`${version} ${strategy}: management honors the actual snapshot thresholds and fraction`,async()=>{
-        const f=fixture(strategy),snapshot=service('policy').mergePolicy({strategyEngineVersion:version});
+    for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])
+      test(`${strategy}: management honors the actual snapshot thresholds and fraction`,async()=>{
+        const f=fixture(strategy),snapshot=service('policy').mergePolicy({});
         f.p.policySnapshot=snapshot;
         const rules=snapshot.strategyPolicies[strategy];rules.trailingAtR=0;rules.timeStopHours=0;
         await f.manager.onPrice(f.p.symbol,100+2*Number(rules.partialAtR)+.01,f.now);

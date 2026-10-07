@@ -98,7 +98,6 @@ const Position = sequelize.define("Position", {
   closedAt: DataTypes.DATE,
   thesis: json(),
   policySnapshot: json(),
-  versionSnapshot: json(),
   exchangeSnapshot: json(),
   exitState: json(),
   fundingState: json(),

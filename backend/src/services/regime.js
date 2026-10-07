@@ -3,7 +3,7 @@ function classify(f,policy={}){
  const source=policy.useRelativeAtr!==false?{...f,'1h':{...f['1h'],atrPercentile:f['1h']?.relativeAtrPercentile}}:f;
  const base=classifyStructure(source);
  const h=f['1h'],four=f['4h'];
- if(!h||!four||![h.emaSeparationAtr,four.emaSeparationAtr,h.directionalEfficiency,four.directionalEfficiency,h.relativeAtrPercentile].every(Number.isFinite))return {...base,name:'UNCERTAIN',confidence:0,regimeQuality:0,evidence:['Features V3.1 incompletas.']};
+ if(!h||!four||![h.emaSeparationAtr,four.emaSeparationAtr,h.directionalEfficiency,four.directionalEfficiency,h.relativeAtrPercentile].every(Number.isFinite))return {...base,name:'UNCERTAIN',confidence:0,regimeQuality:0,evidence:['Features incompletas.']};
  const separation=(h.emaSeparationAtr+four.emaSeparationAtr)/2,efficiency=(h.directionalEfficiency+four.directionalEfficiency)/2;
  const regimeQuality=Math.max(0,Math.min(100,separation/(1+separation)*50+efficiency*50));
  const weak=separation<(policy.regimeMinSeparationAtr??.2)||efficiency<(policy.regimeMinEfficiency??.2);

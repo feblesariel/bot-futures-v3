@@ -10,7 +10,7 @@ function compactFeatures(features) {
   return trim(features || {});
 }
 function capture(op, options, score, breakdown) {
-  const keys = ['strategyEngineVersion', 'strategy', 'direction', 'regimeConfidence', 'setupQuality', 'structureQuality', 'momentumQuality', 'volumeQuality', 'liquidityQuality', 'liquidity', 'quoteVolume', 'volatilitySuitability', 'scoreExpectedRR', 'expectedRR', 'spreadPct', 'funding', 'holdingHorizonHours', 'fundingIntervalHours', 'fundingIntervalSource'];
+  const keys = ['policyFingerprint', 'strategy', 'direction', 'regimeConfidence', 'setupQuality', 'structureQuality', 'momentumQuality', 'volumeQuality', 'liquidityQuality', 'liquidity', 'quoteVolume', 'volatilitySuitability', 'scoreExpectedRR', 'expectedRR', 'spreadPct', 'funding', 'holdingHorizonHours', 'fundingIntervalHours', 'fundingIntervalSource'];
   const input = copy({ ...Object.fromEntries(keys.filter(key => op[key] !== undefined).map(key => [key, op[key]])), featuresSnapshot: compactFeatures(op.featuresSnapshot || op.features || {}) });
   const scoringOptions = copy({ historicalAdjustment: options.historicalAdjustment ?? 0, correlation: options.correlation ?? 0, weights: options.weights || {} });
   const identity = { schemaVersion: 1, input, options: scoringOptions };

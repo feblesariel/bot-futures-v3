@@ -56,11 +56,8 @@ function marketFactorDiagnostics(featureMap,referenceSymbol='BTCUSDT'){
  for(let i=0;i<rows.length;i++)for(let j=i+1;j<rows.length;j++){const other=new Map(rows[j].residuals.map(r=>[r.time,r.value])),pairs=rows[i].residuals.filter(r=>other.has(r.time));if(pairs.length>=20)residualCorrelations.push({a:rows[i].symbol,b:rows[j].symbol,sample:pairs.length,value:correlation(pairs.map(r=>r.value),pairs.map(r=>other.get(r.time)))});}
  return {status:rows.length?'DESCRIPTIVE_ONLY':'INSUFFICIENT_DATA',referenceSymbol,rows:rows.map(({residuals,...r})=>r),residualCorrelations,riskBudgetEffect:'NONE'};
 }
-function closedVersionAnalysis(positions){
- const result={};
- const version=p=>p.versionSnapshot?.strategyEngineVersion||p.policySnapshot?.strategyEngineVersion||'3';
- for(const key of [...new Set(positions.map(version))]){
-  const rows=positions.filter(p=>version(p)===key),eligible=rows.filter(p=>p.netPnl!=null&&p.realizedR!=null&&!['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status));
+function closedTradeAnalysis(positions){
+  const rows=positions,eligible=rows.filter(p=>p.netPnl!=null&&p.realizedR!=null&&!['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status));
   const trades=eligible.map(p=>{
    const entry=Number(p.entryPrice),stop=Number(p.stopPrice),quantity=Number(p.quantity),unit=Math.abs(entry-stop),basis=unit*quantity,exit=Number(p.exitPrice),recorded=p.exitState?.excursion;
    // Legacy records can support extrema, but never fabricated crossing times.
@@ -72,10 +69,8 @@ function closedVersionAnalysis(positions){
     excursion.givebackR=unit>0&&exit>0?Math.max(0,excursion.maxMfeR-(exit-entry)*(p.side==='LONG'?1:-1)/unit):null;
     excursion.exitReference='RECORDED_EXIT_PRICE';
    }
-   return {strategyEngineVersion:key,symbol:p.symbol,strategy:p.strategy,regime:p.thesis?.opportunity?.regime,score:p.thesis?.opportunity?.score,opportunity:p.thesis?.opportunity,netPnl:Number(p.netPnl),r:Number(p.realizedR),mfe:p.mfe==null?null:Number(p.mfe),mae:p.mae==null?null:Number(p.mae),excursion,openTime:new Date(p.openedAt).getTime(),exitAt:new Date(p.closedAt).getTime(),reason:p.closeReason,partial:p.partialTaken};
+   return {symbol:p.symbol,strategy:p.strategy,regime:p.thesis?.opportunity?.regime,score:p.thesis?.opportunity?.score,opportunity:p.thesis?.opportunity,netPnl:Number(p.netPnl),r:Number(p.realizedR),mfe:p.mfe==null?null:Number(p.mfe),mae:p.mae==null?null:Number(p.mae),excursion,openTime:new Date(p.openedAt).getTime(),exitAt:new Date(p.closedAt).getTime(),reason:p.closeReason,partial:p.partialTaken};
   });
-  result[key]={count:rows.length,eligibleCount:eligible.length,pendingOrIncompleteCount:rows.length-eligible.length,outcomeAnalysis:require('./outcome-analysis').outcomeAnalysis(trades,0)};
- }
- return result;
+  return {count:rows.length,eligibleCount:eligible.length,pendingOrIncompleteCount:rows.length-eligible.length,outcomeAnalysis:require('./outcome-analysis').outcomeAnalysis(trades,0)};
 }
-module.exports={observeExcursion,freezePositionExcursion,marketFactorDiagnostics,closedVersionAnalysis};
+module.exports={observeExcursion,freezePositionExcursion,marketFactorDiagnostics,closedTradeAnalysis};

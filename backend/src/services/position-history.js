@@ -286,7 +286,7 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     updates: stopUpdates.map(update => ({ at: iso(update.at), price: Number(update.price), reason: update.reason || null })),
   };
   return { accountingGeneration:p.mode==='LIVE' ? p.thesis?.accountingPeriod?.generation || 1 : p.paperGeneration || 0,
-    strategyEngineVersion:p.versionSnapshot?.strategyEngineVersion||p.policySnapshot?.strategyEngineVersion||'3',exitPolicy:p.exitState?.targetPolicy||p.thesis?.opportunity?.exitPolicy||{mode:'HARD_TARGET',hardStopRequired:true,hardTargetRole:'FINAL'},excursion:p.exitState?.excursion||null,closeReason:p.closeReason,closeOrigin:p.closeReason==='MANUAL_BINANCE_CLOSE'?'BINANCE_EXTERNAL':null,initialExposure, currentExposure, realizedResult, unrealizedResult, riskEvolution, stopEvolution, managementState, managementTimeline };
+    exitPolicy:p.exitState?.targetPolicy||p.thesis?.opportunity?.exitPolicy||{mode:'HARD_TARGET',hardStopRequired:true,hardTargetRole:'FINAL'},excursion:p.exitState?.excursion||null,closeReason:p.closeReason,closeOrigin:p.closeReason==='MANUAL_BINANCE_CLOSE'?'BINANCE_EXTERNAL':null,initialExposure, currentExposure, realizedResult, unrealizedResult, riskEvolution, stopEvolution, managementState, managementTimeline };
 }
 
 module.exports = { historicalSize, projectPositionHistory, resolvedCloseReason };

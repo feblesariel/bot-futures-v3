@@ -66,10 +66,6 @@ function outcomeAnalysis(trades, initialCapital) {
         summarize(trades.filter((t) => scoreBucket(t.score) === b)),
       ]),
     ),
-    versions: group(
-      (t) =>
-        t.strategyEngineVersion || t.opportunity?.strategyEngineVersion || "3",
-    ),
     strategies: group((t) => t.strategy),
     regimes: group((t) => t.regime),
     regimeTransition: group((t) =>

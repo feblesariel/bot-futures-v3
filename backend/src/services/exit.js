@@ -251,7 +251,7 @@ class ExitManager {
     await this.flush(position);
   }
   runnerReady(position,rules){
-    if(!require('./policy').isProVersion(position.policySnapshot?.strategyEngineVersion)||rules.exitMode!=='PARTIAL_RUNNER')return true;
+    if(rules.exitMode!=='PARTIAL_RUNNER')return true;
     return position.partialTaken===true&&(Number(position.currentStop)-Number(position.entryPrice))*(position.side==='LONG'?1:-1)>=0;
   }
   closedObservations(position, closedAt, lastPrice) {
@@ -312,7 +312,7 @@ class ExitManager {
           ),
         };
         position.set(values);
-        const excursion=require('./policy').isProVersion(position.policySnapshot?.strategyEngineVersion)?require('./trade-analytics').observeExcursion(cached?.excursion||position.exitState?.excursion,{price:n(price),entry,stop:n(position.stopPrice),openedAt:new Date(position.openedAt).getTime(),at:now,partial:position.partialTaken,target:n(position.targetPrice)}):null;
+        const excursion=require('./trade-analytics').observeExcursion(cached?.excursion||position.exitState?.excursion,{price:n(price),entry,stop:n(position.stopPrice),openedAt:new Date(position.openedAt).getTime(),at:now,partial:position.partialTaken,target:n(position.targetPrice)});
         this.checkpoints.set(position.id, { values, excursion, observation: { lastObservedPrice: n(price), lastObservedAt: new Date(now).toISOString() }, at: cached?.at || now });
         if (!cached || now - cached.at >= 30000) await this.flush(position);
         const rules =
@@ -410,12 +410,12 @@ class ExitManager {
                 throw error;
               }
             }
-            if(require('./policy').isProVersion(position.policySnapshot?.strategyEngineVersion))position=await db.Position.findByPk(position.id);
+            position=await db.Position.findByPk(position.id);
           }
           if (!position || position.status!=='OPEN_PROTECTED') continue;
           if (rules.trailingAtR && r >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
             const next = this.trailingPrice(position, rules, high, low, r, currentFeatures);
-            const confirmedStop = require('./policy').isProVersion(position.policySnapshot?.strategyEngineVersion) ? n(position.currentStop) : stop;
+            const confirmedStop = n(position.currentStop);
             if (long ? next > confirmedStop : next < confirmedStop)
               await this.execution.replaceLiveStop(position, next, `${rules.trailingMode || 'ATR'}_TRAILING`);
           }

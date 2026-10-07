@@ -9,17 +9,13 @@ import { positionTimelineEvents } from '../src/position-timeline.mjs';
 import { systemStatusRows, systemPresentation } from '../src/system-status.mjs';
 import { createRequire } from 'node:module';
 
-test('3.3 is the only configuration draft and strategic reset preserves capital, risk, costs, scanner, Learning and connections',async()=>{
+test('canonical strategy settings are editable without a load/restore preset',async()=>{
   const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
-  const {applyStrategyPreset,strategyField}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
-  const require=createRequire(import.meta.url),{factoryPolicy,strategyPreset}=require('../../backend/src/services/policy');
-  const current={...factoryPolicy('3.2'),allocatedCapital:97,riskProfile:'CUSTOM',maxRiskPerTradePct:.7,paperFeePct:.09,liveFeeEstimatePct:.1,minimumSampleSize:75,learningWindowTrades:600,topN:70,watchN:14,credentials:{token:'synthetic'}},before=structuredClone(current);
-  const next=applyStrategyPreset(current,{...strategyPreset(),allocatedCapital:9999,riskProfile:'AGGRESSIVE',minimumSampleSize:1,topN:1,credentials:{token:'bad'}});
-  assert.equal(next.strategyEngineVersion,'3.3');assert.equal(next.strategyPolicies.TREND_PULLBACK.minScore,60);assert.equal(next.strategyPolicies.MEAN_REVERSION.minScore,58);assert.equal(next.strategyPolicies.BREAKOUT.minExtensionAtr,.15);
-  for(const key of ['allocatedCapital','riskProfile','maxRiskPerTradePct','paperFeePct','liveFeeEstimatePct','minimumSampleSize','learningWindowTrades','topN','watchN','credentials','exitRules'])assert.deepEqual(next[key],current[key],key);
-  assert.deepEqual(current,before);next.strategyPolicies.BREAKOUT.minScore=99;assert.equal(current.strategyPolicies.BREAKOUT.minScore,55);
-  assert.equal(applyStrategyPreset(current,{strategyEngineVersion:'3.2'}),current);
-  for(const key of ['viabilityCloseLocation','minExtensionAtr','maxRangePositionLong','minRangePositionShort'])assert.notEqual(strategyField(key,.25).label,'Control de estrategia');
+  const schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const require=createRequire(import.meta.url),{factoryPolicy}=require('../../backend/src/services/policy'),p=factoryPolicy();
+  assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,60);assert.equal(p.strategyPolicies.MEAN_REVERSION.minScore,58);assert.equal(p.strategyPolicies.BREAKOUT.minExtensionAtr,.15);
+  for(const key of ['viabilityCloseLocation','minExtensionAtr','maxRangePositionLong','minRangePositionShort'])assert.notEqual(schema.strategyField(key,.25).label,'Control de estrategia');
+  assert.equal(Object.keys(schema).some(key=>/preset/i.test(key)),false);
 });
 
 // data-freshness

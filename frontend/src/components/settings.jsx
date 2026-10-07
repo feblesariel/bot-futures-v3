@@ -2,7 +2,7 @@ import {inputLimits,limitsText} from '../input-limits.mjs';
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useApiResource, useTrading } from "../trading-context";
-import { futuresFields, strategyField, applyStrategyPreset } from "../settings-schema";
+import { futuresFields, strategyField } from "../settings-schema";
 import { num, bps, elapsed, money } from "../format";
 import {
   PageHeader,
@@ -180,11 +180,10 @@ export function FuturesSettings({ connections }) {
     [confirmCapitalBase, setConfirmCapitalBase] = useState(false),
     [capitalAvailable,setCapitalAvailable]=useState(null);
   useEffect(() => {
-    if (['allocatedCapital','riskProfile','maxRiskPerTradePct','strategyEngineVersion'].every(key => r.data?.policy?.[key]!=null)) {
+    if (['allocatedCapital','riskProfile','maxRiskPerTradePct'].every(key => r.data?.policy?.[key]!=null)) {
       const context=JSON.stringify([r.data.mode,r.data.revision,r.data.settlementAsset,r.data.policy]);
       if (loadedContext.current!==context) {
-        setDraft(r.data.policy.strategyEngineVersion === '3.3'
-          ? structuredClone(r.data.policy) : applyStrategyPreset(r.data.policy,r.data.strategyDefaults));
+        setDraft(structuredClone(r.data.policy));
         setAsset(r.data.settlementAsset);
         loadedContext.current=context;
       }
@@ -203,7 +202,7 @@ export function FuturesSettings({ connections }) {
     return ()=>{canceled=true;clearTimeout(timer);};
   },[draft?.allocatedCapital,asset,r.data?.mode]);
   if (r.loading && !r.data) return <LoadingState />;
-  if (r.error || !['allocatedCapital','riskProfile','maxRiskPerTradePct','strategyEngineVersion'].every(key =>
+  if (r.error || !['allocatedCapital','riskProfile','maxRiskPerTradePct'].every(key =>
       r.data?.policy?.[key]!=null))
     return <>
       <PageHeader title="Configuración" description="Configuración pendiente de verificación" />
@@ -212,10 +211,6 @@ export function FuturesSettings({ connections }) {
       <Card title="Riesgo"><p>Perfil: —</p></Card>
     </>;
   if (!draft) return null;
-  if (draft.strategyEngineVersion !== '3.3') return <>
-    <PageHeader title="Configuración" description="Strategy 3.3 — EXPERIMENTAL LIVE" />
-    <Card title="Actualización del backend"><p>Cargá el backend actualizado para configurar Strategy 3.3.</p></Card>
-  </>;
   const c = r.data,
     strategicDefaults = c.factoryPolicy,
     disabled = c.configurationAccess?.editable === false,
@@ -511,12 +506,6 @@ export function FuturesSettings({ connections }) {
         title="Estrategias"
         description="Activá las estrategias y revisá sus parámetros."
       >
-        <p>Strategy 3.3 — EXPERIMENTAL LIVE</p>
-        <Button variant="ghost" disabled={disabled || busy || !c.strategyDefaults}
-          onClick={() => { setDraft(p => applyStrategyPreset(p,c.strategyDefaults)); setSaved(false); }}>
-          Restablecer parámetros estratégicos
-        </Button>
-        <p>Guardá los cambios para aplicar la configuración. Las posiciones abiertas conservan sus parámetros de entrada.</p>
         <div className="strategy-list">
           {Object.entries(draft.strategyPolicies).map(([name, policy]) => (
             <AdvancedSection
@@ -581,13 +570,13 @@ export function FuturesSettings({ connections }) {
             "learningHalfLifeDays",
             "regimeMinSeparationAtr",
             "regimeMinEfficiency",
-            ...(draft.strategyEngineVersion === '3.3' ? ['regimeMinTimeframeEfficiency'] : []),
+            'regimeMinTimeframeEfficiency',
             "dynamicScoreEnabled",
             "useRelativeAtr",
             "learningConfidenceAware",
           ].map(field)}
         </div>
-        {(draft.strategyEngineVersion === c.factoryPolicy.strategyEngineVersion ? c.factoryPolicy.scoreWeights : c.policy.scoreWeights) && <p>Pesos de calidad: {Object.entries(draft.strategyEngineVersion === c.factoryPolicy.strategyEngineVersion ? c.factoryPolicy.scoreWeights : c.policy.scoreWeights).map(([name,weight]) => `${name} ${weight}`).join(" · ")}. Total 100.</p>}
+        {c.factoryPolicy.scoreWeights && <p>Pesos de calidad: {Object.entries(c.factoryPolicy.scoreWeights).map(([name,weight]) => `${name} ${weight}`).join(" · ")}. Total 100.</p>}
       </AdvancedSection>
       <AdvancedSection
         title={c.mode === "PAPER" ? "Simulación PAPER" : "Conexión LIVE"}

@@ -38,7 +38,7 @@ require('./helpers').runIsolatedSuites({
       const result=Learning.summarize('test',items,50,90);assert.equal(result.count,2);assert.ok(result.effectiveSampleSize<=2);assert.ok(result.effectiveSampleSize>result.weightSum);assert.equal(result.eligibleForAdjustment,false);
     });
     test('overlapping Learning groups do not triple the sample or expand hard risk',()=>{
-      const op={strategyEngineVersion:'3.1',strategy:'TREND_PULLBACK',regime:'TREND_UP',direction:'LONG'},stats=['strategy:TREND_PULLBACK','strategy_regime:TREND_PULLBACK:TREND_UP','strategy_regime_direction:TREND_PULLBACK:TREND_UP:LONG'].map(key=>({strategyEngineVersion:'3.1',confidenceAware:false,key,count:50,eligibleForAdjustment:true,weightedExpectancyR:100}));
+      const op={strategy:'TREND_PULLBACK',regime:'TREND_UP',direction:'LONG'},stats=['strategy:TREND_PULLBACK','strategy_regime:TREND_PULLBACK:TREND_UP','strategy_regime_direction:TREND_PULLBACK:TREND_UP:LONG'].map(key=>({confidenceAware:false,key,count:50,eligibleForAdjustment:true,weightedExpectancyR:100}));
       const a=new Learning().adjustment(stats,op);assert.equal(a.sample,50);assert.equal(a.overlappingContextCount,3);assert.equal(a.points,5);assert.equal(a.multiplier,1.05);assert.equal(a.independentSamples,false);
     });
 
@@ -348,9 +348,9 @@ require('./helpers').runIsolatedSuites({
     });
     test('reset scopes strategy reporting and daily fills to the current measurement without changing learning history',async()=>{
       const {reportingStatistics}=service('accounting'),Learning=service('learning');
-      const learning=new Learning(),rows=[{strategy:'TREND_PULLBACK',closedAt:new Date(),netPnl:1,realizedR:1,thesis:{},versionSnapshot:{strategyEngineVersion:'3.2'}}];
+      const learning=new Learning(),rows=[{strategy:'TREND_PULLBACK',closedAt:new Date(),netPnl:1,realizedR:1,thesis:{}}];
       learning.closedTrades=async()=>rows;
-      const snapshot={mode:'LIVE',settlementAsset:'USDT',policy:{strategyEngineVersion:'3.2',minimumSampleSize:50},capital:{accountingGeneration:2}};
+      const snapshot={mode:'LIVE',settlementAsset:'USDT',policy:{minimumSampleSize:50},capital:{accountingGeneration:2}};
       assert.deepEqual(await reportingStatistics(learning,snapshot),[]);assert.equal(rows.length,1);
       rows.push({...rows[0],thesis:{accountingPeriod:{generation:2}}});
       assert.equal((await reportingStatistics(learning,snapshot)).find(s=>s.key==='strategy:TREND_PULLBACK').count,1);
@@ -621,7 +621,7 @@ require('./helpers').runIsolatedSuites({
       db.Decision={findOne:async()=>null,create:async values=>{const r=row({id:decisions.length+1,...values});decisions.push(r);return r;},
         count:async({where})=>decisions.filter(r=>matches(r,where)).length,findAll:async({where})=>decisions.filter(r=>matches(r,where))};
       e.journalSlots=new Map();e.universe=new Map();
-      const signal=id=>({id,strategyEngineVersion:'3.2',symbol:'TESTUSDT',strategy:'BREAKOUT',direction:'LONG',regime:'TREND_UP',
+      const signal=id=>({id,symbol:'TESTUSDT',strategy:'BREAKOUT',direction:'LONG',regime:'TREND_UP',
         timestamp:Date.now(),validUntil:Date.now()+300000,entryReference:100,stopPrice:98,targetCandidates:[104],featuresSnapshot:{},score:70});
       try {
         const before=signal('before');await e.persistOpportunity(before,'WATCHING');await e.journal(before.symbol,before,'WATCHING');
@@ -970,9 +970,11 @@ require('./helpers').runIsolatedSuites({
       assert.ok(filtered[Op.and][0].attribute.val.includes('TRAILING_STOP'));assert.equal(filtered[Op.and][0].logic,'BREAK_EVEN');
       assert.equal(historyWhere({...bot,mode:'LIVE'},{}).base.paperGeneration,undefined);
     });
-    test('history version filter composes with close reason and rejects unsupported versions before SQL',()=>{
-      for(const version of ['3.1','3.2']){const {filtered}=historyWhere(bot,{strategyEngineVersion:version,closeReason:'STOP_LOSS'});assert.equal(filtered[Op.and].length,2);assert.equal(filtered[Op.and][1].logic,version);assert.ok(filtered[Op.and][1].attribute.val.includes('policySnapshot'));}
-      assert.throws(()=>historyWhere(bot,{strategyEngineVersion:"3.2' OR 1=1"}),{code:'INVALID_HISTORY_FILTER'});
+    test('history close reason composes with the current LIVE measurement scope',()=>{
+      const {base,filtered}=historyWhere({...bot,mode:'LIVE',accountingPeriod:{generation:3}},{closeReason:'STOP_LOSS'});
+      assert.equal(base.mode,'LIVE');assert.equal(base.paperGeneration,undefined);
+      assert.equal(filtered[Op.and].length,2);
+      assert.equal(filtered[Op.and][0].logic,3);assert.equal(filtered[Op.and][1].logic,'STOP_LOSS');
     });
     test('history period presets are UTC calendar days and invalid input never reaches SQL',()=>{
       const now=Date.parse('2026-10-04T01:00:00Z');

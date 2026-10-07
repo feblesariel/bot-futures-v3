@@ -882,13 +882,13 @@ require('./helpers').runIsolatedSuites({
       const logger = Object.fromEntries(['error', 'warn', 'info'].map(level => [level, data => logs.push({ level, ...data })]));
       const engine = () => {
         const result = Object.create(Engine.prototype);
-        Object.assign(result, { config: async () => bot, policy: () => ({ strategyEngineVersion: '3.1', minScore: 60, opportunityTtlMinutes: 5 }),
+        Object.assign(result, { config: async () => bot, policy: () => ({ minScore: 60, opportunityTtlMinutes: 5 }),
           cycleId: 'scan-1', opportunities: new Map(), events: { add: async () => {} }, logger,
           strategies: { alphaPending: new Map(), contexts: new Map(), pullbackTrace: { states: new Map() } } });
         return result;
       };
       const e = engine(), now = Date.now();
-      const signal = (id, score = undefined, extra = {}) => ({ id, strategyEngineVersion: '3.1', symbol: 'PONSUSDT', strategy: 'BREAKOUT', direction: 'SHORT', regime: 'TREND_DOWN', score,
+      const signal = (id, score = undefined, extra = {}) => ({ id, symbol: 'PONSUSDT', strategy: 'BREAKOUT', direction: 'SHORT', regime: 'TREND_DOWN', score,
         timestamp: now, createdAt: new Date(now).toISOString(), validUntil: now + 300000, invalidationPrice: .415,
         breakoutEvidence: { level: .4121, rangeLow: .4121, rangeHigh: .4285 }, regimeTransition: { at: now - 1000, from: null },
         featuresSnapshot: { exchangeFilters: [{ filterType: 'PRICE_FILTER', tickSize: '0.0001' }], '5m': { close: .412, atr: .002 }, '15m': { rangeLow: .4121, rangeHigh: .4285 } }, ...extra });
@@ -1371,7 +1371,7 @@ require('./helpers').runIsolatedSuites({
       const p=row({id:2,mode:'LIVE',symbol:'PONSUSDT',managedByBot:true,status:'OPEN_PROTECTED',thesis:{},remainingQuantity:22});
       resetModels({Order:{findAll:async()=>[{kind:'SL_REPLACE',status:'SUBMITTING'}]},Position:{findByPk:async()=>p}});
       const e=new Execution(noNetwork);
-      await assert.rejects(e.open({strategyEngineVersion:'3.1'}, {}, {},'LIVE',{}),{code:'REJECTED_ENTRY_GUARD'});
+      await assert.rejects(e.open({}, {}, {},'LIVE',{}),{code:'REJECTED_ENTRY_GUARD'});
       assert.equal(await e.replaceLiveStop(p,.42),false);assert.equal(await e.closeLiveFraction(p,.33),false);
     });
 
@@ -1534,7 +1534,7 @@ require('./helpers').runIsolatedSuites({
       const now = Date.now(), events = [], fills = [], orders = [], bot = row({ mode: 'PAPER', state: 'RUNNING', settlementAsset: 'USDT', paperBalance: 1000, policy: {} });
       const position = row({ id: 1, mode: 'PAPER', settlementAsset:'USDT', symbol: 'TESTUSDT', managedByBot: true, status: 'OPEN_PROTECTED', side: 'LONG', strategy: 'TREND_PULLBACK', entryPrice: 100, quantity: 10, remainingQuantity: 5,
         partialTaken: true, stopPrice: 95, currentStop: 101, targetPrice: 115, margin: 250, notional: 500, highestPrice: 108, lowestPrice: 99, mfe: 80, mae: 10, fees: 0, grossPnl: 0, netPnl: 0,
-        policySnapshot: { paperFeePct: 0, paperSlippagePct: 0, paperAdaptiveSlippageMaxPct: 0, strategyEngineVersion: '3.1', strategyPolicies: { TREND_PULLBACK: { timeStopHours: 36 } } },
+        policySnapshot: { paperFeePct: 0, paperSlippagePct: 0, paperAdaptiveSlippageMaxPct: 0, strategyPolicies: { TREND_PULLBACK: { timeStopHours: 36 } } },
         openedAt: new Date(now - 3600000), updatedAt: new Date(now - 600000), thesis: {}, exitState: { lastObservedAt:new Date(now-600000).toISOString(),lastObservedPrice:105,partialTaken: true, stopUpdates: [{ reason: 'ATR_TRAILING', price: 101 }], excursion: { maxMfeR: 1.6, maxMaeR: .2, reachedR: {}, timings: {}, source: 'OBSERVED_PRICES' } },
         fundingState: { nextFundingTime: now - 600000, intervalHours: 4, rate: .001 }, ...saved });
       resetModels({ sequelize: { transaction: work => work({ LOCK: { UPDATE: 'UPDATE' } }) }, Configuration: { findOne: async () => bot },

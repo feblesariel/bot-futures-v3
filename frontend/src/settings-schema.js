@@ -251,7 +251,7 @@ export const futuresFields = {
   ),
   regimeMinTimeframeEfficiency: field(
     "Eficiencia mínima por timeframe",
-    "Piso individual de 1h y 4h para Retroceso en tendencia y Ruptura de rango en 3.3. La reversión a la media conserva su contexto RANGE.",
+    "Piso individual de 1h y 4h para Retroceso en tendencia y Ruptura de rango. La reversión a la media conserva su contexto RANGE.",
     "coeficiente", "0,10 a 1", "Aumentarlo exige más dirección en ambos timeframes.",
   ),
   dynamicScoreEnabled: field(
@@ -401,12 +401,4 @@ export function strategyField(key, value) {
       : "La selección modifica únicamente este comportamiento de la estrategia.",
     key === "partialFraction" ? 100 : 1,
   );
-}
-// Apply only strategic settings. A preset cannot replace financial authorization,
-// risk, costs, Learning, scanner settings or connection credentials.
-export function applyStrategyPreset(current, preset) {
-  if (!preset || preset.strategyEngineVersion !== '3.3') return current;
-  const keys=['strategyEngineVersion','minScore','regimeMinSeparationAtr','regimeMinEfficiency','regimeMinTimeframeEfficiency','dynamicScoreEnabled','useRelativeAtr','strategyPolicies'];
-  const patch=Object.fromEntries(keys.filter(key=>preset[key]!==undefined).map(key=>[key,structuredClone(preset[key])]));
-  return {...current,...patch};
 }

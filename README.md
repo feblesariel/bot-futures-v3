@@ -1,6 +1,8 @@
 # Trading Bot V3
 
-Sistema exclusivo de Binance USD-M Futures: contexto válido, setup real, trigger simple, calidad medible y riesgo duro. La única configuración estratégica actual es **3.3 — EXPERIMENTAL LIVE**: LIVE real se utiliza como fase experimental, sin afirmar rentabilidad ni aumentar riesgo o leverage. Una instalación nueva comienza PAPER/STOPPED y requiere autorización explícita para LIVE.
+Sistema exclusivo de Binance USD-M Futures: contexto válido, setup real, trigger simple, calidad medible y riesgo duro. LIVE real se utiliza como fase experimental, sin afirmar rentabilidad ni aumentar riesgo o leverage. Una instalación nueva comienza PAPER/STOPPED y requiere autorización explícita para LIVE.
+
+El producto tiene una sola policy estratégica actual. `npm run setup` / `npm run db:init` crean directamente los defaults documentados aquí; no hay versiones estratégicas seleccionables ni pasos de migración. En Configuración → Estrategias se editan los parámetros de Retroceso en tendencia, Reversión a la media y Ruptura de rango mediante **Guardar cambios**. Cada posición conserva su `policySnapshot` efectivo y su fingerprint: modificar la configuración no altera retroactivamente las posiciones abiertas. Historial y Learning conservan sus contextos de medición, estrategia, régimen, dirección y PAPER/LIVE.
 
 ## Inicio rápido
 
@@ -32,9 +34,6 @@ npm start
 
 Dejá esa terminal abierta. El servidor sirve la API y la interfaz compilada; iniciar el servidor no activa nuevas entradas de trading. Para operar, iniciá sesión, configurá Futuros y utilizá PLAY.
 
-### Actualizar una instalación existente a Strategy 3.3
-
-STOP → cargar el backend actualizado → recargar Configuración → revisar los parámetros 3.3 → **Guardar cambios** → PLAY. Configuración ofrece únicamente 3.3, sin selector de versión. Una policy 3.1/3.2 guardada se conserva en DB hasta guardar explícitamente: la UI prepara un borrador 3.3 que conserva capital, perfil/límites de riesgo, scanner, costos, Learning y credenciales. **Restablecer parámetros estratégicos** carga sólo los valores estratégicos 3.3; no usar la restauración completa para esta actualización. Cada Position conserva su `policySnapshot` de entrada: las posiciones existentes mantienen versión y exits; las nuevas 3.3 guardan policy completa y fingerprint efectivo. Historial y analytics distinguen `strategyEngineVersion=3.1`, `3.2` y `3.3`; las versiones anteriores se conservan para auditoría, no como opciones de configuración. No se migra silenciosamente una policy guardada al iniciar el backend.
 
 ### 4. Abrir la aplicación
 
@@ -187,7 +186,7 @@ La pendiente compara EMA20 actual con cuatro velas atrás. La claridad actual us
 
 La eficiencia es desplazamiento neto dividido por suma de movimientos absolutos de cierre sobre las últimas 21 velas. Calidad queda en 0–100. Una tendencia pasa a UNCERTAIN si separación < **0,20 ATR** o eficiencia < **0,20**. Confidence es esa calidad para contextos válidos; en UNCERTAIN se limita a 40 y con features incompletas vale 0.
 
-En 3.3, Pullback y Breakout requieren además eficiencia direccional individual **1h ≥ 0,10 y 4h ≥ 0,10**. El promedio sigue requiriendo 0,20 y la separación media 0,20 ATR; EMA20/50 y pendientes permanecen alineadas. Este gate estratégico no cambia la clasificación de régimen ni el ranking del Watch y no se aplica a Mean Reversion. La evidencia utilizada se guarda en `featuresSnapshot.viabilityEvidence` y en la revalidación final.
+Pullback y Breakout requieren además eficiencia direccional individual **1h ≥ 0,10 y 4h ≥ 0,10**. El promedio sigue requiriendo 0,20 y la separación media 0,20 ATR; EMA20/50 y pendientes permanecen alineadas. Este gate estratégico no cambia la clasificación de régimen ni el ranking del Watch y no se aplica a Mean Reversion. La evidencia utilizada se guarda en `featuresSnapshot.viabilityEvidence` y en la revalidación final.
 
 **Confidence mide claridad/calidad del contexto; no es probabilidad de ganar.**
 
@@ -332,7 +331,7 @@ Una ejecución en vuelo conserva ownership del episodio; una observación tardí
 
 ## 11. Confirmación
 
-En 3.3, Pullback y Mean Reversion usan **PERSISTENCE de 15 segundos** y Breakout **10 segundos** por defecto. El reloj comienza cuando el setup completo es válido.
+Pullback y Mean Reversion usan **PERSISTENCE de 15 segundos** y Breakout **10 segundos** por defecto. El reloj comienza cuando el setup completo es válido.
 
 | Estrategia | Qué debe mantenerse |
 | --- | --- |
@@ -739,7 +738,7 @@ Los grupos backend se ejecutan en procesos separados dentro de cinco archivos de
 | Contabilidad / historial | [accounting.js](backend/src/services/accounting.js), [position-history.js](backend/src/services/position-history.js) |
 | Learning | [learning.js](backend/src/services/learning.js), [learning-confidence.js](backend/src/services/learning-confidence.js) |
 
-Checks documentales: `npm run docs:check` y `git diff --check`. Identificador técnico persistido de estrategia actual: `3.3` — EXPERIMENTAL LIVE; producto: Trading Bot V3.
+Checks documentales: `npm run docs:check` y `git diff --check`. Las posiciones conservan su policySnapshot efectivo y su fingerprint; producto: Trading Bot V3.
 
 ## Base de datos y credenciales
 

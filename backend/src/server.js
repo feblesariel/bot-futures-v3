@@ -320,7 +320,6 @@ async function main() {
         riskProfiles: require('./services/risk-profiles').presets,
         riskProfileLabels: require('./services/risk-profiles').labels,
         factoryPolicy: require('./services/policy').factoryPolicy(),
-        strategyDefaults: require('./services/policy').strategyPreset(),
         policyFields: require('./services/policy-context').fields,
         strategyRsiLimits: require("./services/policy-validation").rsiBounds,
         strategyRunnerLimits: require("./services/policy-validation").runnerLimits,

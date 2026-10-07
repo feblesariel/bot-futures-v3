@@ -1,4 +1,4 @@
-const {mergePolicy,isProVersion}=require('./policy');
+const {mergePolicy}=require('./policy');
 const {opportunity}=require('./strategies');
 const clamp=x=>Math.max(0,Math.min(100,Number(x)||0));
 const saturation=x=>clamp(100*Math.max(0,x)/(1+Math.max(0,x)));
@@ -24,12 +24,12 @@ function checks(op,regime,f,rawPolicy,now){
  const policy=mergePolicy(rawPolicy),c=policy.strategyPolicies[op.strategy],m=f?.['5m'],s=f?.['15m'],long=op.direction==='LONG',sign=long?1:-1,reasons=[];
  if(!c?.enabled||!m||!s)return {valid:false,reasons:['Features incompletas']};
  if(![m.close,m.atr,m.rsi,m.roc5,m.ema20,s.atr,s.close,s.ema20,s.ema50,s.recentLow,s.recentHigh].every(Number.isFinite)||m.atr<=0||s.atr<=0||m.rsi<0||m.rsi>100)return {valid:false,reasons:['Features numéricas inválidas']};
- const signal=c.confirmationMode==='CANDLE_CLOSE'?(f['5mClosed']||m):m,v=triggerVolume(f,c,now),distance=Math.abs(s.close-s.ema20)/Math.max(s.atr,1e-12),experimental=policy.strategyEngineVersion==='3.3';
- const viabilityEvidence=experimental?{at:now,strategyEngineVersion:policy.strategyEngineVersion,strategy:op.strategy,direction:op.direction,context:{applies:op.strategy!=='MEAN_REVERSION',efficiency1h:f['1h']?.directionalEfficiency,efficiency4h:f['4h']?.directionalEfficiency,minimumPerTimeframe:policy.regimeMinTimeframeEfficiency},setup:{}}:undefined;
+ const signal=c.confirmationMode==='CANDLE_CLOSE'?(f['5mClosed']||m):m,v=triggerVolume(f,c,now),distance=Math.abs(s.close-s.ema20)/Math.max(s.atr,1e-12);
+ const viabilityEvidence={at:now,policyFingerprint:policy.policyFingerprint,strategy:op.strategy,direction:op.direction,context:{applies:op.strategy!=='MEAN_REVERSION',efficiency1h:f['1h']?.directionalEfficiency,efficiency4h:f['4h']?.directionalEfficiency,minimumPerTimeframe:policy.regimeMinTimeframeEfficiency},setup:{}};
  if(!Number.isFinite(v.raw)||v.raw<0)reasons.push('Volumen observado inválido');
  if(regime.name!==op.regime||regime.volatility==='HIGH_VOLATILITY')reasons.push('Régimen o volatilidad incompatible');
  if(op.strategy!=='MEAN_REVERSION'&&regime.name!==(long?'TREND_UP':'TREND_DOWN'))reasons.push('Dirección de contexto incompatible');
- if(experimental&&op.strategy!=='MEAN_REVERSION'&&![f['1h']?.directionalEfficiency,f['4h']?.directionalEfficiency].every(value=>Number.isFinite(value)&&value>=policy.regimeMinTimeframeEfficiency&&value<=1))reasons.push('Eficiencia direccional individual 1h/4h insuficiente');
+ if(op.strategy!=='MEAN_REVERSION'&&![f['1h']?.directionalEfficiency,f['4h']?.directionalEfficiency].every(value=>Number.isFinite(value)&&value>=policy.regimeMinTimeframeEfficiency&&value<=1))reasons.push('Eficiencia direccional individual 1h/4h insuficiente');
  if((m.close-op.stopPrice)*sign<=0)reasons.push('Invalidación atravesada');
  const rr=(Number(op.referenceTarget??op.targetCandidates[0])-m.close)*sign/Math.max((m.close-op.stopPrice)*sign,1e-12);
  if(!Number.isFinite(rr)||rr<1.5)reasons.push('RR actual insuficiente');
@@ -37,20 +37,20 @@ function checks(op,regime,f,rawPolicy,now){
   const t=op.setupTrace||op.featuresSnapshot?.setupTrace,swing=long?s.higherLow:s.lowerHigh;
   if(viabilityEvidence)viabilityEvidence.setup={pullbackDepthAtr:t?.maxPullbackDepth/s.atr,minimumDepthAtr:c.minPullbackDepthAtr,emaDistanceAtr:distance,maximumEmaDistanceAtr:c.pullbackAtr,recoveryDurationMs:t?.pullbackDurationMs,minimumRecoveryDurationMs:c.minPullbackDurationSeconds*1000,recoveryEventAt:t?.recoveryEventAt,recoveryFreshnessMs:c.recoveryFreshnessMinutes*60000,structuralSwing:Boolean(swing),roc:m.roc5,rsi:m.rsi,volumePace:v.pace};
   const depth=t?.maxPullbackDepth/s.atr;
-  if(!t?.pullbackStartedAt||!(Number.isFinite(depth)&&depth+(experimental?1e-12:0)>=c.minPullbackDepthAtr)||!(t.recoveryEventAt>t.pullbackStartedAt)||!(t.pullbackDurationMs>=c.minPullbackDurationSeconds*1000))reasons.push('Sin pullback real y recovery posteriores demostrados');
+  if(!t?.pullbackStartedAt||!(Number.isFinite(depth)&&depth+1e-12>=c.minPullbackDepthAtr)||!(t.recoveryEventAt>t.pullbackStartedAt)||!(t.pullbackDurationMs>=c.minPullbackDurationSeconds*1000))reasons.push('Sin pullback real y recovery posteriores demostrados');
   if(recoveryExpired(t,c,now))reasons.push('Recovery de pullback vencida o timestamp inválido');
   if(c.requireStructuralSwing&&!swing||!swing&&(!c.allowEma50StructureFallback||(s.close-s.ema50)*sign<=0))reasons.push('HL/LH no confirmado; fallback no autorizado');
   if(distance>c.pullbackAtr||(s.close-(long?s.recentLow:s.recentHigh))*sign<=0)reasons.push('Estructura o distancia EMA inválida');
   if((m.close-m.ema20)*sign<=0||m.roc5*sign<=0)reasons.push('Recovery de momentum no vigente');
   if(!v.reliable||v.pace<c.minParticipationRatio)reasons.push('Volume pace insuficiente o todavía no fiable');
  }else if(op.strategy==='BREAKOUT'){
-  if(![m.atrExpansionRatio,signal.bodyToRange,signal.closeLocation,s.compression].every(Number.isFinite))reasons.push('Faltan métricas V3.1 de ruptura');
+  if(![m.atrExpansionRatio,signal.bodyToRange,signal.closeLocation,s.compression].every(Number.isFinite))reasons.push('Faltan métricas de ruptura');
   if(!(m.atrExpansionRatio>0) || signal.bodyToRange<0 || signal.bodyToRange>1 || signal.closeLocation<0 || signal.closeLocation>1)reasons.push('Metricas de ruptura fuera de su escala fisica');
   const level=op.breakoutEvidence?.level,extension=(m.close-level)*sign/Math.max(m.atr,1e-12),location=long?signal.closeLocation:1-signal.closeLocation;
   // The adverse quarter of the candle is not a viable breakout close. The
   // existing .60 reference still grades quality; this floor adds no score penalty.
-  if(['3.2','3.3'].includes(policy.strategyEngineVersion) && location < Number(c.viabilityCloseLocation))reasons.push('Cierre de ruptura fuera del minimo viable');
-  if(experimental&&!(Number.isFinite(extension)&&extension+1e-12>=c.minExtensionAtr))reasons.push('Extensión de ruptura inferior al mínimo viable');
+  if(location < Number(c.viabilityCloseLocation))reasons.push('Cierre de ruptura fuera del minimo viable');
+  if(!(Number.isFinite(extension)&&extension+1e-12>=c.minExtensionAtr))reasons.push('Extensión de ruptura inferior al mínimo viable');
   if(viabilityEvidence)viabilityEvidence.setup={level,rangeLow:s.rangeLow,rangeHigh:s.rangeHigh,extensionAtr:extension,minimumExtensionAtr:c.minExtensionAtr,maximumExtensionAtr:c.maxExtensionAtr,favorableCloseLocation:location,minimumCloseLocation:c.viabilityCloseLocation,compression:s.compression,volumePace:v.pace,roc:signal.roc5};
   if(!(extension>0&&extension<=c.maxExtensionAtr))reasons.push('Ruptura perdida o extensión excesiva');
   if(s.compression>c.maxCompression||s.rangeHigh<=s.rangeLow)reasons.push('Rango o compresión inválida');
@@ -61,7 +61,7 @@ function checks(op,regime,f,rawPolicy,now){
  }else if(op.strategy==='MEAN_REVERSION'){
   const evidence=op.meanReversionEvidence;
   const range=s.rangeHigh-s.rangeLow,rangePosition=(m.close-s.rangeLow)/range;
-  if(experimental&&(![s.rangeLow,s.rangeHigh,m.close,rangePosition].every(Number.isFinite)||!(range>0)||rangePosition<0||rangePosition>1||(long?rangePosition>c.maxRangePositionLong+1e-12:rangePosition+1e-12<c.minRangePositionShort)))reasons.push('Reversión fuera del extremo viable del rango');
+  if((![s.rangeLow,s.rangeHigh,m.close,rangePosition].every(Number.isFinite)||!(range>0)||rangePosition<0||rangePosition>1||(long?rangePosition>c.maxRangePositionLong+1e-12:rangePosition+1e-12<c.minRangePositionShort)))reasons.push('Reversión fuera del extremo viable del rango');
   if(viabilityEvidence)viabilityEvidence.setup={rangeLow:s.rangeLow,rangeHigh:s.rangeHigh,rangePosition,price:m.close,maximumLong:c.maxRangePositionLong,minimumShort:c.minRangePositionShort,rsi:m.rsi,extremeRsi:evidence?.extremeRsi,requiredRecovery:evidence?.trail,candidateAt:evidence?.at,volumePace:v.pace};
   if(regime.name!=='RANGE'||!evidence||now-evidence.at>c.extremeValidityMinutes*60000)reasons.push('Candidato RSI no vigente');
   if(evidence&&(m.rsi-evidence.extremeRsi)*sign<evidence.trail)reasons.push('Recovery RSI perdió su trail');
@@ -116,7 +116,7 @@ function rawSignal(engine,symbol,selected,regime,f,market,policy,now,pending){
   if(trace.stage==='RECOVERY_CONFIRMED'&&!stored.alphaRecoveryEvent&&now-trace.pullbackStartedAt>=c.minPullbackDurationSeconds*1000)stored.alphaRecoveryEvent={...trace.priceRecoveryEvent};
   trace.priceRecoveryEvent=stored.alphaRecoveryEvent;
   trace.pullbackExtreme=trace.localHighLowBeforePullback-(long?1:-1)*trace.maxPullbackDepth;
-  trace.version=policy.strategyEngineVersion;trace.diagnosticOnly=false;
+  trace.diagnosticOnly=false;
   if(trace.pullbackStartedAt&&trace.priceRecoveryEvent){trace.recoveryEventAt=trace.priceRecoveryEvent.at;trace.pullbackDurationMs=trace.recoveryEventAt-trace.pullbackStartedAt;trace.depthAtr=trace.maxPullbackDepth/s.atr;trace.recoveryConditions={ema20:true,roc:true,structure:long?s.higherLow:s.lowerHigh,observed:{price:m.close,ema20:m.ema20,roc5:m.roc5,rsi:m.rsi,qualityRsiReference:long?c.recoveryRsiLong:c.recoveryRsiShort,direction}};}
   stop=long?Math.min(s.recentLow-s.atr*c.stopAtrBuffer,m.close-s.atr):Math.max(s.recentHigh+s.atr*c.stopAtrBuffer,m.close+s.atr);
  }else{
@@ -142,15 +142,15 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   if(!op){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:result.reason,setupTrace:result.setupTrace,transition:result.transition,armed:result.armed,expired:result.expired,strategyState:result.strategyState});continue;}
   const valid=checks(op,regime,signalFeatures,policy,now);
   if(!valid.valid||now>=op.validUntil){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:valid.reasons.join('; '),setupTrace:op.setupTrace});continue;}
-  const same=previous&&previous.raw.strategyEngineVersion===policy.strategyEngineVersion&&now<previous.raw.validUntil&&previous.raw.direction===op.direction&&previous.raw.breakoutEvidence?.level===op.breakoutEvidence?.level;
+  const same=previous&&now<previous.raw.validUntil&&previous.raw.direction===op.direction&&previous.raw.breakoutEvidence?.level===op.breakoutEvidence?.level;
   const since=same?previous.since:now,raw={...op,dbId:same?previous.raw.dbId:undefined,id:same?previous.raw.id:op.id,createdAt:same?previous.raw.createdAt:op.createdAt,validUntil:same?previous.raw.validUntil:op.validUntil};
   if(valid.viabilityEvidence&&raw.meanReversionEvidence)raw.meanReversionEvidence={...raw.meanReversionEvidence,...snapshotRange(valid),rangeObservedAt:now};
   const closed=mClosed(signalFeatures,now),structural=raw.strategy==='TREND_PULLBACK'&&(raw.direction==='LONG'?f['15m'].higherLow:f['15m'].lowerHigh);
   const confirmed=c.confirmationMode==='CANDLE_CLOSE'?closed:c.confirmationMode==='STRUCTURAL'?structural&&now-since>=c.confirmationSeconds*1000:now-since>=c.confirmationSeconds*1000;
-  raw.strategyEngineVersion=policy.strategyEngineVersion;raw.signalStage=confirmed?'CONFIRMED':'DETECTED';
+  raw.policyFingerprint=policy.policyFingerprint;raw.signalStage=confirmed?'CONFIRMED':'DETECTED';
   if(!same&&!confirmed)detected.push(raw);raw.confirmation={mode:c.confirmationMode,conditionValidSince:since,confirmationAt:confirmed?(same&&previous.raw.confirmation?.confirmationAt||now):null,requiredMs:c.confirmationSeconds*1000,candleClosedAt:closed?signalFeatures['5m'].openTime+300000:null};
   if(raw.setupTrace){raw.setupTrace.stage='RECOVERY_CONFIRMED';raw.setupTrace.confirmationAt=raw.confirmation.confirmationAt;}
-  raw.featuresSnapshot={...signalFeatures,exchangeFilters:market.filters||[],'5m':{...signalFeatures['5m'],volumePaceNormalized:valid.volume.pace,volumePaceReliable:valid.volume.reliable,volumePaceSource:valid.volume.source},strategyEngineVersion:policy.strategyEngineVersion,setupTrace:raw.setupTrace,signalConfirmation:{...raw.confirmation,stage:raw.signalStage},breakoutEvidence:raw.breakoutEvidence,meanReversionEvidence:raw.meanReversionEvidence,exitPolicy:raw.exitPolicy,...(valid.viabilityEvidence?{viabilityEvidence:valid.viabilityEvidence}: {})};
+  raw.featuresSnapshot={...signalFeatures,exchangeFilters:market.filters||[],'5m':{...signalFeatures['5m'],volumePaceNormalized:valid.volume.pace,volumePaceReliable:valid.volume.reliable,volumePaceSource:valid.volume.source},policyFingerprint:policy.policyFingerprint,setupTrace:raw.setupTrace,signalConfirmation:{...raw.confirmation,stage:raw.signalStage},breakoutEvidence:raw.breakoutEvidence,meanReversionEvidence:raw.meanReversionEvidence,exitPolicy:raw.exitPolicy,...(valid.viabilityEvidence?{viabilityEvidence:valid.viabilityEvidence}: {})};
   Object.assign(raw,policy.dynamicScoreEnabled===false?{setupQuality:70,structureQuality:70,momentumQuality:70,volumeQuality:70,volatilitySuitability:70}:qualities(raw,signalFeatures,regime,{...c,useRelativeAtr:policy.useRelativeAtr},now));
   raw.reasons=entryReasons(raw,signalFeatures,valid.volume);
   raw.regimeTransition={...engine.regimeHistory.get(symbol),minutesSinceChange:(now-engine.regimeHistory.get(symbol).at)/60000};
@@ -168,13 +168,12 @@ function entryReasons(op,f,volume){
 }
 function revalidate(op,regime,f,policy,now=Date.now()){
  const result=checks(op,regime,f,policy,now);
- if(!isProVersion(op.strategyEngineVersion)||op.strategyEngineVersion!==policy.strategyEngineVersion)result.reasons.push('Versión estratégica incompatible');
  if(op.confirmation&&now-op.confirmation.conditionValidSince<op.confirmation.requiredMs&&op.confirmation.mode!=='CANDLE_CLOSE')result.reasons.push('Persistencia incompleta');
  if(op.confirmation?.mode==='CANDLE_CLOSE'&&!(op.confirmation.candleClosedAt<=now))result.reasons.push('La vela de confirmación actual no cerró');
  if(!op.confirmation?.confirmationAt||op.signalStage==='DETECTED')result.reasons.push('Señal aún no confirmada');
  if(now>=op.validUntil)result.reasons.push('Señal vencida');
  if(result.reasons.length)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:result.reasons.join('; ')};
- const copy={...op,entryReference:f['5m'].close,regimeConfidence:regime.regimeQuality??regime.confidence,volatility:f['5m'].atrPct,stopDistancePct:Math.abs(f['5m'].close-op.stopPrice)/f['5m'].close*100,expectedRR:(op.targetCandidates[0]-f['5m'].close)*(op.direction==='LONG'?1:-1)/Math.abs(f['5m'].close-op.stopPrice),scoreExpectedRR:result.rr,signalStage:'EXECUTABLE',featuresSnapshot:{...f,exchangeFilters:op.featuresSnapshot?.exchangeFilters||[],strategyEngineVersion:op.strategyEngineVersion,setupTrace:op.setupTrace,signalConfirmation:{...op.confirmation,stage:'EXECUTABLE'},breakoutEvidence:op.breakoutEvidence,meanReversionEvidence:op.meanReversionEvidence,exitPolicy:op.exitPolicy},revalidation:{at:now,volume:result.volume,rr:result.rr}};
+ const copy={...op,entryReference:f['5m'].close,regimeConfidence:regime.regimeQuality??regime.confidence,volatility:f['5m'].atrPct,stopDistancePct:Math.abs(f['5m'].close-op.stopPrice)/f['5m'].close*100,expectedRR:(op.targetCandidates[0]-f['5m'].close)*(op.direction==='LONG'?1:-1)/Math.abs(f['5m'].close-op.stopPrice),scoreExpectedRR:result.rr,signalStage:'EXECUTABLE',featuresSnapshot:{...f,exchangeFilters:op.featuresSnapshot?.exchangeFilters||[],policyFingerprint:op.policyFingerprint,setupTrace:op.setupTrace,signalConfirmation:{...op.confirmation,stage:'EXECUTABLE'},breakoutEvidence:op.breakoutEvidence,meanReversionEvidence:op.meanReversionEvidence,exitPolicy:op.exitPolicy},revalidation:{at:now,volume:result.volume,rr:result.rr}};
  if(result.viabilityEvidence){
   copy.featuresSnapshot.viabilityEvidence=result.viabilityEvidence;copy.revalidation.viabilityEvidence=result.viabilityEvidence;
   if(copy.meanReversionEvidence){copy.meanReversionEvidence={...copy.meanReversionEvidence,...snapshotRange(result),rangeObservedAt:now};copy.featuresSnapshot.meanReversionEvidence=copy.meanReversionEvidence;}

@@ -1,7 +1,6 @@
 const db = require('../models');
 const { Op } = require('sequelize');
 const n = value => Number(value || 0);
-const versionOf=p=>p.versionSnapshot?.strategyEngineVersion||p.policySnapshot?.strategyEngineVersion||p.thesis?.opportunity?.strategyEngineVersion||'3';
 function bucket(value, size = 10) { const start = Math.floor(n(value) / size) * size; return `${start}-${start + size - 1}`; }
 function volatilityBucket(value) { return n(value) < .3 ? 'LOW' : n(value) > 1.5 ? 'HIGH' : 'NORMAL'; }
 function summarize(key, items, minimumSampleSize, halfLifeDays, asOf=Date.now()) {
@@ -24,11 +23,7 @@ class LearningEngine {
     if (mode === 'PAPER') { const bot = await db.Configuration.findOne({ where: { singletonKey: 1 } }); where.paperGeneration = n(bot.paperGeneration); }
     if (policy.settlementAsset) where.settlementAsset = policy.settlementAsset;
     const requested=mode==='LIVE'&&attributes?[...new Set([...attributes,'thesis'])]:attributes;
-    const version=policy.strategyEngineVersion||filters.strategyEngineVersion||'3';
-    if(!['3','3.1','3.2','3.3'].includes(version))throw Error('Versión Learning inválida.');
-    where[Op.and]=[require('sequelize').literal(`COALESCE(JSON_UNQUOTE(JSON_EXTRACT(\`versionSnapshot\`, '$.strategyEngineVersion')),JSON_UNQUOTE(JSON_EXTRACT(\`policySnapshot\`, '$.strategyEngineVersion')),'3') = '${version}'`)];
-    const fields=requested?[...new Set([...requested,'versionSnapshot','policySnapshot'])]:requested;
-    const rows=(await db.Position.findAll({ where, attributes:fields, order: [['closedAt', 'DESC']], limit: n(policy.learningWindowTrades || 500) })).filter(p=>versionOf(p)===version);
+    const rows=await db.Position.findAll({where,attributes:requested,order:[['closedAt','DESC']],limit:n(policy.learningWindowTrades||500)});
     return mode==='LIVE'?rows.filter(p=>!['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status)):rows;
   }
   async status(policy = {}, statistics = null, analyzedAt = null) {
@@ -55,19 +50,16 @@ class LearningEngine {
   statistics(rows, minimumSampleSize = 50, policy = {}, filters = {}, asOf = Date.now()) {
     const groups = new Map();
     for (const p of rows) {
-      if(versionOf(p)!==(policy.strategyEngineVersion||filters.strategyEngineVersion||'3'))continue;
       if(p.mode&&p.mode!==(policy.mode||filters.environment||'PAPER'))continue;
       if(policy.settlementAsset&&p.settlementAsset&&p.settlementAsset!==policy.settlementAsset)continue;
-      if(require('./policy').isProVersion(policy.strategyEngineVersion)&&(p.realizedR==null||!Number.isFinite(Number(p.realizedR))||new Date(p.closedAt).getTime()>asOf))continue;
+      if((p.realizedR==null||!Number.isFinite(Number(p.realizedR))||new Date(p.closedAt).getTime()>asOf))continue;
       const op = p.thesis?.opportunity || {}, regime = op.regime || 'UNKNOWN', volatility = volatilityBucket(op.volatility), score = bucket(op.score), settlement = p.settlementAsset || op.settlementAsset || 'USDT';
       if (filters.direction && p.side !== filters.direction || filters.regime && regime !== filters.regime || filters.symbol && p.symbol !== filters.symbol || filters.scoreBucket && score !== filters.scoreBucket) continue;
       for (const key of [`strategy:${p.strategy}`, `regime:${regime}`, `symbol:${p.symbol}`, `settlement:${settlement}`, `direction:${p.side}`, `volatility:${volatility}`, `score:${score}`, `strategy_regime:${p.strategy}:${regime}`, `strategy_regime_direction:${p.strategy}:${regime}:${p.side}`]) { if (!groups.has(key)) groups.set(key, []); groups.get(key).push(p); }
     }
-    return [...groups].map(([key, items]) => ({...summarize(key,items,minimumSampleSize,n(policy.learningHalfLifeDays||90),asOf),...require('./learning-confidence').confidence(items,n(policy.learningHalfLifeDays||90),asOf),strategyEngineVersion:policy.strategyEngineVersion||'3',environment:policy.mode||filters.environment||'PAPER',settlementAsset:policy.settlementAsset,confidenceAware:policy.learningConfidenceAware!==false}));
+    return [...groups].map(([key, items]) => ({...summarize(key,items,minimumSampleSize,n(policy.learningHalfLifeDays||90),asOf),...require('./learning-confidence').confidence(items,n(policy.learningHalfLifeDays||90),asOf),environment:policy.mode||filters.environment||'PAPER',settlementAsset:policy.settlementAsset,confidenceAware:policy.learningConfidenceAware!==false}));
   }
   adjustment(stats, op) {
-    if(!require('./policy').isProVersion(op.strategyEngineVersion))return {points:0,multiplier:1,sample:0,contexts:[],method:'HISTORICAL_DISPLAY_ONLY'};
-    stats=stats.filter(item=>(item.strategyEngineVersion||'3')===(op.strategyEngineVersion||'3'));
     if(stats.some(item=>item.confidenceAware!==false)){
       const keys=[`strategy_regime_direction:${op.strategy}:${op.regime}:${op.direction}`,`strategy_regime:${op.strategy}:${op.regime}`,`strategy:${op.strategy}`];
       const evidence=keys.map(key=>stats.find(x=>x.key===key&&x.eligibleForAdjustment&&x.clusterCount>=10&&x.effectiveSampleSize>=20&&x.confidenceInterval)).find(Boolean);
@@ -82,11 +74,11 @@ class LearningEngine {
   }
   async range(mode, since, financialWhere = {}) {
     const rows = await db.Position.findAll({ where: { mode, managedByBot: true, status: 'CLOSED', closedAt: { [Op.gte]: since }, ...financialWhere } }), net = rows.reduce((s, x) => s + n(x.netPnl), 0), wins = rows.filter(x => n(x.netPnl) > 0), losses = rows.filter(x => n(x.netPnl) < 0), grossWin = wins.reduce((s, x) => s + n(x.netPnl), 0), grossLoss = Math.abs(losses.reduce((s, x) => s + n(x.netPnl), 0));
-    const versions=require('./trade-analytics').closedVersionAnalysis(rows);
+    const analysis=require('./trade-analytics').closedTradeAnalysis(rows);
     const pending = rows.filter(x=>['PENDING','FILL_UNKNOWN'].includes(x.thesis?.commissionAccounting?.status));
     const liveBreakdown=mode==='LIVE'?{grossPnl:rows.reduce((sum,x)=>sum+n(x.grossPnl),0),nativeFees:require('./commissions').nativeTotals(rows.flatMap(x=>x.thesis?.commissionAccounting?.commissions||[])),settlementValuedFees:rows.reduce((sum,x)=>sum+(x.fees==null?n(x.thesis?.commissionAccounting?.knownConvertedTotal):n(x.fees)),0),pendingFees:pending.flatMap(x=>x.thesis?.commissionAccounting?.commissions?.filter(c=>c.status==='PENDING')||[])}:{};
-    if (pending.length) return {versions,...liveBreakdown,trades:rows.length,valuationPending:pending.length,wins:null,losses:null,netPnl:null,fees:null,r:null,profitFactor:null,funding:rows.reduce((sum,x)=>sum+n(x.funding),0)};
-    return {versions,...liveBreakdown,trades: rows.length, wins: wins.length, losses: losses.length, netPnl: net, fees: rows.reduce((s, x) => s + n(x.fees), 0), funding: rows.reduce((s, x) => s + n(x.funding), 0), slippage: rows.reduce((s, x) => s + n(x.actualSlippagePct), 0), r: rows.reduce((s, x) => s + n(x.realizedR), 0), profitFactor: grossLoss ? grossWin / grossLoss : null };
+    if (pending.length) return {analysis,...liveBreakdown,trades:rows.length,valuationPending:pending.length,wins:null,losses:null,netPnl:null,fees:null,r:null,profitFactor:null,funding:rows.reduce((sum,x)=>sum+n(x.funding),0)};
+    return {analysis,...liveBreakdown,trades: rows.length, wins: wins.length, losses: losses.length, netPnl: net, fees: rows.reduce((s, x) => s + n(x.fees), 0), funding: rows.reduce((s, x) => s + n(x.funding), 0), slippage: rows.reduce((s, x) => s + n(x.actualSlippagePct), 0), r: rows.reduce((s, x) => s + n(x.realizedR), 0), profitFactor: grossLoss ? grossWin / grossLoss : null };
   }
   async report(mode, currentEquity = null) {
     const financial = currentEquity && typeof currentEquity === 'object' ? currentEquity : null;
