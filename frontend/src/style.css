@@ -1298,6 +1298,12 @@ td:first-child {
   padding-top: 8px;
   margin-top: 8px;
 }
+.start-error .technical dd {min-width:0;overflow-wrap:anywhere;white-space:normal}
+.start-error .technical .compact-details > div {display:block}
+.start-error .technical dt {margin-bottom:4px}
+.start-error.operational-warning {border-color:#f4c36b40;background:#f4c36b08}
+.start-error.operational-warning > strong {color:var(--warning)}
+.engine-card > .start-error {margin-top:16px}
 .live-start-modal .confirmation-summary {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;

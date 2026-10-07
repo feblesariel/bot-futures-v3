@@ -1,4 +1,9 @@
 const messages = {
+  MARKET_NOT_READY: ['Datos de mercado pendientes', 'Los datos de mercado todavía no están actualizados.'],
+  PRIVATE_VALIDATION_REQUIRED: ['Validación de Binance pendiente', 'Binance todavía está validando la conexión.'],
+  RECONCILIATION_REQUIRED: ['Verificación de Binance pendiente', 'El estado de Binance todavía se está verificando.'],
+  INSUFFICIENT_CAPITAL: ['Capital insuficiente', 'El capital disponible no alcanza para iniciar.'],
+  LIVE_ACCOUNTING_INVALID: ['Estado financiero pendiente', 'La contabilidad todavía se está verificando.'],
   ORDER_RECONCILING: ['Verificando la orden con Binance', 'La conciliación está comprobando órdenes, fills y protecciones. Las nuevas entradas permanecen bloqueadas; no repitas la operación manualmente.'],
   START_FAILURE_RESOLVED: ['Verificación LIVE completada', 'La causa del último inicio fue resuelta. El motor queda listo para PLAY; el próximo inicio volverá a verificar las condiciones de seguridad.'],
   START_FAILED_HISTORY: ['Último inicio no completado', 'El último START falló. Consultá el estado actual de ejecución y conciliación para continuar de forma segura.'],
@@ -92,24 +97,20 @@ const messages = {
 export function presentError(error) {
   const code = typeof error === "string" ? error : error?.code;
   const match = messages[code];
-  const safe =
-    error?.message && !/[A-Z]{2,}_[A-Z_]+/.test(error.message)
-      ? error.message
-      : null;
   return {
     title: match?.[0] || "No se pudo completar la operación",
     message:
       match?.[1] ||
-      safe ||
-      "Reintentá en unos momentos. Si el problema continúa, revisá el detalle técnico.",
+      "No se pudo completar la operación.",
     code: code || "UNKNOWN_ERROR",
     details: error?.details,
+    technicalDetail: typeof error?.message==='string' ? error.message : null,
   };
 }
 export function presentStartError(error) {
   const code = String(error?.code || 'UNKNOWN_ERROR');
   const startMessages = {
-    PRIVATE_VALIDATION_REQUIRED: 'Validación de Binance pendiente. Intentá nuevamente en unos segundos.',
+    PRIVATE_VALIDATION_REQUIRED: 'Binance todavía está validando la conexión.',
     LIVE_TRADING_GUARD: 'El inicio LIVE está deshabilitado en el servidor.',
     BINANCE_CREDENTIALS_REQUIRED: 'Configurá las credenciales de Binance antes de iniciar.',
     '-2014': 'No se pudieron validar las credenciales de Binance.',
@@ -120,7 +121,9 @@ export function presentStartError(error) {
     BINANCE_RATE_LIMIT: 'Binance limitó las consultas. Esperá unos segundos antes de reintentar.',
     RECONCILIATION_IN_PROGRESS: 'El estado de Binance todavía se está verificando.',
     LIVE_RECONCILIATION_REQUIRED: 'El estado de Binance todavía requiere verificación antes de iniciar.',
-    MARKET_NOT_READY: 'No fue posible obtener datos de mercado actualizados.',
+    MARKET_NOT_READY: 'Los datos de mercado todavía no están actualizados.',
+    RECONCILIATION_REQUIRED: 'El estado de Binance todavía se está verificando.',
+    INSUFFICIENT_CAPITAL: 'El capital disponible no alcanza para iniciar.',
     MARKET_WS_STALE: 'Los datos de mercado todavía no están actualizados.',
     FUTURES_NOT_CONFIGURED: 'Asigná capital y revisá la configuración antes de iniciar.',
     LIVE_ACCOUNT_UNAVAILABLE: 'No se pudo confirmar el capital de Binance. Actualizá la cuenta antes de iniciar.',
@@ -142,5 +145,5 @@ export function presentStartError(error) {
         ? 'La cuenta o sus permisos no cumplen las condiciones para iniciar Futures LIVE.'
         : 'La configuración o los límites de seguridad impiden iniciar LIVE.'
     : null;
-  return {title:'No se pudo iniciar Futures LIVE',message:capital ? 'Binance respalda un capital menor al configurado. Ajustalo antes de iniciar.' : startMessages[code] || preflightMessage || 'Revisá el detalle técnico.',code,capital};
+  return {title:'No se pudo iniciar Futures LIVE',message:capital ? 'Binance respalda un capital menor al configurado. Ajustalo antes de iniciar.' : startMessages[code] || preflightMessage || messages[code]?.[1] || 'No se pudo completar la operación.',code,capital,technicalDetail:typeof error?.message==='string'?error.message:null};
 }

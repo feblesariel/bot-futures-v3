@@ -2,24 +2,29 @@ import React, { useRef, useState } from "react";
 import { api } from "../api";
 import { useTrading } from "../trading-context";
 import { money, num, date } from "../format";
-import { executionSafetyError } from "../execution-safety.mjs";
+import { operationalError } from "../execution-safety.mjs";
 import { presentError, presentStartError } from "../errors";
-import { Button, Modal, Alert, ErrorState, Icon, DataTimestamp } from "./ui";
-export function ExecutionSafetyNotice({ error }) {
+import { Button, Modal, Alert, Icon, DataTimestamp } from "./ui";
+export function OperationalNotice({ error, start = false, children }) {
   if (!error) return null;
-  if (error.code === 'START_FAILURE_RESOLVED') return <Alert tone="good">{presentError(error).message}</Alert>;
-  const orders = error.details?.orders || [];
-  return <>
-    <ErrorState error={error} />
-    {orders.map(order => <dl className="compact-details" key={order.localOrderId || order.clientOrderId}>
-      <div><dt>Orden pendiente</dt><dd>{order.symbol} · {order.operation} · {order.orderStatus}</dd></div>
-      <div><dt>Identificador</dt><dd>{order.clientOrderId || 'Sin identificación confirmada'}</dd></div>
-      <div><dt>Última consulta Binance</dt><dd>{date(order.lastLookup?.at)} · {order.lastLookup?.state || 'Sin registro'}</dd></div>
-      <div><dt>Próximo intento</dt><dd>{date(order.nextRetryAt)}</dd></div>
-    </dl>)}
-  </>;
+  const e=start || error.start ? presentStartError(error) : presentError(error);
+  return <div className={'start-error'+(error.tone==='warn'?' operational-warning':'')} role={error.tone==='warn'?'status':'alert'}>
+    <strong>{e.title}</strong><p>{e.message}</p>{children}
+    <details className="technical" key={e.code}>
+      <summary>Ver detalle</summary>
+      <dl className="compact-details"><div><dt>Código</dt><dd><code>{e.code}</code></dd></div>
+        {e.technicalDetail && e.technicalDetail!==e.message && <div><dt>Detalle</dt><dd>{e.technicalDetail}</dd></div>}
+      </dl>
+      {(error.details?.orders || []).map(order=><dl className="compact-details" key={order.localOrderId || order.clientOrderId}>
+        <div><dt>Orden pendiente</dt><dd>{order.symbol} · {order.operation} · {order.orderStatus}</dd></div>
+        <div><dt>Identificador</dt><dd>{order.clientOrderId || 'Sin identificación confirmada'}</dd></div>
+        <div><dt>Última consulta Binance</dt><dd>{date(order.lastLookup?.at)} · {order.lastLookup?.state || 'Sin registro'}</dd></div>
+        <div><dt>Próximo intento</dt><dd>{date(order.nextRetryAt)}</dd></div>
+      </dl>)}
+    </details>
+  </div>;
 }
-export function EngineControls({ navigate, compact = false }) {
+export function EngineControls({ navigate, compact = false, children }) {
   const { data, refresh, stale } = useTrading(),
     f = data,
     c = f.capital || {},
@@ -28,7 +33,8 @@ export function EngineControls({ navigate, compact = false }) {
     [accepted, setAccepted] = useState(false),
     [error, setError] = useState(null),
     flight = useRef(false);
-  const visibleError = error ? executionSafetyError(f, error) : null;
+  const selectedError = operationalError(f,error);
+  const visibleError = busy && modal && selectedError?.start ? null : selectedError;
   const startError = visibleError ? presentStartError(visibleError) : null;
   async function useMaximumCapital() {
     if(flight.current)return;
@@ -63,6 +69,7 @@ export function EngineControls({ navigate, compact = false }) {
   }
   return (
     <>
+      <div className="engine-operation">{children}
       <div className="button-group">
         {f.state === "RUNNING" ? (
           <Button variant="stop" disabled={stale} loading={busy} onClick={() => perform(false)}>
@@ -88,12 +95,13 @@ export function EngineControls({ navigate, compact = false }) {
           </Button>
         )}
       </div>
-      {visibleError && !modal && <ExecutionSafetyNotice error={visibleError} />}{" "}
+      </div>
+      {visibleError && !modal && <OperationalNotice error={visibleError} />}
       {modal && (
         <Modal
           title={f.mode === "LIVE" ? "Iniciar Futures LIVE" : "Iniciar Futuros " + f.mode}
           className={f.mode === "LIVE" ? "live-start-modal" : ""}
-          close={() => !busy && setModal(false)}
+          close={() => {if(!busy){setModal(false);setError(null);}}}
         >
           <p className="hint">
             {f.mode === "LIVE"
@@ -156,9 +164,7 @@ export function EngineControls({ navigate, compact = false }) {
             </>
           )}
           {visibleError && (f.mode === "LIVE" ? (
-            <div className="start-error" role="alert">
-              <strong>{startError.title}</strong>
-              <p>{startError.message}</p>
+            <OperationalNotice error={visibleError} start>
               {startError.capital && <>
                 <dl className="start-capital-details">
                   <div><dt>Capital configurado</dt><dd>{money(startError.capital.allocatedCapital,f.settlementAsset)}</dd></div>
@@ -166,17 +172,13 @@ export function EngineControls({ navigate, compact = false }) {
                 </dl>
                 {startError.capital.maxAssignableCapital>0 && <Button variant="ghost" disabled={busy || stale || f.state!=='STOPPED'} onClick={useMaximumCapital}>Usar máximo disponible</Button>}
               </>}
-              <details className="technical">
-                <summary>Ver detalle</summary>
-                <p><code>{startError.code}</code></p>
-              </details>
-            </div>
-          ) : <ExecutionSafetyNotice error={visibleError} />)}
+            </OperationalNotice>
+          ) : <OperationalNotice error={visibleError} />)}
           {busy && <p role="status">Iniciando Futures {f.mode}…<br />Preparando datos de mercado y verificando seguridad…</p>}
           <div className="modal-actions">
             <Button
               variant="ghost"
-              onClick={() => setModal(false)}
+              onClick={() => {setModal(false);setError(null);}}
               disabled={busy}
             >
               Cancelar

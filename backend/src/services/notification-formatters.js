@@ -53,33 +53,62 @@ const join = (...lines) => lines.filter(value=>value!==null&&value!==undefined&&
 const context = p => [p.mode==='LIVE'||p.mode==='PAPER'?p.mode:null,asset(p.settlementAsset)].filter(Boolean).join(' · ') || null;
 const pending = p => ['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status||p.realizedResult?.commissionValuationStatus);
 const remaining = p => finite(p.currentExposure?.reductionPct) ? 100-Number(p.currentExposure.reductionPct) : null;
+const profile = value => ({CONSERVATIVE:'Conservador',BALANCED:'Moderado',AGGRESSIVE:'Agresivo',CUSTOM:'Personalizado'})[value];
+const prices = (...values) => values.filter(Boolean).join(' · ') || null;
+const elapsed = (from,to) => Number.isFinite(Date.parse(from)) && Number.isFinite(Date.parse(to)) ? (Date.parse(to)-Date.parse(from))/1000 : null;
+const safetyReasons = {INVALID_TARGET_OR_RR:'R:R fuera del mínimo permitido',MAX_RISK_PER_TRADE:'Riesgo por operación fuera del límite',PROTECTION_UNCONFIRMED:'Protección inicial sin confirmar'};
 
 function formatNotification(type,data={}) {
  try {
   const p=data.position||data,currency=p.settlementAsset,tick=p.tickSize||p.exchangeSnapshot?.tick;
-  if(type==='ENTRY')return join('🟢 '+symbol(p.symbol)+' · '+(side(p.side)||'Posición'),'',
-    price(p.entryPrice,tick)?'Abierta a '+price(p.entryPrice,tick):null,
-    line('Tamaño',money(p.initialExposure?.notional ?? (finite(p.entryPrice)&&finite(p.quantity)?Number(p.entryPrice)*Number(p.quantity):null),currency)),
-    [line('SL',price(p.currentStop??p.stopPrice,tick)),line('TP',price(p.targetPrice??p.initialExposure?.targetPrice,tick))].filter(Boolean).join(' · ')||null,
-    line('Estrategia',strategies[p.strategy]));
+  if (['START','STOP'].includes(type) && !['LIVE','PAPER'].includes(data.mode)) return null;
+  if(type==='START')return join('🟢 Trading Bot V3 · '+(data.mode==='LIVE'?'LIVE':'PAPER')+' iniciado','',
+    line('Capital operativo',money(data.operatingCapital,data.settlementAsset)),
+    !finite(data.operatingCapital)?line('Capital asignado',money(data.policy?.allocatedCapital,data.settlementAsset)):null,
+    line('Perfil',profile(data.policy?.riskProfile)),line('Riesgo/trade',finite(data.policy?.maxRiskPerTradePct)?number(data.policy.maxRiskPerTradePct,2,2)+' %':null),
+    prices(line('Scanner',number(data.analyzedMarkets,0)),line('Watch',number(data.activeWatch,0))), '', 'Operación automática activa.');
+  if(type==='STOP')return join('⏸ Trading Bot V3 · Entradas pausadas','','No se abrirán nuevas posiciones.',
+    data.openPositions===0?'':data.protectionsConfirmed===true&&data.managingPositions?'Las posiciones existentes continúan administradas y protegidas.':'La gestión de las posiciones existentes continúa sujeta a verificación de seguridad.',
+    line(finite(data.operatingCapital)?'Capital':'Capital asignado',money(data.operatingCapital ?? data.policy?.allocatedCapital,data.settlementAsset)),line('Posiciones abiertas',number(data.openPositions,0)));
+  if(type==='ENTRY') {
+    const initial=p.initialExposure || p.thesis?.initialExecution || {};
+    return join('🟢 '+symbol(p.symbol)+' · '+(side(p.side)||'Posición')+' abierto','',line('Estrategia',strategies[p.strategy]),
+      line('Entrada',price(initial.entryPrice ?? p.entryPrice,tick)),line('SL',price(p.currentStop??p.stopPrice,tick)),line('TP',price(p.targetPrice??initial.targetPrice,tick)),'',
+      line('Nocional',money(initial.notional,currency)),line('Margen',money(initial.margin,currency)),line('Apalancamiento',finite(initial.leverage)?number(initial.leverage,2)+'×':null),
+      line('Riesgo',money(initial.riskUsd,currency)),line('Score',finite(p.thesis?.opportunity?.score)?number(p.thesis.opportunity.score,1,1)+' / 100':null));
+  }
   if(type==='PARTIAL'){
     const d=data.partial||{};
-    return join('🟡 '+symbol(p.symbol)+' · Cierre parcial','',line('Cerrado',finite(d.closedPct)?number(d.closedPct,2)+' %':null),
-      line('Resultado',d.valuationPending?null:money(d.netPnl,currency,true)),line('R',d.valuationPending||!finite(d.realizedR)?null:signed(d.realizedR,number(d.realizedR,2))),
-      finite(d.remainingPct)?'':null,line('Queda abierta',finite(d.remainingPct)?number(d.remainingPct,2)+' %':null));
+    const confirmed=d.accountingConfirmed===true && !d.valuationPending;
+    return join('🟡 '+symbol(p.symbol)+' · Cierre parcial','',line('Estrategia',strategies[p.strategy]),line('Cerrado',finite(d.closedPct)?number(d.closedPct,2)+' %':null),line('Precio',price(d.price,tick)),
+      line('Resultado neto parcial',confirmed?money(d.netPnl,currency,true):null),line('R realizado',confirmed&&finite(d.realizedR)?signed(d.realizedR,number(d.realizedR,2)):null),'',
+      line('Posición restante',finite(d.remainingPct)?number(d.remainingPct,2)+' %':null),line('Nocional',money(d.remainingExposure?.notional,currency)),line('Margen',money(d.remainingExposure?.margin,currency)),
+      p.status==='OPEN_PROTECTED'?line('SL actual',price(p.currentStop,tick)):null,p.status==='OPEN_PROTECTED'?line('TP',price(p.targetPrice,tick)):null);
   }
   if(type==='CLOSE'){
     const result=p.realizedResult||p;
-    if(pending(p)||!finite(result.netPnl)||result.reconciles===false)return null;
-    const be=['BREAK_EVEN','BREAK_EVEN_CLOSE'].includes(p.closeReason),icon=be?'⚪':Number(result.netPnl)<0?'🔴':'✅';
-    const closeReason=reasons[p.closeReason]||'Cierre confirmado';
-    return join(icon+' '+symbol(p.symbol)+' · Cerrada','',closeReason,line('Resultado',money(result.netPnl,currency,true)),line('R',finite(p.realizedR)?signed(p.realizedR,number(p.realizedR,2)):null));
+    if(pending(p)||!finite(result.netPnl)||result.reconciles===false || p.mode==='LIVE' && result.source!=='POSITION_ACCOUNTING')return null;
+    const initial=p.initialExposure || {},be=['BREAK_EVEN','BREAK_EVEN_CLOSE'].includes(p.closeReason),manual=p.closeReason==='MANUAL_BINANCE_CLOSE',safety=/^(SAFETY_FLATTEN_|SAFETY_CLOSE_)/.test(p.closeReason || '');
+    const icon=safety?'⚠️':manual?'🔵':be?'⚪':Number(result.netPnl)<0?'🔴':'✅';
+    const cause=p.thesis?.postFillRisk?.violations?.map(v=>safetyReasons[v]).filter(Boolean).join(' · ');
+    return join(icon+' '+symbol(p.symbol)+' · '+(safety?'Cierre de seguridad':manual?'Cierre manual en Binance':'Posición cerrada'),'',line('Estrategia',strategies[p.strategy]),
+      safety?'La posición fue cerrada automáticamente al no cumplir los límites de seguridad.':line('Motivo',be?'Punto de equilibrio':manual?'Cierre manual':reasons[p.closeReason]||'Cierre confirmado'),
+      safety?line('Motivo',cause || reason(p.closeReason)):null,'',prices(line('Entrada',price(initial.entryPrice??p.entryPrice,tick)),line('Salida',price(p.exitPrice,tick))),
+      !be&&!manual&&!safety?prices(line('Nocional inicial',money(initial.notional,currency)),line('Apalancamiento',finite(initial.leverage)?number(initial.leverage,2)+'×':null)):null,
+      !be&&!manual&&!safety?line('PnL bruto',money(result.grossPnl,currency,true)):null,
+      !be&&!manual&&!safety?line('Comisiones',finite(result.commissions)?money(-Number(result.commissions),currency,true):null):null,
+      !be&&!manual&&!safety?line('Funding',money(result.funding,currency,true)):null,
+      line('Resultado neto',money(result.netPnl,currency,true)),line('R',finite(p.realizedR)?signed(p.realizedR,number(p.realizedR,2)):null),
+      be?'Comisiones incluidas.':manual?'Origen: Binance manual':null,line('Duración',duration(elapsed(p.openedAt,p.thesis?.executionState?.closedFillAt || p.closedAt))));
   }
-  if(type==='RECOVERY')return join('✅ '+(data.symbol?symbol(data.symbol):'Trading Bot V3'),'',
-    data.market?'Datos de mercado recuperados.':'Problema resuelto.',data.normalOperation===true?'Operación normal restablecida.':data.symbol?'Datos actualizados nuevamente.':'Las nuevas entradas siguen sujetas a los controles de seguridad.');
-  if(['DEGRADED','CRITICAL','RISK_LOCK'].includes(type))return join('⚠️ '+(data.symbol?symbol(data.symbol):'Trading Bot V3'),'',
-    data.market?'Datos de mercado no disponibles.':reason(data.reason)+'.',
-    data.symbol?(data.protectionsConfirmed===true?'La posición mantiene sus protecciones.':'Revisá el estado de la posición.'):'Nuevas entradas temporalmente bloqueadas.');
+  if(type==='RECOVERY')return join('✅ '+(data.symbol?symbol(data.symbol)+' · Datos recuperados':'Trading Bot V3 · '+(data.normalOperation===true?'Operación normal restablecida':'Problema resuelto')),'',
+    data.market?'Datos de mercado actualizados.':'Incidente resuelto.',data.symbol?'El contrato vuelve a estar habilitado para evaluación.':data.normalOperation===true?'Nuevas entradas nuevamente habilitadas.':'Las nuevas entradas siguen sujetas a los controles de seguridad.',line('Duración del incidente',duration(data.incidentSeconds)));
+  if(['DEGRADED','CRITICAL','RISK_LOCK'].includes(type))return join('⚠️ '+(data.symbol?symbol(data.symbol)+(data.market?' · Datos no actualizados':' · Atención'):'Trading Bot V3 · Atención'),'',
+    data.market?'Los datos de mercado no están suficientemente actualizados.':reason(data.reason)+'.','',
+    data.market && data.symbol?'Se bloquean nuevas entradas para este contrato.':data.symbol?'Revisá el estado de la posición.':'Nuevas entradas bloqueadas temporalmente.',
+    data.market && data.symbol?(data.globalBlocked?'El bot mantiene bloqueadas las nuevas entradas.':data.globalHealthy?'El resto del bot continúa operativo.':'Las demás entradas siguen sujetas a los controles de seguridad.'):null,
+    data.symbol && data.protectionsConfirmed===true?'La posición mantiene sus protecciones nativas.':null,
+    !data.symbol?line('Posiciones abiertas protegidas',number(data.protectedPositions,0)):null);
   if(type==='TEST')return '✅ Telegram conectado\n\nTrading Bot V3 · mensaje de prueba.';
   return null;
  }catch{return null;}

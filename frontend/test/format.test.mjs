@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dataIsStale } from '../src/data-freshness.mjs';
 import { readFile } from 'node:fs/promises';
-import { executionSafetyError } from '../src/execution-safety.mjs';
+import { executionSafetyError, operationalError } from '../src/execution-safety.mjs';
 import {opportunityPresentation,humanSentence} from '../src/opportunity-presentation.mjs';
 import {inputLimits,limitsText} from '../src/input-limits.mjs';
 import { positionTimelineEvents } from '../src/position-timeline.mjs';
@@ -220,15 +220,31 @@ test('legacy events get a stable semantic key when ordering changes',()=>{
 
 // system-status
 {
-test('a recovered incident is discreet, does not create an execution blocker and yields to active incidents',()=>{
+test('one operational error prioritizes current safety, active incident, START, warning and normal state',()=>{
+  const data={state:'DEGRADED',systemHealth:'DEGRADED',currentSafety:{state:'CONFIRMED'},degradedReason:'START_FAILED',
+    startup:{lastError:{code:'MARKET_NOT_READY',message:'Market WS no entregó datos multi-timeframe recientes.'}},
+    activeIncident:{code:'START_FAILED',component:'START',state:'ACTIVE'},lastError:{code:'ENGINE_ERROR'},lastRecoveredIncident:{code:'OLD'}};
+  assert.equal(operationalError(data,{code:'ENGINE_ERROR'}).code,'MARKET_NOT_READY');
+  assert.equal(operationalError(data).start,true);
+  data.currentSafety={state:'BLOCKED',blocker:'ORDER_UNCERTAIN'};
+  assert.equal(operationalError(data,{code:'MARKET_NOT_READY'}).code,'ORDER_UNCERTAIN');
+  data.currentSafety={state:'CONFIRMED'};delete data.activeIncident;delete data.degradedReason;
+  data.state='STARTING';assert.equal(operationalError(data,{code:'MARKET_NOT_READY'}),null);
+  data.state='RUNNING';assert.equal(operationalError(data),null,'historical startup and lastError do not become active failures');
+  data.accountingWarnings=[{}];assert.equal(operationalError(data).tone,'warn');
+  delete data.accountingWarnings;
+  const request=Object.assign(new Error('Market WS no entregó datos multi-timeframe recientes.'),{code:'MARKET_NOT_READY',endpoint:'/engine/start'});
+  assert.equal(operationalError(data,request).message,request.message,'native Error.message is non-enumerable and must survive selection');
+});
+test('recovered and active incidents stay out of the health card; active failures have one operational source',()=>{
   const data={state:'RUNNING',systemHealth:'HEALTHY',currentSafety:{state:'CONFIRMED'},executionIncidents:[],
     lastError:null,lastRecoveredIncident:{code:'REJECTED_POST_FILL_RISK',recoveredAt:'2026-10-06T16:44:36.772Z'}};
-  const recovered=systemStatusRows(data).find(row=>row.label==='Incidentes');
-  assert.equal(recovered.text,'Incidente recuperado');assert.equal(recovered.tone,'neutral');
-  assert.equal(recovered.eventTimestamp.at,data.lastRecoveredIncident.recoveredAt);assert.equal(executionSafetyError(data),null);
-  assert.equal(systemStatusRows(data,true).find(row=>row.label==='Incidentes').tone,'warn');
+  assert.equal(systemStatusRows(data).find(row=>row.label==='Incidentes'),undefined);
+  assert.equal(operationalError(data),null);
+  assert.equal(systemStatusRows(data,true).find(row=>row.label==='Incidentes'),undefined);
   data.activeIncident={code:'ORDER_UNCERTAIN'};
-  assert.equal(systemStatusRows(data).find(row=>row.label==='Incidentes').text,'Incidente activo');
+  assert.equal(systemStatusRows(data).find(row=>row.label==='Incidentes'),undefined);
+  assert.equal(operationalError(data).code,'ORDER_UNCERTAIN');
   delete data.activeIncident;data.systemHealth='UNSAFE';data.currentSafety={state:'BLOCKED',blocker:'ORDER_UNCERTAIN'};
   assert.equal(systemStatusRows(data).find(row=>row.label==='Incidentes'),undefined);
   assert.equal(executionSafetyError(data).code,'ORDER_UNCERTAIN');
@@ -243,11 +259,11 @@ test('idle market is neutral while public access remains available',()=>{
   assert.equal(rows[3].text,'En espera');assert.equal(rows[3].tone,'neutral');
   assert.equal(rows[2].text,'Datos públicos');
 });
-test('REST attempt exposes the original business time separately from data freshness',()=>{
+test('health rows never add redundant REST or incident timestamps',()=>{
   const data=fixture();data.asOf='2026-10-04T08:37:13Z';data.system.publicRest={ok:true,at:'2026-10-04T08:33:46Z'};
   const row=systemStatusRows(data).find(row=>row.label==='Binance Futures REST');
-  assert.deepEqual(row.eventTimestamp,{label:'Último intento',at:data.system.publicRest.at});
-  assert.equal(row.detail,'Último intento');
+  assert.equal(row.eventTimestamp,undefined);
+  assert.equal(row.text,'Última lectura correcta');
   assert.equal(systemStatusRows(data,true).find(row=>row.label==='Binance Futures REST').eventTimestamp,undefined);
 });
 test('configured credentials are green and identified for LIVE without claiming verification',()=>{

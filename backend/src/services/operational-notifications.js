@@ -18,6 +18,7 @@ class OperationalNotifications {
     this.incidentDelayMs=incidentDelayMs;this.incidentCooldownMs=incidentCooldownMs;
     this.pendingPositions=new Set();
     this.pendingSince=new Map();
+    this.capitalObservations=new Map();
   }
   enqueue(task) {
     // Only the observer waits for Telegram. Financial callbacks never do.
@@ -59,7 +60,7 @@ class OperationalNotifications {
     });
   }
   async deliver(key, type, data, options={}) {
-    const category = ({RECOVERY:'engine',ENTRY:'entry',PARTIAL:'partial',CLOSE:'close',RISK_LOCK:'risk',DEGRADED:'incident',CRITICAL:'incident'})[type];
+    const category = ({START:'engine',STOP:'engine',RECOVERY:'engine',ENTRY:'entry',PARTIAL:'partial',CLOSE:'close',RISK_LOCK:'risk',DEGRADED:'incident',CRITICAL:'incident'})[type];
     const config=await db.TelegramConfiguration.findOne();
     if(category && config?.notificationPreferences?.[category] === false) return {disabled:true};
     const message=formatNotification(type,data);
@@ -85,11 +86,8 @@ class OperationalNotifications {
     if (['MARKET_SYMBOL_STALE','MARKET_SYMBOL_RECOVERED'].includes(event.type)) {
       const bot=await this.engine.config();
       const position=await db.Position.findOne({where:{mode:bot.mode,symbol:meta.symbol,managedByBot:true,status:'OPEN_PROTECTED'}});
-      // Watch-only exclusions stay in Events/health; Telegram is for an
-      // affected open position or an actual global entry outage.
-      if (!position && event.type==='MARKET_SYMBOL_STALE') return;
       await this.incident(`market:${bot.mode}:${bot.settlementAsset}:${meta.symbol}`,{mode:bot.mode,settlementAsset:bot.settlementAsset,symbol:meta.symbol,market:true,
-        reason:'MARKET_WS_STALE',protectionsConfirmed:Boolean(position?.thesis?.executionState?.protectionsConfirmed)}, {recovered:event.type==='MARKET_SYMBOL_RECOVERED'});
+        reason:'MARKET_WS_STALE',globalHealthy:this.normalOperation(bot),globalBlocked:this.engine.market.snapshot?.().globalBlocked===true,protectionsConfirmed:position?.status==='OPEN_PROTECTED'&&position?.thesis?.executionState?.protectionsConfirmed===true}, {recovered:event.type==='MARKET_SYMBOL_RECOVERED'});
       return;
     }
     if (event.type!=='ENGINE_STATE_CHANGED' && event.type!=='ENGINE_DEGRADATION_ESCALATED' && !criticalEvents.has(event.type)) return;
@@ -98,7 +96,8 @@ class OperationalNotifications {
     const affected=positions.find(p=>(meta.positionIds||[]).includes(p.id));
     const data={mode:event.mode,settlementAsset:meta.settlementAsset||bot.settlementAsset,openPositions:positions.length,state:meta.to||bot.state,reason:isKnownReason(meta.errorCode)?meta.errorCode:meta.reason||meta.errorCode,symbol:affected?.symbol,
       autoRecoverable:meta.autoRecoverable,requiresManualStart:meta.requiresManualStart,entriesBlocked:true,at:event.createdAt,
-      managingPositions:Boolean(this.engine.reconcileTimer),protectionsConfirmed:positions.length>0&&positions.every(p=>p.status==='OPEN_PROTECTED')};
+      protectedPositions:positions.filter(p=>p.status==='OPEN_PROTECTED'&&(p.mode!=='LIVE'||p.thesis?.executionState?.protectionsConfirmed===true)).length,
+      managingPositions:Boolean(this.engine.reconcileTimer),protectionsConfirmed:positions.length>0&&positions.every(p=>p.status==='OPEN_PROTECTED'&&(p.mode!=='LIVE'||p.thesis?.executionState?.protectionsConfirmed===true))};
     let type;
     if (criticalEvents.has(event.type)) {
       const p=meta.positionId?await db.Position.findByPk(meta.positionId):null;
@@ -106,13 +105,39 @@ class OperationalNotifications {
       if(['LEASE_LOST','LIVE_RECONCILIATION_TIMEOUT','BINANCE_AUTH_FAILURE'].includes(event.type))data.reason=event.type==='LIVE_RECONCILIATION_TIMEOUT'?'RECONCILIATION_TIMEOUT':event.type;
       type='CRITICAL';
     } else if (meta.to==='RUNNING') {
+      if (meta.from==='STARTING') await this.lifecycle(event,'START',data);
       await this.recoverIncidents(bot);return;
+    } else if (['PAUSED','STOPPED'].includes(meta.to) && meta.from && !['STARTING','STOPPED','PAUSED'].includes(meta.from)) {
+      await this.lifecycle(event,'STOP',data);return;
     } else if (['DEGRADED','ERROR'].includes(meta.to)) type=meta.component==='EXECUTION'?'CRITICAL':'DEGRADED';
     if (type) {
       data.market=['MARKET_WS_STALE','MARKET_NOT_READY'].includes(data.reason);
       const key=data.market?`market:${event.mode}:${data.settlementAsset}:global`:`problem:${event.mode}:${data.settlementAsset}:${data.reason}:${data.symbol || 'global'}`;
       await this.incident(key,data,{immediate:type==='CRITICAL',type});
     }
+  }
+  async lifecycle(event,type,data) {
+    if (event.id==null) return;
+    const context=event.metadata?.notificationContext || {},key=`engine:${event.id}:${type}`;
+    const observed=this.capitalObservations.get(`${data.mode}:${data.settlementAsset}`);
+    const payload={...data,policy:context.policy,analyzedMarkets:context.analyzedMarkets,activeWatch:context.activeWatch,
+      operatingCapital:observed && this.now()-observed.at>=0 && this.now()-observed.at<=30000 ? observed.capital : null};
+    const record=await db.sequelize.transaction(async transaction=>{
+      await db.Configuration.findOne({where:{singletonKey:1},transaction,lock:transaction.LOCK.UPDATE});
+      return await db.Event.findOne({where:{type:'TELEGRAM_ENGINE_PENDING',[Op.and]:keyed(key)},transaction}) ||
+        db.Event.create({mode:data.mode,type:'TELEGRAM_ENGINE_PENDING',level:'INFO',message:'Notificación de transición del motor.',metadata:{key,type,data:payload,state:'WAITING'}},{transaction});
+    });
+    await this.flushLifecycle(record);
+  }
+  async flushLifecycle(record) {
+    if (record.metadata.state!=='WAITING' || this.engine.starting || this.engine.stopping) return;
+    if (new Date(record.createdAt).getTime()<this.startedAt) {
+      await record.update({metadata:{...record.metadata,state:'DONE'}});return;
+    }
+    const {type,data,key}=record.metadata,bot=await this.engine.config();
+    if (bot.mode===data.mode && bot.settlementAsset===data.settlementAsset &&
+        (type==='START'?bot.state==='RUNNING':['PAUSED','STOPPED'].includes(bot.state))) await this.deliver(key,type,data);
+    await record.update({metadata:{...record.metadata,state:'DONE'}});
   }
   async observePosition(record) {
     const p=plain(record);
@@ -151,6 +176,7 @@ class OperationalNotifications {
         // no canonical net allocation to a partial. Omit it rather than invent
         // a net PnL or derive R from the trigger level.
         await this.deliver(`position:${p.id}:partial:${event.orderId}`,'PARTIAL',{position,partial:{closedPct:d.percentage,price:d.price,netPnl:null,realizedR:null,
+          accountingConfirmed:false,remainingExposure:Number(audit.currentExposure.quantity)===Number(d.remainingQuantity)?audit.currentExposure:null,
           triggerR:d.triggerR,remainingPct:size?.quantity>0&&d.remainingQuantity!=null?d.remainingQuantity/size.quantity*100:null,commission:d.commission,valuationPending:d.netPnl==null||d.commission==null}},{positionId:p.id});
       }
     }
@@ -187,7 +213,7 @@ class OperationalNotifications {
       const previous=await db.Event.findOne({where:{type:'TELEGRAM_INCIDENT',[Op.and]:keyed(key)},order:[['id','DESC']],transaction});
       if (recovered) {
         if (!previous || previous.metadata.state!=='OPEN') return null;
-        await previous.update({metadata:{...previous.metadata,state:'CLOSED',recoveredAt:new Date(this.now()).toISOString(),recoveryPending:Boolean(previous.metadata.notified),normalOperation:data.normalOperation===true}},{transaction});
+        await previous.update({metadata:{...previous.metadata,data:{...previous.metadata.data,...data},state:'CLOSED',recoveredAt:new Date(this.now()).toISOString(),recoveryPending:Boolean(previous.metadata.notified),normalOperation:data.normalOperation===true}},{transaction});
         return previous;
       }
       if (previous?.metadata.state==='OPEN') return previous;
@@ -201,14 +227,18 @@ class OperationalNotifications {
     const m=record.metadata;
     if (m.state==='CLOSED') {
       if (!m.recoveryPending) return;
-      await this.deliver(`incident:${record.id}:recovery`,'RECOVERY',{...m.data,normalOperation:m.normalOperation});
+      await this.deliver(`incident:${record.id}:recovery`,'RECOVERY',{...m.data,normalOperation:m.normalOperation,
+        incidentSeconds:(Date.parse(m.recoveredAt)-Date.parse(m.startedAt))/1000});
       await record.update({metadata:{...record.metadata,recoveryPending:false}});return;
     }
     if (m.notified || m.suppressed || this.now()<Date.parse(m.dueAt)) return;
     if (m.data.market && m.data.symbol) {
       const position=await db.Position.findOne({where:{mode:m.data.mode,symbol:m.data.symbol,managedByBot:true,status:['OPEN_PROTECTED','OPEN_UNPROTECTED','RECONCILING','CLOSING','MANUAL_REVIEW_REQUIRED']}});
-      if (!position) {await record.update({metadata:{...m,state:'CLOSED',recoveredAt:new Date(this.now()).toISOString(),recoveryPending:false}});return;}
-      m.data.protectionsConfirmed=position.status==='OPEN_PROTECTED' && position.thesis?.executionState?.protectionsConfirmed===true;
+      const market=this.engine.market.snapshot?.();
+      if (!position && market && !market.watched?.includes(m.data.symbol)) {await record.update({metadata:{...m,state:'CLOSED',recoveredAt:new Date(this.now()).toISOString(),recoveryPending:false}});return;}
+      m.data.protectionsConfirmed=position?.status==='OPEN_PROTECTED' && position?.thesis?.executionState?.protectionsConfirmed===true;
+      m.data.globalBlocked=market?.globalBlocked===true;
+      m.data.globalHealthy=this.normalOperation(await this.engine.config());
     }
     const key=`incident:${record.id}:open`;
     await this.deliver(key,m.type,m.data);
@@ -223,11 +253,20 @@ class OperationalNotifications {
       const m=record.metadata;
       if (m.data.settlementAsset!==bot.settlementAsset || m.type==='RISK_LOCK') continue;
       if (m.data.market && (m.data.symbol?!this.engine.market.fresh(m.data.symbol):!this.engine.marketReady())) continue;
-      await this.incident(m.key,{...m.data,normalOperation:true},{recovered:true});
+      await this.incident(m.key,{...m.data,normalOperation:this.normalOperation(bot)},{recovered:true});
     }
+  }
+  normalOperation(bot) {
+    const risk=this.capitalObservations.get(`${bot.mode}:${bot.settlementAsset}`),safe=this.engine.currentLiveSafety?.(bot);
+    return Boolean(bot.state==='RUNNING' && !this.engine.starting && !this.engine.stopping && !this.engine.contextBusy &&
+      !this.engine.degradation && !this.engine.databaseBlocked && !this.engine.accountingWarnings?.length &&
+      (!safe || safe.state==='CONFIRMED') && this.engine.marketReady() && risk && this.now()-risk.at>=0 && this.now()-risk.at<=30000 &&
+      ['NORMAL','REDUCED_RISK'].includes(risk.state));
   }
   observeRisk(bot,risk) { return this.enqueue(()=>this.riskTransition(bot,risk)); }
   async riskTransition(bot,risk) {
+    // Observe canonical output; never calculate risk or query Binance here.
+    this.capitalObservations.set(`${bot.mode}:${bot.settlementAsset}`,{capital:risk.operatingCapital,state:risk.state,at:this.now()});
     const locked=risk.state==='RISK_LOCKED' && !['MAX_POSITIONS','MAX_V3_OPEN_RISK','MAX_TOTAL_OPEN_RISK','INSUFFICIENT_CAPITAL','INSUFFICIENT_BINANCE_AVAILABLE'].includes(risk.riskLockReason),key=`risk:${bot.mode}:${bot.settlementAsset}`;
     const marker=await db.sequelize.transaction(async transaction=>{
       await db.Configuration.findOne({where:{singletonKey:1},transaction,lock:transaction.LOCK.UPDATE});
@@ -242,6 +281,7 @@ class OperationalNotifications {
   async sweep() {
     // Persisted data only: never REST calls, orders or accounting mutations.
     const since=this.sweepSince,next=this.now();
+    for(const record of await db.Event.findAll({where:{type:'TELEGRAM_ENGINE_PENDING',[Op.and]:where(json('metadata.state'),'WAITING')}})) await this.flushLifecycle(record);
     const pending=await db.Event.findAll({where:{type:'TELEGRAM_PENDING',[Op.and]:where(json('metadata.state'),'WAITING')}});
     for(const row of pending){this.pendingPositions.add(row.metadata.positionId);this.pendingSince.set(row.metadata.positionId,row.metadata.since);}
     const positions=await db.Position.findAll({where:{managedByBot:true,status:['OPEN_PROTECTED','CLOSED'],[Op.or]:[

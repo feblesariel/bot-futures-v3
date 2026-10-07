@@ -35,12 +35,12 @@ test(
     let liveMaximum=null;
     const startConfirmations = [];
     for(const [code,message] of [
-      ['PRIVATE_VALIDATION_REQUIRED','Validación de Binance pendiente'],
+      ['PRIVATE_VALIDATION_REQUIRED','validando la conexión'],
       ['LIVE_TRADING_GUARD','deshabilitado en el servidor'],
       ['-2015','credenciales o permisos'],
       ['LIVE_RECONCILIATION_REQUIRED','requiere verificación'],
       ['MARKET_NOT_READY','datos de mercado'],
-      ['UNKNOWN_TEST_CODE','Revisá el detalle técnico'],
+      ['UNKNOWN_TEST_CODE','No se pudo completar la operación'],
     ])assert.ok(presentStartError({code}).message.includes(message),code);
     assert.ok(presentStartError({code:'LIVE_PREFLIGHT_FAILED',details:{checks:[{code:'ALLOCATED_CAPITAL',ok:false}]}}).message.includes('capital disponible'));
     const f = {
@@ -767,7 +767,8 @@ test(
         assert.equal(await evaluate('document.querySelector(".scanner-last-scan .data-timestamp").dateTime'),f.scan.last,'scan retains its actual completion time');
         assert.equal(await evaluate('document.querySelector(".scanner-last-scan .data-timestamp").textContent'),dataTimestamp(f.scan.last),'Scanner uses the same visible update format');
         assert.ok(await evaluate('document.querySelector(".scanner-last-scan .data-timestamp").title.includes("Último escaneo completado")'),'scan source remains available in tooltip');
-        assert.equal(await evaluate('document.querySelector(".system-status-list .data-timestamp").textContent'),dataTimestamp(f.system.publicRest.at),'REST check uses standard format with its own timestamp');
+        assert.equal(await evaluate('document.querySelectorAll(".system-status-card .data-timestamp").length'),f.asOf?1:0,'one timestamp per health card, without inventing missing time');
+        assert.equal(await evaluate('!!document.querySelector(".system-status-list .data-timestamp")'),false,'no internal REST timestamp');
         assert.equal(await evaluate('document.querySelector(".scanner-last-scan .metadata-caption")===null'),true,'scanner caption removed without replacement');
         assert.equal(await evaluate('document.querySelector(".financial-operating h3")===null'),true,'operating title removed without replacement');
         assert.equal(await evaluate('(()=>{const rows=[...document.querySelectorAll(".financial-operating .metric")];return rows.every(e=>Math.abs(e.querySelector("span").getBoundingClientRect().left-rows[0].querySelector("span").getBoundingClientRect().left)<1&&Math.abs(e.querySelector("strong").getBoundingClientRect().right-rows[0].querySelector("strong").getBoundingClientRect().right)<1);})()'),true,'operating values and labels aligned '+width);
@@ -846,15 +847,17 @@ test(
       const safetyCases = [
         { state: 'DEGRADED', safety: { state: 'BLOCKED', blocker: 'ORDER_UNCERTAIN', orders: [pendingOrder] }, copy: 'Hay una orden pendiente de verificar con Binance.' },
         { state: 'DEGRADED', safety: { state: 'VERIFYING', blocker: 'ORDER_UNCERTAIN', orders: [pendingOrder] }, copy: 'Verificando la orden con Binance' },
-        { state: 'DEGRADED', safety: { state: 'CONFIRMED', blocker: null, orders: [] }, copy: 'Último inicio no completado' },
-        { state: 'STOPPED', safety: { state: 'CONFIRMED', blocker: null, orders: [] }, resolved: true, copy: 'La causa del último inicio fue resuelta.' },
+        { state: 'DEGRADED', safety: { state: 'CONFIRMED', blocker: null, orders: [] }, copy: 'No se pudo iniciar Futures LIVE' },
+        { state: 'STOPPED', safety: { state: 'CONFIRMED', blocker: null, orders: [] }, resolved: true },
       ];
       for (const cut of safetyCases) {
         Object.assign(f, { mode: 'LIVE', state: cut.state, degradedReason: cut.resolved ? null : 'START_FAILED',
           currentSafety: cut.safety, executionState: 'CONFIRMED', executionIncidents: [],
           startup: { lastError: { code: 'ORDER_UNCERTAIN' }, resolution: cut.resolved ? { state: 'RESOLVED' } : null } });
         await call('Page.navigate', { url: origin + '/' }); await until('!!document.querySelector(".engine-card")');
+        if(cut.resolved) {assert.equal(await evaluate('document.querySelectorAll(".engine-card [role=alert]").length'),0);continue;}
         await until('document.querySelector(".engine-card").innerText.includes('+JSON.stringify(cut.copy)+')');
+        if(cut.safety.orders.length)await evaluate('document.querySelector(".engine-card .technical summary").click()');
         const text = await evaluate('document.querySelector(".engine-card").innerText');
         if (!cut.safety.blocker) assert.ok(!text.includes('Hay una orden pendiente de verificar'), 'historical START error is not a current order warning');
         if (cut.safety.orders.length) {
@@ -914,6 +917,27 @@ test(
       assert.equal(requests.filter(x => x === '/api/engine/start').length, startRequests, 'LIVE modal QA sends no start requests');
       // Synthetic local API only: exercise failure/retry without a Binance client or real START.
       f.mode='LIVE';f.state='STOPPED';f.policy={...p,allocatedCapital:98};f.asOf=new Date().toISOString();
+      Object.assign(f,{state:'DEGRADED',systemHealth:'DEGRADED',degradedReason:'START_FAILED',currentSafety:{state:'CONFIRMED'},
+        startup:{lastError:{code:'MARKET_NOT_READY',message:'Market WS no entregó datos multi-timeframe recientes.'}},
+        activeIncident:{code:'START_FAILED',component:'START',state:'ACTIVE'},lastError:{code:'ENGINE_ERROR'},lastRecoveredIncident:{code:'OLD',recoveredAt:f.asOf}});
+      await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+      await call('Page.navigate',{url:origin+'/'});await until('!!document.querySelector(".engine-card .start-error")');
+      assert.equal(await evaluate('document.querySelectorAll(".engine-card [role=alert]").length'),1,'one active problem from overlapping backend sources');
+      assert.equal(await evaluate('document.querySelector(".system-status-card").innerText.includes("Incidente")'),false,'no historical or duplicate active incident in health');
+      await evaluate('document.querySelector(".engine-card .technical summary").click()');
+      assert.ok(await evaluate('document.querySelector(".engine-card .technical").innerText.includes("Market WS no entregó datos multi-timeframe recientes.")'));
+      assert.equal(await evaluate('document.querySelectorAll(".engine-card [role=alert]").length'),1,'detail does not add an alert');
+      await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").click()');
+      await until('!!document.querySelector("[role=dialog]")');
+      assert.equal(await evaluate('document.querySelectorAll(".engine-card [role=alert]").length'),1,'modal owns the single visible alert');
+      await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');
+      f.state='STOPPED';f.systemHealth='HEALTHY';delete f.activeIncident;delete f.degradedReason;
+      f.system.lease={status:'HELD'};f.system.reconciliation='VERIFIED';f.market={state:'CONNECTED'};
+      await call('Page.navigate',{url:origin+'/'});await until('!!document.querySelector(".engine-card")');
+      assert.equal(await evaluate('document.querySelectorAll(".engine-card [role=alert]").length'),0,'historical START/lastError/recovered do not occupy dashboard');
+      assert.deepEqual(await evaluate('[...document.querySelectorAll(".system-status-row strong")].map(e=>e.textContent)'),['Precios de mercado · Futuros','Ownership de la base','Binance Futures REST','Conciliación']);
+      delete f.system.lease;delete f.system.reconciliation;delete f.market;
+      delete f.startup;delete f.lastError;delete f.lastRecoveredIncident;delete f.currentSafety;
       startFailure='PRIVATE_VALIDATION_REQUIRED';startDelay=800;
       await call('Page.navigate',{url:origin+'/'});await until('!!document.querySelector(".engine-card")');
       await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").click()');
@@ -925,16 +949,27 @@ test(
       await until('!!document.querySelector(".start-error")');
       assert.equal(requests.filter(x=>x==='/api/engine/start').length,startRequests+1,'double click sends one START');
       assert.equal(startConfirmations.at(-1).confirmLive,true);
-      assert.ok((await evaluate('document.querySelector(".start-error").innerText')).includes('Validación de Binance pendiente'));
+      assert.ok((await evaluate('document.querySelector(".start-error").innerText')).includes('Binance todavía está validando la conexión.'));
       assert.equal(await evaluate('document.querySelector(".start-error details").open'),false);
       assert.equal(await evaluate('!!document.querySelector(".start-error > .error-state")'),false);
-      startFailure='MARKET_NOT_READY';
+      startFailure={code:'MARKET_NOT_READY',message:'Market WS no entregó datos multi-timeframe recientes.'};
       await evaluate(begin+'.click()');
       await until('!document.querySelector(".start-error")');
       assert.ok(await evaluate('[...document.querySelectorAll("[role=dialog] [role=status]")].some(e=>e.textContent.includes("Preparando datos de mercado"))'));
       await until('!!document.querySelector(".start-error")');
-      assert.ok(await evaluate('document.querySelector(".start-error").textContent.includes("No fue posible obtener datos de mercado actualizados.")'));
+      assert.ok(await evaluate('document.querySelector(".start-error").textContent.includes("Los datos de mercado todavía no están actualizados.")'));
       assert.equal(await evaluate('document.querySelectorAll(".start-error [role=alert],.start-error .error-state").length'),0,'one compact error, no nested red notices');
+      for(const width of [1440,390]) {
+        await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});
+        const compactHeight=await evaluate('document.querySelector("[role=dialog]").getBoundingClientRect().height');
+        assert.equal(await evaluate('document.querySelectorAll("[role=dialog] [role=alert]").length'),1);
+        if(width===1440)assert.equal(await evaluate('document.querySelector(".modal-body").scrollHeight<=document.querySelector(".modal-body").clientHeight+2'),true,'normal compact error does not add desktop scrolling');
+        await evaluate('document.querySelector(".start-error summary").click()');
+        assert.ok(await evaluate('document.querySelector(".start-error details").innerText.includes("Market WS no entregó datos multi-timeframe recientes.")'));
+        assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth+2&&document.querySelector("[role=dialog]").scrollWidth<=document.querySelector("[role=dialog]").clientWidth'),true,'detail wraps at '+width);
+        await evaluate('document.querySelector(".start-error summary").click()');
+        assert.equal(await evaluate('Math.abs(document.querySelector("[role=dialog]").getBoundingClientRect().height-'+compactHeight+')<2'),true,'collapse restores compact height');
+      }
       startFailure=null;
       await evaluate('(()=>{const b='+begin+';b.click();b.click();})()');
       await until('!document.querySelector(".start-error")');

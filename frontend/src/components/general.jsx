@@ -1,7 +1,6 @@
 import React from "react";
 import { useTrading, useApiResource } from "../trading-context";
 import { systemStatusRows } from "../system-status.mjs";
-import { executionSafetyError } from "../execution-safety.mjs";
 import { pnlTone, money, signedMoney, percent, num, status } from "../format";
 import {
   PageHeader,
@@ -19,7 +18,7 @@ import {
   DataMetadata,
   EventTimestamp,
 } from "./ui";
-import { EngineControls, ExecutionSafetyNotice } from "./engine-controls";
+import { EngineControls } from "./engine-controls";
 import { Positions, CloseOwnedPositions } from "./futures";
 function CapitalAndPerformance({ data }) {
   const c = data.capital || {}, asset = data.settlementAsset;
@@ -68,8 +67,7 @@ function CapitalAndPerformance({ data }) {
 export function CommandCenter({ navigate }) {
   const { data: f, error, stale, now, lastUpdatedAt } = useTrading(),
     c = f.capital || {},
-    counters = f.scan?.counters || {},
-    safetyError = executionSafetyError(f);
+    counters = f.scan?.counters || {};
   const startedAt = f.runningSince ? Date.parse(f.runningSince) : NaN;
   const serverNow = Date.parse(f.asOf) + Math.max(0, now - lastUpdatedAt);
   const runningSeconds = Math.max(0, Math.floor((serverNow - startedAt) / 1000));
@@ -93,32 +91,26 @@ export function CommandCenter({ navigate }) {
           </div>
         }
       >
-        <div className="engine-operation">
+        <EngineControls navigate={navigate} compact>
           <div className="engine-status-summary">
           <ActivityStatus state={stale ? 'UNKNOWN' : f.state}>
-            {stale ? 'Estado desconocido. Los datos mostrados son de la última actualización.' : f.activity?.[0]?.message ||
-              (f.state === "RUNNING"
-                ? "Buscando oportunidades dentro de los límites configurados."
-                : "El motor está detenido. No busca nuevas entradas.")}
+            {stale ? 'Estado desconocido. Los datos mostrados son de la última actualización.' : ({
+              RUNNING:'Futuros inició su operación.',PAUSED:'Entradas pausadas. Las posiciones existentes continúan administrándose.',
+              STOPPED:'Nuevas entradas detenidas.',STARTING:'Iniciando… Preparando datos de mercado.',
+              DEGRADED:'Nuevas entradas bloqueadas por seguridad.',RECONCILING:'Verificando el estado de Binance.',ERROR:'El motor requiere atención.',
+            })[f.state] || 'Esperando el estado del motor.'}
           </ActivityStatus>
           {!stale && f.state === "RUNNING" && Number.isFinite(startedAt) && Number.isFinite(serverNow) && (
             <p className="engine-runtime">Tiempo corriendo <strong>{runningTime}</strong></p>
           )}
           </div>
-          <EngineControls navigate={navigate} compact />
-        </div>
+        </EngineControls>
         {stale && <p className="hint">Último estado conocido: {status(f.state)} · <DataTimestamp timestamp={f.asOf} /></p>}
         {!f.configured && (
           <p className="hint">
             Asigná capital y revisá la configuración antes de comenzar. PAPER
             utiliza datos públicos.
           </p>
-        )}
-        {f.stopReplacements?.length>0 && (
-          <ErrorState error={{code:f.stopReplacements.some(p=>p.manualReview)?"SAFETY_CLOSE_FAILED":"SL_REPLACE_ACTIVE"}} />
-        )}
-        {safetyError && !f.stopReplacements?.length && (
-          <ExecutionSafetyNotice error={safetyError} />
         )}
       </Card>
       <CapitalAndPerformance data={f} />
@@ -228,10 +220,6 @@ export function CommandCenter({ navigate }) {
           className="system-status-card"
           extra={error ? <Badge tone="warn">Sin actualizar</Badge> : null}
         >
-          <p className="system-status-context">
-            {f.mode} · El acceso configurado no implica autorización para
-            operar.
-          </p>
           {error && (
             <p className="system-status-warning" role="status">
               No se pudo actualizar el estado. Se conserva la última respuesta
@@ -239,11 +227,11 @@ export function CommandCenter({ navigate }) {
             </p>
           )}
           <div className="system-status-list">
-            {systemStatusRows(f, stale).map(({ label, text, detail, tone, eventTimestamp }) => (
+            {systemStatusRows(f, stale).filter(row=>!['Backend','Base de datos','Binance Futures · acceso'].includes(row.label) || row.tone==='warn').map(({ label, text, detail, tone }) => (
               <div className="system-status-row" key={label}>
                 <div>
                   <strong>{label}</strong>
-                  <p>{eventTimestamp ? <DataTimestamp timestamp={eventTimestamp.at} source={eventTimestamp.label} /> : detail}</p>
+                  {tone==='warn' && <p>{detail}</p>}
                 </div>
                 <Badge tone={tone}>{text}</Badge>
               </div>

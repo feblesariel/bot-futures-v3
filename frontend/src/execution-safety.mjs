@@ -15,3 +15,33 @@ export function executionSafetyError(data, requestError = null) {
   if (requestError || data.degradedReason === 'START_FAILED') return { code: 'START_FAILED_HISTORY' };
   return data.state === 'DEGRADED' ? { code: data.recoveryBlocker || data.degradedReason || 'MARKET_WS_STALE' } : null;
 }
+
+// One presentation source for the command center and PLAY, without changing
+// any admission/safety gate. Recovered and historical failures are excluded.
+export function operationalError(data, requestError = null) {
+  const startFailure = error => data.currentSafety?.state==='CONFIRMED' && ['ORDER_UNCERTAIN','EXECUTION_STATE_UNKNOWN'].includes(error?.code)
+    ? {code:data.recoveryBlocker || 'START_FAILED',message:`Último inicio: ${error.code}. La ejecución actual está verificada.`,start:true}
+    : {...error,start:true};
+  const safetyError = executionSafetyError(data, requestError);
+  const current = executionSafetyError(data,requestError?{code:'ORDER_UNCERTAIN',details:requestError.details}:null);
+  if ((data.currentSafety?.blocker || requestError?.details?.currentSafety?.blocker || ['ORDER_UNCERTAIN','ORDER_RECONCILING'].includes(current?.code)) &&
+      current && !['START_FAILURE_RESOLVED','START_FAILED_HISTORY'].includes(current.code)) return current;
+  if (data.activeIncident && data.activeIncident.state!=='RECOVERED') {
+    const incident=data.activeIncident;
+    const start=incident.component==='START' || data.degradedReason==='START_FAILED';
+    const cause=start && data.startup?.lastError?.code ? data.startup.lastError : incident;
+    const error={code:cause.code || incident.code || data.recoveryBlocker || 'ENGINE_ERROR',message:cause.message};
+    return start ? startFailure(error) : error;
+  }
+  if (data.stopReplacements?.some(p=>p.manualReview)) return {code:'SAFETY_CLOSE_FAILED'};
+  if (data.state==='STARTING' || data.engineTransition==='STARTING') return null;
+  if (requestError && !['START_FAILURE_RESOLVED','START_FAILED_HISTORY'].includes(safetyError?.code) && requestError.code!=='ENGINE_ERROR') return {...requestError,message:requestError.message,start:requestError.endpoint==='/engine/start'};
+  if (data.degradedReason==='START_FAILED' && data.startup?.resolution?.state!=='RESOLVED') {
+    return startFailure({...data.startup?.lastError,code:data.startup?.lastError?.code || data.recoveryBlocker || 'START_FAILED'});
+  }
+  if (requestError && !['START_FAILURE_RESOLVED','START_FAILED_HISTORY'].includes(safetyError?.code)) return {...requestError,message:requestError.message,start:requestError.endpoint==='/engine/start'};
+  if (safetyError && !['START_FAILURE_RESOLVED','START_FAILED_HISTORY'].includes(safetyError.code)) return safetyError;
+  if (data.stopReplacements?.length) return {code:'SL_REPLACE_ACTIVE',tone:'warn'};
+  if (data.accountingWarnings?.length) return {code:'LIVE_ACCOUNTING_INVALID',tone:'warn'};
+  return null;
+}
