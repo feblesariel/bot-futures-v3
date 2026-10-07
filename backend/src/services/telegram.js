@@ -13,7 +13,7 @@ function explanation(error){
 }
 class TelegramService{
   constructor(events){this.events=events;}
-  async send(text,{strict=false}={}){if(process.env.DISABLE_NOTIFICATIONS==='true'){if(strict)throw Object.assign(Error('El envío de notificaciones está deshabilitado en este servidor.'),{status:400,code:'TELEGRAM_DISABLED_BY_SERVER'});return {ok:false,disabled:true};}
+  async send(text,{strict=false,parseMode}={}){if(process.env.DISABLE_NOTIFICATIONS==='true'){if(strict)throw Object.assign(Error('El envío de notificaciones está deshabilitado en este servidor.'),{status:400,code:'TELEGRAM_DISABLED_BY_SERVER'});return {ok:false,disabled:true};}
     if(typeof text!=='string'||!text.trim())return {ok:false,ignored:true};
     let x;
     try{
@@ -21,7 +21,7 @@ class TelegramService{
     if(!x?.enabled){if(strict)throw Object.assign(Error('Active Telegram antes de probar la conexión.'),{status:400,code:'TELEGRAM_DISABLED'});return {ok:false,disabled:true};}
       const token=decrypt({ciphertext:x.tokenCiphertext,iv:x.tokenIv,tag:x.tokenTag});
       const chatId=decrypt({ciphertext:x.chatIdCiphertext,iv:x.chatIdIv,tag:x.chatIdTag});
-      await observe('telegram','sendMessage','api.telegram.org',()=>axios.post(`https://api.telegram.org/bot${token}/sendMessage`,{chat_id:chatId,text},{timeout:10000}));
+      await observe('telegram','sendMessage','api.telegram.org',()=>axios.post(`https://api.telegram.org/bot${token}/sendMessage`,{chat_id:chatId,text,...(parseMode==='HTML'?{parse_mode:'HTML'}:{})},{timeout:10000}));
       if(x.status!=='CONNECTED')await x.update({status:'CONNECTED'});
       return {ok:true};
     }catch(error){
