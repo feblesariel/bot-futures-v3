@@ -22,7 +22,8 @@ const messages = {
     'El estado de Binance todavía se está verificando.',
   ],
   RECONCILIATION_TIMEOUT: ['No se pudo verificar Binance','La verificación de Binance no terminó dentro del plazo esperado.'],
-  ALLOCATED_CAPITAL: ['Capital disponible insuficiente','El capital disponible no alcanza para iniciar con la configuración actual.'],
+  ALLOCATED_CAPITAL: ['Capital sin configurar','Guardá una autorización de capital mayor que cero en Configuración.'],
+  OPERATING_CAPITAL: ['Capital operativo insuficiente','El patrimonio propio y el saldo Binance actuales no permiten operar.'],
   SL_REPLACE_ACTIVE: ['Actualizando protección', 'El bot está verificando el reemplazo del Stop Loss con Binance. Nuevas entradas bloqueadas durante la operación.'],
   SAFETY_CLOSE_FAILED: ['Intervención requerida', 'No pudo confirmarse el cierre de seguridad. Se bloquearon nuevas operaciones hasta reconciliar Binance. Revisá la posición directamente en Binance; no repitas la orden.'],
   STOP_REPLACE_FAILED: ['Fallo al actualizar protección', 'No fue posible confirmar el nuevo Stop Loss. Trading Bot V3 inició un cierre de emergencia para evitar exposición sin protección.'],
@@ -145,8 +146,10 @@ export function presentStartError(error) {
   const capital=allocation && Number.isFinite(allocation.allocatedCapital) && Number.isFinite(allocation.maxAssignableCapital)
     ? allocation : null;
   const preflightMessage = code === 'LIVE_PREFLIGHT_FAILED'
-    ? failed.some(c => c.code === 'ALLOCATED_CAPITAL')
-      ? 'El capital disponible no alcanza para iniciar con la configuración actual.'
+    ? failed.some(c => c.code === 'ALLOCATED_CAPITAL' && !c.ok)
+      ? 'Guardá una autorización de capital mayor que cero en Configuración.'
+      : failed.some(c => c.code === 'OPERATING_CAPITAL' && !c.ok)
+        ? 'El capital operativo actual no alcanza para operar.'
       : failed.some(c => ['ACCOUNT_TRADING','POSITION_MODE','SINGLE_ASSET_MODE','MARGIN_POLICY'].includes(c.code))
         ? 'La cuenta o sus permisos no cumplen las condiciones para iniciar Futures LIVE.'
         : 'La configuración o los límites de seguridad impiden iniciar LIVE.'

@@ -43,7 +43,7 @@ test(
       ['MARKET_NOT_READY','datos de mercado'],
       ['UNKNOWN_TEST_CODE','No se pudo completar la operación'],
     ])assert.ok(presentStartError({code}).message.includes(message),code);
-    assert.ok(presentStartError({code:'LIVE_PREFLIGHT_FAILED',details:{checks:[{code:'ALLOCATED_CAPITAL',ok:false}]}}).message.includes('capital disponible'));
+    assert.ok(presentStartError({code:'LIVE_PREFLIGHT_FAILED',details:{checks:[{code:'ALLOCATED_CAPITAL',ok:false}]}}).message.includes('autorización de capital'));
     const f = {
       mode: "PAPER",
       state: "STOPPED",

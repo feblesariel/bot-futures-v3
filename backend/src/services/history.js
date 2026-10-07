@@ -1,19 +1,17 @@
 const db = require('../models');
 const {literal,Op,where:sqlWhere}=require('sequelize');
-const { scope } = require('./environment');
 // Same presentation classification as ExitManager.stopCloseReason; only used
 // for read filters so a displayed BE/trailing close can be found by its label.
 const lastStopReason="JSON_UNQUOTE(JSON_EXTRACT(`exitState`, '$.stopUpdates[last].reason'))";
 const closeReasonSql=`CASE WHEN \`closeReason\` = 'STOP_LOSS' THEN CASE WHEN ${lastStopReason} LIKE '%TRAILING%' THEN 'TRAILING_STOP' WHEN ${lastStopReason} = 'BREAK_EVEN' THEN 'BREAK_EVEN' WHEN COALESCE(\`currentStop\`,0) <> COALESCE(\`stopPrice\`,0) THEN 'PROTECTED_STOP' ELSE 'STOP_LOSS' END ELSE \`closeReason\` END`;
 const invalid=message=>Object.assign(Error(message),{code:'INVALID_HISTORY_FILTER',status:400});
 function historyWhere(bot,query={},now=Date.now()) {
-  const base={...scope(bot),managedByBot:true,status:'CLOSED'};
-  if(bot.mode==='PAPER')base.paperGeneration=Number(bot.paperGeneration);
+  const base={...require('./measurement').measurementWhere(bot,'Position',query.measurement==='all'),managedByBot:true,status:'CLOSED'};
   const filtered={...base},symbol=String(query.symbol||'').trim().toUpperCase();
   if(symbol){if(!/^[A-Z0-9]{1,32}$/.test(symbol))throw invalid('Ingrese un contrato válido.');filtered.symbol={[Op.like]:`%${symbol}%`};}
   if(query.strategy){if(!/^[A-Z0-9_]{1,64}$/.test(query.strategy))throw invalid('Seleccione una estrategia válida.');filtered.strategy=query.strategy;}
   if(query.direction){if(!['LONG','SHORT'].includes(query.direction))throw invalid('Seleccione una dirección válida.');filtered.side=query.direction;}
-  if(query.closeReason){if(!/^[A-Z0-9_]{1,64}$/.test(query.closeReason))throw invalid('Seleccione un motivo válido.');filtered[Op.and]=[sqlWhere(literal(closeReasonSql),query.closeReason)];}
+  if(query.closeReason){if(!/^[A-Z0-9_]{1,64}$/.test(query.closeReason))throw invalid('Seleccione un motivo válido.');filtered[Op.and]=[...(filtered[Op.and]||[]),sqlWhere(literal(closeReasonSql),query.closeReason)];}
   if(query.strategyEngineVersion){
     if(!['3','3.1','3.2'].includes(query.strategyEngineVersion))throw invalid('Seleccione una versión estratégica válida.');
     const versionSql="COALESCE(JSON_UNQUOTE(JSON_EXTRACT(`versionSnapshot`, '$.strategyEngineVersion')),JSON_UNQUOTE(JSON_EXTRACT(`policySnapshot`, '$.strategyEngineVersion')),'3')";
@@ -40,6 +38,7 @@ async function historyPage(bot, query = {}) {
   return db.sequelize.transaction({ isolationLevel: 'REPEATABLE READ', readOnly: true }, transaction => historyPageRead(bot, query, transaction));
 }
 async function historyPageRead(bot, query, transaction) {
+  bot = await require('./measurement').measurementContext(bot, transaction);
   const asOf = new Date().toISOString();
   const requestedPage = Math.max(1, parseInt(query.page, 10) || 1);
   const pageSize = Math.min(100, Math.max(1, parseInt(query.pageSize, 10) || 20));

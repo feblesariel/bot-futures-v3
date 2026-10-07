@@ -240,6 +240,15 @@ require('./helpers').runIsolatedSuites({
           body:JSON.stringify({revision:futures.revision,policy:{allocatedCapital:97.64},resetInitialBalance:true,confirmResetInitialBalance:true})});
         assert.equal(tooMuch.status,409);const capitalError=await tooMuch.json();assert.equal(capitalError.code,'LIVE_ALLOCATION_EXCEEDS_AVAILABLE');
         assert.equal(capitalError.details.maxAssignableCapital,97.63);assert.equal(capitalStages.length,0);
+        const tooMuchSave=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,
+          body:JSON.stringify({revision:futures.revision,policy:{allocatedCapital:97.64}})});
+        assert.equal(tooMuchSave.status,409);assert.equal((await tooMuchSave.json()).code,'LIVE_ALLOCATION_EXCEEDS_AVAILABLE');
+        assert.deepEqual(futures.policy,persistedPolicy);assert.equal(futures.revision,persistedRevision);
+        calls.balanceAge=35000;
+        const staleSave=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,
+          body:JSON.stringify({revision:futures.revision,policy:{allocatedCapital:97.63}})});
+        assert.equal(staleSave.status,409);assert.equal((await staleSave.json()).code,'LIVE_ACCOUNT_UNAVAILABLE');
+        delete calls.balanceAge;assert.deepEqual(futures.policy,persistedPolicy);assert.equal(futures.revision,persistedRevision);
         const saveCapital=(capitalBaseMode,revision=futures.revision)=>fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,
           body:JSON.stringify({revision,policy:{allocatedCapital:97.63},capitalBaseMode,...(capitalBaseMode==='NEW_BASE'?{resetInitialBalance:true,confirmResetInitialBalance:true}:{})})});
         let capitalResponse=await saveCapital('CONTINUE');assert.equal(capitalResponse.status,200);assert.equal(capitalStages.length,0);
@@ -266,6 +275,7 @@ require('./helpers').runIsolatedSuites({
           [()=>calls.resetSafety={state:'BLOCKED',blocker:'OWNERSHIP_UNCERTAIN'},()=>delete calls.resetSafety,'OWNERSHIP_UNCERTAIN'],
           [()=>calls.engine.recoveryBusy=true,()=>calls.engine.recoveryBusy=false,'RECOVERY_PENDING'],
           [()=>calls.engine.execution={reconciling:true},()=>delete calls.engine.execution,'CONTEXT_BUSY'],
+          [()=>calls.engine.observationJobs=new Set([{}]),()=>delete calls.engine.observationJobs,'CONTEXT_BUSY'],
           [()=>resetRisk={state:'RISK_LOCKED',reason:'Límite diario alcanzado.'},()=>resetRisk={state:'NORMAL'},'RISK_LOCKED'],
           [()=>calls.balanceAge=35000,()=>delete calls.balanceAge,'LIVE_ACCOUNT_UNAVAILABLE'],
           [()=>futures.state='RUNNING',()=>futures.state='PAUSED','CAPITAL_BASE_REQUIRES_STOPPED'],

@@ -62,7 +62,7 @@ function allocationMargin(positions,asset) {
 function validateCapitalAllocation(amount,account,ownedReservedMargin=0) {
   const availability=capitalAvailability(account,ownedReservedMargin),allocated=Number(amount);
   if (!Number.isFinite(allocated) || allocated<=0 || allocated>availability.maxAssignableCapital)
-    throw Object.assign(fault('El capital asignado supera el máximo utilizable de Binance. Actualice el capital antes de iniciar.', 'LIVE_ALLOCATION_EXCEEDS_AVAILABLE'),
+    throw Object.assign(fault('El capital asignado supera el máximo utilizable de Binance. Actualice el capital antes de guardar.', 'LIVE_ALLOCATION_EXCEEDS_AVAILABLE'),
       {details:{...availability,allocatedCapital:allocated,settlementAsset:account.settlementAsset || null}});
   return availability;
 }

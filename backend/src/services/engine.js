@@ -476,7 +476,7 @@ class AutonomousEngine {
     const warning = this.accountingWarnings?.find(w => !['VALUED', 'PENDING'].includes(w.valuationStatus));
     const blocker = cfg.databaseLeaseReady !== true || this.databaseBlocked ? 'DATABASE_LEASE_LOST' : orders.length ? 'ORDER_UNCERTAIN' : positionBlocker?.reason ||
       (warning ? warning.valuationStatus === 'FILL_UNKNOWN' ? 'BINANCE_FILL_UNKNOWN' : 'LIVE_ACCOUNTING_INVALID' : null) ||
-      reconciliation.blocker || (this.degradation?.reason === 'START_FAILED' &&
+      reconciliation.blocker || (this.degradation && !this.degradation.infrastructureRecovered && this.degradation.recoveryBlocker) || (this.degradation?.reason === 'START_FAILED' &&
         !['ORDER_UNCERTAIN', 'RECOVERY_TIMERS_NOT_READY'].includes(this.degradation.recoveryBlocker) ? this.degradation.recoveryBlocker : null) || null;
     return { observedAt: new Date().toISOString(), state: this.liveReconciliationPromise ? 'VERIFYING' : blocker ? 'BLOCKED' : 'CONFIRMED',
       blocker, orders, position: positionBlocker || null, lastValidatedAt: this.lastReconciliation || null,
@@ -1122,7 +1122,7 @@ class AutonomousEngine {
       if(failed.some(c=>c.code==='ORDER_UNCERTAIN'))throw Object.assign(Error('Hay órdenes propias pendientes de verificar; START no reenvía órdenes.'),
         {code:'ORDER_UNCERTAIN',status:409,details:{currentSafety:this.currentLiveSafety(await this.config())}});
       if(failed.some(c=>['MANUAL_REVIEW_REQUIRED','POSITION_UNPROTECTED','RECONCILIATION_REQUIRED'].includes(c.code)))throw Object.assign(Error('Existe estado LIVE sin reconciliar o protección incompleta.'),{code:'LIVE_RECONCILIATION_REQUIRED',status:409,details:{checks:failed,reconciliation:this.reconciliationStatus()}});
-      const policyGuards = ['SERVER_ENABLED', 'RISK_POLICY', 'ACCOUNT_TRADING', 'POSITION_MODE', 'SINGLE_ASSET_MODE', 'MARGIN_POLICY', 'ALLOCATED_CAPITAL', 'EXTERNAL_POSITIONS', 'RISK_UNLOCKED'];
+      const policyGuards = ['SERVER_ENABLED', 'RISK_POLICY', 'ACCOUNT_TRADING', 'POSITION_MODE', 'SINGLE_ASSET_MODE', 'MARGIN_POLICY', 'ALLOCATED_CAPITAL', 'OPERATING_CAPITAL', 'EXTERNAL_POSITIONS', 'RISK_UNLOCKED'];
       throw Object.assign(Error(failed.map(c => c.message).join(' ')), { code: 'LIVE_PREFLIGHT_FAILED', status: 409, riskLockReason: readiness.capital?.riskLockReason || null, details:{checks:failed}, expectedGuard: failed.every(c => policyGuards.includes(c.code)) });
     }
     await this.reconcileLive();
@@ -1179,13 +1179,16 @@ class AutonomousEngine {
       external = capital.externalExposure;
       const {capitalAvailability,allocationMargin}=require('./accounting');
       const availability=capitalAvailability({...capital,observedAt:this.lastFinancialState?.at || new Date().toISOString()},allocationMargin(positions,policy.settlementAsset));
-      const requestedAvailable = Math.max(0, n(policy.allocatedCapital) - availability.ownedReservedMargin);
-      const capitalValid = asset && n(policy.allocatedCapital) > 0 && n(policy.allocatedCapital)<=availability.maxAssignableCapital;
-      add('ALLOCATED_CAPITAL', capitalValid, capitalValid ? 'Capital V3 compatible con el máximo utilizable de Binance.' : n(policy.allocatedCapital) <= 0 ? 'Asigne un capital mayor que cero para iniciar LIVE.' : `Capital configurado superior al máximo utilizable de Binance en ${policy.settlementAsset}.`,
+      // SAVE validates the authorization against fresh Binance balances. At
+      // runtime it is a ceiling, never a minimum wallet/equity requirement.
+      const allocationValid = Number.isFinite(Number(policy.allocatedCapital)) && Number(policy.allocatedCapital) > 0;
+      add('ALLOCATED_CAPITAL', allocationValid, allocationValid ? 'Autorización de capital configurada.' : 'Asigne un capital mayor que cero para iniciar LIVE.');
+      const capitalValid = asset && Number.isFinite(Number(capital.operatingCapital)) && Number(capital.operatingCapital) > 0 && Number(capital.riskBasis) > 0;
+      add('OPERATING_CAPITAL', capitalValid, capitalValid ? 'Capital operativo respaldado por patrimonio propio y saldo Binance actuales.' : 'No hay capital operativo utilizable para operar.',
         {...availability,settlementAsset:policy.settlementAsset,binanceAvailable:capital.accountAvailable,allocatedCapital:n(policy.allocatedCapital),
           authorizedCapital:capital.authorizedCapital,initialEquity:capital.initialEquity,botEquity:capital.botEquity,realizedBotEquity:capital.realizedBotEquity,
           operatingCapital:capital.operatingCapital,riskBasis:capital.riskBasis,reservedMargin:capital.reservedMargin,availableCapital:capital.availableCapital,
-          usedV3Margin:capital.usedMargin,requestedAvailable,riskLockReason:capitalValid?null:'INSUFFICIENT_BINANCE_AVAILABLE'});
+          usedV3Margin:capital.usedMargin,riskLockReason:capitalValid?null:'INSUFFICIENT_CAPITAL'});
       add('EXTERNAL_POSITIONS', external.compatible, external.count ? external.compatible ? 'Exposición externa evaluada: conserva presupuesto de seguridad de cuenta. Cada entrada comprobará contrato, dirección y correlación.' : external.reasons.join(' ') : 'No hay posiciones externas en la stablecoin seleccionada.', { count: external.count, estimatedRisk: external.estimatedRisk, accountRisk: external.accountRisk, accountRiskLimit: external.limits.totalRisk, riskLockReason: external.compatible ? null : 'EXTERNAL_EXPOSURE' });
       const filtersReady = diagnostic.exchangeSample?.tick && diagnostic.exchangeSample?.step;
       add('EXCHANGE_FILTERS', filtersReady, filtersReady ? 'Filtros de precio y cantidad cargados.' : 'No se confirmaron los filtros de precio y cantidad.');
@@ -1968,12 +1971,20 @@ class AutonomousEngine {
     try { return await task; }
     finally { if (this.opportunityPersistence.get(key) === task) this.opportunityPersistence.delete(key); }
   }
+  async measurementContext(bot) {
+    const key = JSON.stringify([bot.mode, bot.settlementAsset, bot.revision, bot.paperGeneration]);
+    if (this.measurementCache?.key !== key) this.measurementCache = { key,
+      promise: require('./measurement').measurementContext(bot).then(context => context.accountingPeriod) };
+    try { return { ...(bot.toJSON ? bot.toJSON() : bot), accountingPeriod: await this.measurementCache.promise }; }
+    catch (error) { this.measurementCache = null; throw error; }
+  }
   async persistOpportunityEpisode(op, status, bot) {
+    bot = await this.measurementContext(bot);
     const mode = bot.mode;
     const at = new Date().toISOString();
     const policySnapshot = opportunityLifecycle.policyEvidence(this.policy(bot), op.strategy);
     const thesisKey = opportunityLifecycle.identity(bot, op);
-    const scope = { mode, settlementAsset: op.settlementAsset || bot.settlementAsset || 'USDT', symbol: op.symbol, strategy: op.strategy, direction: op.direction };
+    const scope = { ...require('./measurement').measurementWhere(bot, 'Opportunity'), settlementAsset: op.settlementAsset || bot.settlementAsset || 'USDT', symbol: op.symbol, strategy: op.strategy, direction: op.direction };
     // Sort only the small ID projection. Sorting full JSON evidence exceeded
     // MySQL sort memory in the LIVE session; fetch the selected row by PK.
     const latest = await db.Opportunity.findOne({ attributes:['id'], where: { ...scope, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] }, order: [['id', 'DESC']] })
@@ -2008,7 +2019,7 @@ class AutonomousEngine {
     const persistedStatus = !opportunityLifecycle.isActiveOpportunity({ status }) ? 'DETECTED' : status;
     const values = {
       mode,
-      opportunityKey: record?.opportunityKey || opportunityLifecycle.episodeKey(bot, op, predecessor),
+      opportunityKey: record?.opportunityKey || opportunityLifecycle.episodeKey(bot, op, predecessor) + (bot.accountingPeriod.generation > 1 ? `:measurement:${bot.accountingPeriod.generation}` : ''),
       cycleId: this.cycleId,
       symbol: op.symbol,
       settlementAsset: op.settlementAsset || (bot.settlementAsset) || "USDT",
@@ -2035,7 +2046,7 @@ class AutonomousEngine {
       warnings: { items: op.warnings },
       features: { ...(op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot), strategyEngineVersion: op.strategyEngineVersion, regimeEvidence: { name: op.regime, quality: op.scoreSnapshot?.input.regimeConfidence ?? op.regimeConfidence, scale: '0_100_HEURISTIC' } },
       scoreBreakdown: op.scoreBreakdown,
-      decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ policySnapshot, activeInstance: op.id, episode: { structure: opportunityLifecycle.episodeStructure(op) } }, persistedStatus, at), decisionObservation.initialEvents(op, at)),
+      decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ accountingPeriod: bot.accountingPeriod, policySnapshot, activeInstance: op.id, episode: { structure: opportunityLifecycle.episodeStructure(op) } }, persistedStatus, at), decisionObservation.initialEvents(op, at)),
     };
     if (!record) {
       [record] = await db.Opportunity.findOrCreate({ where: { opportunityKey: values.opportunityKey }, defaults: values });
@@ -2170,6 +2181,7 @@ class AutonomousEngine {
     });
   }
   async observeDetection(before, result, symbol, features, policy, now, context = {}) {
+    context = await this.measurementContext(context);
     for (const { opportunity, event } of decisionObservation.confirmationChanges(before, this.strategies, result, symbol, features, policy, now)) {
       this.observeOpportunity(opportunity, event);
       {
@@ -2183,9 +2195,12 @@ class AutonomousEngine {
       }
     }
     try {
-      const records = await db.Opportunity.findAll({ where: { mode: context.mode, settlementAsset: context.settlementAsset || 'USDT', symbol, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] } });
+      const records = await db.Opportunity.findAll({ where: { ...require('./measurement').measurementWhere(context, 'Opportunity'), settlementAsset: context.settlementAsset || 'USDT', symbol, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] } });
       const cached = [];
       for (const [key, record] of this.opportunityEpisodeRecords || []) {
+        if (Number(record.decisionHistory?.accountingPeriod?.generation || 1)!==context.accountingPeriod.generation) {
+          this.opportunityEpisodeRecords.delete(key);continue;
+        }
         if (record.mode !== context.mode || record.settlementAsset !== (context.settlementAsset || 'USDT') || record.symbol !== symbol || records.some(item => item.id === record.id)) continue;
         // A context reset may have deleted an old generation's row. Never
         // reload/mutate a stale Sequelize instance or recreate the old thesis.
@@ -2221,7 +2236,8 @@ class AutonomousEngine {
     return true;
   }
   async expireOpportunities(bot, now = Date.now()) {
-    const records = await db.Opportunity.findAll({ where: { mode: bot.mode, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES], validUntil: { [Op.lt]: new Date(now) } } });
+    bot = await this.measurementContext(bot);
+    const records = await db.Opportunity.findAll({ where: { ...require('./measurement').measurementWhere(bot, 'Opportunity'), status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES], validUntil: { [Op.lt]: new Date(now) } } });
     for (const record of records) await this.updateOpportunityRecord(record, current => {
       if (!opportunityLifecycle.isActiveOpportunity(current) || new Date(current.validUntil).getTime() >= now) return null;
       if (opportunityLifecycle.isPro(current) && this.opportunityHandoffs?.has(current.decisionHistory?.activeInstance)) return null;
@@ -2235,7 +2251,8 @@ class AutonomousEngine {
     });
   }
   async invalidateOpportunities(context, code, reason) {
-    const records = await db.Opportunity.findAll({ where: { ...context, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] } });
+    context = await this.measurementContext(context);
+    const records = await db.Opportunity.findAll({ where: { ...require('./measurement').measurementWhere(context, 'Opportunity'), status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] } });
     for (const record of records) await this.updateOpportunityRecord(record, current => {
       if (!opportunityLifecycle.isActiveOpportunity(current)) return null;
       if (opportunityLifecycle.isPro(current) && this.opportunityHandoffs?.has(current.decisionHistory?.activeInstance)) return null;
@@ -2255,7 +2272,7 @@ class AutonomousEngine {
   ) {
     const hasSignal = !!op;
     const routine = status === 'NO_SETUP' || status === 'WATCHING';
-    const bot = await this.config();
+    const bot = await this.measurementContext(await this.config());
     let routineKey = null, routineSlot = null;
     if (routine && !hasSignal) {
       const slot = Math.floor(Date.now() / 300000);
@@ -2289,7 +2306,8 @@ class AutonomousEngine {
       validUntil: op?.validUntil ? new Date(op.validUntil) : null,
     };
     const persistenceContext = { entity: 'Decision', mode: bot.mode, settlementAsset: values.settlementAsset, symbol, strategy: op?.strategy, opportunityId: op?.dbId, operation: 'CREATE_DECISION' };
-    const createDecision = data => this.persistenceHealth().run(persistenceContext, () => db.Decision.create(data));
+    const createDecision = data => this.persistenceHealth().run(persistenceContext, () => db.Decision.create({ ...data,
+      proposal: { ...data.proposal, accountingPeriod: bot.accountingPeriod } }));
     if (hasSignal && op.dbId) {
       this.proDecisionWrites ||= new Map();
       this.proDecisionSignatures ||= new Map();
@@ -2624,14 +2642,9 @@ class AutonomousEngine {
   }
   reconciliationStatus(bot) {
     const result = this.reconciliationHealth().snapshot(), d = this.degradation;
-    if (d?.component === 'LIVE_RECONCILIATION') {
-      result.startedAt = d.since;
-      result.reason ||= d.reason;
-      if (['CONFIRMED', 'NOT_REQUIRED'].includes(result.state)) {
-        result.state = d.infrastructureRecovered ? 'RECOVERED' : 'VALIDATING_RECOVERY';
-        result.blocker = d.recoveryBlocker || (d.requiresManualStart ? 'MANUAL_START_REQUIRED' : 'RECOVERY_VALIDATION_PENDING');
-      }
-    } else if (bot?.state === 'RECONCILING' && result.state === 'NOT_REQUIRED') {
+    // Ownership/exposure confirmation is independent of market, capital and
+    // risk readiness. Recovery blockers remain in recovery/currentSafety.
+    if (bot?.state === 'RECONCILING' && result.state === 'NOT_REQUIRED' && !d) {
       result.state = 'MANUAL_REVIEW_REQUIRED'; result.reason = 'UNKNOWN_PREVIOUS_INCIDENT';
       result.blocker = 'UNKNOWN_PREVIOUS_INCIDENT';
     }
@@ -3257,7 +3270,7 @@ class AutonomousEngine {
       limit: 8,
       }),
       db.ExchangeCredential.count(),
-      activeDecisions(bot),
+      activeDecisions({ ...bot.toJSON(), accountingPeriod: { generation: bot.mode==='PAPER' ? n(bot.paperGeneration)||1 : equity?.accountingGeneration || 1, startedAt: equity?.accountingStartedAt || null } }),
       db.Event.findAll({where:{mode:bot.mode,type:'ENGINE_ERROR'},attributes:['id','type','message','metadata','createdAt'],order:[['id','DESC']],limit:10}),
     ]);
     const incidentStatus=this.incidentStatus(bot,health,incidentEvents,frozen.history,this.recoveryStatus(bot,market));

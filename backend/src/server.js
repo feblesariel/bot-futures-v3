@@ -64,7 +64,7 @@ async function main() {
     return {...engine.currentLiveSafety(bot),
       reconciliationState:engine.reconciliationStatus(bot).state,accountingWarnings:engine.accountingWarnings || [],
       transitioning:Boolean((engine.contextBusy && !resetting) || engine.starting || engine.stopping || engine.closeAll.busy),
-      pendingOperation:Boolean(engine.execution?.lock || engine.execution?.reconciling || engine.execution?.closing?.size || engine.manualPositionActions || engine.decisionBusy || engine.scanPromise),
+      pendingOperation:Boolean(engine.execution?.lock || engine.execution?.reconciling || engine.execution?.closing?.size || engine.manualPositionActions || engine.decisionBusy || engine.scanPromise || engine.observationJobs?.size || engine.opportunityPersistence?.size || engine.opportunityWrites?.size || engine.proDecisionWrites?.size),
       recoveryPending:Boolean(engine.degradation || engine.recoveryBusy || engine.leaseLossPending || engine.databaseBlocked),
       riskState:risk?.state,riskReason:risk?.reason};
   }
@@ -419,6 +419,9 @@ async function main() {
             walletBalance:asset?.walletBalance,accountEquity:asset?.accountEquity,accountAvailable:asset?.availableBalance,
             observedAt:engine.liveAccount.updatedAt,settlementAsset:nextSettlement,
           };
+          const evidenceAge=Date.now()-new Date(allocationEvidence.observedAt).getTime();
+          if (!Number.isFinite(evidenceAge) || evidenceAge<0 || evidenceAge>30000)
+            throw fault('Actualice el saldo Binance antes de guardar el capital.', 'LIVE_ACCOUNT_UNAVAILABLE',409);
           const ownPositions=capitalBaseMode==='NEW_BASE' ? [] : await db.Position.findAll({where:{mode:'LIVE',settlementAsset:nextSettlement,managedByBot:true,status:'OPEN_PROTECTED'}});
           validateAllocation(policy.allocatedCapital,allocationEvidence,require('./services/accounting').allocationMargin(ownPositions,nextSettlement));
           if (capitalBaseMode==='NEW_BASE') capitalBaseEvidence=allocationEvidence;
@@ -447,6 +450,14 @@ async function main() {
       if (capitalBaseMode==='NEW_BASE') await require('./services/accounting').startCapitalBase(bot,capitalBaseEvidence,await capitalResetSafety(bot,true,transaction),transaction);
       if (!firstFunding && !modeChanged && previousAllocation !== Number(policy.allocatedCapital)) await db.Event.create({ mode: bot.mode, type: 'CAPITAL_ALLOCATION_CHANGE', level: 'INFO', message: `Capital asignado actualizado de ${previousAllocation} a ${policy.allocatedCapital} ${nextSettlement}.`, metadata: { mode: bot.mode, settlementAsset: nextSettlement, previousAllocation, allocatedCapital: Number(policy.allocatedCapital), changesPerformance: capitalBaseMode==='NEW_BASE', ...(allocationEvidence?{account:allocationEvidence}: {}) } }, { transaction });
       });
+      if (capitalBaseMode==='NEW_BASE') {
+        engine.measurementCache = null;
+        engine.opportunities?.clear();
+        engine.opportunityEpisodeRecords?.clear();
+        engine.proDecisionSignatures?.clear();
+        engine.proDecisionCounts?.clear();
+        engine.journalSlots?.clear();
+      }
       if (modeChanged) await engine.changeMode();
       else if (settlementChanged) await engine.changeSettlement(nextSettlement);
       res.json({
@@ -612,7 +623,7 @@ async function main() {
     "/api/opportunities",
     wrap(async (req, res) =>
       res.json(
-        (await db.Opportunity.findAll({ where: scope(await engine.config()), order: [["id", "DESC"]], limit: 200 })).map(item=>engine.opportunityView(item)),
+        (await db.Opportunity.findAll({ where: require('./services/measurement').measurementWhere(await require('./services/measurement').measurementContext(await engine.config()), 'Opportunity', req.query.measurement==='all'), order: [["id", "DESC"]], limit: 200 })).map(item=>engine.opportunityView(item)),
       ),
     ),
   );

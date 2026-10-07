@@ -63,6 +63,7 @@ function summary(op, decisions = []) {
   const confirmationLost = /confirmación vigente desapareció|Confirmación perdida/i.test(reason || '');
   const below = isActiveOpportunity(op) && op.decisionHistory?.lastEvaluation?.code === 'SCORE_BELOW_THRESHOLD' && observedScore(op) != null && number(evaluationPolicy(op)?.minScore) != null && observedScore(op) < number(evaluationPolicy(op)?.minScore);
   return { id: op.id, opportunityId: op.id, decisionId: decisions.at(-1)?.id || null, symbol: op.symbol, mode: op.mode, settlementAsset: op.settlementAsset, strategy: op.strategy, strategyName: strategyNames[op.strategy] || op.strategy, direction: op.direction,
+    accountingGeneration: Number(op.decisionHistory?.accountingPeriod?.generation || 1),
     strategyEngineVersion: evaluationPolicy(op)?.strategyEngineVersion || op.features?.strategyEngineVersion || null,
     status: op.status, statusLabel: below ? 'En evaluación' : resultNames[op.status] || (isActiveOpportunity(op) ? 'En evaluación' : 'Descartada'), stage: stage(op), active: isActiveOpportunity(op), detectedAt: op.detectedAt, finalizedAt: isActiveOpportunity(op) ? null : op.finalizedAt, validUntil: op.validUntil, positionId: op.positionId,
     score: observedScore(op), scoreMin: number(evaluationPolicy(op)?.minScore),
@@ -136,11 +137,12 @@ function queryWhere(bot, query = {}) {
   const filter = query.status || 'active', scope = { mode: bot.mode, settlementAsset: bot.settlementAsset };
   const conditions = { active: activeOpportunityWhere(bot), executed: { ...scope, status: 'EXECUTED' }, notExecuted: { ...scope, status: { [Op.notIn]: [...ACTIVE_OPPORTUNITY_STATUSES, 'EXECUTED'] } }, expired: { ...scope, status: 'EXPIRED' }, discarded: { ...scope, status: { [Op.notIn]: [...ACTIVE_OPPORTUNITY_STATUSES, 'EXECUTED', 'EXPIRED'] } }, all: scope };
   if (!conditions[filter]) throw Object.assign(Error('Filtro de decisiones inválido.'), { code: 'INVALID_DECISION_FILTER', status: 400 });
-  const result = { ...conditions[filter] };
+  const result = { ...conditions[filter], ...require('./measurement').measurementWhere(bot, 'Opportunity', query.measurement === 'all') };
   for (const key of ['symbol', 'strategy']) if (query[key]) result[key] = String(query[key]).slice(0, 80);
   return result;
 }
 async function opportunitiesCounts(bot) {
+  bot = await require('./measurement').measurementContext(bot);
   // Read-only product projection. Group in SQL instead of loading history.
   const groups = await db.Opportunity.findAll({
     attributes: ['status', [fn('COUNT', col('id')), 'total']],
@@ -161,11 +163,13 @@ async function orderedOpportunities(where,pagination={}) {
   return ids.map(r=>byId.get(String(r.id))).filter(Boolean);
 }
 async function activeDecisions(bot, query = {}) {
+  bot = await require('./measurement').measurementContext(bot);
   const records = await orderedOpportunities(queryWhere(bot, { ...query, status: 'active' }));
   const rows = records.map(item => summary(item.toJSON ? item.toJSON() : item));
   return { rows, total: rows.length, status: 'active', capturedAt: new Date().toISOString() };
 }
 async function opportunitiesPage(bot, query = {}) {
+  bot = await require('./measurement').measurementContext(bot);
   const page = Math.max(1, Math.trunc(Number(query.page) || 1)), pageSize = Math.min(100, Math.max(1, Math.trunc(Number(query.pageSize) || 20))), where = queryWhere(bot, query);
   if (!query.status || query.status === 'active') {
     const active = await activeDecisions(bot, query);

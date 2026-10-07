@@ -1226,11 +1226,11 @@ require('./helpers').runIsolatedSuites({
     });
 
     test('RECONCILING health distinguishes financial confirmation from scanner/recovery gates', async () => {
-      const f = fixture(); await requireReconciliation(f); f.engine.lastScan = new Date(0);
+      const f = fixture(); await requireReconciliation(f); f.engine.reconciliationHealth().finish(); f.engine.lastScan = new Date(0);
       await f.engine.recoverDegraded(); const health = f.engine.recoveryStatus(f.bot);
-      assert.equal(health.reconciliation.blocker, 'SCAN_STALE');
-      assert.equal(health.reconciliation.state, 'VALIDATING_RECOVERY');
-      assert.equal(health.reconciliation.startedAt, f.engine.degradation.since);
+      assert.equal(health.recoveryBlocker, 'SCAN_STALE');
+      assert.equal(health.reconciliation.blocker, null);
+      assert.equal(health.reconciliation.state, 'CONFIRMED');
     });
 
     test('persistent reconciliation becomes explicit DEGRADED and still recovers when its intent resolves', async () => {

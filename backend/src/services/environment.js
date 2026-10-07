@@ -68,7 +68,8 @@ async function resetPaper(engine, request) {
 async function decisionsPage(bot, query = {}) {
   if (query.environment && query.environment !== bot.mode || query.mode && query.mode !== bot.mode) throw fault('Cambie el modo para consultar el otro entorno.', 'ENVIRONMENT_MISMATCH');
   const page = Math.max(1, Math.trunc(Number(query.page) || 1)), pageSize = Math.min(100, Math.max(1, Math.trunc(Number(query.pageSize) || 20)));
-  const where = scope(bot);
+  bot = await require('./measurement').measurementContext(bot);
+  const where = require('./measurement').measurementWhere(bot, 'Decision', query.measurement==='all');
   for (const key of ['symbol', 'strategy', 'regime']) if (query[key]) where[key] = String(query[key]).slice(0, 80);
   if (query.outcome || query.status) where.status = (query.outcome || query.status) === 'IMPORTANT' ? { [Op.notIn]: ['NO_SETUP', 'WATCHING'] } : String(query.outcome || query.status);
   if (query.date || query.from || query.to) {

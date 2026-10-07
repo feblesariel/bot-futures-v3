@@ -5,13 +5,13 @@ import {PageHeader,Card,Badge,DirectionBadge,Button,DataTable,Pagination,DataTim
 import ContractLink from './contract-link';
 import {PositionView} from './futures';
 
-const emptyFilters={symbol:'',strategy:'',direction:'',closeReason:'',period:'all',from:'',to:''};
+const emptyFilters={symbol:'',strategy:'',direction:'',closeReason:'',measurement:'current',period:'all',from:'',to:''};
 export default function HistoryPage(){
   const {data}=useTrading(),[filters,setFilters]=useState({...emptyFilters}),[symbol,setSymbol]=useState(''),[page,setPage]=useState(1),[options,setOptions]=useState({strategies:[],closeReasons:[]});
   useEffect(()=>{const timer=setTimeout(()=>{setFilters(previous=>({...previous,symbol:symbol.trim().toUpperCase()}));setPage(1);},250);return()=>clearTimeout(timer);},[symbol]);
   function update(key,value){setFilters(previous=>({...previous,[key]:value,...(key==='period'&&value!=='custom'?{from:'',to:''}:{})}));setPage(1);}
   function clear(){setSymbol('');setFilters({...emptyFilters});setPage(1);}
-  const active=Boolean(symbol.trim()||filters.strategy||filters.direction||filters.closeReason||filters.period!=='all'||filters.from||filters.to);
+  const active=Boolean(symbol.trim()||filters.strategy||filters.direction||filters.closeReason||filters.measurement!=='current'||filters.period!=='all'||filters.from||filters.to);
   const query=new URLSearchParams({page:String(page),pageSize:'20',includeFilters:'1'});
   for(const [key,value]of Object.entries(filters))if(value)query.set(key,value);
   const url='/history?'+query.toString();
@@ -19,6 +19,7 @@ export default function HistoryPage(){
     <PageHeader title="Historial" description="Operaciones cerradas y resultado de ejecución."/>
     <HistoryResults url={url} data={data} filtered={active} setPage={setPage} setOptions={setOptions}>
       <form className="history-filters" aria-label="Filtros de historial" onSubmit={event=>event.preventDefault()}>
+        <label><span>Medición</span><select aria-label="Medición" value={filters.measurement} onChange={event=>update('measurement',event.target.value)}><option value="current">Medición actual</option><option value="all">Todo el historial</option></select></label>
         <label className="history-search"><span>Contrato</span><input aria-label="Buscar contrato" type="search" placeholder="Buscar contrato" maxLength={32} value={symbol} onChange={event=>setSymbol(event.target.value)}/></label>
         <label><span>Estrategia</span><select aria-label="Estrategia" value={filters.strategy} onChange={event=>update('strategy',event.target.value)}><option value="">Todas las estrategias</option>{options.strategies.map(value=><option key={value} value={value}>{status(value)}</option>)}</select></label>
         <label><span>Dirección</span><select aria-label="Dirección" value={filters.direction} onChange={event=>update('direction',event.target.value)}><option value="">Todas las direcciones</option><option>LONG</option><option>SHORT</option></select></label>

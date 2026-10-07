@@ -190,6 +190,17 @@ export function FuturesSettings({ connections }) {
       setCapitalAvailable(r.data.capitalAvailability || null);
     }
   }, [r.data]);
+  useEffect(() => {
+    if (r.data?.mode!=='LIVE' || draft?.allocatedCapital==null) return;
+    let canceled=false;
+    const timer=setTimeout(async()=>{
+      try {
+        const config=await api.get('/config');
+        if (!canceled) setCapitalAvailable(config.mode==='LIVE' && config.capitalAvailability?.settlementAsset===asset ? config.capitalAvailability : null);
+      } catch (failure) { if (!canceled) { setCapitalAvailable(null);setError(failure); } }
+    },400);
+    return ()=>{canceled=true;clearTimeout(timer);};
+  },[draft?.allocatedCapital,asset,r.data?.mode]);
   if (r.loading && !r.data) return <LoadingState />;
   if (r.error || !['allocatedCapital','riskProfile','maxRiskPerTradePct','strategyEngineVersion'].every(key =>
       r.data?.policy?.[key]!=null))

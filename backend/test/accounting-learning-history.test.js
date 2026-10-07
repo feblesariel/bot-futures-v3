@@ -254,7 +254,7 @@ require('./helpers').runIsolatedSuites({
         assert.equal(f.stages.length,0,code);assert.equal(f.baseEvents.length,0,code);
       }
     });
-    test('save, new base and preflight share a strictly backed maximum truncated to cents',async()=>{
+    test('save and new base enforce a backed maximum; PLAY uses current capital without resetting measurement',async()=>{
       const {validateAllocation}=service('environment');
       for(const [wallet,expected] of [['98.13',98.13],['98.107493',98.10],['98.11792171',98.11],['0.29',.29],['1e-8',0]]) {
         const account=baseAccount(wallet),available=capitalAvailability(account);
@@ -270,10 +270,9 @@ require('./helpers').runIsolatedSuites({
         near(f.stages[0].initialEquity,98.10);assert.equal((await e.start(true)).state,'RUNNING');
         await e.stop();
         e.binance.account=async()=>({assets:[{asset:'USDT',walletBalance:'98.09999999',marginBalance:'98.09999999',availableBalance:'98.09999999'}]});
-        await assert.rejects(e.start(true),{code:'LIVE_PREFLIGHT_FAILED'});assert.equal(f.bot.state,'STOPPED');
-        const check=e.startAttempt.failedChecks.find(c=>c.code==='ALLOCATED_CAPITAL');
-        near(check.details.allocatedCapital,98.10);near(check.details.maxAssignableCapital,98.09);
-        near(check.details.walletBalance,98.09999999);assert.ok(f.events.some(x=>x[0]==='ENGINE_START_BLOCKED'));
+        const resumed=await e.start(true);assert.equal(f.bot.state,'RUNNING');
+        near(resumed.capital.capital,98.09999999);
+        assert.throws(()=>validateAllocation(98.10,baseAccount(98.09999999)),{code:'LIVE_ALLOCATION_EXCEEDS_AVAILABLE'});
         near(f.stages[0].initialEquity,98.10);
       }finally{f.cleanup();}
     });
@@ -292,7 +291,8 @@ require('./helpers').runIsolatedSuites({
         near(service('environment').validateAllocation(98.11,available,available.ownedReservedMargin).maxAssignableCapital,98.11);
         let readiness=await e.liveReadiness(e.policy(f.bot));assert.equal(readiness.checks.find(c=>c.code==='ALLOCATED_CAPITAL').ok,true);
         f.bot.policy.allocatedCapital=98.13;readiness=await e.liveReadiness(e.policy(f.bot));
-        assert.equal(readiness.checks.find(c=>c.code==='ALLOCATED_CAPITAL').ok,false);
+        assert.equal(readiness.checks.find(c=>c.code==='OPERATING_CAPITAL').ok,true);
+        assert.throws(()=>service('environment').validateAllocation(98.13,baseAccount(98.11792171)),{code:'LIVE_ALLOCATION_EXCEEDS_AVAILABLE'});
       }finally{f.cleanup();}
     });
     test('allocation-only changes retain the original performance baseline and historical costs',async()=>{
@@ -504,14 +504,119 @@ require('./helpers').runIsolatedSuites({
       } finally { f.cleanup(); }
     });
 
-    test('existing LIVE allocation preflight blocks a Binance account of 95 despite own operating capital of 95', async () => {
+    test('PLAY accepts own losses: allocation 98 and real wallet/equity 95 keep current measurement', async () => {
       const f = fixture({ net: -3, wallet: 95 }), e = f.engine();
       try { const readiness = await e.liveReadiness(e.policy(f.bot)); near(readiness.capital.capital, 95);
-        const gate = readiness.checks.find(c => c.code === 'ALLOCATED_CAPITAL'); assert.equal(gate.ok, false);
-        near(gate.details.allocatedCapital, 98); near(gate.details.requestedAvailable, 98);
-        await assert.rejects(e.start(true), { code: 'LIVE_PREFLIGHT_FAILED' }); assert.equal(f.bot.state, 'STOPPED');
+        const gate = readiness.checks.find(c => c.code === 'OPERATING_CAPITAL'); assert.equal(gate.ok, true);
+        near(gate.details.allocatedCapital, 98); near(gate.details.operatingCapital, 95);
+        await e.start(true); assert.equal(f.bot.state, 'RUNNING');
+        await e.stop();await e.start(true);assert.equal(f.bot.state,'RUNNING');
+        near(f.bot.policy.allocatedCapital,98);assert.equal(f.stages.length,0);
         near((await e.snapshot()).capital.botEquity, 95);
       } finally { f.cleanup(); }
+    });
+
+    for (const [label,gross,fees,funding] of [['own loss',-5,0,0],['entry fees',0,.20,0],['funding',0,0,-.20]]) {
+      test(`RUNNING allocation 100 tolerates ${label}, lowers capital/risk and recovers without replenishment`,async()=>{
+        const f=fixture(),e=f.engine();
+        f.bot.policy={...f.bot.policy,allocatedCapital:100,maxDailyLossPct:10,maxWeeklyLossPct:10,maxDrawdownPct:20};
+        Object.assign(f.ledger,{initialEquity:100,lastEquity:100,peakEquity:100,dailyStartEquity:100,weeklyStartEquity:100});
+        let wallet=100;e.binance.account=async()=>({assets:[{asset:'USDT',walletBalance:wallet,marginBalance:wallet,availableBalance:wallet}]});
+        try {
+          await e.start(true);assert.equal(f.bot.state,'RUNNING');
+          const net=gross-fees+funding;wallet+=net;
+          f.history.push(row({id:5,mode:'LIVE',settlementAsset:'USDT',managedByBot:true,strategy:'TREND_PULLBACK',
+            status:'CLOSED',remainingQuantity:0,grossPnl:gross,fees,funding,netPnl:net,openedAt:new Date(),closedAt:new Date(),
+            thesis:{accountingPeriod:{generation:1},commissionAccounting:{status:'VALUED'}}}));
+          const readiness=await e.canResumeLiveSafely(e.policy(f.bot));assert.equal(readiness.ready,true);
+          assert.equal(f.bot.state,'RUNNING');near(readiness.capital.operatingCapital,wallet);near(readiness.capital.riskBasis,wallet);
+          e.lastScan=new Date();e.reconcileTimer=setInterval(()=>{},60000);
+          await e.setState('RECONCILING','Synthetic confirmed close',{reason:'RECONCILIATION_REQUIRED',component:'LIVE_RECONCILIATION',autoRecoverable:true});
+          await e.recoverDegraded();assert.equal(f.bot.state,'RUNNING',JSON.stringify(e.degradation));assert.equal(e.reconciliationStatus().state,'CONFIRMED');
+          await e.stop();const resumed=await e.start(true);assert.equal(resumed.state,'RUNNING');
+          near(resumed.capital.initialEquity,100);near(resumed.capital.netPnl,net);assert.equal(resumed.capital.accountingGeneration,1);
+          assert.equal(f.bot.policy.allocatedCapital,100);assert.equal(f.stages.length,0);
+        }finally{f.cleanup();}
+      });
+    }
+
+    test('external withdrawals clamp execution capital; deposits never fabricate own profit or increase authorization',async()=>{
+      const f=fixture(),e=f.engine();let wallet=90;
+      e.binance.account=async()=>({assets:[{asset:'USDT',walletBalance:wallet,marginBalance:wallet,availableBalance:wallet}]});
+      try {
+        let capital=(await e.snapshot()).capital;near(capital.botEquity,98);near(capital.netPnl,0);near(capital.operatingCapital,90);near(capital.riskBasis,90);
+        assert.equal((await e.liveReadiness(e.policy(f.bot))).ready,true);
+        wallet=150;capital=(await e.snapshot()).capital;near(capital.netPnl,0);near(capital.operatingCapital,98);near(capital.riskBasis,98);
+        wallet=0;const readiness=await e.liveReadiness(e.policy(f.bot));assert.equal(readiness.ready,false);
+        assert.equal(readiness.checks.find(c=>c.code==='OPERATING_CAPITAL').ok,false);
+        assert.equal(readiness.capital.riskLockReason,'INSUFFICIENT_CAPITAL');
+        await assert.rejects(e.start(true),{code:'LIVE_PREFLIGHT_FAILED'});
+        near(f.ledger.initialEquity,98);assert.equal(f.history.length,0);
+      }finally{f.cleanup();}
+    });
+
+    test('positive capital too small for Binance minNotional still rejects the entry',async()=>{
+      const f=fixture({wallet:.5}),e=f.engine();
+      try {
+        const capital=(await e.snapshot()).capital;near(capital.operatingCapital,.5);
+        const op={symbol:'TESTUSDT',strategy:'TREND_PULLBACK',direction:'LONG',score:90,entryReference:100,
+          stopPrice:98,invalidationPrice:98,targetCandidates:[104.4],expectedRR:2.2,volatility:1,spreadPct:.02,funding:0,validUntil:2000};
+        const plan=e.portfolio.plan(op,f.policy,capital,[],new Map(),{filters:[{filterType:'MARKET_LOT_SIZE',stepSize:'.000001',minQty:'.000001',maxQty:'100'},{filterType:'MIN_NOTIONAL',notional:'5'}]},1000);
+        assert.equal(plan.accepted,false);assert.equal(plan.reason,'REJECTED_EXCHANGE_FILTER');
+      }finally{f.cleanup();}
+    });
+
+    test('weekly loss and drawdown remain PLAY blockers with wallet below allocation',async()=>{
+      for (const [net,dailyStart,weeklyStart,reason] of [[-6,92,98,'WEEKLY_LOSS'],[-12,86,86,'MAX_DRAWDOWN']]) {
+        const f=fixture({net,wallet:98+net,dailyStart}),e=f.engine();f.ledger.weeklyStartEquity=weeklyStart;
+        try {
+          const readiness=await e.liveReadiness(e.policy(f.bot));assert.equal(readiness.checks.find(c=>c.code==='OPERATING_CAPITAL').ok,true);
+          assert.equal(readiness.capital.riskLockReason,reason);assert.equal(readiness.checks.find(c=>c.code==='RISK_UNLOCKED').ok,false);
+          await assert.rejects(e.start(true),{code:'LIVE_PREFLIGHT_FAILED'});
+        }finally{f.cleanup();}
+      }
+    });
+
+    test('reset stamps new Opportunities/Decisions, scopes funnel and preserves prior measurements through restart',async()=>{
+      const f=fixture(),e=f.engine(),db=require('../src/models'),{Op}=require('sequelize');
+      const records=[],decisions=[];
+      const matches=(record,where)=>Reflect.ownKeys(where).every(key=>{
+        if(key===Op.and)return where[key].every(condition=>{
+          const value=condition.attribute.args[0].path.split('.').reduce((v,k)=>v?.[k],record) ?? 1;
+          return Number(value)===condition.logic;
+        });
+        return Array.isArray(where[key]) ? where[key].includes(record[key]) : record[key]===where[key];
+      });
+      db.Opportunity={findOne:async({where})=>[...records].reverse().find(r=>matches(r,where))||null,
+        findByPk:async id=>records.find(r=>r.id===id),
+        findAll:async options=>{
+          const rows=records.filter(r=>matches(r,options.where));
+          return options.group ? [...new Set(rows.map(r=>r.status))].map(status=>({status,total:rows.filter(r=>r.status===status).length})) : rows;
+        },count:async({where})=>records.filter(r=>matches(r,where)).length,
+        findOrCreate:async({defaults})=>{const r=row({id:records.length+1,...defaults,reload:async()=>r});records.push(r);return[r,true];}};
+      db.Decision={findOne:async()=>null,create:async values=>{const r=row({id:decisions.length+1,...values});decisions.push(r);return r;},
+        count:async({where})=>decisions.filter(r=>matches(r,where)).length,findAll:async({where})=>decisions.filter(r=>matches(r,where))};
+      e.journalSlots=new Map();e.universe=new Map();
+      const signal=id=>({id,strategyEngineVersion:'3.2',symbol:'TESTUSDT',strategy:'BREAKOUT',direction:'LONG',regime:'TREND_UP',
+        timestamp:Date.now(),validUntil:Date.now()+300000,entryReference:100,stopPrice:98,targetCandidates:[104],featuresSnapshot:{},score:70});
+      try {
+        const before=signal('before');await e.persistOpportunity(before,'WATCHING');await e.journal(before.symbol,before,'WATCHING');
+        assert.equal(records[0].decisionHistory.accountingPeriod.generation,1);assert.equal(decisions[0].proposal.accountingPeriod.generation,1);
+        await beginBase(f);f.bot.revision++;
+        const after=signal('after');await e.persistOpportunity(after,'WATCHING');await e.journal(after.symbol,after,'WATCHING');
+        assert.equal(records.length,2);assert.equal(records[1].decisionHistory.accountingPeriod.generation,2);
+        assert.equal(decisions[1].proposal.accountingPeriod.generation,2);assert.notEqual(records[0].opportunityKey,records[1].opportunityKey);
+        const views=service('decision-view'),audit=service('environment');
+        assert.equal((await views.opportunitiesCounts(f.bot)).active,1);
+        assert.deepEqual((await views.activeDecisions(f.bot)).rows.map(r=>r.id),[2]);
+        assert.equal((await views.opportunitiesPage(f.bot,{status:'all'})).total,1);
+        assert.equal((await views.opportunitiesPage(f.bot,{status:'all',measurement:'all'})).total,2);
+        assert.equal((await audit.decisionsPage(f.bot)).total,1);assert.equal((await audit.decisionsPage(f.bot,{measurement:'all'})).total,2);
+        const restarted=f.engine();const period=await restarted.measurementContext(f.bot);assert.equal(period.accountingPeriod.generation,2);
+        const history=service('history');assert.equal(history.historyWhere(period,{closeReason:'STOP_LOSS'}).filtered[Op.and].length,2);
+        assert.equal(history.historyWhere(period,{measurement:'all'}).base[Op.and],undefined);
+        assert.equal(records.length,2);assert.equal(decisions.length,2);assert.equal(f.stages.length,1);
+      }finally{f.cleanup();}
     });
 
     test('same-day 98 to 95 hits the Moderate daily limit: STOP/PLAY/restart do not clear the loss or lock', async () => {
