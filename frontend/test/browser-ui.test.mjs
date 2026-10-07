@@ -332,6 +332,39 @@ test(
         }
         assert.ok(new Set(timestamps.map(item=>item.color)).size<=1,context+' metadata colors match');
       }
+      async function checkDetailSeparators(context) {
+        for(const expanded of [false,true]) {
+          const borders=await evaluate(`(()=>{
+            const modal=document.querySelector('.position-detail,.opportunity-detail'),body=modal.querySelector('.modal-body'),technical=body.querySelector('.technical');
+            technical.open=${expanded};
+            const visibleBorder=(element,side)=>{
+              if(!element)return 0;
+              const style=getComputedStyle(element),color=style['border'+side+'Color'];
+              return style['border'+side+'Style']==='none'||color==='transparent'||/rgba\\([^)]*,\\s*0\\)$/.test(color)?0:parseFloat(style['border'+side+'Width']);
+            };
+            const timeline=body.querySelector('.position-timeline'),items=[...timeline.children],last=items.at(-1),section=timeline.closest('.position-section');
+            return {
+              innerDividers:items.slice(0,-1).map(item=>visibleBorder(item,'Bottom')),
+              timelineEnd:visibleBorder(last,'Bottom')+visibleBorder(timeline,'Bottom')+visibleBorder(section,'Bottom')+visibleBorder(section.nextElementSibling,'Top'),
+              evidenceStart:visibleBorder(technical.previousElementSibling,'Bottom')+visibleBorder(technical,'Top'),
+              evidenceEnd:visibleBorder(technical,'Bottom')+visibleBorder(technical.lastElementChild,'Bottom'),
+              footer:visibleBorder(body,'Bottom')+visibleBorder(technical,'Bottom')+visibleBorder(modal.querySelector('.modal-footer'),'Top'),
+              hasFooter:!!modal.querySelector('.modal-footer'),
+              rowPadding:getComputedStyle(last).padding,
+              scroll:getComputedStyle(body).overflowY,
+            };
+          })()`);
+          assert.ok(borders.innerDividers.length>0,context+' multiple timeline events');
+          assert.ok(borders.innerDividers.every(width=>width===1),context+' dividers between events remain');
+          assert.equal(borders.timelineEnd,1,context+' single divider after evolution');
+          assert.equal(borders.evidenceStart,1,context+' single divider before evidence');
+          assert.equal(borders.evidenceEnd,0,context+' evidence adds no duplicate bottom divider');
+          assert.equal(borders.footer,borders.hasFooter?1:0,context+' footer owns its divider');
+          assert.equal(borders.rowPadding,'14px 0px',context+' timeline padding unchanged');
+          assert.equal(borders.scroll,'auto',context+' body still scrolls');
+        }
+        await evaluate('document.querySelector("[role=dialog] .technical").open=false');
+      }
       async function checkHistoryFilters(width,count) {
         const layout=await evaluate(`(()=>{const form=document.querySelector('.history-filters'),controls=[...form.querySelectorAll(':scope>label')].map(e=>e.querySelector('input,select')),rects=controls.map(e=>e.getBoundingClientRect());return {count:controls.length,rows:new Set(rects.map(r=>Math.round(r.top))).size,columns:new Set(rects.map(r=>Math.round(r.left))).size,heights:new Set(rects.map(r=>r.height)).size,minimumWidth:Math.min(...rects.map(r=>r.width)),fits:form.scrollWidth<=form.clientWidth+2};})()`);
         assert.equal(layout.count,count);assert.equal(layout.fits,true,'filters fit without horizontal overflow '+width);assert.equal(layout.heights,1);
@@ -555,6 +588,7 @@ test(
             await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Detalle").click()');
             await until('document.querySelector("[role=dialog]")?.innerText.includes("Apalancamiento")');
             await checkTimestamps(route+' detail '+width);
+            await checkDetailSeparators(route+' detail '+width);
             assert.equal(await evaluate('document.querySelector("[role=dialog]").scrollWidth<=document.querySelector("[role=dialog]").clientWidth+2'),true,route+' detail overflow '+width);
             assert.equal(await evaluate('document.querySelector("[role=dialog]").innerText.includes("Apalancamiento")'),true,'leverage visible');
             assert.equal(await evaluate('document.querySelector("[role=dialog] .contract-link").target'), '_blank');
@@ -578,6 +612,7 @@ test(
               assert.equal(await evaluate('document.querySelector(".opportunity-columns button")===null'),true,'CTA is outside the plan');
               const opportunityGeometry=await evaluate('(()=>{const m=document.querySelector(".opportunity-detail"),s=getComputedStyle(m);return {width:m.getBoundingClientRect().width,maxHeight:s.maxHeight,padding:getComputedStyle(m.querySelector(".modal-body")).padding,overflow:getComputedStyle(m.querySelector(".modal-body")).overflowY};})()');
               await evaluate('document.querySelector(".modal-footer button").click()');await until('!!document.querySelector(".position-detail")');
+              await checkDetailSeparators('linked position '+width);
               const positionGeometry=await evaluate('(()=>{const m=document.querySelector(".position-detail"),s=getComputedStyle(m);return {width:m.getBoundingClientRect().width,maxHeight:s.maxHeight,padding:getComputedStyle(m.querySelector(".modal-body")).padding,overflow:getComputedStyle(m.querySelector(".modal-body")).overflowY};})()');
               assert.deepEqual(opportunityGeometry,positionGeometry,'both detail modals share size, padding and scroll');
               assert.ok(requests.includes('/api/positions/1'),'footer opens the linked position');

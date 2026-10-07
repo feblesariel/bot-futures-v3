@@ -1500,6 +1500,10 @@ td:first-child {
   padding: 14px 0;
   border-bottom: 1px solid var(--border);
 }
+:is(.position-detail, .opportunity-detail) .position-timeline > li:last-child {
+  /* The next section owns the divider. Keep the timeline row's geometry. */
+  border-bottom-color: transparent;
+}
 .position-timeline time {
   min-width: 55px;
 }
