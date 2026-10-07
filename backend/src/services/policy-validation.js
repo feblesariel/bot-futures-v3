@@ -45,6 +45,7 @@ function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
     if(typeof policy.learningConfidenceAware!=='boolean')issue('learningConfidenceAware','Debe ser booleano.');
     for(const [name,c] of Object.entries(policy.strategyPolicies||{})){
       if(policy.strategyEngineVersion==='3.2'&&name==='TREND_PULLBACK'&&c.recoveryFreshnessMinutes==null)issue(name+'.recoveryFreshnessMinutes','La recuperación requiere una vigencia máxima explícita.');
+      if(policy.strategyEngineVersion==='3.2'&&name==='BREAKOUT'&&(!Number.isFinite(Number(c.viabilityCloseLocation)) || Number(c.viabilityCloseLocation)<.25 || Number(c.viabilityCloseLocation)>=Number(c.minCloseLocation)))issue(name+'.viabilityCloseLocation','El piso de viabilidad debe ser al menos 0.25 e inferior a la referencia de calidad.');
       if(!['PERSISTENCE','CANDLE_CLOSE','STRUCTURAL'].includes(c.confirmationMode))issue(name+'.confirmationMode','Modo de confirmación inválido.');
       if(c.confirmationMode==='STRUCTURAL'&&name!=='TREND_PULLBACK')issue(name+'.confirmationMode','La confirmación estructural corresponde a Trend Pullback.');
       for(const [field,min,max] of strategyBounds)if(c[field]!=null&&(!Number.isFinite(Number(c[field]))||c[field]<min||c[field]>max))issue(name+'.'+field,`${field} fuera de rango ${min}–${max}.`);

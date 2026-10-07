@@ -1,5 +1,5 @@
 const db = require("../models");
-const { improvedStop, breakEvenApplied } = require('./stop-improvement');
+const { improvedStop, breakEvenApplied, breakEvenEligible } = require('./stop-improvement');
 const n = (value) => Number(value || 0);
 function stopCloseReason(position) {
   const last = position.exitState?.stopUpdates?.at(-1)?.reason || '';
@@ -219,7 +219,10 @@ class ExitManager {
     const point = this.checkpoints.get(position.id);
     if (!point) return;
     const save = async (latest, options) => {
-      if (!latest || !latest.managedByBot || latest.status !== 'OPEN_PROTECTED') return;
+      if (!latest || !latest.managedByBot || !(latest.status==='OPEN_PROTECTED' || latest.status==='RECONCILING'&&latest.partialTaken===true) ||
+        latest.exitState?.excursion?.frozenAt || !(n(latest.remainingQuantity)>0)) {
+        this.checkpoints.delete(position.id);return;
+      }
       const values = {...point.values,exitState:{...latest.exitState,...point.observation,...(point.excursion?{excursion:point.excursion}:{})}};
       if (Object.keys(point.values).some(key => n(latest[key]) !== n(point.values[key])) || JSON.stringify(latest.exitState) !== JSON.stringify(values.exitState)) await latest.update(values, options);
       position.set(values);
@@ -229,7 +232,8 @@ class ExitManager {
         const latest = await db.Position.findByPk(position.id, { transaction, lock: transaction.LOCK.UPDATE });
         await save(latest, { transaction });
       });
-    } else await save(await db.Position.findByPk(position.id));
+    } else await db.sequelize.transaction(async transaction=>
+      save(await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE}),{transaction}));
     point.at = Date.now();
   }
   async flushAll() {
@@ -241,6 +245,7 @@ class ExitManager {
     }
   }
   async observePartial(position,price,now){
+    if(!position)return;
     const point=this.checkpoints.get(position.id);if(!point?.excursion||!position.partialTaken)return;
     point.excursion=require('./trade-analytics').observeExcursion(point.excursion,{price:Number(price),entry:Number(position.entryPrice),stop:Number(position.stopPrice),openedAt:new Date(position.openedAt).getTime(),at:now,partial:true,target:Number(position.targetPrice)});
     await this.flush(position);
@@ -249,17 +254,38 @@ class ExitManager {
     if(!require('./policy').isProVersion(position.policySnapshot?.strategyEngineVersion)||rules.exitMode!=='PARTIAL_RUNNER')return true;
     return position.partialTaken===true&&(Number(position.currentStop)-Number(position.entryPrice))*(position.side==='LONG'?1:-1)>=0;
   }
+  closedObservations(position, closedAt, lastPrice) {
+    const cached=this.checkpoints.get(position.id);
+    return require('./trade-analytics').freezePositionExcursion(position,closedAt,lastPrice,cached?.excursion);
+  }
+  async retainBreakEven(position, r, rules, now) {
+    if (!breakEvenEligible(position,r,rules) || breakEvenApplied(position) || position.exitState?.breakEven?.eligible) return;
+    const save=async(latest,options)=>{
+      if (!latest || !['OPEN_PROTECTED','RECONCILING'].includes(latest.status) || !(n(latest.remainingQuantity)>0) ||
+        breakEvenApplied(latest) || latest.exitState?.breakEven?.eligible) return;
+      const exitState={...latest.exitState,breakEven:{...latest.exitState?.breakEven,eligible:true,
+        eligibleAt:new Date(now).toISOString(),triggerR:n(rules.breakEvenAtR),source:latest.partialTaken?'PARTIAL_CONFIRMED':'OBSERVED_PRICE'}};
+      await latest.update({exitState},options);position.set({exitState});
+    };
+    if(position.mode==='PAPER')await this.execution.paperTransaction(async transaction=>
+      save(await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE}),{transaction}));
+    else await db.sequelize.transaction(async transaction=>
+      save(await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE}),{transaction}));
+  }
   async onPrice(symbol, price, now = Date.now(), currentFeatures = null, executionContext = null, recoveryCandle = null) {
     if (this.busy.has(symbol)) return;
     this.busy.add(symbol);
     try {
       const positions = await db.Position.findAll({
-        where: { mode: (await db.Configuration.findOne({ where: { singletonKey: 1 }, attributes: ["mode"] })).mode, symbol, status: "OPEN_PROTECTED", managedByBot: true },
+        where: { mode: (await db.Configuration.findOne({ where: { singletonKey: 1 }, attributes: ["mode"] })).mode, symbol, status: ["OPEN_PROTECTED", "RECONCILING"], managedByBot: true },
       });
       for (let position of positions) {
+        const snapshotRules=position.policySnapshot?.strategyPolicies?.[position.strategy] || position.policySnapshot?.exitRules?.[position.strategy] || {};
+        if(position.status==='RECONCILING' && !(position.mode==='LIVE' && position.partialTaken===true &&
+          n(position.remainingQuantity)>0 && breakEvenEligible(position,-Infinity,snapshotRules) && !breakEvenApplied(position)))continue;
         if (await this.recoveryGate(position, n(price), now, recoveryCandle)) continue;
         position = await this.applyFunding(position, price, now);
-        if (!position || position.status !== 'OPEN_PROTECTED') continue;
+        if (!position || !['OPEN_PROTECTED','RECONCILING'].includes(position.status) || !(n(position.remainingQuantity)>0) || position.exitState?.excursion?.frozenAt) continue;
         const cached = this.checkpoints.get(position.id);
         if (cached) position.set(cached.values);
         const entry = n(position.entryPrice),
@@ -323,8 +349,10 @@ class ExitManager {
             );
             position = await db.Position.findByPk(position.id);
             await this.observePartial(position, price, now);
+            if (!position || position.status !== 'OPEN_PROTECTED' || !(n(position.remainingQuantity)>0)) continue;
           }
-          if (rules.breakEvenAtR && r >= n(rules.breakEvenAtR) && !breakEvenApplied(position)) {
+          await this.retainBreakEven(position,r,rules,now);
+          if (breakEvenEligible(position,r,rules) && !breakEvenApplied(position)) {
             const buffer =
                 ((entry * n(position.policySnapshot?.paperFeePct)) / 100) * 2,
               next = long ? entry + buffer : entry - buffer;
@@ -362,19 +390,29 @@ class ExitManager {
               position,
               n(rules.partialFraction || 0.5),
               "PARTIAL_TAKE_PROFIT",
+              r,
             );
             position = await db.Position.findByPk(position.id);
             await this.observePartial(position, price, now);
-            continue;
+            if (!position || !['OPEN_PROTECTED','RECONCILING'].includes(position.status) || !(n(position.remainingQuantity)>0)) continue;
           }
-          if (rules.breakEvenAtR && r >= n(rules.breakEvenAtR) && !breakEvenApplied(position)) {
+          await this.retainBreakEven(position,r,rules,now);
+          if (breakEvenEligible(position,r,rules) && !breakEvenApplied(position)) {
             const buffer = require('./live-fees').breakEvenBuffer(position);
             if (buffer === null) throw Object.assign(Error('No se puede estimar el buffer de comisiones LIVE.'),{code:'LIVE_FEE_ESTIMATE_INVALID'});
             const next = long ? entry + buffer : entry - buffer;
-            if (long ? next > stop : next < stop)
-              await this.execution.replaceLiveStop(position, next, 'BREAK_EVEN');
+            if (long ? next > stop : next < stop) {
+              try { await this.execution.replaceLiveStop(position, next, 'BREAK_EVEN'); }
+              catch(error){
+                // The level may already be crossed after a confirmed partial.
+                // No cancellation occurred: retain the old STOP and eligibility.
+                if(error.code==='INVALID_STOP_IMPROVEMENT' && error.retryableBreakEven===true)continue;
+                throw error;
+              }
+            }
             if(require('./policy').isProVersion(position.policySnapshot?.strategyEngineVersion))position=await db.Position.findByPk(position.id);
           }
+          if (!position || position.status!=='OPEN_PROTECTED') continue;
           if (rules.trailingAtR && r >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
             const next = this.trailingPrice(position, rules, high, low, r, currentFeatures);
             const confirmedStop = require('./policy').isProVersion(position.policySnapshot?.strategyEngineVersion) ? n(position.currentStop) : stop;

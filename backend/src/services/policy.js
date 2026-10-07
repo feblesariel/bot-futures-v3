@@ -20,7 +20,7 @@ const legacyStrategies=Object.fromEntries(Object.entries(legacyStrategyDefaults)
 const strategyDefaults={
   TREND_PULLBACK:{...legacyStrategies.TREND_PULLBACK,minScore:58,confirmationSeconds:10,minParticipationRatio:.08,minPullbackDurationSeconds:20,recoveryFreshnessMinutes:10,recoveryRsiLong:47,recoveryRsiShort:53,minVolumeRatio:.30,targetR:2,partialAtR:1.25,breakEvenAtR:1.25,trailingAtR:1.75,timeStopHours:24},
   MEAN_REVERSION:{...legacyStrategies.MEAN_REVERSION,minScore:55,confirmationSeconds:10,minParticipationRatio:.08,overbought:70,oversold:30,shortMediumThreshold:75,shortExtremeThreshold:80,longMediumThreshold:25,longExtremeThreshold:20,fixedTrail:4,trailMin:4,trailMed:6,trailMax:8,cooldownMinutes:20,targetR:1.6,partialAtR:.8,breakEvenAtR:.8,trailingAtR:1.25,trailingAtr:1.5,timeStopHours:6},
-  BREAKOUT:{...legacyStrategies.BREAKOUT,minScore:55,confirmationSeconds:10,minParticipationRatio:.08,maxCompression:.95,minVolumeRatio:1,minAtrExpansionRatio:.90,minBodyToRange:.40,minCloseLocation:.60,stopAtrBuffer:.50,targetR:2,partialAtR:.8,breakEvenAtR:.8,trailingAtR:1.25,trailingAtr:1.75,timeStopHours:8},
+  BREAKOUT:{...legacyStrategies.BREAKOUT,minScore:55,confirmationSeconds:10,minParticipationRatio:.08,maxCompression:.95,minVolumeRatio:1,minAtrExpansionRatio:.90,minBodyToRange:.40,minCloseLocation:.60,viabilityCloseLocation:.25,stopAtrBuffer:.50,targetR:2,partialAtR:.8,breakEvenAtR:.8,trailingAtR:1.25,trailingAtr:1.75,timeStopHours:8},
 };
 defaults.strategyPolicies=strategyDefaults;defaults.exitRules=strategyDefaults;defaults.scoreWeights=SCORE_WEIGHTS['3.2'];
 const isProVersion=version=>Object.hasOwn(SCORE_WEIGHTS,version);

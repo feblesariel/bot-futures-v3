@@ -41,7 +41,11 @@ function checks(op,regime,f,rawPolicy,now){
   if(!v.reliable||v.pace<c.minParticipationRatio)reasons.push('Volume pace insuficiente o todavía no fiable');
  }else if(op.strategy==='BREAKOUT'){
   if(![m.atrExpansionRatio,signal.bodyToRange,signal.closeLocation,s.compression].every(Number.isFinite))reasons.push('Faltan métricas V3.1 de ruptura');
+  if(!(m.atrExpansionRatio>0) || signal.bodyToRange<0 || signal.bodyToRange>1 || signal.closeLocation<0 || signal.closeLocation>1)reasons.push('Metricas de ruptura fuera de su escala fisica');
   const level=op.breakoutEvidence?.level,extension=(m.close-level)*sign/Math.max(m.atr,1e-12),location=long?signal.closeLocation:1-signal.closeLocation;
+  // The adverse quarter of the candle is not a viable breakout close. The
+  // existing .60 reference still grades quality; this floor adds no score penalty.
+  if(policy.strategyEngineVersion==='3.2' && location < Number(c.viabilityCloseLocation))reasons.push('Cierre de ruptura fuera del minimo viable');
   if(!(extension>0&&extension<=c.maxExtensionAtr))reasons.push('Ruptura perdida o extensión excesiva');
   if(s.compression>c.maxCompression||s.rangeHigh<=s.rangeLow)reasons.push('Rango o compresión inválida');
   if((long?s.rangeHigh:s.rangeLow)!==level)reasons.push('Nivel de ruptura dejó de ser vigente');

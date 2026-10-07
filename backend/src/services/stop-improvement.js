@@ -18,4 +18,21 @@ function breakEvenApplied(position) {
   return position.exitState?.breakEven?.applied === true ||
     (position.exitState?.stopUpdates || []).some(update => update.reason === 'BREAK_EVEN');
 }
-module.exports = { stopTick, improvedStop, breakEvenApplied };
+function breakEvenEligible(position, r, rules) {
+  const threshold = Number(rules.breakEvenAtR);
+  if (!(threshold > 0)) return false;
+  return Number(r) >= threshold || position.exitState?.breakEven?.eligible === true ||
+    // Older LIVE snapshots already persist partialTaken only for owned PARTIAL fills.
+    (position.mode === 'LIVE' && position.partialTaken === true &&
+      Number(rules.partialAtR) >= threshold);
+}
+function partialMilestone(position, result, observedR) {
+  const rules = position.policySnapshot?.strategyPolicies?.[position.strategy] ||
+    position.policySnapshot?.exitRules?.[position.strategy] || {};
+  const threshold = Number(rules.breakEvenAtR);
+  if (!(threshold > 0) || !(Number(observedR) >= threshold || Number(rules.partialAtR) >= threshold)) return {};
+  return { breakEven: { ...position.exitState?.breakEven, eligible: true,
+    eligibleAt: new Date().toISOString(), source: 'PARTIAL_CONFIRMED', triggerR: threshold,
+    partialOrderId: result.orderId == null ? null : String(result.orderId) } };
+}
+module.exports = { stopTick, improvedStop, breakEvenApplied, breakEvenEligible, partialMilestone };

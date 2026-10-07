@@ -67,9 +67,12 @@ class StopReplacement {
     const filters=await this.binance.exchange(p.symbol),price=await this.binance.qPrice(p.symbol,value),tick=Number(filters.tick);
     const mark=Number((await this.binance.markPrice(p.symbol)).markPrice),next=Number(price),long=p.side==='LONG';
     const pf=filters.filters?.find(f=>f.filterType==='PRICE_FILTER');
-    if(!(next>0)||!(tick>0)||!(mark>0)||price!==quantize(price,filters.tick,'round')||
-      (Number(pf?.minPrice)>0&&next<Number(pf.minPrice))||(Number(pf?.maxPrice)>0&&next>Number(pf.maxPrice))||
-      (long?next<=Math.max(Number(old.stopPrice),Number(p.currentStop))||next>=mark:next>=Math.min(Number(old.stopPrice),Number(p.currentStop))||next<=mark))throw failure(p,'INVALID_STOP_IMPROVEMENT');
+    const validCandidate=next>0&&tick>0&&mark>0&&price===quantize(price,filters.tick,'round')&&
+      !(Number(pf?.minPrice)>0&&next<Number(pf.minPrice))&&!(Number(pf?.maxPrice)>0&&next>Number(pf.maxPrice))&&
+      (long?next>Math.max(Number(old.stopPrice),Number(p.currentStop)):next<Math.min(Number(old.stopPrice),Number(p.currentStop)));
+    const crossed=long?next>=mark:next<=mark;
+    if(!validCandidate||crossed)throw Object.assign(failure(p,'INVALID_STOP_IMPROVEMENT'),{
+      retryableBreakEven:validCandidate&&crossed&&reason==='BREAK_EVEN'});
     // Warm the authenticated client and clock while the old hard STOP is live.
     await this.binance.get();await this.binance.signedTime();
     const revision=randomUUID(),intent={version:2,revision,state:'PREPARED',newStop:price,reason,at:new Date().toISOString(),

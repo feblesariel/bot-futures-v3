@@ -610,6 +610,7 @@ class ExecutionService {
             closeReason: final ? reason : null,
             exitState: {
               ...(current.exitState || {}),
+              ...(!final ? require('./stop-improvement').partialMilestone(current,{orderId:order.id},null) : {}),
               partialTaken: !final || current.partialTaken,
               lastExitReason: reason,
               lastExitAt: new Date().toISOString(),
@@ -619,6 +620,10 @@ class ExecutionService {
           },
           { transaction },
         );
+        if(final){
+          const observations=require('./trade-analytics').freezePositionExcursion(current,current.closedAt,fill);
+          if(Object.keys(observations).length)await current.update(observations,{transaction});
+        }
         await bot.update(
           { paperBalance: n(bot.paperBalance) + gross - fee },
           { transaction },
@@ -675,8 +680,13 @@ class ExecutionService {
     return this.exclusive(async()=>{
       const current=await db.Position.findByPk(position.id);
       if(!current?.managedByBot||current.mode!=='LIVE')throw Object.assign(Error('Posición ajena: sólo lectura.'),{code:'LIVE_OWNERSHIP_CONFLICT'});
-      if(current.status!=='OPEN_PROTECTED')return false;
+      const rules=current.policySnapshot?.strategyPolicies?.[current.strategy] || current.policySnapshot?.exitRules?.[current.strategy] || {};
+      const partialBE=reason==='BREAK_EVEN' && current.status==='RECONCILING' && current.partialTaken===true &&
+        n(current.remainingQuantity)>0 && require('./stop-improvement').breakEvenEligible(current,-Infinity,rules);
+      if(current.status!=='OPEN_PROTECTED'&&!partialBE)return false;
       if((await db.Order.findAll({where:{...liveExecutionState.pendingWhere,positionId:current.id},attributes:['kind','status']})).some(liveExecutionState.unresolved))return false;
+      if(partialBE && !(await db.Order.findAll({where:{positionId:current.id,mode:'LIVE',kind:'PARTIAL',status:'FILLED'}}))
+        .some(order=>order.kind==='PARTIAL'&&order.status==='FILLED'&&n(order.filledQuantity)>0))return false;
       return new (require('./stop-replacement').StopReplacement)(this).replace(current,newStop,reason);
     });
   }
@@ -688,9 +698,25 @@ class ExecutionService {
       try{await new (require('./stop-replacement').StopReplacement)(this).recover(p);}
       catch(error){errors.push(error);}
     }
+    // A crash may occur after the confirmed partial checkpoint and before a
+    // replacement intent exists. Resume the protection milestone during recovery.
+    for(const p of positions){
+      const rules=p.policySnapshot?.strategyPolicies?.[p.strategy] || p.policySnapshot?.exitRules?.[p.strategy] || {};
+      if(!['OPEN_PROTECTED','RECONCILING'].includes(p.status) || !p.partialTaken || !(n(p.remainingQuantity)>0) ||
+        !require('./stop-improvement').breakEvenEligible(p,-Infinity,rules) || require('./stop-improvement').breakEvenApplied(p) ||
+        require('./stop-replacement').active(p.thesis?.stopReplacement))continue;
+      const orders=await db.Order.findAll({where:{positionId:p.id,mode:'LIVE'}});
+      if(orders.some(liveExecutionState.unresolved) || !orders.some(order=>order.kind==='PARTIAL'&&order.status==='FILLED'&&n(order.filledQuantity)>0))continue;
+      this.revision=(this.revision||0)+1;
+      try{
+        const buffer=require('./live-fees').breakEvenBuffer(p);
+        if(buffer===null)throw Object.assign(Error('No se puede estimar el buffer de comisiones LIVE.'),{code:'LIVE_FEE_ESTIMATE_INVALID'});
+        await new (require('./stop-replacement').StopReplacement)(this).replace(p,n(p.entryPrice)+(p.side==='LONG'?buffer:-buffer),'BREAK_EVEN');
+      }catch(error){if(!(error.code==='INVALID_STOP_IMPROVEMENT'&&error.retryableBreakEven===true))errors.push(error);}
+    }
     return errors;
   }
-  async closeLiveFraction(position, fraction, reason = "PARTIAL") {
+  async closeLiveFraction(position, fraction, reason = "PARTIAL", observedR = null) {
     return this.exclusive(async () => {
       const current = await db.Position.findByPk(position.id);
       if (!current?.managedByBot)
@@ -702,7 +728,11 @@ class ExecutionService {
         n(current.remainingQuantity) * fraction,
       );
       if (n(qty) <= 0) throw Error("Cantidad parcial inválida.");
-      const result = (
+      // A confirmed intent survives a crash before the Position update. Reuse it;
+      // the deterministic identity also makes an ambiguous intent lookup-only.
+      const previous=(await db.Order.findAll({where:{positionId:current.id,mode:'LIVE',kind:'PARTIAL',status:'FILLED'}}))
+        .find(order=>order.kind==='PARTIAL'&&order.status==='FILLED'&&n(order.filledQuantity)>0);
+      const result = previous ? {status:'FILLED',executedQty:previous.filledQuantity,orderId:previous.exchangeOrderId} : (
         await this.order(
           current,
           "PARTIAL",
@@ -712,7 +742,7 @@ class ExecutionService {
             quantity: qty,
             reduceOnly: true,
           },
-          Date.now().toString(36),
+          "strategy-partial",
         )
       ).remote;
       if (result.status !== "FILLED")
@@ -721,7 +751,8 @@ class ExecutionService {
         status: "RECONCILING",
         partialTaken: true,
         remainingQuantity: Math.max(0, n(current.remainingQuantity) - n(result.executedQty)),
-        exitState: { ...(current.exitState || {}), lastExitReason: reason },
+        exitState: { ...(current.exitState || {}), lastExitReason: reason,
+          ...require('./stop-improvement').partialMilestone(current,result,observedR) },
       });
       return result;
     });

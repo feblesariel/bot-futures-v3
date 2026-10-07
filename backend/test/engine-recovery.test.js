@@ -1359,8 +1359,8 @@ require('./helpers').runIsolatedSuites({
     test('K: own LIVE partial and STOP management still run during DEGRADED, without evaluating entries',async()=>{
       const f=fixture(),Exit=service('exit'),policy=service('policy').mergePolicy({strategyPolicies:{MEAN_REVERSION:{trailingAtR:0,timeStopHours:0}}});
       f.bot.state='DEGRADED';const p=row({id:2,mode:'LIVE',symbol:'TESTUSDT',managedByBot:true,status:'OPEN_PROTECTED',strategy:'MEAN_REVERSION',side:'LONG',entryPrice:100,quantity:10,remainingQuantity:10,stopPrice:98,currentStop:98,targetPrice:110,highestPrice:100,lowestPrice:100,initialRiskUsd:20,policySnapshot:policy,thesis:{},exitState:{},openedAt:new Date()});
-      let partials=0,stops=0;resetModels({Configuration:{findOne:async()=>f.bot},Position:{findAll:async()=>[p],findByPk:async()=>p}});
-      Object.assign(f.engine,{pendingTicks:new Map(),tickBusy:new Set(),universe:{get:()=>null},exits:new Exit({closeLiveFraction:async()=>{partials++;await p.update({partialTaken:true,remainingQuantity:5});},replaceLiveStop:async()=>{stops++;}},f.engine.events)});
+      let partials=0,stops=0;resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>f.bot},Position:{findAll:async()=>[p],findByPk:async()=>p}});
+      Object.assign(f.engine,{pendingTicks:new Map(),tickBusy:new Set(),universe:{get:()=>null},exits:new Exit({closeLiveFraction:async()=>{partials++;await p.update({partialTaken:true,remainingQuantity:5});},replaceLiveStop:async()=>{stops++;await p.update({exitState:{...p.exitState,breakEven:{...p.exitState.breakEven,applied:true}}});}},f.engine.events)});
       f.engine.market.timeframeFresh=()=>false;f.engine.market.books=new Map();
       await f.engine.onTick('TESTUSDT',{close:103});assert.equal(partials,1);
       p.thesis.commissionAccounting={status:'VALUED'};p.entryFee=0.04;p.policySnapshot.liveFeeEstimatePct=.04;

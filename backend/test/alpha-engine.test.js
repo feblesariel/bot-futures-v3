@@ -203,7 +203,7 @@ require('./helpers').runIsolatedSuites({
     });
     test('productive LIVE runner uses existing reduce-only partial and confirmed stop replacement, retaining snapshot on restart',async()=>{
      const x=managedRunner('LIVE');await x.manager.onPrice(x.p.symbol,102,start+1000,{'15m':{atr:.5}});
-     assert.equal(x.calls.length,1);assert.equal(x.p.status,'RECONCILING');assert.equal(x.p.partialTaken,true);assert.equal(x.p.currentStop,98);
+     assert.equal(x.calls.length,2);assert.equal(x.calls[1].reason,'BREAK_EVEN');assert.equal(x.p.status,'RECONCILING');assert.equal(x.p.partialTaken,true);assert.ok(x.p.currentStop>100);
      // Mock reconciliation confirms the remaining quantity and hard protections.
      await x.p.update({status:'OPEN_PROTECTED'});
      const restarted=new ExitManager(x.execution,{add:async()=>{}});
@@ -376,6 +376,62 @@ require('./helpers').runIsolatedSuites({
      for(const regime of [{...trend,name:'RANGE'},{...trend,name:'UNCERTAIN'},{...trend,volatility:'HIGH_VOLATILITY'}])assert.equal(engine.revalidateOpportunity(op,regime,f,p,start+10000).valid,false);
      const extended=structuredClone(f);extended['5m'].close=105;assert.equal(engine.revalidateOpportunity(op,trend,extended,p,start+10000).valid,false);
      const quiet=structuredClone(f);quiet['5m'].volumeRatioRaw=.079;assert.equal(engine.revalidateOpportunity(op,trend,quiet,p,start+10000).valid,false);
+    });
+    test('3.2 breakout viability is symmetric and grades the interval between floor and quality reference',()=>{
+     const p=policy('BREAKOUT',{strategyEngineVersion:'3.2'}),scores=[];
+     for(const side of ['LONG','SHORT']){
+      const f=features(),regime=side==='LONG'?trend:{...trend,name:'TREND_DOWN'};
+      if(side==='SHORT')for(const m of Object.values(f)){
+       const high=m.high,low=m.low,rHigh=m.rangeHigh,rLow=m.rangeLow,recentHigh=m.recentHigh,recentLow=m.recentLow;
+       Object.assign(m,{close:200-m.close,open:200-m.open,high:200-low,low:200-high,ema20:200-m.ema20,ema50:200-m.ema50,
+        rangeHigh:200-rLow,rangeLow:200-rHigh,recentHigh:200-recentLow,recentLow:200-recentHigh,
+        roc5:-m.roc5,ema20Slope:-m.ema20Slope,closeLocation:1-m.closeLocation,higherLow:false,lowerHigh:true});
+      }
+      const engine=new StrategyEngine();engine.detect('TESTUSDT',regime,f,market,p,start);
+      const op=engine.detect('TESTUSDT',regime,f,market,p,start+10000)[0];assert.ok(op);scores.push(score(op).score);
+      const revalidate=(location,patch={})=>{const fresh=structuredClone(f);Object.assign(fresh['5m'],patch,{closeLocation:side==='LONG'?location:1-location});return engine.revalidateOpportunity(op,regime,fresh,p,start+11000);};
+      for(const location of [0,.249])assert.equal(revalidate(location).valid,false);
+      for(const location of [.25,.4,.6,.9])assert.equal(revalidate(location).valid,true);
+      assert.ok(revalidate(.6).opportunity.momentumQuality>revalidate(.4).opportunity.momentumQuality);
+      for(const patch of [{bodyToRange:0},{bodyToRange:.05},{atrExpansionRatio:.01},{atrExpansionRatio:.5}])assert.equal(revalidate(.8,patch).valid,true,'body and expansion remain quality references');
+      for(const patch of [{bodyToRange:-.1},{bodyToRange:1.1},{atrExpansionRatio:0}])assert.equal(revalidate(.8,patch).valid,false,'impossible feature values are rejected');
+      const before=structuredClone(op);assert.equal(revalidate(0).valid,false);assert.deepEqual(op,before,'fresh final frame overrides the saved good close without rewriting the snapshot');
+      const {qualities}=service('alpha'),c=p.strategyPolicies.BREAKOUT;
+      assert.deepEqual(qualities(op,f,regime,c,start+11000),qualities(op,f,regime,{...c,viabilityCloseLocation:.35},start+11000),'floor introduces no score penalty');
+      assert.deepEqual(score(op).scoreBreakdown.weights,{regime:10,setup:15,momentum:30,structure:10,rewardRisk:20,liquidity:10,volume:5});
+     }
+     assert.equal(scores[0],scores[1],'mirrored LONG/SHORT inputs have identical normalized score');
+    });
+    test('viability floor is fingerprinted, below quality reference and restored for old 3.2 configuration without DB migration',()=>{
+     const {factoryPolicy,policyFingerprint}=service('policy'),p=factoryPolicy();
+     assert.equal(p.strategyPolicies.BREAKOUT.viabilityCloseLocation,.25);
+     const old=structuredClone(p);delete old.strategyPolicies.BREAKOUT.viabilityCloseLocation;
+     assert.equal(mergePolicy(old).strategyPolicies.BREAKOUT.viabilityCloseLocation,.25);
+     assert.notEqual(policyFingerprint(old),p.policyFingerprint);
+     for(const value of [0,.24,.6,NaN]){const invalid=mergePolicy({...p,strategyPolicies:{BREAKOUT:{viabilityCloseLocation:value}}});assert.ok(policyIssues(invalid).some(i=>i.field==='BREAKOUT.viabilityCloseLocation'));}
+    });
+    for(const side of ['LONG','SHORT'])test(`${side} excursion freezes at actual exposure end, removing delayed REST observations and preserving extreme timestamps`,()=>{
+     const {freezePositionExcursion}=service('trade-analytics'),sign=side==='LONG'?1:-1;
+     const observe=(previous,price,elapsed)=>observeExcursion(previous,{price:100+sign*price,entry:100,stop:100-sign*2,openedAt:start,at:start+elapsed,partial:false,target:100+sign*8});
+     let excursion=observe(null,1.8,1000);excursion=observe(excursion,-1,2000);
+     excursion=observe(excursion,10,4000);excursion=observe(excursion,-10,5000);
+     const p={side,entryPrice:100,stopPrice:100-sign*2,quantity:10,openedAt:new Date(start),exitState:{excursion,lastObservedAt:new Date(start+5000).toISOString(),lastObservedPrice:100-sign*10}};
+     const frozen=freezePositionExcursion(p,new Date(start+2500),100-sign*2);
+     assert.ok(Math.abs(frozen.mfe-18)<1e-10);assert.equal(frozen.mae,20);assert.ok(Math.abs(frozen.exitState.excursion.maxMfeR-.9)<1e-10);
+     assert.equal(frozen.exitState.excursion.maxMaeR,1);assert.equal(frozen.exitState.excursion.maxMfeAt,start+1000);
+     assert.equal(frozen.exitState.excursion.maxMaeAt,start+2500);assert.equal(frozen.exitState.excursion.reachedR[1],undefined);
+     assert.equal(frozen.exitState.excursion.reachedR[.8],start+1000);assert.equal(frozen.exitState.excursion.timings.timeToTarget,undefined);
+     assert.equal(frozen.exitState.excursion.exposureBounded,true);assert.equal(frozen.exitState.lastObservedAt,new Date(start+2500).toISOString());
+     assert.deepEqual(observe(frozen.exitState.excursion,20,6000),frozen.exitState.excursion,'late tick cannot change frozen statistics');
+     assert.deepEqual(freezePositionExcursion({...p,exitState:frozen.exitState},new Date(start+2500),100),{});
+    });
+    test('legacy excursions do not pretend their old extrema have known timestamps or rewrite existing closed rows',()=>{
+     const {freezePositionExcursion}=service('trade-analytics');
+     const p={entryPrice:100,stopPrice:98,quantity:10,openedAt:new Date(start),exitState:{excursion:{maxMfeR:2,maxMaeR:1,source:'OBSERVED_PRICES',reachedR:{},timings:{}}}};
+     assert.deepEqual(freezePositionExcursion(p,new Date(start+2000),98),{});
+     const observed=observeExcursion(p.exitState.excursion,{price:101,entry:100,stop:98,openedAt:start,at:start+1000});
+     const frozen=freezePositionExcursion(p,new Date(start+2000),98,observed);
+     assert.equal(frozen.exitState.excursion.exposureBounded,false);assert.equal(frozen.mfe,undefined);assert.equal(frozen.exitState.excursion.maxMfeR,2);
     });
     test('Learning 3.2 retains confidence gates and rejects 3.1 outcomes from its sample',()=>{
      const p=policy('TREND_PULLBACK',{strategyEngineVersion:'3.2',mode:'LIVE'}),l=new Learning(),at=Date.now(),items=Array.from({length:16},(_,i)=>row({symbol:'TESTUSDT',strategy:'TREND_PULLBACK',side:'LONG',mode:'LIVE',closedAt:new Date(at-i*86400000),netPnl:1,realizedR:1,versionSnapshot:{strategyEngineVersion:'3.2'}}));

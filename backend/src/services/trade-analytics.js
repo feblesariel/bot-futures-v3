@@ -1,14 +1,45 @@
-const levels=[.25,.5,1,1.5,2,3,4];
+const levels=[.25,.5,.8,1,1.5,2,3,4];
 function observeExcursion(previous,{price,entry,stop,openedAt,at,partial,target}){
  const state=structuredClone(previous||{maxMfeR:0,maxMaeR:0,reachedR:{},timings:{},source:'OBSERVED_PRICES'}),unit=Math.abs(entry-stop);
- if(!(unit>0&&at>=openedAt))return state;
+ if(state.frozenAt||!(unit>0&&at>=openedAt))return state;
+ state.extrema??={favorable:[],adverse:[]};
+ // Preserve monotonic extrema, rather than every tick, so confirmed fill times
+ // can discard observations collected while REST still reported the row open.
+ if(rangedLegacy(state)){state.legacyExtrema=true;state.legacyBaseline??={maxMfeR:state.maxMfeR,maxMaeR:state.maxMaeR};}
  const sign=entry>stop?1:-1,r=(price-entry)*sign/unit;
- state.maxMfeR=Math.max(state.maxMfeR,r);state.maxMaeR=Math.max(state.maxMaeR,-r);state.lastR=r;
+ if(r>state.maxMfeR){state.maxMfeAt=at;state.extrema.favorable.push({at,price,r});}
+ if(-r>state.maxMaeR){state.maxMaeAt=at;state.extrema.adverse.push({at,price,r:-r});}
+ state.maxMfeR=Math.max(state.maxMfeR,r);state.maxMaeR=Math.max(state.maxMaeR,-r);state.lastR=r;state.lastAt=at;
  for(const level of levels)if(r>=level&&!state.reachedR[level]){state.reachedR[level]=at;state.timings['timeTo'+level+'R']=(at-openedAt)/1000;}
  if(r>0&&state.maeBeforePositiveR==null)state.maeBeforePositiveR=state.maxMaeR;
  if(partial&&state.timings.timeToPartial==null)state.timings.timeToPartial=(at-openedAt)/1000;
  if(target>0&&(price-target)*sign>=0&&state.timings.timeToTarget==null)state.timings.timeToTarget=(at-openedAt)/1000;
  state.givebackR=Math.max(0,state.maxMfeR-r);return state;
+}
+function rangedLegacy(state){return (state.maxMfeR>0&&!state.extrema.favorable.length)||(state.maxMaeR>0&&!state.extrema.adverse.length);}
+function freezePositionExcursion(position,closedAt,lastPrice,cached){
+ const original=cached||position.exitState?.excursion,at=new Date(closedAt).getTime();
+ if(!original?.extrema||original.frozenAt||!Number.isFinite(at))return {};
+ const state=structuredClone(original),entry=Number(position.entryPrice),stop=Number(position.stopPrice),unit=Math.abs(entry-stop);
+ for(const kind of ['favorable','adverse'])state.extrema[kind]=state.extrema[kind].filter(point=>point.at<=at);
+ const favorable=state.extrema.favorable.at(-1),adverse=state.extrema.adverse.at(-1);
+ state.maxMfeR=Math.max(0,favorable?.r||0,state.legacyBaseline?.maxMfeR||0);state.maxMaeR=Math.max(0,adverse?.r||0,state.legacyBaseline?.maxMaeR||0);
+ state.maxMfeAt=favorable?.at??null;state.maxMaeAt=adverse?.at??null;
+ // Pre-existing rows without timestamped extrema remain explicitly incomplete.
+ if(state.legacyExtrema)state.exposureBounded=false;else state.exposureBounded=true;
+ for(const [level,time]of Object.entries(state.reachedR||{}))if(time>at){delete state.reachedR[level];delete state.timings['timeTo'+level+'R'];}
+ for(const field of ['timeToPartial','timeToTarget'])if(new Date(position.openedAt).getTime()+Number(state.timings[field])*1000>at)delete state.timings[field];
+ if(!state.maxMfeR)delete state.maeBeforePositiveR;
+ const endPrice=Number(lastPrice);
+ const final=Number.isFinite(endPrice)&&endPrice>0?observeExcursion(state,{price:endPrice,entry,stop,openedAt:new Date(position.openedAt).getTime(),at,partial:false,target:Number(position.targetPrice)}):state;
+ final.frozenAt=new Date(at).toISOString();
+ const exitState={...position.exitState,excursion:final};
+ if(Date.parse(exitState.lastObservedAt)>at){delete exitState.lastObservedAt;delete exitState.lastObservedPrice;}
+ if(Number.isFinite(endPrice)&&endPrice>0){exitState.lastObservedAt=final.frozenAt;exitState.lastObservedPrice=endPrice;}
+ if(state.legacyExtrema)return {exitState};
+ return {exitState,mfe:final.maxMfeR*unit*Number(position.quantity),mae:final.maxMaeR*unit*Number(position.quantity),
+   highestPrice:entry+(entry<stop?final.maxMaeR:final.maxMfeR)*unit,
+   lowestPrice:entry-(entry<stop?final.maxMfeR:final.maxMaeR)*unit};
 }
 function marketFactorDiagnostics(featureMap,referenceSymbol='BTCUSDT'){
  const map=featureMap instanceof Map?featureMap:new Map(Object.entries(featureMap||{})),reference=map.get(referenceSymbol)?.['5m']?.returns;
@@ -47,4 +78,4 @@ function closedVersionAnalysis(positions){
  }
  return result;
 }
-module.exports={observeExcursion,marketFactorDiagnostics,closedVersionAnalysis};
+module.exports={observeExcursion,freezePositionExcursion,marketFactorDiagnostics,closedVersionAnalysis};

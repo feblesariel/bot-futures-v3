@@ -936,6 +936,18 @@ require('./helpers').runIsolatedSuites({
       const fees=f.p.fees;await f.e.reconcileLive();assert.equal(f.p.thesis.manualBinanceIntervention.state,'CONFIRMED',JSON.stringify(f.p.thesis.manualBinanceIntervention));near(f.p.fees,fees);assert.equal(f.fills.length,4);assert.equal(f.orders.length,4);
     });
 
+    test('confirmed LIVE close freezes cached excursions at the fill boundary without changing financial accounting',async()=>{
+      const f=fixture(),analytics=service('trade-analytics'),ExitManager=service('exit'),at=f.trades.at(-1).time;
+      const observe=(state,price,time)=>analytics.observeExcursion(state,{price,entry:Number(f.p.entryPrice),stop:Number(f.p.stopPrice),openedAt:new Date(f.p.openedAt).getTime(),at:time,partial:false});
+      let excursion=observe(null,2.12,at-1000);excursion=observe(excursion,2.01,at+1000);
+      f.e.exits={checkpoints:new Map([[f.p.id,{excursion}]]),closedObservations:ExitManager.prototype.closedObservations};
+      await f.e.reconcileLive();assert.equal(f.p.status,'CLOSED');
+      assert.equal(f.p.exitState.excursion.frozenAt,new Date(at).toISOString());
+      near(f.p.mae,0);near(f.p.mfe,(2.1385-2.0969)*4.1);
+      assert.equal(f.p.exitState.excursion.maxMfeAt,at);assert.equal(f.p.exitState.excursion.maxMaeAt,null);
+      near(f.p.grossPnl,.17056);near(f.p.netPnl,.16187744);
+      const before=structuredClone(f.p.exitState);await f.e.reconcileLive();assert.deepEqual(f.p.exitState,before);
+    });
     test('manual partial reduction retains ownership of remainder and native closePosition protections',async()=>{
       const f=fixture();f.trades[2].qty='1.2';f.trades[2].commission='0.0012831';f.trades[2].realizedPnl='.04992';f.remote[1].executedQty=f.remote[1].origQty='1.2';f.quantity(2.9);
       f.open.length=0;f.open.push(...f.orders.filter(o=>ledger.protective(o.kind)).map(o=>({symbol:f.p.symbol,clientOrderId:o.clientOrderId,orderId:o.exchangeOrderId,type:o.kind==='SL'?'STOP_MARKET':'TAKE_PROFIT_MARKET',stopPrice:o.kind==='SL'?'2.0554':'2.1881',side:'SELL',status:'NEW',closePosition:true,workingType:'MARK_PRICE',positionSide:'BOTH'})));
@@ -1072,6 +1084,112 @@ require('./helpers').runIsolatedSuites({
       near(f.p.netPnl,booked);near(f.p.fees,fees);near(f.p.grossPnl,.04992);near(f.p.remainingQuantity,2.9);
     });
 
+  },
+  "partial-break-even": () => {
+    const {test}=require('node:test'),assert=require('node:assert/strict');
+    const {service,resetModels,row,noNetwork}=require('./helpers');
+    const Execution=service('execution'),ExitManager=service('exit'),{StopReplacement}=service('stop-replacement');
+    function fixture(strategy='BREAKOUT',side='LONG',legacy=false){
+      const now=Date.now(),sign=side==='LONG'?1:-1,rules={partialAtR:.8,partialFraction:.33,breakEvenAtR:.8};
+      const p=row({id:70,symbol:'TESTUSDT',mode:'LIVE',managedByBot:true,status:'OPEN_PROTECTED',strategy,side,
+        entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*20,
+        quantity:10,remainingQuantity:10,partialTaken:false,openedAt:new Date(now-1000),highestPrice:100,lowestPrice:100,
+        policySnapshot:legacy?{exitRules:{[strategy]:rules}}:{strategyEngineVersion:'3.2',strategyPolicies:{[strategy]:rules}},
+        thesis:{},exitState:{stopUpdates:[]},liveFeeEstimate:{ratePct:0}});
+      const orders=[],calls=[],events={add:async()=>{}},e=new Execution(noNetwork,events,noNetwork);
+      resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({mode:'LIVE'})},
+        Position:{findAll:async()=>['OPEN_PROTECTED','RECONCILING'].includes(p.status)?[p]:[],findByPk:async()=>p},
+        Order:{findAll:async({where})=>orders.filter(o=>(!where.kind||o.kind===where.kind)&&(!where.status||typeof where.status!=='string'||o.status===where.status))}});
+      e.binance={qQty:async(_symbol,qty)=>String(qty)};
+      e.order=async(_p,kind,params,identity)=>{assert.equal(kind,'PARTIAL');assert.equal(identity,'strategy-partial');calls.push('PARTIAL');
+        const order=row({kind,status:'FILLED',filledQuantity:params.quantity,exchangeOrderId:'123'});orders.push(order);
+        return {remote:{status:'FILLED',executedQty:params.quantity,orderId:'123'}};};
+      let failStop=false;
+      e.replaceLiveStop=async(_p,next,reason)=>{calls.push(reason);assert.equal(p.partialTaken,true);assert.ok(p.remainingQuantity<10);
+        assert.equal(p.exitState.breakEven.eligible,true);
+        if(failStop)throw Object.assign(Error('old stop remains protected'),{code:'INVALID_STOP_IMPROVEMENT',retryableBreakEven:true});
+        await p.update({currentStop:next,exitState:{...p.exitState,breakEven:{...p.exitState.breakEven,applied:true},stopUpdates:[...p.exitState.stopUpdates,{reason,price:next}]}});return true;};
+      return {p,e,orders,calls,now,sign,rules,manager:new ExitManager(e,events),fail:value=>failStop=value};
+    }
+    for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])for(const side of ['LONG','SHORT'])
+      test(`${strategy} ${side}: confirmed partial and BE occur in the same evaluation, once`,async()=>{
+        const f=fixture(strategy,side);await f.manager.onPrice(f.p.symbol,100+f.sign*1.7,f.now);
+        assert.deepEqual(f.calls,['PARTIAL','BREAK_EVEN']);assert.ok(Math.abs(f.p.remainingQuantity-6.7)<1e-10);
+        assert.equal(f.p.exitState.breakEven.source,'PARTIAL_CONFIRMED');
+        for(let i=0;i<5;i++)await f.manager.onPrice(f.p.symbol,100+f.sign*.1,f.now+i+1);
+        assert.deepEqual(f.calls,['PARTIAL','BREAK_EVEN']);
+      });
+    test('reversal and restart retain BE eligibility without repeating the partial',async()=>{
+      const f=fixture();f.fail(true);await f.manager.onPrice(f.p.symbol,101.7,f.now);
+      assert.equal(f.p.currentStop,98);assert.equal(f.p.exitState.breakEven.eligible,true);assert.ok(Math.abs(f.p.remainingQuantity-6.7)<1e-10);
+      f.fail(false);const restarted=new ExitManager(f.e,{add:async()=>{}});
+      await restarted.onPrice(f.p.symbol,100.1,f.now+1000);
+      assert.deepEqual(f.calls,['PARTIAL','BREAK_EVEN','BREAK_EVEN']);assert.equal(f.orders.length,1);assert.ok(f.p.currentStop>100);
+    });
+    test('crash after durable FILLED intent but before Position update recovers quantity and does not send another partial',async()=>{
+      const f=fixture();f.orders.push(row({kind:'PARTIAL',status:'FILLED',filledQuantity:3.3,exchangeOrderId:'123'}));
+      await f.manager.onPrice(f.p.symbol,101.7,f.now);
+      assert.deepEqual(f.calls,['BREAK_EVEN']);assert.equal(f.p.remainingQuantity,6.7);assert.equal(f.p.partialTaken,true);
+    });
+    test('ambiguous partial leaves the old stop and never claims the milestone',async()=>{
+      const f=fixture();f.e.order=async()=>{throw Object.assign(Error('ambiguous'),{code:'ORDER_UNCERTAIN'});};
+      await assert.rejects(f.manager.onPrice(f.p.symbol,101.7,f.now),{code:'ORDER_UNCERTAIN'});
+      assert.equal(f.p.currentStop,98);assert.equal(f.p.partialTaken,false);assert.equal(f.p.exitState.breakEven,undefined);
+    });
+    test('ambiguous STOP replacement is not swallowed as a crossed BE level',async()=>{
+      const f=fixture();f.e.replaceLiveStop=async()=>{throw Object.assign(Error('STOP identity unknown'),{code:'ORDER_UNCERTAIN'});};
+      await assert.rejects(f.manager.onPrice(f.p.symbol,101.7,f.now),{code:'ORDER_UNCERTAIN'});
+      assert.equal(f.p.exitState.breakEven.eligible,true);assert.equal(f.p.currentStop,98);assert.equal(f.orders.length,1);
+    });
+    test('older exitRules snapshot and confirmed partial recover BE below the price threshold',async()=>{
+      const f=fixture('TREND_PULLBACK','SHORT',true);f.p.partialTaken=true;f.p.remainingQuantity=6.7;
+      f.orders.push(row({kind:'PARTIAL',status:'FILLED',filledQuantity:3.3}));
+      await f.manager.onPrice(f.p.symbol,99.9,f.now);assert.deepEqual(f.calls,['BREAK_EVEN']);assert.ok(f.p.currentStop<100);
+    });
+    test('a lower partial threshold does not grant a higher BE milestone',async()=>{
+      const f=fixture();f.rules.breakEvenAtR=1.5;
+      await f.manager.onPrice(f.p.symbol,101.7,f.now);assert.deepEqual(f.calls,['PARTIAL']);assert.equal(f.p.exitState.breakEven,undefined);
+    });
+    for(const version of ['3.1','3.2'])for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])
+      test(`${version} ${strategy}: management honors the actual snapshot thresholds and fraction`,async()=>{
+        const f=fixture(strategy),snapshot=service('policy').mergePolicy({strategyEngineVersion:version});
+        f.p.policySnapshot=snapshot;
+        const rules=snapshot.strategyPolicies[strategy];rules.trailingAtR=0;rules.timeStopHours=0;
+        await f.manager.onPrice(f.p.symbol,100+2*Number(rules.partialAtR)+.01,f.now);
+        assert.deepEqual(f.calls,['PARTIAL','BREAK_EVEN']);
+        assert.ok(Math.abs(f.p.remainingQuantity-10*(1-Number(rules.partialFraction)))<1e-10);
+        assert.equal(f.p.exitState.breakEven.triggerR,Number(rules.breakEvenAtR));
+      });
+    test('closed or flat remnant cannot acquire BE from a stale callback',async()=>{
+      const f=fixture();f.p.status='CLOSED';f.p.remainingQuantity=0;
+      await f.manager.onPrice(f.p.symbol,101.7,f.now);assert.deepEqual(f.calls,[]);
+    });
+    test('RECONCILING exception requires confirmed PARTIAL proof and only permits BE through the existing saga',async t=>{
+      const f=fixture();f.p.partialTaken=true;f.p.remainingQuantity=6.7;f.p.status='RECONCILING';
+      f.e.replaceLiveStop=Execution.prototype.replaceLiveStop;
+      const saga=[];t.mock.method(StopReplacement.prototype,'replace',async(p,next,reason)=>{saga.push(reason);return true;});
+      assert.equal(await f.e.replaceLiveStop(f.p,100.12,'BREAK_EVEN'),false);assert.deepEqual(saga,[]);
+      f.orders.push(row({kind:'PARTIAL',status:'FILLED',filledQuantity:3.3}));
+      assert.equal(await f.e.replaceLiveStop(f.p,100.12,'BREAK_EVEN'),true);
+      assert.equal(await f.e.replaceLiveStop(f.p,101,'ATR_TRAILING'),false);assert.deepEqual(saga,['BREAK_EVEN']);
+    });
+    test('restart resumes the BE checkpoint through recovery without waiting for a market tick',async t=>{
+      const f=fixture();f.p.partialTaken=true;f.p.remainingQuantity=6.7;f.p.status='RECONCILING';
+      f.p.exitState.breakEven={eligible:true,source:'PARTIAL_CONFIRMED'};
+      f.orders.push(row({kind:'PARTIAL',status:'FILLED',filledQuantity:3.3}));
+      t.mock.method(StopReplacement.prototype,'replace',async(p,next,reason)=>{
+        assert.equal(reason,'BREAK_EVEN');assert.ok(next>100);f.calls.push(reason);
+        await p.update({exitState:{...p.exitState,breakEven:{...p.exitState.breakEven,applied:true}}});return true;
+      });
+      assert.deepEqual(await f.e.recoverStopReplacements(),[]);assert.deepEqual(f.calls,['BREAK_EVEN']);
+      assert.deepEqual(await f.e.recoverStopReplacements(),[]);assert.deepEqual(f.calls,['BREAK_EVEN']);
+    });
+    test('late checkpoint flush cannot overwrite confirmed CLOSED excursions',async()=>{
+      const f=fixture();f.p.status='CLOSED';f.p.remainingQuantity=0;f.p.exitState.excursion={frozenAt:new Date(f.now).toISOString(),maxMfeR:.5};
+      const before=structuredClone(f.p.exitState);
+      f.manager.checkpoints.set(f.p.id,{values:{mfe:999},excursion:{maxMfeR:99},at:f.now});
+      await f.manager.flush(f.p);assert.deepEqual(f.p.exitState,before);assert.equal(f.p.mfe,undefined);assert.equal(f.manager.checkpoints.has(f.p.id),false);
+    });
   },
   "stop-idempotency": () => {
     const { test } = require('node:test');
@@ -1247,6 +1365,23 @@ require('./helpers').runIsolatedSuites({
     test('1: cancel, confirm, submit, confirm; never claims OPEN_PROTECTED before reconciliation',async()=>{
       const f=fixture();assert.equal(await f.replace(),true);assert.equal(f.p.thesis.stopReplacement.state,'NEW_STOP_CONFIRMED');assert.equal(f.p.currentStop,'101.0');assert.equal(f.p.status,'RECONCILING');assert.equal(f.posts.length,1);assert.equal(f.cancels.length,1);
       assert.deepEqual(f.events.filter(e=>e[0]==='SL_REPLACE_STATE').map(e=>e[3].state),['OLD_STOP_CANCEL_PENDING','OLD_STOP_CANCELLED','NEW_STOP_SUBMITTING','NEW_STOP_CONFIRMED']);assert.ok(f.p.thesis.stopReplacement.protectionGapMs>=0);
+    });
+    for(const rejectStop of [false,true])test(`confirmed partial in RECONCILING uses the actual saga and preserves emergency handling (reject=${rejectStop})`,async()=>{
+      const f=fixture({rejectStop});Object.assign(f.p,{status:'RECONCILING',partialTaken:true,strategy:'BREAKOUT',quantity:2,
+        policySnapshot:{strategyPolicies:{BREAKOUT:{partialAtR:.8,breakEvenAtR:.8}}},exitState:{breakEven:{eligible:true,source:'PARTIAL_CONFIRMED'}}});
+      f.orders.push(row({mode:'LIVE',positionId:f.p.id,kind:'PARTIAL',status:'FILLED',filledQuantity:1,exchangeOrderId:'partial'}));
+      const success=await f.e.replaceLiveStop(f.p,101,'BREAK_EVEN');
+      assert.equal(success,!rejectStop);assert.equal(f.cancels.length,1);
+      if(rejectStop){assert.equal(f.p.thesis.stopReplacement.state,'EMERGENCY_CLOSE_CONFIRMED');assert.equal(f.p.remainingQuantity,0);assert.equal(f.posts.length,2);assert.equal(f.p.exitState.breakEven.applied,undefined);}
+      else{assert.equal(f.p.thesis.stopReplacement.state,'NEW_STOP_CONFIRMED');assert.equal(f.p.currentStop,'101.0');assert.equal(f.posts.length,1);}
+      const count=f.posts.length;assert.equal(await f.e.replaceLiveStop(f.p,101,'BREAK_EVEN'),false);assert.equal(f.posts.length,count);
+    });
+    test('crossed BE is retryable before cancel, but invalid market evidence remains a hard failure',async()=>{
+      const f=fixture();f.b.markPrice=async()=>({markPrice:'100'});
+      await assert.rejects(f.replace(),{code:'INVALID_STOP_IMPROVEMENT',retryableBreakEven:true});
+      assert.equal(f.cancels.length,0);assert.equal(f.posts.length,0);assert.equal(f.p.currentStop,90);assert.equal(f.old.status,'NEW');
+      f.b.markPrice=async()=>({markPrice:'NaN'});
+      await assert.rejects(f.replace(),{code:'INVALID_STOP_IMPROVEMENT',retryableBreakEven:false});assert.equal(f.cancels.length,0);
     });
     for(const code of ['-2011','ETIMEDOUT'])test(`2/3: old cancellation ${code} retains old protection and never POSTs NEW`,async()=>{
       const f=fixture({cancelError:code});if(code==='-2011')assert.equal(await f.replace(),false);else await assert.rejects(f.replace(),{code:'ORDER_UNCERTAIN'});

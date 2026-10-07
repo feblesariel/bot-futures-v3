@@ -2583,6 +2583,7 @@ class AutonomousEngine {
       income,
       manualIntervention,
       exitPrice,
+      lastTradePrice: (()=>{const end=Math.max(0,...exits.map(trade=>n(trade.time))),prices=exits.filter(trade=>n(trade.time)===end).map(trade=>n(trade.price));return prices.length?(position.side==='LONG'?Math.min(...prices):Math.max(...prices)):null;})(),
       exitReason: (() => { const last = [...exits].sort((a, b) => n(a.time) - n(b.time)).at(-1), kind = protectiveKinds.get(String(last?.orderId)) || intentByExchangeId.get(String(last?.orderId))?.kind; return kind?.startsWith('TP') ? 'TAKE_PROFIT' : kind?.startsWith('SL') ? require('./exit').stopCloseReason(position) : intervention.observed(kind) ? 'MANUAL_BINANCE_CLOSE' : null; })(),
       lastTradeAt: ownedTrades.length
         ? new Date(Math.max(...ownedTrades.map((trade) => n(trade.time))))
@@ -2999,6 +3000,7 @@ class AutonomousEngine {
           notional: 0,
           plannedRiskUsd: 0,
           closedAt: accounting.lastTradeAt || new Date(),
+          ...(!alreadyClosed ? (this.exits?.closedObservations?.(position,accounting.lastTradeAt || new Date(),accounting.lastTradePrice) || {}) : {}),
           closeReason: require('./position-history').resolvedCloseReason(position,safetyEvents) || accounting.exitReason || "BINANCE_CONFIRMED_CLOSE",
           exchangeSnapshot: { ...position.exchangeSnapshot, unrealizedPnl: 0, ownershipConflict: false },
           thesis:{...position.thesis,executionState:{...position.thesis?.executionState,fillConfirmed:true,exposure:'NONE',protectionsConfirmed:false,exchangeCurrentlyFlat:!n(native?.positionAmt),exchangeFlatConfirmed:!n(native?.positionAmt),ownedExposureFlatConfirmed:true,historicalFillState:'CONFIRMED',orderResolutionState:'CLOSE_CONFIRMED',orderStatus:'FILLED',reconciliationPending:false,nextRetryAt:null,closedFillAt:accounting.lastTradeAt?.toISOString() || position.thesis?.executionState?.closedFillAt || null,resolvedAs:accounting.exitReason === 'MANUAL_BINANCE_CLOSE' ? 'MANUAL_BINANCE_CLOSE' : null,resolvedAt:position.thesis?.executionState?.resolvedAt || new Date().toISOString()}},
