@@ -36,6 +36,7 @@ test(
     const capitalBaseWrites=[];
     let startFailure = null, startDelay = 0;
     let liveMaximum=null;
+    let marketPresentationProbe=false;
     let configReadFailure=null, configurationPolicy=null;
     const startConfirmations = [];
     for(const [code,message] of [
@@ -214,6 +215,15 @@ test(
                       },
                     ],
                   };
+                if (u.pathname === '/api/scanner' && marketPresentationProbe) {
+                  const base=value.rows[0];
+                  value.rows=[base,
+                    {...base,symbol:'ETHUSDT',activeWatch:false},
+                    {...base,symbol:'SOLUSDT'},
+                    {...base,symbol:'LTCUSDT',activeWatch:false}];
+                  value.regimes={...value.regimes,ETHUSDT:{name:'TREND_UP'},SOLUSDT:{name:'TREND_DOWN'},
+                    LTCUSDT:{name:'TREND_DOWN',volatility:'HIGH_VOLATILITY'}};
+                }
                 if (u.pathname === "/api/decision-opportunities/counts")
                   value = { active: 2, executed: 14, notExecuted: 38 };
                 if (u.pathname === "/api/engine/start") {
@@ -689,20 +699,36 @@ test(
           );
         if(route==='/markets') {
           await until('document.querySelector(".watch-volatility")?.textContent.includes("calculando")');
+          assert.equal(await evaluate('document.querySelector(".watch-volatility").closest(".metric").querySelector(".badge")===null'),true,'calculating is muted text without a pill');
           f.scan.watchVolatility={asOf:new Date().toISOString(),watchCount:25,highVolatilityWatchCount:19,status:'CURRENT',
             symbols:[{symbol:'BTCUSDT',name:'TREND_UP',volatility:'HIGH_VOLATILITY',fresh:true}]};
-          await until('document.querySelector(".watch-volatility")?.textContent.includes("19/25 alta")');
+          await until('document.querySelector(".watch-volatility")?.textContent.includes("19 con alta volatilidad")');
           assert.ok(await evaluate('document.querySelector(".watch-volatility").title.includes("uno de los motivos")'));
           assert.ok(await evaluate('document.querySelector(".markets-table").textContent.includes("Alta volatilidad")'));
-          for(const width of [1280,390]){
+          marketPresentationProbe=true;
+          f.scan.last=new Date(new Date(f.scan.last).getTime()+60000).toISOString();
+          await until('document.querySelectorAll(".markets-table tbody tr").length===4');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".market-status")].map(e=>[...e.querySelectorAll(".badge")].map(b=>b.textContent))'),[
+            ['En seguimiento'],[],['En seguimiento'],[]]);
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".market-status")].map(e=>e.querySelector(".market-volatility")?.textContent||"")'),[
+            'Alta volatilidad','','','Alta volatilidad']);
+          assert.equal(await evaluate('document.querySelector(".watch-volatility").closest(".metric").querySelector(".badge")===null'),true,'watch summary is secondary text without pills');
+          assert.equal(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].every(e=>!e.children[2].querySelector(".badge")&&!e.children[2].textContent.includes("Alta volatilidad"))'),true,'regime column contains only regime');
+          assert.equal(await evaluate('(()=>{const probe=document.createElement("span");probe.style.color="var(--warning)";document.body.append(probe);const amber=getComputedStyle(probe).color;probe.remove();return [...document.querySelectorAll(".market-volatility")].every(e=>!e.closest(".badge")&&e.querySelector(".status-dot[aria-hidden=true]")&&getComputedStyle(e).backgroundColor==="rgba(0, 0, 0, 0)"&&getComputedStyle(e).borderTopWidth==="0px"&&getComputedStyle(e).color===amber);})()'),true,'volatility is an amber secondary indicator without a pill');
+          for(const width of [1920,1440,1280,1024,768,540,390]){
             await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});
-            assert.ok(await evaluate('(()=>{const e=document.querySelector(".watch-volatility .badge"),m=e.closest(".metric");return e.getBoundingClientRect().right<=m.getBoundingClientRect().right;})()'));
+            assert.ok(await evaluate('(()=>{const e=document.querySelector(".watch-volatility"),m=e.closest(".metric");return e.getBoundingClientRect().right<=m.getBoundingClientRect().right;})()'));
+            assert.ok(await evaluate('[...document.querySelectorAll(".market-status")].every(e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect(),c=e.closest("td").getBoundingClientRect(),b=[...e.children].map(x=>x.getBoundingClientRect());return s.display==="flex"&&s.flexWrap==="wrap"&&s.gap==="4px"&&r.width<=221&&r.left>=c.left-1&&r.right<=c.right+1&&b.every(x=>x.left>=r.left-1&&x.right<=r.right+1)&&b.every((x,i)=>b.slice(i+1).every(y=>x.right<=y.left+1||y.right<=x.left+1||x.bottom<=y.top+1||y.bottom<=x.top+1));})'),'status badge and secondary indicator fit without overlap or overflow at '+width);
+            await checkPageFlow(route,width);
           }
           f.scan.watchVolatility={...f.scan.watchVolatility,status:'STALE'};
-          await until('document.querySelector(".watch-volatility")?.textContent.includes("datos desactualizados")');
+          await until('document.querySelector(".watch-volatility")?.textContent.includes("Volatilidad: dato desactualizado")');
+          assert.ok(await evaluate('document.querySelector(".market-volatility").textContent.includes("desactualizada")'),'stale row volatility stays explicit');
+          f.scan.watchVolatility={...f.scan.watchVolatility,asOf:new Date().toISOString(),status:'CURRENT',highVolatilityWatchCount:6};
+          await until('document.querySelector(".watch-volatility")?.textContent.includes("6 con alta volatilidad")');
           f.scan.watchVolatility={...f.scan.watchVolatility,asOf:new Date().toISOString(),status:'CURRENT',highVolatilityWatchCount:0,
             symbols:[{symbol:'BTCUSDT',name:'TREND_UP',volatility:'NORMAL',fresh:true}]};
-          await until('document.querySelector(".watch-volatility")?.textContent.includes("0/25 alta")');
+          await until('document.querySelector(".watch-volatility")?.textContent.includes("0 con alta volatilidad")');
           const scannerRequests=requests.filter(p=>p==='/api/scanner').length;
           f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();
           await pause(4300);

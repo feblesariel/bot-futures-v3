@@ -560,8 +560,34 @@ details > summary::-webkit-details-marker {
   background: #342d22;
   border-color: #55462d;
 }
-.watch-volatility .badge {
+.watch-volatility {
+  display: block;
+}
+.markets-table .market-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+}
+.market-status > span {
+  display: inline-flex;
+  max-width: 100%;
+}
+.market-status .badge {
   white-space: normal;
+}
+.market-volatility {
+  align-items: center;
+  gap: 5px;
+  color: var(--warning);
+  font-size: 10px;
+  line-height: 1.4;
+}
+@media (max-width: 540px) {
+  .markets-table .market-status {
+    justify-content: flex-end;
+  }
 }
 .badge.danger {
   color: var(--negative);
