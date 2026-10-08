@@ -10,7 +10,7 @@ require('./helpers').runIsolatedSuites({
       const bot=row({mode:'LIVE',state:'RUNNING',settlementAsset:'USDT',revision:1}),events=[],orders=[],positions=[],posts=[],lookup=[];
       const now=Date.now(),fresh=new Map(['ACEUSDT','BTCUSDT','ETHUSDT'].map(s=>[s,now])),revisions=new Map(),frames=new Map();
       const op={id:'op1',symbol:'ACEUSDT',strategy:'TEST',direction:'LONG',entryReference:2,stopPrice:1.9,targetCandidates:[2.2],
-        validUntil:now+60000,settlementAsset:'USDT',executionLiquidity:{accepted:true,at:now,worstPrice:2,maxSlippagePct:.1}};
+        validUntil:now+60000,settlementAsset:'USDT',executionLiquidity:{accepted:true,at:now,worstPrice:2,maxSlippagePct:.1,quantity:2}};
       const plan={accepted:true,quantity:2,leverage:5,margin:.8,notional:4,riskUsd:.2};
       let risk=true,persisted=row({id:42,status:'READY'}),mutation=()=>{},transportMutation=()=>{},postFailure=null;
       const b=new Binance({binance:async()=>assert.fail('production credentials forbidden')},{add:async(...args)=>events.push(args)});
@@ -24,20 +24,23 @@ require('./helpers').runIsolatedSuites({
         snapshot:()=>({globalFresh:[...fresh.keys()].filter(s=>market.diagnose(s).fresh).length>fresh.size/2})};
       Object.assign(e,{market,execution,entryAdmissions:new Map(),entryAdmissionEpoch:0,stateEpoch:0,opportunityHandoffs:new Set([op.id]),
         config:async()=>bot,liveAccount:{updatedAt:new Date(now)},lastReconciliation:new Date(now),financial:async()=>({}),
-        portfolio:{state:async()=>({}),plan:()=>({...plan,accepted:risk})},features:new Map(),persistenceHealth:()=>({snapshot:()=>({state:'HEALTHY'})}),
+        portfolio:{state:async()=>({riskBasis:100}),plan:()=>({...plan,accepted:risk}),validatePostFill:()=>({accepted:true})},features:new Map(),persistenceHealth:()=>({snapshot:()=>({state:'HEALTHY'})}),
         validateOpportunity:proposal=>({valid:!proposal.lifecycleTerminal&&proposal.validUntil>Date.now(),status:'EXPIRED'}),
         liveRecoveryBlocker:()=>e.lastMismatchEventAt?{reason:'EXPOSURE_MISMATCH'}:null});
-      const admission={op,plan,policy:{},exchange:{},revision:1,stateEpoch:0,epoch:0,symbolRevision:0};e.entryAdmissions.set(op.id,admission);
+      const admission={op,plan,policy:{},exchange:{step:'0.02'},revision:1,stateEpoch:0,epoch:0,symbolRevision:0};e.entryAdmissions.set(op.id,admission);
       b.entryAdmission=(...args)=>e.prepareEntryAdmission(...args);
-      resetModels({Configuration:{findOne:async()=>bot},Opportunity:{findByPk:async()=>persisted},
+      resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>bot},Opportunity:{findByPk:async()=>persisted},
         Position:{findByPk:async id=>positions.find(p=>p.id===id),findAll:async()=>positions,count:async()=>0,
           create:async values=>{const p=row({id:1,managedByBot:true,...values});positions.push(p);return p;}},
         Order:{findAll:async()=>orders,findOne:async({where})=>orders.find(o=>o.clientOrderId===where.clientOrderId),
           findOrCreate:async({where,defaults})=>{const found=orders.find(o=>o.clientOrderId===where.clientOrderId);if(found)return[found,false];const o=row({...defaults,...where});orders.push(o);return[o,true];}}});
       t.mock.method(https,'request',(url,options,callback)=>{
-        const query=new URL(url).searchParams,request=new EventEmitter();
+        let query=new URL(url).searchParams;const request=new EventEmitter();
         request.setTimeout=()=>request;request.destroy=error=>request.emit('error',error);
-        request.end=()=>{posts.push({url,options,query});queueMicrotask(()=>{
+        request.end=()=>{url=request.path?'https://fapi.binance.com'+request.path:url;query=new URL(url).searchParams;
+          assert.equal(Number(query.get('quantity')),orders[0].quantity,'canonical intent is durable before POST');
+          assert.equal(Number(query.get('quantity')),positions[0].quantity,'pending position agrees with intent');
+          posts.push({url,options,query});queueMicrotask(()=>{
           if(postFailure){request.emit('error',postFailure);return;}
           const response=new EventEmitter();response.statusCode=200;response.headers={};callback(response);
           response.emit('data',JSON.stringify({symbol:op.symbol,clientOrderId:query.get('newClientOrderId'),orderId:'9007199254740993',status:'FILLED',executedQty:'2',avgPrice:'2'}));response.emit('end');
@@ -78,7 +81,7 @@ require('./helpers').runIsolatedSuites({
     });
     for(const direction of ['LONG','SHORT'])test(`final liquidity economic deterioration ${direction}: ZERO POST, no exposure and costs persisted`,async t=>{
       const f=fixture(t),sign=direction==='LONG'?1:-1;
-      Object.assign(f.op,{direction,entryReference:100,stopPrice:100-sign*2,targetCandidates:[100+sign*4],executionLiquidity:{accepted:true,at:Date.now(),expectedPrice:100,worstPrice:100,maxSlippagePct:1,source:'PUBLIC_DEPTH_20'}});
+      Object.assign(f.op,{direction,entryReference:100,stopPrice:100-sign*2,targetCandidates:[100+sign*4],executionLiquidity:{accepted:true,at:Date.now(),expectedPrice:100,worstPrice:100,maxSlippagePct:1,source:'PUBLIC_DEPTH_20',quantity:2}});
       f.mutate(()=>{f.op.executionLiquidity.expectedPrice=100+sign*.37;});
       await assert.rejects(f.open(),{postNotSent:true,admissionReason:'NET_RISK_REWARD_INSUFFICIENT'});
       assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');assert.equal(f.positions[0].status,'ENTRY_FAILED');assert.equal(f.positions[0].remainingQuantity,0);
@@ -140,6 +143,76 @@ require('./helpers').runIsolatedSuites({
     });
     test('an absent final verifier fails closed with ZERO POST',async t=>{
       const f=fixture(t);delete f.b.entryAdmission;await assert.rejects(f.open(),{postNotSent:true,code:'REJECTED_ENTRY_ADMISSION'});assert.equal(f.posts.length,0);
+    });
+    for(const direction of ['LONG','SHORT'])test(`canonical final quantity ${direction}: 100 prepared steps -> 99 before dispatch, persisted then signed`,async t=>{
+      const f=fixture(t);f.op.direction=direction;
+      if(direction==='SHORT'){f.op.stopPrice=2.1;f.op.targetCandidates=[1.8];}
+      f.transportMutate(()=>{f.plan.quantity=1.98;});
+      await f.open();assert.equal(f.posts.length,1);assert.equal(f.posts[0].query.get('quantity'),'1.98');
+      const trace=f.positions[0].thesis.finalQuantity;
+      assert.equal(trace.preparedQuantitySteps,'100');assert.equal(trace.finalAuthorizedQuantitySteps,'99');
+      assert.equal(trace.reasonCode,'FINAL_QUANTITY_DOWNSIZED');assert.equal(f.orders[0].quantity,1.98);
+    });
+    test('equivalent floating representations share 100 steps; an increased final plan never increases POST',async t=>{
+      const f=fixture(t);f.plan.quantity=2.0000000000000004;
+      f.transportMutate(()=>{f.plan.quantity=2.2;});
+      await f.open();assert.equal(f.posts[0].query.get('quantity'),'2.00');
+      assert.equal(f.positions[0].thesis.finalQuantity.finalAuthorizedQuantitySteps,'100');
+    });
+    for(const reason of ['INSUFFICIENT_MEANINGFUL_RISK','EXCHANGE_FILTER'])test(`downsize fails ${reason}: ZERO POST and specific reason`,async t=>{
+      const f=fixture(t);f.e.portfolio.validatePostFill=({quantity})=>({accepted:quantity>=2,violations:[reason]});
+      f.transportMutate(()=>{f.plan.quantity=1.4;});
+      await assert.rejects(f.open(),{postNotSent:true,admissionReason:reason});assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');
+    });
+    test('downsizing still rechecks net economics and rejects below 1.5R with ZERO POST',async t=>{
+      const f=fixture(t);f.transportMutate(()=>{f.plan.quantity=1.98;f.op.executionLiquidity.expectedPrice=2.019;});
+      await assert.rejects(f.open(),{postNotSent:true,admissionReason:'NET_RISK_REWARD_INSUFFICIENT'});assert.equal(f.posts.length,0);
+    });
+    test('a further downsize during durable handoff is persisted again before releasing one POST',async t=>{
+      const f=fixture(t);let persisted=false,quantity=2;
+      f.e.portfolio.plan=()=>({...f.plan,quantity});
+      f.transportMutate(()=>{quantity=1.98;const update=f.positions[0].update.bind(f.positions[0]);
+        f.positions[0].update=async values=>{const result=await update(values);if(!persisted){persisted=true;quantity=1.96;}return result;};});
+      await f.open();assert.equal(f.posts.length,1);assert.equal(f.orders[0].quantity,1.96);assert.equal(f.posts[0].query.get('quantity'),'1.96');
+    });
+    test('downsize preserves original identity after an ambiguous POST and never retries it',async t=>{
+      const f=fixture(t);f.transportMutate(()=>{f.plan.quantity=1.98;});f.postFail(Object.assign(Error('response lost'),{code:'ECONNRESET'}));
+      let reads=0;f.b.orderByClientId=async(_,id)=>++reads<=2?null:{symbol:'ACEUSDT',orderId:'123',clientOrderId:id,status:'FILLED',executedQty:'1.98',avgPrice:'2'};
+      f.b.lookupWait=async()=>{};await f.open();assert.equal(f.posts.length,1);assert.equal(f.orders[0].quantity,1.98);
+      assert.equal(f.posts[0].query.get('newClientOrderId'),f.orders[0].clientOrderId);
+      f.b.orderByClientId=async()=>null;
+      await assert.rejects(f.execution.order(f.positions[0],'ENTRY',{type:'MARKET',side:'BUY',quantity:'1.98'}),{code:'ORDER_UNCERTAIN'});
+      assert.equal(f.posts.length,1);
+    });
+    test('lot units normalize representation drift but reject genuinely fractional lots',()=>{
+      const {lotQuantity}=service('live-orders');
+      assert.equal(lotQuantity(2.3000000000000003,'0.1').steps,23n);
+      assert.equal(lotQuantity(2.2999999999999998,'0.1').steps,23n);
+      assert.equal(lotQuantity(.00000003,'0.00000001').steps,3n);
+      assert.throws(()=>lotQuantity(2.39,'0.1'),{code:'EXCHANGE_FILTER'});
+    });
+    for(const failure of ['INSUFFICIENT_MEANINGFUL_RISK','EXCHANGE_FILTER'])test(`actual PortfolioRisk validates canonical downsize: ${failure} means ZERO POST`,async t=>{
+      const f=fixture(t),risk=new (service('portfolio').PortfolioRiskEngine)(),admission=f.e.entryAdmissions.get(f.op.id);
+      admission.policy={...service('policy').factoryPolicy(),maxLeverage:5};
+      admission.exchange.filters=[{filterType:'MARKET_LOT_SIZE',stepSize:'0.02',minQty:'0.02',maxQty:'1000'},
+        {filterType:'MIN_NOTIONAL',notional:failure==='EXCHANGE_FILTER'?'5.95':'1'}];
+      f.e.portfolio.state=async()=>({state:'NORMAL',riskBasis:100,capital:100,freeCapital:100,botEquity:100,accountEquity:100,
+        usedMargin:0,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{}});
+      f.e.portfolio.validatePostFill=risk.validatePostFill.bind(risk);
+      if(failure==='INSUFFICIENT_MEANINGFUL_RISK')f.plan.sizing={requestedRiskUsd:.4};
+      else Object.assign(f.op,{entryReference:3,stopPrice:2.9,targetCandidates:[3.2],executionLiquidity:{...f.op.executionLiquidity,worstPrice:3}});
+      f.transportMutate(()=>{f.plan.quantity=failure==='EXCHANGE_FILTER'?1.98:1.4;});
+      await assert.rejects(f.open(),{admissionReason:failure,postNotSent:true});
+      assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');assert.equal(f.positions[0].remainingQuantity,0);
+      assert.equal(f.positions[0].thesis.finalQuantity.rejectionReason,failure);
+    });
+    test('quantity changing on every checkpoint stops safely after four pre-POST checks, never an order retry',async t=>{
+      const f=fixture(t);let quantity=2,checkpoints=0;
+      f.e.portfolio.plan=()=>({...f.plan,quantity});
+      f.transportMutate(()=>{const update=f.positions[0].update.bind(f.positions[0]);
+        f.positions[0].update=async values=>{const result=await update(values);if(values.quantity>0&&values.thesis?.finalQuantity?.finalAuthorizedQuantity!=null){checkpoints++;quantity=Number((quantity-.02).toFixed(2));}return result;};});
+      await assert.rejects(f.open(),{postNotSent:true,admissionReason:'FINAL_QUANTITY_UNSTABLE'});
+      assert.equal(checkpoints,4);assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');
     });
   },
   "execution": () => {

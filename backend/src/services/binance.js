@@ -186,17 +186,25 @@ class BinanceService{
     try {
       if (!this.entryAdmission) throw fail('Falta el verificador final de entrada.','REJECTED_ENTRY_ADMISSION');
       const check = await this.entryAdmission(context, params, intent);
+      if(typeof check!=='function')throw fail('Verificador final inválido.','REJECTED_ENTRY_ADMISSION');
       const keys = this.writeKeys || await this.secrets.binance();
       const timestamp = await this.signedTime();
+      const timestampAt=Date.now();
       await this.assertWriteLease();
-      const query = new URLSearchParams({newOrderRespType:'RESULT', ...params, recvWindow:5000, timestamp});
-      query.set('signature', require('node:crypto').createHmac('sha256', keys.apiSecret).update(query.toString()).digest('hex'));
-      return this.dispatchEntry(query, keys.apiKey, () => {
+      const sign=()=>{
+        const query=new URLSearchParams({newOrderRespType:'RESULT',...params,recvWindow:5000,timestamp:timestamp+Date.now()-timestampAt});
+        query.set('signature',require('node:crypto').createHmac('sha256',keys.apiSecret).update(query.toString()).digest('hex'));
+        return query;
+      };
+      const guarded=() => {
         if (typeof check !== 'function') throw fail('Verificador final inválido.','REJECTED_ENTRY_ADMISSION');
         if (this.cooldownUntil > Date.now() || require('../config').databaseLeaseReady !== true)
           throw fail('Transporte u ownership bloqueado antes de POST.','REJECTED_ENTRY_ADMISSION');
         check();
-      });
+      };
+      guarded.prepare=async()=>{await check.prepare?.();return sign();};
+      const query=await guarded.prepare();
+      return this.dispatchEntry(query, keys.apiKey, guarded);
     } catch (error) {
       // All awaits above precede dispatch. Do not treat their failure as an
       // ambiguous POST. Dispatch errors use the normal resolution path below.
@@ -206,7 +214,6 @@ class BinanceService{
   dispatchEntry(query, apiKey, check) {
     let timer;
     return new Promise((resolve, reject) => {
-      try { check(); } catch (error) { reject(Object.assign(error,{postNotSent:true})); return; }
       let dispatched=false,finished=false;
       // Creating the request establishes DNS/TLS but does not send HTTP headers
       // until end(). Recheck on the ready TLS socket before releasing the POST.
@@ -227,11 +234,31 @@ class BinanceService{
         });
       });
       request.on('error', error => {finished=true;if(!dispatched)error.postNotSent=true;reject(error);});
-      const commit=()=>{
-        if(finished||dispatched)return;
-        try{check();}
+      let preparing=false;
+      const commit=async()=>{
+        if(finished||dispatched||preparing)return;
+        preparing=true;
+        try{
+          // TLS was acquired without flushing headers. Persist a final downsize
+          // before rebuilding the signed request path; then release it atomically.
+          for(let attempt=0;attempt<4;attempt++){
+            const finalQuery=await check.prepare?.();
+            if(finished)return;
+            if(finalQuery){
+              if(request.headersSent)throw fail('Headers de entrada enviados antes de autorización.','REJECTED_ENTRY_ADMISSION');
+              request.path=`/fapi/v1/order?${finalQuery}`;
+            }
+            try{check();}
+            catch(error){
+              if(error.admissionReason!=='FINAL_QUANTITY_CHANGED')throw error;
+              if(attempt<3)continue;
+              throw Object.assign(fail('La cantidad final no se estabilizó antes de POST.','REJECTED_ENTRY_ADMISSION'),{admissionReason:'FINAL_QUANTITY_UNSTABLE'});
+            }
+            dispatched=true;request.end(); // No await after this final coherent check.
+            return;
+          }
+        }
         catch(error){finished=true;error.postNotSent=true;request.destroy(error);reject(error);return;}
-        dispatched=true;request.end(); // No await after this final coherent check.
       };
       request.on('socket',socket=>{
         if(socket.encrypted&&!socket.authorized)socket.once('secureConnect',commit);

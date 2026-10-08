@@ -32,15 +32,33 @@ class ExitManager {
     this.observedPositions.set(position.id,point);return point;
   }
   observePrice(symbol, price, at, observedAt=Date.now()) {
+    this.observeCandle(symbol,{close:price,eventTime:at,observedAt});
+  }
+  observeCandle(symbol, candle) {
+    const price=Number(candle.close),at=Number(candle.eventTime),observedAt=Number(candle.observedAt??Date.now());
     const staleMs=require('../config').staleMs;
     if(![price,at,observedAt].every(Number.isFinite)||price<=0||observedAt-at>staleMs||at>observedAt+1000)return;
     for(const point of this.observedPositions.values()){
       const p=point.position;
       if(p.symbol!==symbol||p.status==='CLOSED'||p.exitState?.excursion?.frozenAt||at<=point.filledAt||observedAt<=point.filledAt||at<=point.lastAt)continue;
       point.lastAt=at;
-      const unit=Math.abs(n(p.entryPrice)-n(p.stopPrice)),r=(price-n(p.entryPrice))*(p.side==='LONG'?1:-1)/unit;
-      if(point.excursion&&r<=point.excursion.maxMfeR&&-r<=point.excursion.maxMaeR)continue;
-      point.excursion=require('./trade-analytics').observeExcursion(point.excursion,{price,entry:n(p.entryPrice),stop:n(p.stopPrice),openedAt:point.entryAt,at,partial:p.partialTaken,target:n(p.targetPrice)});
+      const unit=Math.abs(n(p.entryPrice)-n(p.stopPrice));
+      if(!(unit>0))continue;
+      const openTime=Number(candle.openTime),high=Number(candle.high),low=Number(candle.low);
+      // The complete candle must belong to this observation session. A candle
+      // containing entry/restart cannot prove when its accumulated high/low occurred.
+      const wholePostFill=candle.openTime!=null&&Number.isFinite(openTime)&&openTime>=point.filledAt&&openTime<=at&&
+        [high,low].every(Number.isFinite)&&low>0&&high>=price&&low<=price;
+      const favorable=p.side==='LONG'?high:low;
+      const prices=wholePostFill?[{price:favorable,source:'POST_FILL_OHLC',candleOpenTime:openTime,observedAt},{price,source:'OBSERVED_PRICE'}]:[{price,source:'OBSERVED_PRICE'}];
+      let improved=false;
+      for(const observation of prices){
+        const r=(observation.price-n(p.entryPrice))*(p.side==='LONG'?1:-1)/unit;
+        if(point.excursion&&r<=point.excursion.maxMfeR&&-r<=point.excursion.maxMaeR)continue;
+        point.excursion=require('./trade-analytics').observeExcursion(point.excursion,{...observation,entry:n(p.entryPrice),stop:n(p.stopPrice),openedAt:point.entryAt,at,partial:p.partialTaken,target:n(p.targetPrice)});
+        improved=true;
+      }
+      if(!improved)continue;
       const previous=this.checkpoints.get(p.id),e=point.excursion,entry=n(p.entryPrice),long=p.side==='LONG';
       this.checkpoints.set(p.id,{values:{mfe:Math.max(n(p.mfe),n(previous?.values?.mfe),e.maxMfeR*unit*n(p.quantity)),mae:Math.max(n(p.mae),n(previous?.values?.mae),e.maxMaeR*unit*n(p.quantity)),highestPrice:Math.max(n(p.highestPrice)||entry,n(previous?.values?.highestPrice)||entry,entry+(long?e.maxMfeR:e.maxMaeR)*unit),lowestPrice:Math.min(n(p.lowestPrice)||entry,n(previous?.values?.lowestPrice)||entry,entry-(long?e.maxMaeR:e.maxMfeR)*unit)},excursion:e,observation:{lastObservedPrice:price,lastObservedAt:new Date(at).toISOString()},at:previous?.at||0});
     }

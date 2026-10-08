@@ -114,6 +114,10 @@ class ExecutionService {
         throw error;
       }
     if (algo && remote.status && !['NEW','WORKING'].includes(remote.status)) throw Object.assign(Error('La protección Binance no está activa.'),{code:'PROTECTION_FAILED',clientOrderId,exchangeOrderId:remote.orderId});
+    // Admission persisted the canonical quantity through another model instance.
+    // Keep this caller's intent consistent without another write or exchange read.
+    if(kind==='ENTRY'&&position.thesis?.finalQuantity?.finalAuthorizedQuantity>0)
+      local.set({quantity:position.thesis.finalQuantity.finalAuthorizedQuantity});
     if(remote?.orderId)await local.update({exchangeOrderId:String(remote.orderId),status:remote.status,filledQuantity:remote.executedQty,averagePrice:remote.avgPrice});
     try { remote = await this.binance.poll(
       position.symbol,

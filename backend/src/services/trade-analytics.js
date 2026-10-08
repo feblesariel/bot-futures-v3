@@ -1,5 +1,5 @@
 const levels=[.25,.5,.8,1,1.25,1.5,1.75,2,3,4];
-function observeExcursion(previous,{price,entry,stop,openedAt,at,partial,target}){
+function observeExcursion(previous,{price,entry,stop,openedAt,at,partial,target,source,candleOpenTime,observedAt}){
  const state=structuredClone(previous||{maxMfeR:0,maxMaeR:0,reachedR:{},timings:{},source:'OBSERVED_PRICES'}),unit=Math.abs(entry-stop);
  if(state.frozenAt||!(unit>0&&at>=openedAt))return state;
  state.extrema??={favorable:[],adverse:[]};
@@ -7,7 +7,7 @@ function observeExcursion(previous,{price,entry,stop,openedAt,at,partial,target}
  // can discard observations collected while REST still reported the row open.
  if(rangedLegacy(state)){state.legacyExtrema=true;state.legacyBaseline??={maxMfeR:state.maxMfeR,maxMaeR:state.maxMaeR};}
  const sign=entry>stop?1:-1,r=(price-entry)*sign/unit;
- if(r>state.maxMfeR){state.maxMfeAt=at;state.extrema.favorable.push({at,price,r});}
+ if(r>state.maxMfeR){state.maxMfeAt=at;state.extrema.favorable.push({at,price,r,...(source==='POST_FILL_OHLC'?{source,candleOpenTime,observedAt}:{})});}
  if(-r>state.maxMaeR){state.maxMaeAt=at;state.extrema.adverse.push({at,price,r:-r});}
  state.maxMfeR=Math.max(state.maxMfeR,r);state.maxMaeR=Math.max(state.maxMaeR,-r);state.lastR=r;state.lastAt=at;
  for(const level of levels)if(r>=level&&!state.reachedR[level]){state.reachedR[level]=at;state.timings['timeTo'+level+'R']=(at-openedAt)/1000;}

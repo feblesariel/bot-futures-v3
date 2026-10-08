@@ -14,4 +14,15 @@ function marketCounters(engine, opportunitiesInEvaluation = null) {
     cycleId: engine.cycleId || null,
   };
 }
-module.exports = { marketCounters, activeWatch };
+function watchVolatility(engine, now=Date.now()) {
+  const symbols=activeWatch(engine).map(({symbol})=>{
+    const regime=engine.regimes?.get(symbol);
+    return {symbol,name:regime?.name||null,volatility:regime?.volatility||null,
+      fresh:Boolean(engine.market?.fresh?.(symbol)&&engine.market?.timeframeFresh?.(symbol))};
+  });
+  const watchCount=symbols.length,classifiedWatchCount=symbols.filter(s=>s.volatility).length;
+  return {asOf:new Date(now).toISOString(),watchCount,classifiedWatchCount,
+    highVolatilityWatchCount:symbols.filter(s=>s.volatility==='HIGH_VOLATILITY').length,
+    status:!watchCount||classifiedWatchCount<watchCount?'CALCULATING':symbols.some(s=>!s.fresh)?'STALE':'CURRENT',symbols};
+}
+module.exports = { marketCounters, activeWatch, watchVolatility };

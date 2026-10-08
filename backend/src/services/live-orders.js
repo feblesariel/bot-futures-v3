@@ -31,4 +31,26 @@ function protectiveOrders(row,orders,position){
   };
 }
 
-module.exports={protectiveOrders,coversPosition,orderClientId};
+// Quantities entering this handoff have already been lot-quantized. Normalize
+// Number's insignificant representation digits, then compare integer lot units
+// with exact decimal arithmetic. A genuinely fractional lot fails closed.
+function lotQuantity(value, stepSize) {
+  const decimal=value=>{
+    const text=String(value),match=text.match(/^(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i);
+    if(!match)throw Error('Invalid decimal quantity');
+    const digits=match[1]+(match[2]||''),scale=(match[2]||'').length-Number(match[3]||0);
+    return {digits:BigInt(digits),scale};
+  };
+  try{
+    if(!Number.isFinite(Number(value))||Number(value)<=0||!Number.isFinite(Number(stepSize))||Number(stepSize)<=0)throw Error('Invalid lot');
+    const q=decimal(Number(value).toPrecision(15)),s=decimal(stepSize),scale=Math.max(q.scale,s.scale,0);
+    const numerator=q.digits*10n**BigInt(scale-q.scale),denominator=s.digits*10n**BigInt(scale-s.scale);
+    if(numerator%denominator)throw Error('Fractional lot');
+    const steps=numerator/denominator,places=Math.max(s.scale,0),units=steps*s.digits*10n**BigInt(places-s.scale);
+    const digits=units.toString().padStart(places+1,'0'),quantity=places?digits.slice(0,-places)+'.'+digits.slice(-places):digits;
+    return {steps,quantity:Number(quantity),text:quantity};
+  }catch{
+    throw Object.assign(Error('Cantidad no canónica en unidades de Binance.'),{code:'EXCHANGE_FILTER',postNotSent:true});
+  }
+}
+module.exports={protectiveOrders,coversPosition,orderClientId,lotQuantity};

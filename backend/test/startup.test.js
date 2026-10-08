@@ -645,6 +645,18 @@ require('./helpers').runIsolatedSuites({
       assert.equal(rows[2].confidence,45.6539281);assert.equal(rows[2].activeWatch,true);
       assert.equal(rows[3].score,null);assert.equal(rows[3].activeWatch,false);
     });
+    test('Watch volatility is descriptive, uses the existing classification and marks missing/stale contexts',()=>{
+      const {watchVolatility}=require('../src/services/market-counters'),now=Date.now();
+      const engine={watchRows:[{symbol:'A'},{symbol:'B'},{symbol:'NOT_SUBSCRIBED'}],
+        regimes:new Map([['A',{name:'TREND_DOWN',volatility:'HIGH_VOLATILITY'}],['B',{name:'RANGE',volatility:'NORMAL'}]]),
+        market:{streams:new Map([['A',{}],['B',{}]]),fresh:()=>true,timeframeFresh:()=>true}};
+      const view=watchVolatility(engine,now);assert.equal(view.highVolatilityWatchCount,1);assert.equal(view.watchCount,2);
+      assert.equal(view.asOf,new Date(now).toISOString());assert.equal(view.status,'CURRENT');
+      engine.market.fresh=s=>s!=='A';assert.equal(watchVolatility(engine,now).status,'STALE');
+      engine.regimes.delete('A');assert.equal(watchVolatility(engine,now).status,'CALCULATING');
+      engine.regimes.set('A',{name:'HIGH_VOLATILITY',volatility:'NORMAL'});
+      assert.equal(watchVolatility(engine,now).highVolatilityWatchCount,0,'no second volatility definition from trend name');
+    });
 
     test('opportunity detail exposes stored exchange tick and participation without changing levels',()=>{const op={id:99,status:'DETECTED',symbol:'ZECUSDT',strategy:'TREND_PULLBACK',direction:'LONG',entryReference:1307.94,stopPrice:1290,targetPrice:1340,features:{exchangeFilters:[{filterType:'PRICE_FILTER',tickSize:'0.01'}],'5m':{volumePaceNormalized:.83},viabilityEvidence:{setup:{ema20Slope15m:1,structureUnambiguous:true}},economicViability:{expectedNetTargetR:1.8}}};const result=detail(op);assert.equal(result.tickSize,'0.01');assert.equal(result.participation,.83);assert.equal(result.tradePlan.entry,1307.94);assert.deepEqual(result.technical.viabilityEvidence,op.features.viabilityEvidence);assert.deepEqual(result.technical.economicViability,op.features.economicViability);});
 

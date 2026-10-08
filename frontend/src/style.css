@@ -560,6 +560,9 @@ details > summary::-webkit-details-marker {
   background: #342d22;
   border-color: #55462d;
 }
+.watch-volatility .badge {
+  white-space: normal;
+}
 .badge.danger {
   color: var(--negative);
   background: #35242e;

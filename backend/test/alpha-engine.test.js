@@ -564,6 +564,49 @@ require('./helpers').runIsolatedSuites({
      const restarted=new ExitManager(x.execution,{add:async()=>{}});await restarted.onPrice(x.p.symbol,101,start+2000);
      assert.equal(x.p.partialTaken,true);assert.equal(x.calls.filter(c=>c.reason==='PARTIAL_TAKE_PROFIT').length,1);assert.equal(x.calls.filter(c=>c.reason==='BREAK_EVEN').length,1);
     });
+    test('post-fill OHLC high/low acquires fleeting eligibility with close below threshold, LONG/SHORT mirrored',async()=>{
+     for(const side of ['LONG','SHORT']){
+      const x=managedRunner('LIVE'),sign=side==='LONG'?1:-1;
+      Object.assign(x.p,{side,strategy:'TREND_PULLBACK',stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*4,
+       thesis:{entryFilledAt:new Date(start).toISOString()},policySnapshot:policy('TREND_PULLBACK',{strategyPolicies:{TREND_PULLBACK:{timeStopHours:0}}})});
+      x.execution.replaceLiveStop=async(p,next,reason)=>{x.calls.push({reason});await p.update({currentStop:next,exitState:{...p.exitState,stopUpdates:[...p.exitState.stopUpdates,{price:next,reason}]}});};
+      x.manager.trackPosition(x.p,start);
+      const Engine=service('engine'),e=Object.create(Engine.prototype);Object.assign(e,{exits:x.manager,pendingTicks:new Map(),tickBusy:new Set([x.p.symbol])});
+      const candle={openTime:start+300000,high:side==='LONG'?102.924:100,low:side==='SHORT'?97.076:100,close:100+sign*.5,eventTime:start+301000,observedAt:start+301000};
+      await e.onTick(x.p.symbol,candle);
+      assert.equal(x.manager.observedPositions.get(1).excursion.reachedR['1.25'],candle.eventTime);
+      assert.equal(x.calls.length,0,'observation does not claim execution');
+      await e.onTick(x.p.symbol,{...candle,high:100.5,low:99.5,close:100,eventTime:start+302000,observedAt:start+302000});
+      await x.manager.flushAll();
+      assert.equal(x.p.partialTaken,undefined);assert.equal(x.p.exitState.excursion.maxMfeR,1.4620000000000033);
+      assert.equal(x.p.exitState.excursion.extrema.favorable[0].source,'POST_FILL_OHLC');
+      assert.equal(x.p.exitState.excursion.extrema.favorable[0].candleOpenTime,candle.openTime);
+      const restarted=new ExitManager(x.execution,{add:async()=>{}});
+      await restarted.onPrice(x.p.symbol,100+sign*.5,start+303000);
+      await restarted.onPrice(x.p.symbol,100+sign*.5,start+304000);
+      assert.equal(x.p.partialTaken,true);assert.equal(x.calls.filter(c=>c.reason==='PARTIAL_TAKE_PROFIT').length,1);
+      assert.equal(x.calls.filter(c=>c.reason==='BREAK_EVEN').length,1);
+     }
+    });
+    test('OHLC never imports pre-entry, stale, out-of-order or restart downtime extrema, mirrored',()=>{
+     for(const side of ['LONG','SHORT']){
+      const x=managedRunner('LIVE'),sign=side==='LONG'?1:-1;
+      Object.assign(x.p,{side,stopPrice:100-sign*2,targetPrice:100+sign*4,thesis:{entryFilledAt:new Date(start).toISOString()}});
+      x.manager.trackPosition(x.p,start);
+      const crossing={high:103,low:97,close:100,eventTime:start+1000,observedAt:start+1000};
+      x.manager.observeCandle(x.p.symbol,{...crossing,openTime:start-100000});
+      assert.equal(x.manager.observedPositions.get(1).excursion.maxMfeR,0);
+      for(const candle of [{...crossing,openTime:start+1,eventTime:start-1},
+       {...crossing,openTime:start+1,observedAt:start+61001},
+       {...crossing,openTime:start+1,eventTime:start+999}])x.manager.observeCandle(x.p.symbol,candle);
+      assert.equal(x.manager.observedPositions.get(1).excursion.reachedR['1.25'],undefined);
+      const restarted=new ExitManager(x.execution,{add:async()=>{}});restarted.trackPosition(x.p,start+2000);
+      restarted.observeCandle(x.p.symbol,{...crossing,openTime:start+1,eventTime:start+3000,observedAt:start+3000});
+      assert.equal(restarted.observedPositions.get(1).excursion.maxMfeR,0,'candle overlaps unobserved downtime');
+      restarted.observeCandle(x.p.symbol,{...crossing,openTime:start+2001,eventTime:start+4000,observedAt:start+4000});
+      assert.equal(restarted.observedPositions.get(1).excursion.reachedR['1.25'],start+4000);
+     }
+    });
     test('Pullback local gates are mirrored, zero is unaligned, and a reset retains the thesis identity',()=>{
      for(const side of ['LONG','SHORT']){
       const x=tp(undefined,undefined,side),sign=side==='LONG'?1:-1;

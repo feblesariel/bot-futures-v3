@@ -1412,8 +1412,9 @@ class AutonomousEngine {
   }
   async onTick(symbol, candle) {
     if (this.shuttingDown) return;
-    // Capture every accepted WS close before pendingTicks coalesces updates.
-    if(candle.eventTime!=null)this.exits.observePrice?.(symbol,Number(candle.close),Number(candle.eventTime),Number(candle.observedAt??Date.now()));
+    // Capture contract observations, including provably post-fill OHLC extrema,
+    // before pendingTicks coalesces updates. Management execution stays separate.
+    if(candle.eventTime!=null)this.exits.observeCandle?.(symbol,candle);
     this.pendingTicks.set(symbol, candle);
     if (cfg.databaseLeaseReady === false) return;
     if(this.execution?.reconciling)return;
@@ -1653,7 +1654,9 @@ class AutonomousEngine {
     return state.globalFresh ?? (state.state === 'CONNECTED');
   }
   async prepareEntryAdmission(position, params, intent) {
-    const reject = reason => { throw Object.assign(Error(`Entrada abortada antes de POST: ${reason}.`),
+    const reject = reason => {
+      if(position.thesis?.finalQuantity)position.thesis={...position.thesis,finalQuantity:{...position.thesis.finalQuantity,rejectionReason:reason}};
+      throw Object.assign(Error(`Entrada abortada antes de POST: ${reason}.`),
       { code: 'REJECTED_ENTRY_ADMISSION', admissionReason: reason, postNotSent: true }); };
     const admission = this.entryAdmissions?.get(position.thesis?.opportunity?.id);
     if (!admission) reject('ADMISSION_MISSING');
@@ -1669,9 +1672,19 @@ class AutonomousEngine {
     await position.update({thesis:{...position.thesis,economicViability:economic.evidence}});
     if(!economic.accepted)reject(economic.reason);
     const proofAt = Date.now(), account = this.liveAccount, reconciliation = this.lastReconciliation;
-    // The returned checker is synchronous. It is called at the actual HTTP
-    // dispatch boundary after credentials, timestamp, signing and lease waits.
-    return () => {
+    const {lotQuantity}=require('./live-orders');
+    const lot=(exchange.filters||[]).find(f=>f.filterType==='MARKET_LOT_SIZE'&&Number(f.stepSize)>0)||
+      (exchange.filters||[]).find(f=>f.filterType==='LOT_SIZE');
+    const stepSize=lot?.stepSize||exchange.step;
+    if(!stepSize)reject('EXCHANGE_FILTER');
+    const prepared=lotQuantity(params.quantity,stepSize),preparedPlan=structuredClone(admission.plan);
+    // The mutable Opportunity may already have a newer reference than the plan
+    // that originally sized the intent. Keep that plan's actual price basis.
+    const preparedReference=Number((preparedPlan.notional/preparedPlan.quantity).toPrecision(15));
+    const preparedStop=Number((preparedReference+(op.direction==='LONG'?-1:1)*preparedPlan.riskUsd/preparedPlan.quantity).toPrecision(15));
+    position.thesis={...position.thesis,finalQuantity:{preparedQuantity:prepared.quantity,preparedQuantitySteps:prepared.steps.toString(),
+      finalAuthorizedQuantity:null,finalAuthorizedQuantitySteps:null,stepSize}};
+    const revalidate = () => {
       if (bot.mode !== 'LIVE' || bot.state !== 'RUNNING' || this.degradation || this.stopping || this.starting ||
           this.contextBusy || this.closeAll?.busy || this.execution.entriesPausedByCloseAll ||
           admission.epoch !== this.entryAdmissionEpoch || admission.stateEpoch !== this.stateEpoch ||
@@ -1700,20 +1713,77 @@ class AutonomousEngine {
           (this.unresolvedExecutionOrders || []).some(o => o.clientOrderId !== params.newClientOrderId) ||
           orders.some(o => o.clientOrderId !== params.newClientOrderId && liveExecutionState.unresolved(o))) reject('RECONCILIATION_BLOCKER');
       const plan = this.portfolio.plan(op, policy, portfolio, positions, this.features, exchange);
-      if (!plan.accepted || Number(plan.quantity) + 1e-9 < Number(params.quantity) ||
-          Number(plan.leverage) !== Number(position.leverage)) reject(plan.reason || 'RISK_ADMISSION_CHANGED');
+      if (!plan.accepted) reject(plan.reason || 'RISK_ADMISSION_CHANGED');
+      if(Number(plan.leverage)!==Number(position.leverage))reject('RISK_ADMISSION_CHANGED');
+      const authorized=lotQuantity(plan.quantity,stepSize),current=lotQuantity(params.quantity,stepSize);
+      const final=authorized.steps<current.steps?authorized:current;
+      position.thesis={...position.thesis,finalQuantity:{...position.thesis.finalQuantity,
+        finalCandidateQuantity:final.quantity,finalCandidateQuantitySteps:final.steps.toString(),quantityDifference:final.quantity-prepared.quantity}};
+      if(final.steps>prepared.steps)reject('RISK_ADMISSION_CHANGED');
+      const finalPlan={...plan,quantity:final.quantity,notional:final.quantity*Number(op.entryReference),
+        margin:final.quantity*Number(op.entryReference)/Number(plan.leverage),riskUsd:final.quantity*Math.abs(Number(op.entryReference)-Number(op.stopPrice))};
+      finalPlan.riskPct=finalPlan.riskUsd/Number(portfolio.riskBasis)*100;
+      if(plan.sizing)finalPlan.sizing={...plan.sizing,quantity:final.quantity,authorizedNotional:finalPlan.notional,margin:finalPlan.margin,
+        authorizedRiskUsd:finalPlan.riskUsd,effectiveRiskPct:finalPlan.riskPct,effectiveRiskFraction:finalPlan.riskUsd/plan.sizing.requestedRiskUsd};
+      // Recheck the capped quantity too: keeping a smaller previous authorization
+      // must still satisfy meaningful sizing, filters, budgets and available margin.
+      const risk=this.portfolio.validatePostFill({op,fillPrice:op.entryReference,quantity:final.quantity,leverage:plan.leverage,
+        policy,portfolio,positions,featureMap:this.features,exchange,plan:finalPlan});
+      if(!risk.accepted)reject(risk.violations?.[0]||risk.reason);
       const liquidity = op.executionLiquidity, price = Number(op.entryReference);
       if (!liquidity?.accepted || ![liquidity.at,liquidity.worstPrice,liquidity.maxSlippagePct,price].every(Number.isFinite) ||
           Date.now() - liquidity.at > cfg.staleMs || liquidity.at > Date.now() + 1000 ||
           (liquidity.worstPrice - price) * (op.direction === 'LONG' ? 1 : -1) / price * 100 > liquidity.maxSlippagePct)
         reject('EXECUTION_CONTEXT_EXPIRED');
-      const economic=this.entryEconomics(op,policy,{mode:'LIVE',quantity:Number(params.quantity),liquidity,feeEstimate:position.thesis?.liveFeeEstimate});
+      // The existing depth proof was acquired for at least this quantity. Reusing
+      // its larger-order VWAP/worst price is conservative; no second depth GET.
+      if(!Number.isFinite(Number(liquidity.quantity))||Number(liquidity.quantity)<=0||final.quantity>Number(liquidity.quantity))reject('EXECUTION_CONTEXT_EXPIRED');
+      const economic=this.entryEconomics(op,policy,{mode:'LIVE',quantity:final.quantity,liquidity,feeEstimate:position.thesis?.liveFeeEstimate});
       position.thesis={...position.thesis,economicViability:economic.evidence};
       if(!economic.accepted)reject(economic.reason);
       // Synchronous calculation can consume the last milliseconds of validity.
       if (!this.marketReady() || !this.market.fresh(op.symbol) || !this.market.timeframeFresh(op.symbol)) reject('MARKET_NOT_FRESH');
       if (op.validUntil <= Date.now()) reject('EXPIRED');
+      return {final,plan:finalPlan,economic,risk};
     };
+    // Persistence may yield to another price. Settle any further downsize before
+    // signing; the final synchronous check releases zero bytes if it changed again.
+    const check=()=>{
+      const result=revalidate();
+      if(result.final.steps!==lotQuantity(intent.quantity,stepSize).steps||result.final.steps!==lotQuantity(params.quantity,stepSize).steps)
+        reject('FINAL_QUANTITY_CHANGED');
+    };
+    check.prepare=async()=>{
+      const {final,plan,economic}=revalidate();
+      const differences=[
+        ...(preparedReference!==Number(op.entryReference)?['ENTRY_REFERENCE_CHANGED']:[]),
+        ...(preparedStop!==Number(op.stopPrice)?['STOP_REFERENCE_REVALIDATED']:[]),
+        ...(preparedPlan.sizing?.riskBasis!==plan.sizing?.riskBasis?['RISK_BASIS_CHANGED']:[]),
+        ...(preparedPlan.sizing?.requestedRiskUsd!==plan.sizing?.requestedRiskUsd?['REQUESTED_RISK_CHANGED']:[]),
+        ...(preparedPlan.sizing?.bindingConstraint!==plan.sizing?.bindingConstraint?['BINDING_CONSTRAINT_CHANGED']:[])];
+      const evidence={preparedQuantity:prepared.quantity,preparedQuantitySteps:prepared.steps.toString(),
+        finalAuthorizedQuantity:final.quantity,finalAuthorizedQuantitySteps:final.steps.toString(),stepSize,
+        quantityDifference:final.quantity-prepared.quantity,quantityDifferenceReason:final.steps<prepared.steps?
+          (differences.join('|')||'FINAL_RISK_ALLOCATION_CHANGED'):'SAME_LOT_UNITS',
+        reasonCode:final.steps<prepared.steps?'FINAL_QUANTITY_DOWNSIZED':'FINAL_QUANTITY_UNCHANGED',
+        preparedEntryReference:preparedReference,finalEntryReference:Number(op.entryReference),preparedStopReference:preparedStop,finalStopReference:Number(op.stopPrice),
+        preparedRiskBasis:preparedPlan.sizing?.riskBasis??null,finalRiskBasis:plan.sizing?.riskBasis??null,at:new Date().toISOString()};
+      const values={quantity:final.quantity,remainingQuantity:final.quantity,notional:plan.notional,margin:plan.margin,
+        plannedRiskUsd:plan.riskUsd,initialRiskUsd:plan.riskUsd,thesis:{...position.thesis,allocation:plan,
+          finalQuantity:evidence,economicViability:economic.evidence,entryAdmissionEvidence:op.featuresSnapshot?.viabilityEvidence}};
+      await db.sequelize.transaction(async transaction=>{
+        const ownedNow=await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE});
+        const intentNow=await db.Order.findOne({where:{clientOrderId:intent.clientOrderId,positionId:position.id},transaction,lock:transaction.LOCK.UPDATE});
+        if(!ownedNow?.managedByBot||ownedNow.status!=='PENDING_ENTRY'||intentNow?.status!=='SUBMITTING'||cfg.databaseLeaseReady!==true)
+          reject('OWNERSHIP_OR_ADMISSION_LOST');
+        await ownedNow.update(values,{transaction});
+        await intentNow.update({quantity:final.quantity},{transaction});
+      });
+      position.set(values);intent.set({quantity:final.quantity});params.quantity=final.text;
+      Object.assign(admission.plan,plan);
+      if(admission.riskContext)Object.assign(admission.riskContext,{portfolio,positions,featureMap:this.features});
+    };
+    return check;
   }
   async decide(explicit = null) {
     if (this.shuttingDown) return;
@@ -1927,7 +1997,8 @@ class AutonomousEngine {
           const economic=this.entryEconomics(op,policy,{mode:bot.mode,quantity:plan.quantity,liquidity:op.executionLiquidity,entryCost:plan.sizing?.estimatedEntryCost});
           if(!economic.accepted){await this.rejectOpportunity(op,economic.reason,economic.reason,{portfolio,plan,economicViability:economic.evidence});continue;}
           { this.opportunityHandoffs ||= new Set(); this.opportunityHandoffs.add(op.id); }
-          if (bot.mode === 'LIVE') (this.entryAdmissions ||= new Map()).set(op.id, { op, plan, policy, exchange, revision: bot.revision,
+          const riskContext={portfolio,positions,featureMap:this.features};
+          if (bot.mode === 'LIVE') (this.entryAdmissions ||= new Map()).set(op.id, { op, plan, policy, exchange, riskContext, revision: bot.revision,
             stateEpoch: this.stateEpoch, epoch: this.entryAdmissionEpoch, symbolRevision: this.market.symbolRevision?.get(op.symbol) || 0 });
           const position = await this.execution.open(
             op,
@@ -1935,11 +2006,7 @@ class AutonomousEngine {
             policy,
             bot.mode,
             exchange,
-            {
-              portfolio,
-              positions,
-              featureMap: this.features,
-            },
+            riskContext,
           );
           await this.finalizeOpportunity(
             op,
@@ -3260,6 +3327,7 @@ class AutonomousEngine {
   }
   async snapshot() {
     const frozen = await this.accounting.presentationInput(), bot = frozen.bot;
+    const watchVolatility=require('./market-counters').watchVolatility(this);
     this.confirmedConfig(bot);
     if(bot.mode==='LIVE')await this.hasUnresolvedLiveOrders();
     const policy = this.policy(bot);
@@ -3368,6 +3436,7 @@ class AutonomousEngine {
         engine: bot.state,
       },
       scan: {
+        watchVolatility,
         counters: require('./market-counters').marketCounters(this, activeDecisionSnapshot.total),
         last: this.lastScan,
         total: this.universe.total,

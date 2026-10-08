@@ -1,4 +1,4 @@
-﻿import { test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
@@ -688,6 +688,21 @@ test(
             "https://www.binance.com/es-AR/futures/BTCUSDT",
           );
         if(route==='/markets') {
+          await until('document.querySelector(".watch-volatility")?.textContent.includes("calculando")');
+          f.scan.watchVolatility={asOf:new Date().toISOString(),watchCount:25,highVolatilityWatchCount:19,status:'CURRENT',
+            symbols:[{symbol:'BTCUSDT',name:'TREND_UP',volatility:'HIGH_VOLATILITY',fresh:true}]};
+          await until('document.querySelector(".watch-volatility")?.textContent.includes("19/25 alta")');
+          assert.ok(await evaluate('document.querySelector(".watch-volatility").title.includes("uno de los motivos")'));
+          assert.ok(await evaluate('document.querySelector(".markets-table").textContent.includes("Alta volatilidad")'));
+          for(const width of [1280,390]){
+            await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});
+            assert.ok(await evaluate('(()=>{const e=document.querySelector(".watch-volatility .badge"),m=e.closest(".metric");return e.getBoundingClientRect().right<=m.getBoundingClientRect().right;})()'));
+          }
+          f.scan.watchVolatility={...f.scan.watchVolatility,status:'STALE'};
+          await until('document.querySelector(".watch-volatility")?.textContent.includes("datos desactualizados")');
+          f.scan.watchVolatility={...f.scan.watchVolatility,asOf:new Date().toISOString(),status:'CURRENT',highVolatilityWatchCount:0,
+            symbols:[{symbol:'BTCUSDT',name:'TREND_UP',volatility:'NORMAL',fresh:true}]};
+          await until('document.querySelector(".watch-volatility")?.textContent.includes("0/25 alta")');
           const scannerRequests=requests.filter(p=>p==='/api/scanner').length;
           f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();
           await pause(4300);

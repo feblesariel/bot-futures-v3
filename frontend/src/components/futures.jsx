@@ -32,6 +32,7 @@ import {
 } from "./ui";
 import PositionDetail from "./position-detail";
 import PaperReviewModal from './paper-review';
+import { dataIsStale } from '../data-freshness.mjs';
 export function PositionView({ id, close }) {
   const { data,refresh } = useTrading(),[reviewing,setReviewing]=useState(false);
   const r = useApiResource("/positions/" + id, data?.asOf);
@@ -316,7 +317,7 @@ export function CloseOwnedPositions() {
   );
 }
 export function Markets() {
-  const { data } = useTrading(),
+  const { data, stale, now } = useTrading(),
     r = useApiResource("/scanner", data?.scan?.last),
     [busy, setBusy] = useState(false),
     [query, setQuery] = useState(""),
@@ -335,6 +336,13 @@ export function Markets() {
       setBusy(false);
     }
   }
+  const volatility=data?.scan?.watchVolatility,
+    volatilityStale=volatility&&(stale||volatility.status==='STALE'||dataIsStale(Date.parse(volatility.asOf),false,now)),
+    volatilityLoading=!volatility||volatility.status==='CALCULATING',
+    volatilityText=volatilityLoading?'Volatilidad · calculando…':`Volatilidad Watch · ${volatility.highVolatilityWatchCount}/${volatility.watchCount} alta${volatilityStale?' · datos desactualizados':''}`,
+    volatilityHelp=volatilityLoading?'Esperando contextos válidos de los mercados en seguimiento.':
+      `${volatility.highVolatilityWatchCount} de los ${volatility.watchCount} mercados en seguimiento presentan volatilidad alta. ${volatilityStale?'El último estado disponible está desactualizado. ':''}La volatilidad alta es uno de los motivos que puede reducir las oportunidades y descartar nuevas entradas aunque la tendencia sea clara.`,
+    watchedContexts=new Map((volatility?.symbols||[]).map(s=>[s.symbol,s]));
   const matchedRows = (r.data?.rows || []).filter((row) =>
       row.symbol?.includes(query.toUpperCase()),
     ),
@@ -363,7 +371,10 @@ export function Markets() {
           value={r.data?.counters?.analyzed ?? "—"}
           sub={<DataTimestamp timestamp={r.data?.last} source="Último escaneo completado" />}
         />
-        <MetricCard label="Seguimiento activo" value={r.data?.counters?.activeWatch ?? "—"} />
+        <MetricCard label="Seguimiento activo" value={volatility?.watchCount ?? r.data?.counters?.activeWatch ?? "—"}
+          sub={<><span className="watch-volatility" title={volatilityHelp} tabIndex={0} aria-label={`${volatilityText}. ${volatilityHelp}`}>
+            <Badge tone={volatilityLoading||volatilityStale?'neutral':volatility.highVolatilityWatchCount>0?'warn':'good'}>{volatilityText}</Badge>
+          </span><DataTimestamp timestamp={volatility?.asOf} source="Contexto del seguimiento activo" /></>} />
       </div>
       <Card
         title="Contratos"
@@ -394,7 +405,11 @@ export function Markets() {
                   row.settlementAsset || data.settlementAsset,
                 )}
               </td>
-              <td>{r.data?.regimes?.[row.symbol]?.name ? status(r.data.regimes[row.symbol].name) : "—"}</td>
+              <td>{status(watchedContexts.get(row.symbol)?.name||r.data?.regimes?.[row.symbol]?.name||'—')}
+                {(watchedContexts.get(row.symbol)?.volatility||r.data?.regimes?.[row.symbol]?.volatility)==='HIGH_VOLATILITY'&&<>
+                  {' '}<span title="HIGH_VOLATILITY · clasificación de volatilidad existente; puede limitar nuevas entradas."><Badge tone="warn" size="sm">Alta volatilidad{watchedContexts.has(row.symbol)&&(volatilityStale||!watchedContexts.get(row.symbol).fresh)?' · desactualizada':''}</Badge></span>
+                </>}
+              </td>
               <td>{row.confidence == null ? "—" : `${num(row.confidence, 2, 2)} / 100`}</td>
               <td>{row.score == null ? "—" : `${num(row.score, 2, 2)} / 100`}</td>
               <td>
