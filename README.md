@@ -265,13 +265,17 @@ La admisión exige impulso local **EMA20 slope15m > 0 para LONG y < 0 para SHORT
 
 Se verifican durante confirmación, aprobación y revalidación final con las features hidratadas frescas. Una pérdida temporal de alineación/estructura reinicia la confirmación conservando la misma tesis e identidad de Opportunity mientras sigan vigentes su estructura y TTL. `viabilityEvidence.setup` conserva pendiente, alineación, ambos flags estructurales, exclusividad y timestamps; los motivos son `PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED` y `PULLBACK_STRUCTURE_AMBIGUOUS`.
 
+La detección inicial usa el contexto 15m correspondiente. En aprobación y revalidaciones pre-entry, incluida la última comprobación antes del POST LIVE, la distancia se calcula como `abs(currentExecutablePrice - EMA20_15m) / ATR15m`, usando la referencia actual 5m que también actualiza `entryReference`. EMA20 y ATR se conservan tal como fueron calculados en el contexto 15m hidratado: no se proyectan con un precio aislado. Si la distancia supera 1,00 ATR, se rechaza con `REJECTED_SETUP_NO_LONGER_VALID` y no se envía el POST.
+
+La evidencia existente `viabilityEvidence.setup` registra `currentExecutablePrice`, `distancePriceReference`, `priceSource`, `ema20_15m`, `atr15m`, `emaDistanceAtr15m` y `emaDistanceResult` (PASS/FAIL del gate de distancia). Distingue `contextReceivedAt` (recepción real del contexto 15m, `lastUpdated`), `recomputedAt` (recomputación de features, `observedAt`) y `evaluatedAt` (validación). Recomponer features no rejuvenece la recepción del contexto ni cambia el límite de freshness existente.
+
 Busca corrección y recuperación a favor de tendencia. **Sí exige un retroceso histórico observado por el bot**: cercanía a EMA20 no alcanza.
 
 | Condición | Regla de fábrica |
 | --- | --- |
 | Tendencia 1h/4h | TREND_UP LONG; TREND_DOWN SHORT |
 | Estructura 15m | Higher Low LONG; Lower High SHORT |
-| Distancia absoluta cierre 15m a EMA20 | ≤ 1,00 × ATR15m |
+| Distancia absoluta pre-entry del precio ejecutable a EMA20 15m | ≤ 1,00 × ATR15m |
 | Profundidad observada de corrección | ≥ 0,40 × ATR15m |
 | Duración hasta recuperación | ≥ 30 segundos; recuperación posterior al inicio |
 | Vigencia de recuperación | Máximo 10 minutos desde el evento real |

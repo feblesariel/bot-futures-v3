@@ -52,6 +52,46 @@ require('./helpers').runIsolatedSuites({
      assert.equal(new StrategyEngine().detect('TESTUSDT',trend,features(),market,p,start).length,0);
      assert.equal(p.policyFingerprint,service('policy').policyFingerprint(p));
     });
+    for(const side of ['LONG','SHORT']){
+     test(`TP ${side}: cached 15m distance .85 cannot authorize an executable price at 1.18 ATR`,()=>{
+      const x=tp(undefined,undefined,side),sign=side==='LONG'?1:-1;
+      Object.assign(x.f['15m'],{ema20:100,atr:1,close:100+sign*.85,lastUpdated:x.now-26000,observedAt:x.now-1});
+      x.f['5m'].close=100+sign*1.18;
+      const original=structuredClone(x.f),result=x.engine.revalidateOpportunity(x.op,x.regime,x.f,x.p,x.now);
+      assert.equal(result.valid,false);assert.equal(result.status,'REJECTED_SETUP_NO_LONGER_VALID');
+      assert.equal(result.reason,'Estructura o distancia EMA inválida');
+      const e=result.viabilityEvidence.setup;
+      assert.ok(Math.abs(Math.abs(x.f['15m'].close-100)-.85)<1e-12);
+      assert.ok(Math.abs(e.emaDistanceAtr15m-1.18)<1e-12);assert.equal(e.emaDistanceAtr,e.emaDistanceAtr15m);
+      assert.equal(e.emaDistanceResult,'FAIL');assert.equal(e.currentExecutablePrice,x.f['5m'].close);
+      assert.equal(e.distancePriceReference,x.f['5m'].close);assert.equal(e.priceSource,'CURRENT_5M_EXECUTION_REFERENCE');
+      assert.equal(e.ema20_15m,100);assert.equal(e.atr15m,1);
+      assert.equal(e.contextReceivedAt,x.now-26000);assert.equal(e.contextObservedAt,x.now-26000);
+      assert.equal(e.recomputedAt,x.now-1);assert.equal(e.evaluatedAt,x.now);
+      assert.deepEqual(x.f,original,'revalidation never projects EMA/ATR or overwrites source times');
+     });
+     test(`TP ${side}: similar executable and cached prices pass, including exactly 1 ATR`,()=>{
+      const x=tp(undefined,undefined,side),sign=side==='LONG'?1:-1;
+      Object.assign(x.f['15m'],{ema20:100,atr:1,close:100+sign*.85});
+      x.f['5m'].ema20=100;
+      for(const distance of [.85,1]){
+       x.f['5m'].close=100+sign*distance;
+       const result=x.engine.revalidateOpportunity(x.op,x.regime,x.f,x.p,x.now);
+       assert.equal(result.valid,true);assert.equal(result.opportunity.entryReference,x.f['5m'].close);
+       const e=result.opportunity.revalidation.viabilityEvidence.setup;
+       assert.equal(e.emaDistanceResult,'PASS');assert.equal(e.contextReceivedAt,null,'recompute is not a fabricated receipt');
+       assert.ok(Math.abs(e.emaDistanceAtr15m-distance)<1e-12);
+      }
+     });
+     test(`TP ${side}: invalid structural EMA/ATR fails safely with distance evidence`,()=>{
+      for(const patch of [{ema20:NaN},{ema20:Infinity},{atr:0},{atr:-1},{atr:NaN}]){
+       const x=tp(undefined,undefined,side);Object.assign(x.f['15m'],patch);
+       const result=x.engine.revalidateOpportunity(x.op,x.regime,x.f,x.p,x.now);
+       assert.equal(result.valid,false);assert.match(result.reason,/Features numéricas inválidas/);
+       assert.equal(result.viabilityEvidence.setup.emaDistanceResult,'FAIL');assert.equal(result.viabilityEvidence.setup.emaDistanceAtr15m,null);
+      }
+     });
+    }
     test('Alpha requires an observed correction, subsequent recovery and persistence, LONG and SHORT',()=>{
      for(const side of ['LONG','SHORT']){const x=tp(undefined,undefined,side);assert.equal(x.detected.opportunities.length,0);assert.equal(x.detected.outcomes.find(o=>o.strategy==='TREND_PULLBACK').status,'DETECTED');assert.ok(x.op);assert.equal(x.op.direction,side);assert.equal(x.op.signalStage,'CONFIRMED');assert.ok(x.op.setupTrace.recoveryEventAt>x.op.setupTrace.pullbackStartedAt);assert.ok(x.op.setupTrace.depthAtr>=.35);assert.equal(x.op.setupTrace.confirmationAt,x.now);}
     });
@@ -413,15 +453,15 @@ require('./helpers').runIsolatedSuites({
     for(const side of ['LONG','SHORT'])test(`TP ${side}: depth .39/.40, EMA 1 ATR, 30-second recovery and 15-second persistence use fresh evidence`,()=>{
      const p=policy('TREND_PULLBACK',{}),x=tp(undefined,p,side),now=x.now;
      assert.ok(x.op);assert.equal(x.op.confirmation.requiredMs,15000);
-     const revalidate=(patch,trace={})=>{const f=structuredClone(x.f),op=structuredClone(x.op);Object.assign(f['15m'],patch);Object.assign(op.setupTrace,trace);return x.engine.revalidateOpportunity(op,x.regime,f,p,now);};
+     const revalidate=(patch,trace={},price)=>{const f=structuredClone(x.f),op=structuredClone(x.op);Object.assign(f['15m'],patch);Object.assign(op.setupTrace,trace);if(price!=null)f['5m'].close=price;return x.engine.revalidateOpportunity(op,x.regime,f,p,now);};
      assert.equal(revalidate({}, {maxPullbackDepth:.39*x.f['15m'].atr}).valid,false);
      assert.equal(revalidate({}, {maxPullbackDepth:.40*x.f['15m'].atr}).valid,true);
-     assert.equal(revalidate({close:x.f['15m'].ema20+(side==='LONG'?1:-1)*x.f['15m'].atr*1.001}).valid,false);
+     assert.equal(revalidate({}, {},x.f['15m'].ema20+(side==='LONG'?1:-1)*x.f['15m'].atr*1.001).valid,false);
      assert.equal(revalidate({}, {pullbackDurationMs:29999}).valid,false);
      assert.equal(revalidate({}, {pullbackDurationMs:30000}).valid,true);
      const early=structuredClone(x.op);early.confirmation.confirmationAt=now-1;early.confirmation.conditionValidSince=now-14999;
      assert.equal(x.engine.revalidateOpportunity(early,x.regime,x.f,p,now).valid,false);
-     const final=revalidate({});assert.equal(final.opportunity.featuresSnapshot.viabilityEvidence.setup.emaDistanceAtr,Math.abs(x.f['15m'].close-x.f['15m'].ema20)/x.f['15m'].atr);
+     const final=revalidate({});assert.equal(final.opportunity.featuresSnapshot.viabilityEvidence.setup.emaDistanceAtr,Math.abs(x.f['5m'].close-x.f['15m'].ema20)/x.f['15m'].atr);
      assert.equal(final.opportunity.revalidation.viabilityEvidence.at,now);
      const rsi=structuredClone(x.f);rsi['5m'].rsi=side==='LONG'?35:65;
      assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,rsi,p,now).valid,true,'RSI is a quality reference');

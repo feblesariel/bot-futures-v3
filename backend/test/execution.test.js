@@ -53,6 +53,51 @@ require('./helpers').runIsolatedSuites({
       return {b,e,execution,op,plan,bot,market,fresh,revisions,frames,events,orders,positions,posts,lookup,open,
         mutate:fn=>mutation=fn,transportMutate:fn=>transportMutation=fn,postFail:error=>postFailure=error,risk:value=>risk=value,persist:value=>persisted=value};
     }
+    function pullbackFixture(t,direction){
+      const f=fixture(t),now=Date.now(),sign=direction==='LONG'?1:-1;
+      const context={close:2,open:2-sign*.01,ema20:2-sign*.09,ema50:2-sign*.2,ema20Slope:sign*.3,
+        atr:.1,atrPct:1,atrPercentile:50,relativeAtrPercentile:50,emaSeparationAtr:1,directionalEfficiency:.8,
+        rsi:direction==='LONG'?55:45,roc5:sign*.3,volumeRatioRaw:1,openTime:now-120000,
+        recentLow:1.85,recentHigh:2.15,higherLow:direction==='LONG',lowerHigh:direction==='SHORT',lastUpdated:now-26000,observedAt:now};
+      const features={'5m':{...context,ema20:2-sign*.01,atr:.03,lastUpdated:now},'15m':{...context,close:2-sign*.005},'1h':{...context},'4h':{...context}};
+      const policy=service('policy').mergePolicy({}),strategies=new (service('strategies').StrategyEngine)();
+      Object.assign(f.op,{strategy:'TREND_PULLBACK',direction,regime:direction==='LONG'?'TREND_UP':'TREND_DOWN',stopPrice:2-sign*.2,
+        invalidationPrice:2-sign*.2,targetCandidates:[2+sign*.4],signalStage:'CONFIRMED',featuresSnapshot:structuredClone(features),
+        setupTrace:{pullbackStartedAt:now-110000,maxPullbackDepth:.06,pullbackDurationMs:65000,recoveryEventAt:now-45000},
+        confirmation:{conditionValidSince:now-30000,confirmationAt:now-15000,requiredMs:15000,mode:'PERSISTENCE'}});
+      strategies.alphaPending=new Map([[`${f.op.symbol}:TREND_PULLBACK`,{raw:structuredClone(f.op)}]]);
+      Object.assign(f.e,{strategies,universe:new Map([[f.op.symbol,{eligible:true,spreadPct:.01,funding:0,quoteVolume:1e9,liquidityProxy:1e9}]]),validateOpportunity:Engine.prototype.validateOpportunity});
+      f.market.features=()=>features;f.e.entryAdmissions.get(f.op.id).policy=policy;f.plan.riskUsd=.4;
+      return {...f,features,sign,policy};
+    }
+    for(const direction of ['LONG','SHORT']){
+      test(`BTW regression ${direction}: cached .85 ATR passes, current 1.18 ATR at dispatch produces ZERO POST with durable evidence`,async t=>{
+        const f=pullbackFixture(t,direction);
+        assert.equal(f.e.validateOpportunity(f.op,f.policy,'LIVE').valid,true,'initial admission passes all real gates');
+        f.transportMutate(()=>{f.features['5m'].close=2+f.sign*.028;});
+        await assert.rejects(f.open(),{postNotSent:true,admissionReason:'REJECTED_SETUP_NO_LONGER_VALID'});
+        assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');assert.equal(f.orders[0].filledQuantity,0);
+        assert.equal(f.positions[0].status,'ENTRY_FAILED');assert.equal(f.positions[0].remainingQuantity,0);assert.equal(f.positions[0].margin,0);
+        const e=f.positions[0].thesis.entryAdmissionEvidence.setup;
+        assert.equal(e.emaDistanceResult,'FAIL');assert.ok(Math.abs(e.emaDistanceAtr15m-1.18)<1e-12);
+        assert.equal(e.currentExecutablePrice,f.features['5m'].close);assert.equal(e.contextReceivedAt,f.features['15m'].lastUpdated);
+        assert.equal(e.recomputedAt,f.features['15m'].observedAt);assert.equal(e.priceSource,'CURRENT_5M_EXECUTION_REFERENCE');
+        assert.ok(f.events.some(([type,,,data])=>type==='ENTRY_ADMISSION_REJECTED'&&data.reason==='REJECTED_SETUP_NO_LONGER_VALID'&&data.postSent===false));
+      });
+      test(`TP ${direction}: fresh current-price gate preserves canonical downsize and net economics`,async t=>{
+        const f=pullbackFixture(t,direction);f.transportMutate(()=>{f.plan.quantity=1.98;});
+        await f.open();assert.equal(f.posts.length,1);assert.equal(f.posts[0].query.get('quantity'),'1.98');
+        assert.equal(f.positions[0].thesis.finalQuantity.reasonCode,'FINAL_QUANTITY_DOWNSIZED');
+        assert.ok(f.positions[0].thesis.economicViability.expectedNetTargetR>=1.5);
+        assert.equal(f.op.featuresSnapshot.viabilityEvidence.setup.emaDistanceResult,'PASS');
+      });
+      test(`TP ${direction}: stale 15m context keeps the existing stale rejection before distance`,t=>{
+        const f=pullbackFixture(t,direction);f.features['5m'].close=2+f.sign*.028;
+        f.frames.set(f.op.symbol,'15m');
+        const result=f.e.validateOpportunity(f.op,f.policy,'LIVE');
+        assert.equal(result.valid,false);assert.equal(result.status,'REJECTED_STALE');
+      });
+    }
     test('CRITICAL: initial freshness -> async preparation -> symbol stale before HTTP -> ZERO POST, NOT_SENT and no close',async t=>{
       const f=fixture(t);assert.equal(f.market.fresh('ACEUSDT'),true);
       f.mutate(()=>f.fresh.set('ACEUSDT',Date.now()-66844));

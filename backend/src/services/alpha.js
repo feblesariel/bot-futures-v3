@@ -20,12 +20,21 @@ function recoveryExpired(trace,c,now){
  const at=Number(trace?.recoveryEventAt??trace?.alphaRecoveryEvent?.at??trace?.priceRecoveryEvent?.at);
  return !Number.isFinite(at)||at<=0||at>now||now-at>Number(c.recoveryFreshnessMinutes)*60000;
 }
-function checks(op,regime,f,rawPolicy,now){
+function pullbackDistanceEvidence(m,s,c,now,entryRevalidation){
+ const price=entryRevalidation?m?.close:s?.close;
+ const distance=[price,s?.ema20,s?.atr].every(Number.isFinite)&&s.atr>0?Math.abs(price-s.ema20)/s.atr:null;
+ return {currentExecutablePrice:m?.close??null,distancePriceReference:price??null,ema20_15m:s?.ema20??null,atr15m:s?.atr??null,
+  emaDistanceAtr15m:distance,maximumEmaDistanceAtr:c?.pullbackAtr??null,
+  priceSource:entryRevalidation?'CURRENT_5M_EXECUTION_REFERENCE':'CONTEXT_15M_CLOSE',
+  contextReceivedAt:s?.lastUpdated??null,contextCandleOpenTime:s?.openTime??null,recomputedAt:s?.observedAt??null,evaluatedAt:now,
+  emaDistanceResult:distance!==null&&distance<=c?.pullbackAtr?'PASS':'FAIL'};
+}
+function checks(op,regime,f,rawPolicy,now,entryRevalidation=false){
  const policy=mergePolicy(rawPolicy),c=policy.strategyPolicies[op.strategy],m=f?.['5m'],s=f?.['15m'],long=op.direction==='LONG',sign=long?1:-1,reasons=[];
- if(!c?.enabled||!m||!s)return {valid:false,reasons:['Features incompletas']};
- if(![m.close,m.atr,m.rsi,m.roc5,m.ema20,s.atr,s.close,s.ema20,s.ema50,s.recentLow,s.recentHigh].every(Number.isFinite)||m.atr<=0||s.atr<=0||m.rsi<0||m.rsi>100)return {valid:false,reasons:['Features numéricas inválidas']};
- const signal=c.confirmationMode==='CANDLE_CLOSE'?(f['5mClosed']||m):m,v=triggerVolume(f,c,now),distance=Math.abs(s.close-s.ema20)/Math.max(s.atr,1e-12);
- const viabilityEvidence={at:now,policyFingerprint:policy.policyFingerprint,strategy:op.strategy,direction:op.direction,context:{applies:op.strategy!=='MEAN_REVERSION',efficiency1h:f['1h']?.directionalEfficiency,efficiency4h:f['4h']?.directionalEfficiency,minimumPerTimeframe:policy.regimeMinTimeframeEfficiency},setup:{}};
+ const viabilityEvidence={at:now,policyFingerprint:policy.policyFingerprint,strategy:op.strategy,direction:op.direction,context:{applies:op.strategy!=='MEAN_REVERSION',efficiency1h:f?.['1h']?.directionalEfficiency,efficiency4h:f?.['4h']?.directionalEfficiency,minimumPerTimeframe:policy.regimeMinTimeframeEfficiency},setup:op.strategy==='TREND_PULLBACK'?pullbackDistanceEvidence(m,s,c,now,entryRevalidation):{}};
+ if(!c?.enabled||!m||!s)return {valid:false,reasons:['Features incompletas'],viabilityEvidence};
+ if(![m.close,m.atr,m.rsi,m.roc5,m.ema20,s.atr,s.close,s.ema20,s.ema50,s.recentLow,s.recentHigh].every(Number.isFinite)||m.atr<=0||s.atr<=0||m.rsi<0||m.rsi>100)return {valid:false,reasons:['Features numéricas inválidas'],viabilityEvidence};
+ const signal=c.confirmationMode==='CANDLE_CLOSE'?(f['5mClosed']||m):m,v=triggerVolume(f,c,now),distance=op.strategy==='TREND_PULLBACK'?viabilityEvidence.setup.emaDistanceAtr15m:Math.abs(s.close-s.ema20)/Math.max(s.atr,1e-12);
  if(!Number.isFinite(v.raw)||v.raw<0)reasons.push('Volumen observado inválido');
  if(regime.name!==op.regime||regime.volatility==='HIGH_VOLATILITY')reasons.push('Régimen o volatilidad incompatible');
  if(op.strategy!=='MEAN_REVERSION'&&regime.name!==(long?'TREND_UP':'TREND_DOWN'))reasons.push('Dirección de contexto incompatible');
@@ -35,11 +44,11 @@ function checks(op,regime,f,rawPolicy,now){
  if(!Number.isFinite(rr)||rr<policy.minRiskReward)reasons.push('RR actual insuficiente');
  if(op.strategy==='TREND_PULLBACK'){
   const t=op.setupTrace||op.featuresSnapshot?.setupTrace,swing=long?s.higherLow:s.lowerHigh;
-  if(viabilityEvidence)viabilityEvidence.setup={pullbackDepthAtr:t?.maxPullbackDepth/s.atr,minimumDepthAtr:c.minPullbackDepthAtr,emaDistanceAtr:distance,maximumEmaDistanceAtr:c.pullbackAtr,recoveryDurationMs:t?.pullbackDurationMs,minimumRecoveryDurationMs:c.minPullbackDurationSeconds*1000,recoveryEventAt:t?.recoveryEventAt,recoveryFreshnessMs:c.recoveryFreshnessMinutes*60000,structuralSwing:Boolean(swing),roc:m.roc5,rsi:m.rsi,volumePace:v.pace};
+  if(viabilityEvidence)Object.assign(viabilityEvidence.setup,{pullbackDepthAtr:t?.maxPullbackDepth/s.atr,minimumDepthAtr:c.minPullbackDepthAtr,emaDistanceAtr:distance,maximumEmaDistanceAtr:c.pullbackAtr,recoveryDurationMs:t?.pullbackDurationMs,minimumRecoveryDurationMs:c.minPullbackDurationSeconds*1000,recoveryEventAt:t?.recoveryEventAt,recoveryFreshnessMs:c.recoveryFreshnessMinutes*60000,structuralSwing:Boolean(swing),roc:m.roc5,rsi:m.rsi,volumePace:v.pace});
   const depth=t?.maxPullbackDepth/s.atr;
   const localMomentumAligned=Number.isFinite(s.ema20Slope)&&s.ema20Slope*sign>0;
   const structureUnambiguous=long?s.higherLow===true&&s.lowerHigh===false:s.lowerHigh===true&&s.higherLow===false;
-  Object.assign(viabilityEvidence.setup,{ema20Slope15m:s.ema20Slope,localMomentumAligned,lowerHigh:s.lowerHigh,higherLow:s.higherLow,structureUnambiguous,contextObservedAt:s.observedAt??null,contextCandleOpenTime:s.openTime});
+  Object.assign(viabilityEvidence.setup,{ema20Slope15m:s.ema20Slope,localMomentumAligned,lowerHigh:s.lowerHigh,higherLow:s.higherLow,structureUnambiguous,contextObservedAt:s.lastUpdated??null,contextCandleOpenTime:s.openTime});
   if(c.requireLocalMomentumAlignment&&!localMomentumAligned)reasons.push('PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED');
   if(c.requireUnambiguousStructure&&!structureUnambiguous)reasons.push('PULLBACK_STRUCTURE_AMBIGUOUS');
   if(!t?.pullbackStartedAt||!(Number.isFinite(depth)&&depth+1e-12>=c.minPullbackDepthAtr)||!(t.recoveryEventAt>t.pullbackStartedAt)||!(t.pullbackDurationMs>=c.minPullbackDurationSeconds*1000))reasons.push('Sin pullback real y recovery posteriores demostrados');
@@ -177,7 +186,8 @@ function entryReasons(op,f,volume){
  return ['Candidato RSI y trail de recuperación vigentes.','Reversión del precio y espacio dentro del rango confirmados.','Régimen RANGE confirmado.'];
 }
 function revalidate(op,regime,f,policy,now=Date.now()){
- const result=checks(op,regime,f,policy,now);
+ // Entry uses the current 5m execution reference against unchanged hydrated 15m indicators.
+ const result=checks(op,regime,f,policy,now,true);
  if(op.confirmation&&now-op.confirmation.conditionValidSince<op.confirmation.requiredMs&&op.confirmation.mode!=='CANDLE_CLOSE')result.reasons.push('Persistencia incompleta');
  if(op.confirmation?.mode==='CANDLE_CLOSE'&&!(op.confirmation.candleClosedAt<=now))result.reasons.push('La vela de confirmación actual no cerró');
  if(!op.confirmation?.confirmationAt||op.signalStage==='DETECTED')result.reasons.push('Señal aún no confirmada');
