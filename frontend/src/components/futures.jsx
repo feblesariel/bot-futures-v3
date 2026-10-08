@@ -343,7 +343,8 @@ export function Markets() {
     volatilityHelp=volatilityLoading?'Esperando contextos válidos de los mercados en seguimiento.':
       volatilityStale?'El último estado de volatilidad está desactualizado. Esperando datos actuales.':
       `${volatility.highVolatilityWatchCount} de los ${volatility.watchCount} mercados en seguimiento presentan volatilidad alta. La volatilidad alta es uno de los motivos que puede reducir las oportunidades y descartar nuevas entradas aunque la tendencia sea clara.`,
-    watchedContexts=new Map((volatility?.symbols||[]).map(s=>[s.symbol,s]));
+    watchedContexts=new Map((volatility?.symbols||[]).map(s=>[s.symbol,s])),
+    analyzedSymbols=new Set((r.data?.analyzed||[]).map(s=>s.symbol));
   const matchedRows = (r.data?.rows || []).filter((row) =>
       row.symbol?.includes(query.toUpperCase()),
     ),
@@ -411,9 +412,10 @@ export function Markets() {
               <td>{row.score == null ? "—" : `${num(row.score, 2, 2)} / 100`}</td>
               <td>
                 <div className="market-status">
-                  {row.activeWatch ? <Badge size="sm">En seguimiento</Badge> : !row.eligible && <Badge size="sm">Fuera de filtros</Badge>}
+                  {analyzedSymbols.has(row.symbol) && <Badge size="sm">Seguimiento</Badge>}
+                  {row.activeWatch && <Badge tone="good" size="sm">Active Watch</Badge>}
                   {(watchedContexts.get(row.symbol)?.volatility||r.data?.regimes?.[row.symbol]?.volatility)==='HIGH_VOLATILITY'&&
-                    <span className="market-volatility" title="HIGH_VOLATILITY · clasificación de volatilidad existente; puede limitar nuevas entradas."><i className="status-dot" aria-hidden="true" /><span>Alta volatilidad{watchedContexts.has(row.symbol)&&(volatilityStale||!watchedContexts.get(row.symbol).fresh)?' · desactualizada':''}</span></span>
+                    <span className="market-volatility" title={`HIGH_VOLATILITY · clasificación de volatilidad existente; puede limitar nuevas entradas.${watchedContexts.has(row.symbol)&&(volatilityStale||!watchedContexts.get(row.symbol).fresh)?' Dato desactualizado.':''}`}><Badge tone="warn" size="sm">Alta volatilidad</Badge></span>
                   }
                 </div>
               </td>

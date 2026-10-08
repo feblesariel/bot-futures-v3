@@ -567,22 +567,19 @@ details > summary::-webkit-details-marker {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  max-width: 220px;
+  gap: 6px;
 }
 .market-status > span {
   display: inline-flex;
   max-width: 100%;
 }
 .market-status .badge {
-  white-space: normal;
-}
-.market-volatility {
-  align-items: center;
-  gap: 5px;
-  color: var(--warning);
-  font-size: 10px;
-  line-height: 1.4;
+  height: 22px;
+  padding: 3px 6px;
+  font-size: 9px;
+  line-height: 14px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 @media (max-width: 540px) {
   .markets-table .market-status {
@@ -801,7 +798,10 @@ td:first-child {
     width: 100%;
   }
   .markets-table th {
-    width: calc(100% / 6);
+    width: auto;
+  }
+  .markets-table th:last-child {
+    width: 32%;
   }
   .markets-table tbody td {
     border-bottom: 0;
@@ -816,6 +816,9 @@ td:first-child {
   grid-column: 1 / -1;
 }
 @media (min-width: 1025px) {
+  .markets-table th:last-child {
+    width: 280px;
+  }
   .markets-table th,
   .markets-table td {
     padding-left: 16px;

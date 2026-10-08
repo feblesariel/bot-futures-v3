@@ -221,6 +221,7 @@ test(
                     {...base,symbol:'ETHUSDT',activeWatch:false},
                     {...base,symbol:'SOLUSDT'},
                     {...base,symbol:'LTCUSDT',activeWatch:false}];
+                  value.analyzed=[{symbol:'BTCUSDT'},{symbol:'ETHUSDT'},{symbol:'SOLUSDT'}];
                   value.regimes={...value.regimes,ETHUSDT:{name:'TREND_UP'},SOLUSDT:{name:'TREND_DOWN'},
                     LTCUSDT:{name:'TREND_DOWN',volatility:'HIGH_VOLATILITY'}};
                 }
@@ -709,21 +710,29 @@ test(
           f.scan.last=new Date(new Date(f.scan.last).getTime()+60000).toISOString();
           await until('document.querySelectorAll(".markets-table tbody tr").length===4');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".market-status")].map(e=>[...e.querySelectorAll(".badge")].map(b=>b.textContent))'),[
-            ['En seguimiento'],[],['En seguimiento'],[]]);
+            ['Seguimiento','Active Watch','Alta volatilidad'],['Seguimiento'],['Seguimiento','Active Watch'],['Alta volatilidad']]);
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".market-status")].map(e=>e.querySelector(".market-volatility")?.textContent||"")'),[
             'Alta volatilidad','','','Alta volatilidad']);
           assert.equal(await evaluate('document.querySelector(".watch-volatility").closest(".metric").querySelector(".badge")===null'),true,'watch summary is secondary text without pills');
           assert.equal(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].every(e=>!e.children[2].querySelector(".badge")&&!e.children[2].textContent.includes("Alta volatilidad"))'),true,'regime column contains only regime');
-          assert.equal(await evaluate('(()=>{const probe=document.createElement("span");probe.style.color="var(--warning)";document.body.append(probe);const amber=getComputedStyle(probe).color;probe.remove();return [...document.querySelectorAll(".market-volatility")].every(e=>!e.closest(".badge")&&e.querySelector(".status-dot[aria-hidden=true]")&&getComputedStyle(e).backgroundColor==="rgba(0, 0, 0, 0)"&&getComputedStyle(e).borderTopWidth==="0px"&&getComputedStyle(e).color===amber);})()'),true,'volatility is an amber secondary indicator without a pill');
+          assert.equal(await evaluate('[...document.querySelectorAll(".market-volatility")].every(e=>e.querySelector(".badge.warn.badge-sm"))'),true,'volatility uses the existing amber badge');
           for(const width of [1920,1440,1280,1024,768,540,390]){
             await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});
+            await pause(70);
             assert.ok(await evaluate('(()=>{const e=document.querySelector(".watch-volatility"),m=e.closest(".metric");return e.getBoundingClientRect().right<=m.getBoundingClientRect().right;})()'));
-            assert.ok(await evaluate('[...document.querySelectorAll(".market-status")].every(e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect(),c=e.closest("td").getBoundingClientRect(),b=[...e.children].map(x=>x.getBoundingClientRect());return s.display==="flex"&&s.flexWrap==="wrap"&&s.gap==="4px"&&r.width<=221&&r.left>=c.left-1&&r.right<=c.right+1&&b.every(x=>x.left>=r.left-1&&x.right<=r.right+1)&&b.every((x,i)=>b.slice(i+1).every(y=>x.right<=y.left+1||y.right<=x.left+1||x.bottom<=y.top+1||y.bottom<=x.top+1));})'),'status badge and secondary indicator fit without overlap or overflow at '+width);
+            assert.ok(await evaluate('[...document.querySelectorAll(".market-status")].every(e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect(),c=e.closest("td").getBoundingClientRect(),b=[...e.children].map(x=>x.getBoundingClientRect());return s.display==="flex"&&s.flexWrap==="wrap"&&s.gap==="6px"&&r.left>=c.left-1&&r.right<=c.right+1&&b.every(x=>x.left>=r.left-1&&x.right<=r.right+1)&&b.every((x,i)=>b.slice(i+1).every(y=>x.right<=y.left+1||y.right<=x.left+1||x.bottom<=y.top+1||y.bottom<=x.top+1));})'),'status badges wrap without overlap or overflow at '+width);
+            const badgeSizes=await evaluate('[...document.querySelectorAll(".market-status .badge")].map(e=>{const s=getComputedStyle(e);return [e.getBoundingClientRect().height,s.fontSize,s.paddingTop,s.paddingBottom,s.paddingLeft,s.paddingRight,s.borderRadius,s.lineHeight];})');
+            assert.ok(badgeSizes.every(s=>JSON.stringify(s)===JSON.stringify(badgeSizes[0])),'all status badges have identical sizes at '+width);
+            assert.equal(badgeSizes[0][0],22,'status badges keep fixed height');
+            if(width>=1280){
+              const statusLayout=await evaluate('(()=>{const e=document.querySelector(".market-status");return {rows:new Set([...e.children].map(e=>Math.round(e.getBoundingClientRect().top))).size,width:e.getBoundingClientRect().width,column:e.closest("td").getBoundingClientRect().width,table:e.closest("table").getBoundingClientRect().width,badges:[...e.children].map(x=>({width:x.getBoundingClientRect().width,top:x.getBoundingClientRect().top}))};})()');
+              assert.equal(statusLayout.rows,1,'three badges share one desktop line at '+width+' '+JSON.stringify(statusLayout));
+            }
             await checkPageFlow(route,width);
           }
           f.scan.watchVolatility={...f.scan.watchVolatility,status:'STALE'};
           await until('document.querySelector(".watch-volatility")?.textContent.includes("Volatilidad: dato desactualizado")');
-          assert.ok(await evaluate('document.querySelector(".market-volatility").textContent.includes("desactualizada")'),'stale row volatility stays explicit');
+          assert.ok(await evaluate('document.querySelector(".market-volatility").title.includes("Dato desactualizado")'),'stale row volatility stays explicit without changing badge height');
           f.scan.watchVolatility={...f.scan.watchVolatility,asOf:new Date().toISOString(),status:'CURRENT',highVolatilityWatchCount:6};
           await until('document.querySelector(".watch-volatility")?.textContent.includes("6 con alta volatilidad")');
           f.scan.watchVolatility={...f.scan.watchVolatility,asOf:new Date().toISOString(),status:'CURRENT',highVolatilityWatchCount:0,
