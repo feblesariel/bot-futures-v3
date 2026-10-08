@@ -76,6 +76,20 @@ require('./helpers').runIsolatedSuites({
       await assert.rejects(f.open(),{postNotSent:true,admissionReason:'MARKET_NOT_FRESH'});
       assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');assert.equal(f.positions[0].status,'ENTRY_FAILED');
     });
+    for(const direction of ['LONG','SHORT'])test(`final liquidity economic deterioration ${direction}: ZERO POST, no exposure and costs persisted`,async t=>{
+      const f=fixture(t),sign=direction==='LONG'?1:-1;
+      Object.assign(f.op,{direction,entryReference:100,stopPrice:100-sign*2,targetCandidates:[100+sign*4],executionLiquidity:{accepted:true,at:Date.now(),expectedPrice:100,worstPrice:100,maxSlippagePct:1,source:'PUBLIC_DEPTH_20'}});
+      f.mutate(()=>{f.op.executionLiquidity.expectedPrice=100+sign*.37;});
+      await assert.rejects(f.open(),{postNotSent:true,admissionReason:'NET_RISK_REWARD_INSUFFICIENT'});
+      assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');assert.equal(f.positions[0].status,'ENTRY_FAILED');assert.equal(f.positions[0].remainingQuantity,0);
+      assert.ok(f.positions[0].thesis.economicViability.expectedNetTargetR<1.5);
+    });
+    for(const direction of ['LONG','SHORT'])test(`local slope ${direction} changes after preparation: ZERO POST with gate reason`,async t=>{
+      const f=fixture(t),sign=direction==='LONG'?1:-1;let slope=sign;
+      f.e.validateOpportunity=()=>slope*sign>0?{valid:true}:{valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED'};
+      f.transportMutate(()=>{slope=-sign;});
+      await assert.rejects(f.open(),{postNotSent:true,admissionReason:'PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED'});assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');
+    });
     test('guarded HTTPS error after request.end remains ambiguous and resolves the original intent with exactly one POST',async t=>{
       const f=fixture(t);f.postFail(Object.assign(Error('response lost'),{code:'ECONNRESET'}));let reads=0;
       f.b.orderByClientId=async(_,id)=>++reads<=2?null:{symbol:'ACEUSDT',orderId:'123',clientOrderId:id,status:'FILLED',executedQty:'2',avgPrice:'2'};

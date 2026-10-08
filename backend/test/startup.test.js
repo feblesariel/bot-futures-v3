@@ -633,6 +633,7 @@ require('./helpers').runIsolatedSuites({
     });
     test('reason mapper separates and deduplicates confirmation failures for every contract', () => {
       const {reasonItems}=require('../src/services/decision-view');
+      assert.deepEqual(reasonItems('PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED; PULLBACK_STRUCTURE_AMBIGUOUS; NET_RISK_REWARD_INSUFFICIENT; ECONOMIC_COST_EVIDENCE_INVALID'),['El impulso de 15m todavía no acompaña la tendencia.','La estructura de 15m es contradictoria.','Beneficio neto insuficiente después de costos.','No se pudieron validar los costos de entrada.']);
       assert.deepEqual(reasonItems('Confirmación perdida: Recuperación de impulso no vigente; El ritmo de volumen era insuficiente o todavía no fiable; Recuperación de impulso no vigente.'),
         ['La recuperación del impulso dejó de ser válida.','El ritmo de volumen fue insuficiente o todavía no era fiable.']);
     });
@@ -645,7 +646,7 @@ require('./helpers').runIsolatedSuites({
       assert.equal(rows[3].score,null);assert.equal(rows[3].activeWatch,false);
     });
 
-    test('opportunity detail exposes stored exchange tick and participation without changing levels',()=>{const op={id:99,status:'DETECTED',symbol:'ZECUSDT',strategy:'TREND_PULLBACK',direction:'LONG',entryReference:1307.94,stopPrice:1290,targetPrice:1340,features:{exchangeFilters:[{filterType:'PRICE_FILTER',tickSize:'0.01'}],'5m':{volumePaceNormalized:.83}}};const result=detail(op);assert.equal(result.tickSize,'0.01');assert.equal(result.participation,.83);assert.equal(result.tradePlan.entry,1307.94);});
+    test('opportunity detail exposes stored exchange tick and participation without changing levels',()=>{const op={id:99,status:'DETECTED',symbol:'ZECUSDT',strategy:'TREND_PULLBACK',direction:'LONG',entryReference:1307.94,stopPrice:1290,targetPrice:1340,features:{exchangeFilters:[{filterType:'PRICE_FILTER',tickSize:'0.01'}],'5m':{volumePaceNormalized:.83},viabilityEvidence:{setup:{ema20Slope15m:1,structureUnambiguous:true}},economicViability:{expectedNetTargetR:1.8}}};const result=detail(op);assert.equal(result.tickSize,'0.01');assert.equal(result.participation,.83);assert.equal(result.tradePlan.entry,1307.94);assert.deepEqual(result.technical.viabilityEvidence,op.features.viabilityEvidence);assert.deepEqual(result.technical.economicViability,op.features.economicViability);});
 
   },
 });

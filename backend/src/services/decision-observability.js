@@ -7,6 +7,8 @@ function capture(strategies, symbol) {
   };
 }
 const reasonCodes = {
+  PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED:'PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED',
+  PULLBACK_STRUCTURE_AMBIGUOUS:'PULLBACK_STRUCTURE_AMBIGUOUS',
   'Features incompletas': 'FEATURES_INCOMPLETE', 'Features numéricas inválidas': 'FEATURES_INVALID',
   'Volumen observado inválido': 'VOLUME_INVALID', 'Régimen o volatilidad incompatible': 'REGIME_OR_VOLATILITY_INCOMPATIBLE',
   'Dirección de contexto incompatible': 'CONTEXT_DIRECTION_LOST', 'Invalidación atravesada': 'STRUCTURE_INVALIDATED',
@@ -22,6 +24,7 @@ const reasonCodes = {
 function failureEvidence(reason, previous, features, policy, now) {
   const m = features?.['5m'], old = previous.featuresSnapshot?.['5m'], c = policy.strategyPolicies?.[previous.strategy] || {};
   const result = { code: reasonCodes[reason] || 'SETUP_CONDITION_LOST', reason };
+  if(result.code.startsWith('PULLBACK_LOCAL_')||result.code==='PULLBACK_STRUCTURE_AMBIGUOUS')Object.assign(result,{currentValue:{ema20Slope15m:features?.['15m']?.ema20Slope,lowerHigh:features?.['15m']?.lowerHigh,higherLow:features?.['15m']?.higherLow},contextObservedAt:features?.['15m']?.observedAt??now});
   if (result.code === 'RSI_RECOVERY_LOST' && previous.meanReversionEvidence && m) {
     const e = previous.meanReversionEvidence;
     Object.assign(result, { previousValue: old?.rsi, currentValue: m.rsi, requiredValue: e.extremeRsi + (previous.direction === 'LONG' ? 1 : -1) * e.trail, threshold: e.trail });
@@ -48,7 +51,7 @@ function confirmationChanges(before, strategies, result, symbol, features, polic
     // Keep whole reasons containing semicolons (e.g. structural fallback).
     const failures = Object.keys(reasonCodes).filter(reason => outcome?.reason?.includes(reason)).map(reason => failureEvidence(reason, previous, features, policy, now));
     if (!failures.length) failures.push({ code: expired ? 'OPPORTUNITY_TTL_REACHED' : outcome?.eligible === false || outcome?.status === 'DISABLED' ? 'REGIME_NO_LONGER_ELIGIBLE' : current ? 'CONDITION_VALID_SINCE_RESET' : 'SETUP_CONDITION_LOST', reason: outcome?.reason || (expired ? 'La oportunidad alcanzó su vencimiento.' : 'La confirmación pendiente dejó de existir.'), ...(outcome?.status === 'DISABLED' ? { currentValue: outcome.status } : {}) });
-    events.push({ opportunity: previous, event: { key: `reset:${previous.id}:${previous.confirmation?.conditionValidSince}`, type: 'CONFIRMATION_RESET', at: new Date(now).toISOString(), code: failures[0].code, reason: failures.map(item => item.reason).join('; '), evidence: { failures, previousStage: previous.signalStage, conditionValidSince: previous.confirmation?.conditionValidSince } } });
+    events.push({ opportunity: previous, event: { key: `reset:${previous.id}:${previous.confirmation?.conditionValidSince}`, type: 'CONFIRMATION_RESET', at: new Date(now).toISOString(), code: failures[0].code, reason: failures.map(item => item.reason).join('; '), evidence: { failures,viabilityEvidence:outcome?.viabilityEvidence, previousStage: previous.signalStage, conditionValidSince: previous.confirmation?.conditionValidSince } } });
   }
   return events;
 }

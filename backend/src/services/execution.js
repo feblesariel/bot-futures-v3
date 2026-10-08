@@ -265,6 +265,7 @@ class ExecutionService {
     });
   }
   async openPaper(position, op, plan, policy, fill) {
+    const entryFilledAt=new Date().toISOString();
     const entry = n(fill.entry),
       qty = n(plan.quantity),
       fee = (entry * qty * n(policy.paperFeePct)) / 100,
@@ -287,7 +288,7 @@ class ExecutionService {
           highestPrice: entry,
           lowestPrice: entry,
           status: "OPEN_PROTECTED",
-          thesis: { ...position.thesis, initialExecution, postFillRisk: fill.risk },
+          thesis: { ...position.thesis, entryFilledAt,entryFilledAtSource:'CONFIRMED_PAPER_FILL', initialExecution, postFillRisk: fill.risk },
         },
         { transaction },
       );
@@ -338,6 +339,7 @@ class ExecutionService {
         { transaction },
       );
     });
+    this.onEntryFilled?.(position);
   }
   async confirmProtections(position, kinds) {
     let lastReadCode=null;
@@ -437,6 +439,7 @@ class ExecutionService {
         exchange,
         plan,
       });
+    const fillConfirmedAt=Date.now(),exchangeFillAt=Number(entry.updateTime),validExchangeFillAt=Number.isFinite(exchangeFillAt)&&exchangeFillAt>0&&exchangeFillAt<=fillConfirmedAt+1000;
     await position.update({
       entryPrice: actual,
       actualSlippagePct:
@@ -444,7 +447,7 @@ class ExecutionService {
       quantity: qty,
       remainingQuantity: qty,
       status: "OPEN_UNPROTECTED",
-      thesis: { ...position.thesis, postFillRisk: checked },
+      thesis: { ...position.thesis, entryFilledAt:new Date(validExchangeFillAt?exchangeFillAt:fillConfirmedAt).toISOString(),entryFilledAtSource:validExchangeFillAt?'FILLED_ORDER_UPDATE_TIME':'CONFIRMATION_TIME_BOUND', postFillRisk: checked },
     });
     if (checked && !checked.accepted) {
       await this.flattenUnprotected(position);
@@ -463,6 +466,7 @@ class ExecutionService {
       currentStop: stop,
       targetPrice: target,
     });
+    this.onEntryFilled?.(position);
     await this.order(position, "SL", {
       type: "STOP_MARKET",
       side: long ? "SELL" : "BUY",

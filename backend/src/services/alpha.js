@@ -32,11 +32,16 @@ function checks(op,regime,f,rawPolicy,now){
  if(op.strategy!=='MEAN_REVERSION'&&![f['1h']?.directionalEfficiency,f['4h']?.directionalEfficiency].every(value=>Number.isFinite(value)&&value>=policy.regimeMinTimeframeEfficiency&&value<=1))reasons.push('Eficiencia direccional individual 1h/4h insuficiente');
  if((m.close-op.stopPrice)*sign<=0)reasons.push('Invalidación atravesada');
  const rr=(Number(op.referenceTarget??op.targetCandidates[0])-m.close)*sign/Math.max((m.close-op.stopPrice)*sign,1e-12);
- if(!Number.isFinite(rr)||rr<1.5)reasons.push('RR actual insuficiente');
+ if(!Number.isFinite(rr)||rr<policy.minRiskReward)reasons.push('RR actual insuficiente');
  if(op.strategy==='TREND_PULLBACK'){
   const t=op.setupTrace||op.featuresSnapshot?.setupTrace,swing=long?s.higherLow:s.lowerHigh;
   if(viabilityEvidence)viabilityEvidence.setup={pullbackDepthAtr:t?.maxPullbackDepth/s.atr,minimumDepthAtr:c.minPullbackDepthAtr,emaDistanceAtr:distance,maximumEmaDistanceAtr:c.pullbackAtr,recoveryDurationMs:t?.pullbackDurationMs,minimumRecoveryDurationMs:c.minPullbackDurationSeconds*1000,recoveryEventAt:t?.recoveryEventAt,recoveryFreshnessMs:c.recoveryFreshnessMinutes*60000,structuralSwing:Boolean(swing),roc:m.roc5,rsi:m.rsi,volumePace:v.pace};
   const depth=t?.maxPullbackDepth/s.atr;
+  const localMomentumAligned=Number.isFinite(s.ema20Slope)&&s.ema20Slope*sign>0;
+  const structureUnambiguous=long?s.higherLow===true&&s.lowerHigh===false:s.lowerHigh===true&&s.higherLow===false;
+  Object.assign(viabilityEvidence.setup,{ema20Slope15m:s.ema20Slope,localMomentumAligned,lowerHigh:s.lowerHigh,higherLow:s.higherLow,structureUnambiguous,contextObservedAt:s.observedAt??null,contextCandleOpenTime:s.openTime});
+  if(c.requireLocalMomentumAlignment&&!localMomentumAligned)reasons.push('PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED');
+  if(c.requireUnambiguousStructure&&!structureUnambiguous)reasons.push('PULLBACK_STRUCTURE_AMBIGUOUS');
   if(!t?.pullbackStartedAt||!(Number.isFinite(depth)&&depth+1e-12>=c.minPullbackDepthAtr)||!(t.recoveryEventAt>t.pullbackStartedAt)||!(t.pullbackDurationMs>=c.minPullbackDurationSeconds*1000))reasons.push('Sin pullback real y recovery posteriores demostrados');
   if(recoveryExpired(t,c,now))reasons.push('Recovery de pullback vencida o timestamp inválido');
   if(c.requireStructuralSwing&&!swing||!swing&&(!c.allowEma50StructureFallback||(s.close-s.ema50)*sign<=0))reasons.push('HL/LH no confirmado; fallback no autorizado');
@@ -141,9 +146,14 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   const result=rawSignal(engine,symbol,selected,regime,signalFeatures,market,policy,now,previous),op=result.opportunity;
   if(!op){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:result.reason,setupTrace:result.setupTrace,transition:result.transition,armed:result.armed,expired:result.expired,strategyState:result.strategyState});continue;}
   const valid=checks(op,regime,signalFeatures,policy,now);
-  if(!valid.valid||now>=op.validUntil){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:valid.reasons.join('; '),setupTrace:op.setupTrace});continue;}
+  if(!valid.valid||now>=op.validUntil){
+   const localOnly=now<op.validUntil&&valid.reasons.length&&valid.reasons.every(reason=>reason.startsWith('PULLBACK_'));
+   if(localOnly&&previous)engine.alphaPending.set(key,{since:null,raw:{...previous.raw,signalStage:'DETECTED',confirmation:{...previous.raw.confirmation,conditionValidSince:null,confirmationAt:null},featuresSnapshot:{...signalFeatures,setupTrace:op.setupTrace,viabilityEvidence:valid.viabilityEvidence}}});
+   else engine.alphaPending.delete(key);
+   outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:valid.reasons.join('; '),setupTrace:op.setupTrace,viabilityEvidence:valid.viabilityEvidence});continue;
+  }
   const same=previous&&now<previous.raw.validUntil&&previous.raw.direction===op.direction&&previous.raw.breakoutEvidence?.level===op.breakoutEvidence?.level;
-  const since=same?previous.since:now,raw={...op,dbId:same?previous.raw.dbId:undefined,id:same?previous.raw.id:op.id,createdAt:same?previous.raw.createdAt:op.createdAt,validUntil:same?previous.raw.validUntil:op.validUntil};
+  const since=same&&previous.since!=null?previous.since:now,raw={...op,dbId:same?previous.raw.dbId:undefined,id:same?previous.raw.id:op.id,createdAt:same?previous.raw.createdAt:op.createdAt,validUntil:same?previous.raw.validUntil:op.validUntil};
   if(valid.viabilityEvidence&&raw.meanReversionEvidence)raw.meanReversionEvidence={...raw.meanReversionEvidence,...snapshotRange(valid),rangeObservedAt:now};
   const closed=mClosed(signalFeatures,now),structural=raw.strategy==='TREND_PULLBACK'&&(raw.direction==='LONG'?f['15m'].higherLow:f['15m'].lowerHigh);
   const confirmed=c.confirmationMode==='CANDLE_CLOSE'?closed:c.confirmationMode==='STRUCTURAL'?structural&&now-since>=c.confirmationSeconds*1000:now-since>=c.confirmationSeconds*1000;
@@ -172,7 +182,7 @@ function revalidate(op,regime,f,policy,now=Date.now()){
  if(op.confirmation?.mode==='CANDLE_CLOSE'&&!(op.confirmation.candleClosedAt<=now))result.reasons.push('La vela de confirmación actual no cerró');
  if(!op.confirmation?.confirmationAt||op.signalStage==='DETECTED')result.reasons.push('Señal aún no confirmada');
  if(now>=op.validUntil)result.reasons.push('Señal vencida');
- if(result.reasons.length)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:result.reasons.join('; ')};
+ if(result.reasons.length)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:result.reasons.join('; '),viabilityEvidence:result.viabilityEvidence};
  const copy={...op,entryReference:f['5m'].close,regimeConfidence:regime.regimeQuality??regime.confidence,volatility:f['5m'].atrPct,stopDistancePct:Math.abs(f['5m'].close-op.stopPrice)/f['5m'].close*100,expectedRR:(op.targetCandidates[0]-f['5m'].close)*(op.direction==='LONG'?1:-1)/Math.abs(f['5m'].close-op.stopPrice),scoreExpectedRR:result.rr,signalStage:'EXECUTABLE',featuresSnapshot:{...f,exchangeFilters:op.featuresSnapshot?.exchangeFilters||[],policyFingerprint:op.policyFingerprint,setupTrace:op.setupTrace,signalConfirmation:{...op.confirmation,stage:'EXECUTABLE'},breakoutEvidence:op.breakoutEvidence,meanReversionEvidence:op.meanReversionEvidence,exitPolicy:op.exitPolicy},revalidation:{at:now,volume:result.volume,rr:result.rr}};
  if(result.viabilityEvidence){
   copy.featuresSnapshot.viabilityEvidence=result.viabilityEvidence;copy.revalidation.viabilityEvidence=result.viabilityEvidence;

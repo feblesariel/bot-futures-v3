@@ -148,7 +148,7 @@ class MarketService {
     if(rows.length>200)rows.shift();
     this.last.set(symbol,now);this.accepted.set(symbol,now);this.frameUpdated.set(symbol,{...(this.frameUpdated.get(symbol)||{}),'5m':now});this.dataErrors.delete(symbol);
     this.observe();
-    void Promise.resolve().then(()=>this.onTick?.(symbol,row)).catch(error=>this.onStatus?.('TICK_ERROR',error.message,error));
+    void Promise.resolve().then(()=>this.onTick?.(symbol,{...row,eventTime:eventTime||now,observedAt:now})).catch(error=>this.onStatus?.('TICK_ERROR',error.message,error));
   }
   async check() {
     if(!this.active||this.lock)return;

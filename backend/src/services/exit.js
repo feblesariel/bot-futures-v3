@@ -13,12 +13,37 @@ class ExitManager {
     Object.assign(this, { execution, events, onClosed });
     this.busy = new Set();
     this.checkpoints = new Map();
+    this.observedPositions = new Map();
     this.recovered = new Set();
     this.reviewChecks = new Map();
     this.paperRecovery = new (require('./paper-recovery').PaperRecovery)(options.readCandles);
   }
   restorePaper(positions) {
     for (const position of positions) if (position.mode === 'PAPER') this.recovered.add(position.id);
+  }
+  trackPosition(position, now=Date.now()) {
+    if(!position?.managedByBot||position.exitState?.excursion?.frozenAt||!['OPEN_PROTECTED','OPEN_UNPROTECTED','RECONCILING'].includes(position.status))return;
+    const existing=this.observedPositions.get(position.id);
+    if(existing){existing.position=position;return existing;}
+    // Legacy rows have no precise fill boundary: begin new collection at recovery,
+    // retaining only already persisted evidence, never candle extrema/downtime.
+    const fillAt=Date.parse(position.thesis?.entryFilledAt||position.thesis?.initialExecution?.filledAt||'');
+    const point={position,entryAt:Number.isFinite(fillAt)?fillAt:new Date(position.openedAt).getTime(),filledAt:Number.isFinite(fillAt)?Math.max(fillAt,now):now,lastAt:0,excursion:structuredClone(this.checkpoints.get(position.id)?.excursion||position.exitState?.excursion||null)};
+    this.observedPositions.set(position.id,point);return point;
+  }
+  observePrice(symbol, price, at, observedAt=Date.now()) {
+    const staleMs=require('../config').staleMs;
+    if(![price,at,observedAt].every(Number.isFinite)||price<=0||observedAt-at>staleMs||at>observedAt+1000)return;
+    for(const point of this.observedPositions.values()){
+      const p=point.position;
+      if(p.symbol!==symbol||p.status==='CLOSED'||p.exitState?.excursion?.frozenAt||at<=point.filledAt||observedAt<=point.filledAt||at<=point.lastAt)continue;
+      point.lastAt=at;
+      const unit=Math.abs(n(p.entryPrice)-n(p.stopPrice)),r=(price-n(p.entryPrice))*(p.side==='LONG'?1:-1)/unit;
+      if(point.excursion&&r<=point.excursion.maxMfeR&&-r<=point.excursion.maxMaeR)continue;
+      point.excursion=require('./trade-analytics').observeExcursion(point.excursion,{price,entry:n(p.entryPrice),stop:n(p.stopPrice),openedAt:point.entryAt,at,partial:p.partialTaken,target:n(p.targetPrice)});
+      const previous=this.checkpoints.get(p.id),e=point.excursion,entry=n(p.entryPrice),long=p.side==='LONG';
+      this.checkpoints.set(p.id,{values:{mfe:Math.max(n(p.mfe),n(previous?.values?.mfe),e.maxMfeR*unit*n(p.quantity)),mae:Math.max(n(p.mae),n(previous?.values?.mae),e.maxMaeR*unit*n(p.quantity)),highestPrice:Math.max(n(p.highestPrice)||entry,n(previous?.values?.highestPrice)||entry,entry+(long?e.maxMfeR:e.maxMaeR)*unit),lowestPrice:Math.min(n(p.lowestPrice)||entry,n(previous?.values?.lowestPrice)||entry,entry-(long?e.maxMaeR:e.maxMfeR)*unit)},excursion:e,observation:{lastObservedPrice:price,lastObservedAt:new Date(at).toISOString()},at:previous?.at||0});
+    }
   }
   async recoveryGate(position, price, now, currentCandle) {
     if (position.mode !== 'PAPER') return false;
@@ -248,6 +273,7 @@ class ExitManager {
     if(!position)return;
     const point=this.checkpoints.get(position.id);if(!point?.excursion||!position.partialTaken)return;
     point.excursion=require('./trade-analytics').observeExcursion(point.excursion,{price:Number(price),entry:Number(position.entryPrice),stop:Number(position.stopPrice),openedAt:new Date(position.openedAt).getTime(),at:now,partial:true,target:Number(position.targetPrice)});
+    const observed=this.observedPositions.get(position.id);if(observed){observed.position=position;observed.excursion=point.excursion;}
     await this.flush(position);
   }
   runnerReady(position,rules){
@@ -256,7 +282,7 @@ class ExitManager {
   }
   closedObservations(position, closedAt, lastPrice) {
     const cached=this.checkpoints.get(position.id);
-    return require('./trade-analytics').freezePositionExcursion(position,closedAt,lastPrice,cached?.excursion);
+    return require('./trade-analytics').freezePositionExcursion(position,closedAt,lastPrice,this.observedPositions?.get(position.id)?.excursion||cached?.excursion);
   }
   async retainBreakEven(position, r, rules, now) {
     if (!breakEvenEligible(position,r,rules) || breakEvenApplied(position) || position.exitState?.breakEven?.eligible) return;
@@ -280,6 +306,11 @@ class ExitManager {
         where: { mode: (await db.Configuration.findOne({ where: { singletonKey: 1 }, attributes: ["mode"] })).mode, symbol, status: ["OPEN_PROTECTED", "RECONCILING"], managedByBot: true },
       });
       for (let position of positions) {
+        this.trackPosition(position,now);
+        if(recoveryCandle?.eventTime!=null){
+          const at=Number(recoveryCandle.eventTime),receivedAt=Number(recoveryCandle.observedAt??now),boundary=this.observedPositions.get(position.id)?.filledAt;
+          if(![at,receivedAt].every(Number.isFinite)||receivedAt-at>require('../config').staleMs||at>receivedAt+1000||at<=boundary||receivedAt<=boundary)continue;
+        }
         const snapshotRules=position.policySnapshot?.strategyPolicies?.[position.strategy] || position.policySnapshot?.exitRules?.[position.strategy] || {};
         if(position.status==='RECONCILING' && !(position.mode==='LIVE' && position.partialTaken===true &&
           n(position.remainingQuantity)>0 && breakEvenEligible(position,-Infinity,snapshotRules) && !breakEvenApplied(position)))continue;
@@ -312,7 +343,16 @@ class ExitManager {
           ),
         };
         position.set(values);
-        const excursion=require('./trade-analytics').observeExcursion(cached?.excursion||position.exitState?.excursion,{price:n(price),entry,stop:n(position.stopPrice),openedAt:new Date(position.openedAt).getTime(),at:now,partial:position.partialTaken,target:n(position.targetPrice)});
+        const observed=this.observedPositions.get(position.id);
+        const prior=observed?.excursion||cached?.excursion||position.exitState?.excursion;
+        const excursion=require('./trade-analytics').observeExcursion(prior,{price:n(price),entry,stop:n(position.stopPrice),openedAt:observed?.entryAt??new Date(position.openedAt).getTime(),at:Number(recoveryCandle?.eventTime??now),partial:position.partialTaken,target:n(position.targetPrice)});
+        if(observed)observed.excursion=excursion;
+        const acquiredR=Math.max(r,excursion.maxMfeR||0);
+        values.mfe=Math.max(values.mfe,(excursion.maxMfeR||0)*unit*n(position.quantity));
+        values.mae=Math.max(values.mae,(excursion.maxMaeR||0)*unit*n(position.quantity));
+        values.highestPrice=Math.max(high,entry+(long?excursion.maxMfeR:excursion.maxMaeR)*unit);
+        values.lowestPrice=Math.min(low,entry-(long?excursion.maxMaeR:excursion.maxMfeR)*unit);
+        position.set(values);
         this.checkpoints.set(position.id, { values, excursion, observation: { lastObservedPrice: n(price), lastObservedAt: new Date(now).toISOString() }, at: cached?.at || now });
         if (!cached || now - cached.at >= 30000) await this.flush(position);
         const rules =
@@ -336,7 +376,7 @@ class ExitManager {
           }
           if (
             rules.partialAtR &&
-            r >= n(rules.partialAtR) &&
+            acquiredR >= n(rules.partialAtR) &&
             !position.partialTaken
           ) {
             await this.flush(position);
@@ -351,15 +391,15 @@ class ExitManager {
             await this.observePartial(position, price, now);
             if (!position || position.status !== 'OPEN_PROTECTED' || !(n(position.remainingQuantity)>0)) continue;
           }
-          await this.retainBreakEven(position,r,rules,now);
-          if (breakEvenEligible(position,r,rules) && !breakEvenApplied(position)) {
+          await this.retainBreakEven(position,acquiredR,rules,now);
+          if (breakEvenEligible(position,acquiredR,rules) && !breakEvenApplied(position)) {
             const buffer =
                 ((entry * n(position.policySnapshot?.paperFeePct)) / 100) * 2,
               next = long ? entry + buffer : entry - buffer;
             await this.updatePaperStop(position, next, "BREAK_EVEN");
           }
-          if (rules.trailingAtR && r >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
-            const next = this.trailingPrice(position, rules, high, low, r, currentFeatures);
+          if (rules.trailingAtR && acquiredR >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
+            const next = this.trailingPrice(position, rules, values.highestPrice, values.lowestPrice, r, currentFeatures);
             if (Number.isFinite(next))
               await this.updatePaperStop(
                 position,
@@ -382,7 +422,7 @@ class ExitManager {
           // by V3 and every action is confirmed through ExecutionService REST.
           if (
             rules.partialAtR &&
-            r >= n(rules.partialAtR) &&
+            acquiredR >= n(rules.partialAtR) &&
             !position.partialTaken
           ) {
             await this.flush(position);
@@ -390,14 +430,14 @@ class ExitManager {
               position,
               n(rules.partialFraction || 0.5),
               "PARTIAL_TAKE_PROFIT",
-              r,
+              acquiredR,
             );
             position = await db.Position.findByPk(position.id);
             await this.observePartial(position, price, now);
             if (!position || !['OPEN_PROTECTED','RECONCILING'].includes(position.status) || !(n(position.remainingQuantity)>0)) continue;
           }
-          await this.retainBreakEven(position,r,rules,now);
-          if (breakEvenEligible(position,r,rules) && !breakEvenApplied(position)) {
+          await this.retainBreakEven(position,acquiredR,rules,now);
+          if (breakEvenEligible(position,acquiredR,rules) && !breakEvenApplied(position)) {
             const buffer = require('./live-fees').breakEvenBuffer(position);
             if (buffer === null) throw Object.assign(Error('No se puede estimar el buffer de comisiones LIVE.'),{code:'LIVE_FEE_ESTIMATE_INVALID'});
             const next = long ? entry + buffer : entry - buffer;
@@ -413,8 +453,8 @@ class ExitManager {
             position=await db.Position.findByPk(position.id);
           }
           if (!position || position.status!=='OPEN_PROTECTED') continue;
-          if (rules.trailingAtR && r >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
-            const next = this.trailingPrice(position, rules, high, low, r, currentFeatures);
+          if (rules.trailingAtR && acquiredR >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
+            const next = this.trailingPrice(position, rules, values.highestPrice, values.lowestPrice, r, currentFeatures);
             const confirmedStop = n(position.currentStop);
             if (long ? next > confirmedStop : next < confirmedStop)
               await this.execution.replaceLiveStop(position, next, `${rules.trailingMode || 'ATR'}_TRAILING`);

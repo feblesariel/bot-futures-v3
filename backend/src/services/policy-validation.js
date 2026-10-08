@@ -22,6 +22,7 @@ const policyLimits = {
   paperSlippagePct: { min: 0 },
   paperAdaptiveSlippageMaxPct: { min: 0 },
   liveFeeEstimatePct: {exclusiveMinimum:0,max:1},
+  minRiskReward: {min:1.5},
   minimumEffectiveRiskFraction: { exclusiveMinimum: 0, max: 1 },
   correlationThreshold: { exclusiveMinimum: 0, max: 1 },
   minimumSampleSize: { exclusiveMinimum: 0, integer: true },
@@ -45,6 +46,7 @@ function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
     if(typeof policy.learningConfidenceAware!=='boolean')issue('learningConfidenceAware','Debe ser booleano.');
     for(const [name,c] of Object.entries(policy.strategyPolicies||{})){
       if(name==='TREND_PULLBACK'&&c.recoveryFreshnessMinutes==null)issue(name+'.recoveryFreshnessMinutes','La recuperación requiere una vigencia máxima explícita.');
+      if(name==='TREND_PULLBACK'&&['requireLocalMomentumAlignment','requireUnambiguousStructure'].some(field=>c[field]!==true))issue(name,'El impulso local y la estructura no ambigua son obligatorios.');
       if(name==='BREAKOUT'&&(!Number.isFinite(Number(c.viabilityCloseLocation)) || Number(c.viabilityCloseLocation)<.25 || Number(c.viabilityCloseLocation)>=Number(c.minCloseLocation)))issue(name+'.viabilityCloseLocation','El piso de viabilidad debe ser al menos 0.25 e inferior a la referencia de calidad.');
       if(name==='BREAKOUT'&&(!Number.isFinite(Number(c.minExtensionAtr))||Number(c.minExtensionAtr)<.15||Number(c.minExtensionAtr)>Number(c.maxExtensionAtr)))issue(name+'.minExtensionAtr','La extensión mínima debe ser al menos 0.15 ATR e inferior o igual al máximo.');
       if(name==='MEAN_REVERSION'&&(!Number.isFinite(Number(c.maxRangePositionLong))||!Number.isFinite(Number(c.minRangePositionShort))||!(c.maxRangePositionLong>0&&c.maxRangePositionLong<=.35&&c.minRangePositionShort>=.65&&c.minRangePositionShort<1)))issue(name+'.rangePosition','Los extremos viables requieren LONG >0 y <=0.35; SHORT >=0.65 y <1.');

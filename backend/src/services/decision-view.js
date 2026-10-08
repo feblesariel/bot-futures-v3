@@ -27,6 +27,10 @@ titles.EVALUATION_STARTED = 'Evaluación final iniciada';
 Object.assign(titles, { SCORE_RECALCULATED: 'Score recalculado', SCORE_BELOW_THRESHOLD: 'Score insuficiente: continúa en evaluación', POST_TERMINAL_EVIDENCE: 'Evidencia posterior al resultado' });
 Object.assign(resultNames, { REJECTED_INSUFFICIENT_CAPITAL: 'Capital insuficiente', REJECTED_RISK: 'Riesgo bloqueado', REJECTED_RISK_BUDGET: 'Presupuesto de riesgo insuficiente', REJECTED_DIRECTIONAL_RISK: 'Límite de riesgo por dirección', REJECTED_STRATEGY_RISK: 'Límite de riesgo por estrategia', REJECTED_SYMBOL_CONCENTRATION: 'Concentración por contrato', REJECTED_INSUFFICIENT_MEANINGFUL_RISK: 'Riesgo autorizado insuficiente', REJECTED_LOW_RR: 'R:R insuficiente', REJECTED_LIQUIDATION_SAFETY: 'Margen de seguridad de liquidación insuficiente', REJECTED_EXTERNAL_POSITION_CONFLICT: 'Conflicto con posición externa', REJECTED_EXCHANGE_FILTER: 'Restricción del contrato', REJECTED_POST_FILL_RISK: 'Incidencia de riesgo después del fill' });
 Object.assign(resultNames, {
+  PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED: 'El impulso de 15m todavía no acompaña la tendencia',
+  PULLBACK_STRUCTURE_AMBIGUOUS: 'La estructura de 15m es contradictoria',
+  NET_RISK_REWARD_INSUFFICIENT: 'Beneficio neto insuficiente después de costos',
+  ECONOMIC_COST_EVIDENCE_INVALID: 'No se pudieron validar los costos de entrada',
   REJECTED_ENTRY_GUARD: 'Entrada no autorizada',
   REJECTED_ENTRY_NO_FILL: 'Orden sin ejecución',
   REJECTED_PRE_ORDER_RISK: 'Plan de riesgo invalidado',
@@ -128,7 +132,7 @@ function detail(op, decisions = [], candidateEvents = []) {
     regime: { name: op.regime || null, confidence: number(op.features?.regimeEvidence?.quality ?? op.regimeConfidence), heuristic: true }, allocation: evaluatedAllocation ? op.portfolio : null,
     tickSize: op.features?.exchangeFilters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize || null,
     participation: number(op.features?.['5m']?.volumePaceNormalized),
-    technical: { code: history.terminal?.code || op.status, opportunityKey: op.opportunityKey, decisionIds: decisions.map(item => item.id), reasons: reason, candidateId: op.features?.meanReversionEvidence?.candidateId || null },
+    technical: { code: history.terminal?.code || op.status, opportunityKey: op.opportunityKey, decisionIds: decisions.map(item => item.id), reasons: reason, candidateId: op.features?.meanReversionEvidence?.candidateId || null,viabilityEvidence:op.features?.viabilityEvidence||null,economicViability:op.features?.economicViability||null },
     missingEvidence: stored.length ? [] : ['El historial anterior no registra todos los motivos de reset ni cada transición. No disponible la evidencia que no se persistió.'] };
 }
 function queryWhere(bot, query = {}) {

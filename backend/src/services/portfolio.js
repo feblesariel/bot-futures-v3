@@ -182,7 +182,7 @@ class PortfolioRiskEngine {
     if (!Number.isFinite(Number(opportunity.validUntil)) || opportunity.validUntil <= now) return reject('EXPIRED', 'La oportunidad venció o no tiene vencimiento válido.');
     if (opportunity.spreadPct > n(policy.maxSpreadPct)) return reject('REJECTED_SPREAD', 'Spread superior al permitido.');
     if (Math.abs(opportunity.funding) > n(policy.maxFundingAbs ?? 0.002)) return reject('REJECTED_FUNDING', 'Funding extremo.');
-    if ((opportunity.scoreExpectedRR??opportunity.expectedRR) < 1.5) return reject('REJECTED_LOW_RR', 'Relación beneficio/riesgo insuficiente.');
+    if ((opportunity.scoreExpectedRR??opportunity.expectedRR) < (policy.minRiskReward??require('./policy').defaults.minRiskReward)) return reject('REJECTED_LOW_RR', 'Relación beneficio/riesgo insuficiente.');
     const stopPct = Math.abs(opportunity.entryReference - opportunity.invalidationPrice) / opportunity.entryReference;
     if (![opportunity.entryReference, opportunity.invalidationPrice, portfolio.riskBasis, policy.maxLeverage].every(v => Number.isFinite(Number(v)) && Number(v) > 0) || !Number.isInteger(Number(policy.maxLeverage)) || !Number.isFinite(Number(opportunity.expectedRR))) return reject('REJECTED_RISK', 'Entradas de sizing inválidas.');
     if (![portfolio.freeCapital, portfolio.capital].every(v => v != null && Number.isFinite(Number(v)) && Number(v) >= 0)) return reject('REJECTED_RISK', 'Capital de sizing ausente o inválido.');
@@ -336,7 +336,7 @@ class PortfolioRiskEngine {
     const freeAfterFill = Math.max(0, Math.min(n(portfolio.freeCapital) - equityDebit, capitalAfterFill - n(portfolio.usedMargin)));
     const exposure = this.exposure(candidate, policy, portfolio, positions, featureMap);
     const violations = [];
-    if (!(target > 0) || (candidate.direction === 'LONG' ? target <= n(fillPrice) : target >= n(fillPrice)) || !Number.isFinite(actualRR) || actualRR < 1.5) violations.push('INVALID_TARGET_OR_RR');
+    if (!(target > 0) || (candidate.direction === 'LONG' ? target <= n(fillPrice) : target >= n(fillPrice)) || !Number.isFinite(actualRR) || actualRR < (policy.minRiskReward??require('./policy').defaults.minRiskReward)) violations.push('INVALID_TARGET_OR_RR');
     if (actualStopPct < 0.001 || actualStopPct > 0.15) violations.push('INVALID_STOP_DISTANCE');
     if (portfolio.state === 'RISK_LOCKED') violations.push('RISK_LOCKED');
     const requestedRiskUsd = plan?.sizing?.requestedRiskUsd;

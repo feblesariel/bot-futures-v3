@@ -27,7 +27,7 @@ require('./helpers').runIsolatedSuites({
     }
     function tp(engine=new StrategyEngine(),p=policy(),side='LONG'){
      const f=features(),regime=side==='LONG'?trend:{...trend,name:'TREND_DOWN'};
-     const set=price=>{for(const frame of Object.values(f))frame.close=side==='LONG'?price:200-price;if(side==='SHORT')for(const frame of Object.values(f))Object.assign(frame,{ema20:200-101.1,ema50:101,roc5:-.3,rsi:45,recentHigh:101,recentLow:97,higherLow:false,lowerHigh:true});if(side==='SHORT')f['5m'].ema20=99.1;};
+     const set=price=>{for(const frame of Object.values(f))frame.close=side==='LONG'?price:200-price;if(side==='SHORT')for(const frame of Object.values(f))Object.assign(frame,{ema20:200-101.1,ema50:101,ema20Slope:-.3,roc5:-.3,rsi:45,recentHigh:101,recentLow:97,higherLow:false,lowerHigh:true});if(side==='SHORT')f['5m'].ema20=99.1;};
      set(102);engine.detect('TESTUSDT',regime,f,market,p,start);
      set(100.5);f['5m'].roc5=side==='LONG'?-.2:.2;engine.detect('TESTUSDT',regime,f,market,p,start+30000);
      set(101.2);f['5m'].roc5=side==='LONG'?.3:-.3;
@@ -60,7 +60,7 @@ require('./helpers').runIsolatedSuites({
      const before=JSON.stringify(x.engine.alphaPending);
      assert.equal(x.engine.revalidateOpportunity(x.op,trend,x.f,x.p,x.now).valid,false);
      const fallback=policy('TREND_PULLBACK',{strategyPolicies:{TREND_PULLBACK:{requireStructuralSwing:false,allowEma50StructureFallback:true}}});
-     assert.equal(x.engine.revalidateOpportunity(x.op,trend,x.f,fallback,x.now).valid,true);
+     assert.equal(x.engine.revalidateOpportunity(x.op,trend,x.f,fallback,x.now).valid,false);
      assert.equal(JSON.stringify(x.engine.alphaPending),before);
     });
     test('volume pace waits for reliable elapsed time and treats complete candles as raw volume',()=>{
@@ -518,6 +518,84 @@ require('./helpers').runIsolatedSuites({
      const market=new Market({candles:async args=>{assert.equal(args.limit,120);calls++;active++;peak=Math.max(peak,active);await new Promise(resolve=>setImmediate(resolve));active--;return rows;}},()=>{},()=>{});
      await Promise.all(Array.from({length:4},async()=>{while(index<p.topN)await market.hydrate('TEST'+index++);}));
      assert.equal(calls,400);assert.ok(peak<=16);assert.equal(calls*2,800);assert.equal(market.books.size,100);
+    });
+    test('accepted fleeting observations survive Engine coalescing, execute one partial and preserve BE on restart, mirrored',async()=>{
+     for(const side of ['LONG','SHORT']){
+      const x=managedRunner('LIVE'),sign=side==='LONG'?1:-1;
+      Object.assign(x.p,{side,strategy:'TREND_PULLBACK',stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*4,
+       thesis:{...x.p.thesis,entryFilledAt:new Date(start).toISOString()},policySnapshot:policy('TREND_PULLBACK',{strategyPolicies:{TREND_PULLBACK:{timeStopHours:0}}})});
+      x.execution.replaceLiveStop=async(p,next,reason)=>{assert.ok((next-p.currentStop)*sign>0);x.calls.push({reason});await p.update({currentStop:next,exitState:{...p.exitState,stopUpdates:[...p.exitState.stopUpdates,{price:next,reason}]}});};
+      x.manager.trackPosition(x.p,start);
+      const Engine=service('engine'),e=Object.create(Engine.prototype);Object.assign(e,{exits:x.manager,pendingTicks:new Map(),tickBusy:new Set([x.p.symbol])});
+      await e.onTick(x.p.symbol,{close:100+sign*2.5,eventTime:start+1000,observedAt:start+1000});
+      await e.onTick(x.p.symbol,{close:100+sign*.5,eventTime:start+2000,observedAt:start+2000});
+      assert.equal(e.pendingTicks.get(x.p.symbol).close,100+sign*.5);
+      assert.equal(x.manager.observedPositions.get(x.p.id).excursion.reachedR['1.25'],start+1000);
+      await x.manager.onPrice(x.p.symbol,100+sign*.5,start+3000);
+      assert.equal(x.p.partialTaken,true);assert.equal(x.calls.filter(c=>c.reason==='PARTIAL_TAKE_PROFIT').length,1);assert.equal(x.calls.filter(c=>c.reason==='BREAK_EVEN').length,1);
+      assert.equal(x.p.exitState.excursion.maxMfeR,1.25);
+      x.p.status='OPEN_PROTECTED';const restarted=new ExitManager(x.execution,{add:async()=>{}});
+      const partialTime=x.p.exitState.excursion.timings.timeToPartial;
+      await restarted.onPrice(x.p.symbol,100+sign*.5,start+4000);assert.equal(x.calls.filter(c=>c.reason==='PARTIAL_TAKE_PROFIT').length,1);assert.equal(x.p.exitState.excursion.timings.timeToPartial,partialTime);
+     }
+    });
+    test('milestone accumulator rejects pre-fill, stale and duplicate observations, ignores candle extrema and retains unexecuted eligibility',async()=>{
+     const x=managedRunner('LIVE');Object.assign(x.p,{strategy:'TREND_PULLBACK',thesis:{entryFilledAt:new Date(start).toISOString()},policySnapshot:policy()});
+     x.manager.trackPosition(x.p,start);
+     for(const [price,at,seen]of [[103,start-1,start],[103,start,start],[103,start+1,start+60002],[101,start+1000,start+1000],[103,start+999,start+1001]])x.manager.observePrice(x.p.symbol,price,at,seen);
+     assert.equal(x.manager.observedPositions.get(1).excursion.maxMfeR,.5);
+     const original=x.execution.closeLiveFraction;x.execution.closeLiveFraction=async()=>false;
+     x.manager.observePrice(x.p.symbol,102.5,start+2000,start+2000);
+     await x.manager.onPrice(x.p.symbol,101,start+3000,null,null,{high:999,low:1,eventTime:start+3000});
+     assert.equal(x.p.partialTaken,undefined);assert.equal(x.p.exitState.excursion.reachedR['1.25'],start+2000);
+     x.execution.closeLiveFraction=original;const restarted=new ExitManager(x.execution,{add:async()=>{}});
+     await restarted.onPrice(x.p.symbol,101,start+4000);assert.equal(x.p.partialTaken,true);
+     const none=managedRunner('LIVE');none.p.thesis={entryFilledAt:new Date(start).toISOString()};none.manager.trackPosition(none.p,start);
+     await none.manager.onPrice(none.p.symbol,100,start+1000,null,null,{high:999,low:1,eventTime:start-1});assert.equal(none.calls.length,0);
+     await none.manager.onPrice(none.p.symbol,103,start+60002,null,null,{eventTime:start+1,observedAt:start+60002});assert.equal(none.calls.length,0);assert.equal(none.manager.observedPositions.get(1).excursion,null);
+     const legacy=managedRunner('LIVE');Object.assign(legacy.p,{mfe:90,mae:80,highestPrice:109,lowestPrice:92});legacy.manager.trackPosition(legacy.p,start);
+     legacy.manager.observePrice(legacy.p.symbol,101,start+1000,start+1000);const checkpoint=legacy.manager.checkpoints.get(1);
+     assert.deepEqual(checkpoint.values,{mfe:90,mae:80,highestPrice:109,lowestPrice:92});assert.equal(checkpoint.excursion.reachedR['1.25'],undefined,'legacy aggregates cannot invent milestone timestamps');
+    });
+    test('checkpoint retains an ingested milestone through restart before any management evaluation, without inventing a fill',async()=>{
+     const x=managedRunner('LIVE');Object.assign(x.p,{strategy:'TREND_PULLBACK',thesis:{entryFilledAt:new Date(start).toISOString()},policySnapshot:policy()});
+     x.manager.trackPosition(x.p,start);x.manager.observePrice(x.p.symbol,102.5,start+1000,start+1000);
+     await x.manager.flushAll();assert.equal(x.calls.length,0);assert.equal(x.p.partialTaken,undefined);assert.equal(x.p.exitState.excursion.reachedR['1.25'],start+1000);
+     const restarted=new ExitManager(x.execution,{add:async()=>{}});await restarted.onPrice(x.p.symbol,101,start+2000);
+     assert.equal(x.p.partialTaken,true);assert.equal(x.calls.filter(c=>c.reason==='PARTIAL_TAKE_PROFIT').length,1);assert.equal(x.calls.filter(c=>c.reason==='BREAK_EVEN').length,1);
+    });
+    test('Pullback local gates are mirrored, zero is unaligned, and a reset retains the thesis identity',()=>{
+     for(const side of ['LONG','SHORT']){
+      const x=tp(undefined,undefined,side),sign=side==='LONG'?1:-1;
+      const pass=x.engine.revalidateOpportunity(x.op,x.regime,x.f,x.p,x.now);
+      assert.equal(pass.valid,true);assert.equal(pass.opportunity.featuresSnapshot.viabilityEvidence.setup.localMomentumAligned,true);
+      for(const slope of [0,-sign*.3,NaN]){const f=structuredClone(x.f);f['15m'].ema20Slope=slope;const result=x.engine.revalidateOpportunity(x.op,x.regime,f,x.p,x.now);assert.equal(result.valid,false);assert.match(result.reason,/PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED/);}
+      const ambiguous=structuredClone(x.f);ambiguous['15m'].higherLow=true;ambiguous['15m'].lowerHigh=true;
+      const rejected=x.engine.revalidateOpportunity(x.op,x.regime,ambiguous,x.p,x.now);assert.equal(rejected.valid,false);assert.match(rejected.reason,/PULLBACK_STRUCTURE_AMBIGUOUS/);
+      x.f['15m'].ema20Slope=-sign*.3;const before=service('decision-observability').capture(x.engine,'TESTUSDT');
+      const result=x.engine.detectDetailed('TESTUSDT',x.regime,x.f,market,x.p,x.now+1);assert.equal(result.opportunities.length,0);
+      const events=service('decision-observability').confirmationChanges(before,x.engine,result,'TESTUSDT',x.f,x.p,x.now+1);assert.equal(events[0].event.code,'PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED');
+      const waiting=x.engine.alphaPending.get('TESTUSDT:TREND_PULLBACK');assert.equal(waiting.raw.id,x.op.id);assert.equal(waiting.raw.confirmation.confirmationAt,null);
+      x.f['15m'].ema20Slope=sign*.3;assert.equal(x.engine.detect('TESTUSDT',x.regime,x.f,market,x.p,x.now+2).length,0);
+      const restored=x.engine.detect('TESTUSDT',x.regime,x.f,market,x.p,x.now+15002)[0];assert.equal(restored.id,x.op.id);
+     }
+    });
+    test('economic admission uses one minimum, mirrored costs, and all three strategies without changing targets',()=>{
+     const {economicViability}=service('live-fees'),p=mergePolicy();
+     for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const direction of ['LONG','SHORT']){
+      const sign=direction==='LONG'?1:-1,op={strategy,direction,entryReference:100,stopPrice:100-sign*2,targetCandidates:[100+sign*4]};
+      const low=economicViability(op,p);assert.equal(low.accepted,true);assert.ok(low.evidence.expectedNetTargetR>=1.5);assert.ok(low.evidence.expectedEntryFeeUsd>0);assert.equal(low.evidence.expectedFundingCostUsd,null);
+      const high=economicViability(op,{...p,liveFeeEstimatePct:1});assert.equal(high.accepted,false);assert.equal(high.reason,'NET_RISK_REWARD_INSUFFICIENT');
+      assert.equal(economicViability({...op,targetCandidates:[100+sign*2]},p).reason,'REJECTED_LOW_RR');
+      assert.equal(economicViability(op,p,{feeEstimate:{ratePct:0}}).reason,'ECONOMIC_COST_EVIDENCE_INVALID');
+      assert.equal(economicViability(op,p,{liquidity:{accepted:true,expectedPrice:100+sign*.3,source:'PUBLIC_DEPTH_20'}}).accepted,true);
+      const depth=economicViability(op,p,{liquidity:{accepted:true,expectedPrice:100+sign*.45,source:'PUBLIC_DEPTH_20'}});assert.equal(depth.accepted,false);
+      const mr={...op,targetCandidates:[100+sign*3.2]};assert.equal(economicViability(mr,p).evidence.grossRiskReward,1.6000000000000014);
+     }
+     const xaut={direction:'SHORT',entryReference:4109.89,stopPrice:4115.98,targetCandidates:[4097.75]};assert.equal(economicViability(xaut,p).reason,'NET_RISK_REWARD_INSUFFICIENT');
+     const hbar={direction:'SHORT',entryReference:.09265,stopPrice:.09305,targetCandidates:[.09197]};assert.equal(economicViability(hbar,p).reason,'NET_RISK_REWARD_INSUFFICIENT');
+     const exhausted=economicViability({direction:'LONG',entryReference:100,stopPrice:99.9,targetCandidates:[100.2]},{...p,liveFeeEstimatePct:1});assert.ok(exhausted.evidence.expectedNetTargetProfitUsd<=0);assert.equal(exhausted.accepted,false);
+     assert.equal(mergePolicy().policyFingerprint,mergePolicy().policyFingerprint);assert.notEqual(mergePolicy({...p,strategyPolicies:{TREND_PULLBACK:{requireLocalMomentumAlignment:false}}}).policyFingerprint,p.policyFingerprint);
     });
     test('scanner limits accept 100/25 and enforce integer counts and Watch within Top',()=>{
      const p=service('policy').factoryPolicy(),{policyLimits}=service('policy-validation');

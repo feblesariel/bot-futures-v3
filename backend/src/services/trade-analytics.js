@@ -1,4 +1,4 @@
-const levels=[.25,.5,.8,1,1.5,2,3,4];
+const levels=[.25,.5,.8,1,1.25,1.5,1.75,2,3,4];
 function observeExcursion(previous,{price,entry,stop,openedAt,at,partial,target}){
  const state=structuredClone(previous||{maxMfeR:0,maxMaeR:0,reachedR:{},timings:{},source:'OBSERVED_PRICES'}),unit=Math.abs(entry-stop);
  if(state.frozenAt||!(unit>0&&at>=openedAt))return state;

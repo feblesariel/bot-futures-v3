@@ -261,6 +261,10 @@ Régimen incompatible, reinicio o pérdida de contexto invalidan el estado runti
 
 ## 8. Trend Pullback
 
+La admisión exige impulso local **EMA20 slope15m > 0 para LONG y < 0 para SHORT**; cero no está alineado. La estructura 15m debe ser exclusiva: LONG requiere Higher Low y no Lower High; SHORT requiere Lower High y no Higher Low. Ambos requisitos son obligatorios en la policy actual (`requireLocalMomentumAlignment` y `requireUnambiguousStructure`), sin cambiar régimen, Score, pivots ni los demás parámetros.
+
+Se verifican durante confirmación, aprobación y revalidación final con las features hidratadas frescas. Una pérdida temporal de alineación/estructura reinicia la confirmación conservando la misma tesis e identidad de Opportunity mientras sigan vigentes su estructura y TTL. `viabilityEvidence.setup` conserva pendiente, alineación, ambos flags estructurales, exclusividad y timestamps; los motivos son `PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED` y `PULLBACK_STRUCTURE_AMBIGUOUS`.
+
 Busca corrección y recuperación a favor de tendencia. **Sí exige un retroceso histórico observado por el bot**: cercanía a EMA20 no alcanza.
 
 | Condición | Regla de fábrica |
@@ -388,6 +392,12 @@ Antes de planificar y justo antes de ejecutar revalida frescura, elegibilidad, r
 
 ## 14. Risk / portfolio
 
+Las tres estrategias requieren simultáneamente **R:R geométrico ≥ `minRiskReward` (1,5)** y **expected net target R ≥ el mismo mínimo**, con beneficio neto objetivo positivo. No se alteran targets ni fórmulas de stops. El mínimo antes expresado como literal se centraliza en la policy actual.
+
+`expectedNetTargetR = (grossTargetProfitUsd − expectedRoundTripCostsUsd) / initialRiskUsd`. El beneficio bruto usa la referencia de precio; el riesgo usa el precio de entrada estimado y el stop. El slippage adverso de entrada se descuenta una sola vez del beneficio, sin duplicarlo dentro de ese precio. Fees de entrada/salida usan sus notionals respectivos. LIVE reutiliza el floor conservador de fees y, en pre-POST, la mejor tasa ya obtenida por la ejecución existente; nunca presupone fee cero ni agrega consultas privadas. La estimación final reutiliza el VWAP del único depth request de admisión. PAPER reutiliza su modelo de costos de entrada/salida.
+
+No existe un estimador canónico del book futuro al target ni de funding futuro fiable para ese horizonte: en LIVE esos componentes quedan explícitamente `null` y listados como no estimados, sin fabricar valores. El net R estimado es condicionado a los componentes disponibles, no una garantía del resultado. `featuresSnapshot.economicViability` guarda cantidades, precios/timestamp, componentes y fuentes. Se recalcula antes del ENTRY POST y tras las esperas de transporte; `NET_RISK_REWARD_INSUFFICIENT` produce ZERO POST y conserva la semántica de intent no enviado, sin exposición ni retries ciegos.
+
 Moderado es el preset de fábrica. Modificar campos del preset produce una política Personalizada. Riesgos de posición se calculan sobre base operativa autorizada, no todo el wallet ni ganancias flotantes.
 
 | Límite | Conservador | Moderado | Agresivo |
@@ -494,6 +504,10 @@ Reconciliación compara posiciones, órdenes, fills y movimientos con Binance: i
 
 ## 19. Exit manager
 
+Los milestones de gestión usan precios del contrato, conservando la semántica existente; SL/TP duros LIVE siguen usando MARK_PRICE. Cada cierre de vela WS aceptado lleva timestamp del exchange y de recepción. ExitManager acumula sus extremos favorables/adversos **antes de que Engine coalesce la cola**, sólo para posiciones propias conocidas después del fill confirmado. LONG conserva el máximo y SHORT el mínimo; un cruce observado adquiere elegibilidad aunque el precio revierta antes del ciclo de gestión. La ejecución usa el precio actual y las sagas existentes, no un fill ficticio al extremo.
+
+No se usan high/low intrabar que puedan preceder al entry ni se reconstruyen ticks de downtime. Observaciones stale, fuera de orden o anteriores al comienzo confirmado de observación se ignoran. Extremos, timestamps y milestones se guardan con los checkpoints existentes y antes de gestionar el parcial; el restart conserva evidencia ya persistida y sólo acepta nuevas observaciones. En filas antiguas sin timestamp preciso de fill, la nueva colección comienza al recuperar la posición. Elegibilidad, parcial ejecutado y BE confirmado siguen siendo estados distintos: **partial→BE permanece intacto** y cada posición conserva los thresholds de su `policySnapshot` original.
+
 Cada posición conserva su policy de entrada; cambiar configuración no reescribe automáticamente una posición abierta.
 
 | Estrategia | Target final | Parcial | Break-even | Trailing | Time stop |
@@ -543,7 +557,7 @@ En LIVE estar flat no alcanza para reconstruir un trade: confirma órdenes/fills
 
 Guarda entrada esperada/real, salida, cantidad inicial/restante, nocional, margen, leverage, stop inicial/actual, target y riesgo inicial. Conserva tesis, features, Score/desglose, policy, ranking y decisiones, vinculando Opportunity, posición, órdenes y fills.
 
-Registra stop updates, parcial, precios/cantidades de fills, fees, funding, PnL bruto/neto realizado, R, MFE, MAE y close reason. MFE es máxima excursión favorable; MAE, adversa. Se observan únicamente con exposición propia restante, conservan timestamps de extremos y se congelan al fill final confirmado. El cierre filtra observaciones posteriores a su timestamp y considera el precio de cierre confirmado; un checkpoint tardío no sobrescribe el freeze. Los snapshots antiguos sin timestamps no inventan precisión histórica. El muestreo sigue sin reconstruir perfectamente cada movimiento intratick y MFE/MAE no cambian decisiones.
+Registra stop updates, parcial, precios/cantidades de fills, fees, funding, PnL bruto/neto realizado, R, MFE, MAE y close reason. MFE es máxima excursión favorable; MAE, adversa. Se observan únicamente con exposición propia restante, conservan timestamps de extremos y se congelan al fill final confirmado. El cierre filtra observaciones posteriores a su timestamp y considera el precio de cierre confirmado; un checkpoint tardío no sobrescribe el freeze. Los snapshots antiguos sin timestamps no inventan precisión histórica. El muestreo sigue sin reconstruir perfectamente cada movimiento intratick; los cruces favorables observados conservan la elegibilidad de gestión descrita arriba, sin cambiar umbrales ni inferir fills.
 
 `PnL neto = PnL bruto realizado − comisiones + funding firmado`
 
