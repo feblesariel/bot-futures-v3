@@ -2169,6 +2169,15 @@ td:first-child {
 .position-actions-cell .position-actions{justify-content:flex-end;flex-wrap:nowrap}
 .position-pnl-line{display:flex;align-items:baseline;gap:5px;white-space:nowrap}
 .position-roi{font-size:10px;font-weight:400;color:var(--muted)}
+.financial-cell .position-result-r{color:color-mix(in srgb,currentColor 65%,var(--muted))}
+.history-direction{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.history-direction>span{font-size:11px;color:var(--muted)}
+.history-card td:first-child{min-width:0;white-space:normal}
+.history-card td:nth-child(3),.history-close-reason{white-space:normal}
+@media(min-width:541px) and (max-width:900px){
+  .history-direction,.history-card .position-pnl-line{flex-wrap:wrap;row-gap:3px}
+  .history-card th,.history-card td{padding-left:10px;padding-right:10px}
+}
 .position-management-badges{display:flex;flex-direction:column;align-items:flex-start;gap:3px;width:max-content;max-width:260px;font-size:11px;line-height:1.45;color:var(--muted)}
 .position-management-item{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .position-management-partial{font-weight:500;color:color-mix(in srgb,var(--text) 70%,var(--muted))}
@@ -2220,7 +2229,6 @@ td:first-child {
 .financial-secondary dd{margin:0;font-size:15px}
 .financial-costs{border-left:1px solid var(--border);padding-left:40px}
 @media(min-width:601px){td.position-actions-cell{width:1%;text-align:right}}
-@media(min-width:601px){.history-card .table-wrap{overflow-x:auto}.history-card table{min-width:1100px}}
 @media(max-width:1100px){.financial-overview,.financial-footer{gap:24px}.financial-operating,.financial-costs{padding-left:24px}.financial-operating .metric>strong{font-size:20px}.financial-results>div{padding:18px}.financial-card .financial-results dd{font-size:22px}}
 @media(max-width:700px){.card-heading-row>.data-metadata{justify-content:flex-start;margin-left:0}.financial-overview{grid-template-columns:1fr;gap:22px}.financial-card .financial-hero>strong{font-size:42px}.financial-card .financial-hero-long>strong{font-size:30px}.financial-operating{border-left:0;border-top:1px solid var(--border);padding:18px 0 0}.financial-results{grid-template-columns:1fr;gap:10px}.financial-results>div{min-height:108px;gap:10px}.financial-card .financial-results dd{font-size:24px}.financial-footer{grid-template-columns:1fr;gap:18px}.financial-costs{border-left:0;border-top:1px solid var(--border);padding:16px 0 0}}
 :root .workspace-data {

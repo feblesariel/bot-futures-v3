@@ -182,6 +182,8 @@ test('financial product formatting distinguishes loss, native capital, percentag
  assert.equal(format.signedMoney(-.85,'USDT'),'−0,85 USDT');assert.equal(format.signedMoney(1.24,'USDT'),'+1,24 USDT');
  assert.equal(format.bps(20),'20 bps (0,20 %)');assert.equal(format.elapsed(230),'230 ms');assert.equal(format.elapsed(1800),'1,8 s');
  assert.equal(format.money(null),'—');assert.equal(format.bps(null),'—');
+ for(const [code,copy]of [['TAKE_PROFIT','Objetivo de beneficio'],['STOP_LOSS','Límite de pérdida'],['BREAK_EVEN','Punto de equilibrio'],['BREAK_EVEN_CLOSE','Punto de equilibrio'],['TRAILING_STOP','Protección dinámica'],['TIME_STOP','Cierre por tiempo'],['MANUAL','Cierre manual'],['MANUAL_BINANCE_CLOSE','Cierre manual en Binance']])assert.equal(format.status(code),copy);
+ for(const code of ['SAFETY_CLOSE_STOP_REPLACE','SAFETY_FLATTEN_PROTECTION_UNCONFIRMED','SAFETY_FLATTEN_POST_FILL_RISK'])assert.ok(format.status(code).startsWith('Cierre de seguridad'));
 });
 test('engine clock wraps hours into days while position durations retain compact wording',()=>{
   for(const [seconds,text] of [[1445,'00:24:05'],[86399,'23:59:59'],[86400,'1 d 00:00:00'],[98645,'1 d 03:24:05'],[14*86400+18*3600,'14 d 18:00:00']])assert.equal(format.formatRunningTime(seconds),text);

@@ -966,6 +966,31 @@ require('./helpers').runIsolatedSuites({
     const {historyPage,historyWhere}=service('history');
     const bot={mode:'PAPER',settlementAsset:'USDT',paperGeneration:7};
 
+    test('historical ROI is a read-only net return on confirmed initial margin, never remaining margin or notional',()=>{
+      const {projectPositionHistory}=service('position-history');
+      for(const mode of ['PAPER','LIVE'])for(const leverage of [1,3])for(const net of [6,-4,0]){
+        const p={mode,status:'CLOSED',side:'LONG',managedByBot:true,quantity:1,entryPrice:100,leverage,
+          remainingQuantity:0,notional:0,margin:0,grossPnl:net,fees:0,funding:0,netPnl:net,realizedR:net/10,
+          thesis:{initialExecution:{entryPrice:100,quantity:1,notional:100,leverage,margin:100/leverage}}};
+        const before=JSON.stringify(p),detail=projectPositionHistory(p);
+        assert.equal(detail.realizedResult.roiPct,net/(100/leverage)*100,mode+' '+leverage+'x');
+        assert.equal(JSON.stringify(p),before,'projection never changes stored accounting');
+        const page={...p,thesis:undefined,initialMargin:String(100/leverage)};
+        assert.equal(projectPositionHistory(page).realizedResult.roiPct,detail.realizedResult.roiPct,'bounded history evidence matches full detail');
+        const presentation={market:{books:new Map(),fresh:()=>true},universe:{get:()=>null},binance:{filters:new Map()},exits:{checkpoints:new Map()}};
+        assert.equal(service('engine').prototype.positionView.call(presentation,row(page)).realizedResult.roiPct,detail.realizedResult.roiPct,'actual position/history DTO exposes the same read-only field');
+        assert.equal(projectPositionHistory({...p,status:'OPEN_PROTECTED'}).realizedResult.roiPct,null,'floating and final ROI stay separate');
+        assert.equal(projectPositionHistory({...p,netPnl:null,grossPnl:null}).realizedResult.roiPct,null,'missing net result is not invented');
+        assert.equal(projectPositionHistory({...p,netPnl:null}).realizedResult.roiPct,null,'historical ROI waits for the stored final net result');
+      }
+      const legacy={mode:'LIVE',status:'CLOSED',managedByBot:true,side:'LONG',quantity:1,entryPrice:100,leverage:3,
+        remainingQuantity:0,margin:9,netPnl:6,grossPnl:6,fees:0,funding:0,realizedR:.6};
+      assert.equal(projectPositionHistory(legacy).realizedResult.roiPct,null,'current LIVE leverage/margin cannot invent entry history');
+      assert.equal(projectPositionHistory({...legacy,initialMargin:0}).realizedResult.roiPct,null);
+      assert.equal(projectPositionHistory({...legacy,initialMargin:200,funding:null}).realizedResult.roiPct,null,'unknown funding cannot publish a final ROI');
+      assert.equal(projectPositionHistory({...legacy,initialMargin:200,thesis:{commissionAccounting:{status:'PENDING'}}}).realizedResult.roiPct,null,'unvalued commissions cannot publish a final ROI');
+    });
+
     test('history filters remain scoped and date ranges include the full final UTC day',()=>{
       const {base,filtered}=historyWhere(bot,{symbol:' bnb ',strategy:'TREND_PULLBACK',direction:'SHORT',closeReason:'BREAK_EVEN',period:'custom',from:'2026-10-01',to:'2026-10-04'});
       assert.deepEqual(base,{mode:'PAPER',settlementAsset:'USDT',managedByBot:true,status:'CLOSED',paperGeneration:7});

@@ -1,6 +1,6 @@
 import React,{useEffect,useState} from 'react';
 import {useTrading,useApiResource} from '../trading-context';
-import {pnlTone,signedMoney,num,price,status} from '../format';
+import {pnlTone,signedMoney,signedNumber,num,price,status} from '../format';
 import {PageHeader,Card,Badge,DirectionBadge,Button,DataTable,Pagination,DataTimestamp,DataMetadata,EventTimestamp} from './ui';
 import ContractLink from './contract-link';
 import {PositionView} from './futures';
@@ -38,14 +38,17 @@ function HistoryResults({url,data,filtered,setPage,setOptions,children}){
   useEffect(()=>{if(history?.filterOptions)setOptions(history.filterOptions);},[history?.filterOptions,setOptions]);
   return <Card className="history-card" title="Operaciones cerradas" extra={<DataMetadata><Badge tone={data.mode==='LIVE'?'live':'paper'}>{data.mode}</Badge><DataTimestamp timestamp={history?.asOf}/></DataMetadata>}>
     {children}
-    <DataTable headers={['Fecha de cierre','Contrato','Estrategia','Dirección','Entrada','Salida','Apalancamiento','Resultado','R','Motivo de cierre','']}
+    <DataTable headers={['Cierre','Contrato','Estrategia','Dirección','Entrada / Salida','Resultado neto','Motivo de cierre','']}
       loading={!history&&resource.loading} error={resource.error}
       empty={filtered?'No se encontraron operaciones con los filtros seleccionados.':'No hay operaciones cerradas.'}
       rows={(history?.rows||[]).map(position=><tr key={position.id}>
         <td><EventTimestamp timestamp={position.closedAt}/></td><td><ContractLink symbol={position.symbol}/></td><td>{status(position.strategy)}</td>
-        <td><DirectionBadge side={position.side}/></td>
-        <td>{price(position.entryPrice,position.tickSize)}</td><td>{price(position.exitPrice,position.tickSize)}</td><td>{position.initialExposure?.leverage??position.leverage??'—'}×</td>
-        <td className={pnlTone(position.netPnl)}>{signedMoney(position.netPnl,position.settlementAsset)}</td><td>{num(position.realizedR,2,2)}</td><td>{status(position.closeReason)}</td>
+        <td><div className="history-direction"><DirectionBadge side={position.side}/>{(position.initialExposure?.leverage??position.leverage)!=null&&<span>{num(position.initialExposure?.leverage??position.leverage)}×</span>}</div></td>
+        <td><div className="financial-cell">{price(position.entryPrice,position.tickSize)}<small>{price(position.exitPrice,position.tickSize)}</small></div></td>
+        <td className={pnlTone(position.netPnl)}><div className="financial-cell">
+          <div className="position-pnl-line"><span>{signedMoney(position.netPnl,position.settlementAsset)}</span>{position.realizedResult?.roiPct!=null&&Number.isFinite(Number(position.realizedResult.roiPct))&&<span className="position-roi" title="Resultado neto final sobre el margen inicial confirmado">· ROI {signedNumber(position.realizedResult.roiPct,"%")}</span>}</div>
+          <small className="position-result-r">{signedNumber(position.realizedR,"R")}</small>
+        </div></td><td className="history-close-reason">{status(position.closeReason)}</td>
         <td><Button variant="ghost small" onClick={()=>setSelected(position.id)}>Detalle</Button></td>
       </tr>)}/>
     <Pagination page={history?.page||1} pages={history?.pages||1} setPage={setPage}/>

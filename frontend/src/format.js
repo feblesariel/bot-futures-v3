@@ -288,6 +288,7 @@ const labels = {
     "Cierre de seguridad: riesgo fuera de límites tras la entrada.",
   PROTECTION_FAILED: "Protección Binance fallida",
   BREAK_EVEN: "Punto de equilibrio",
+  BREAK_EVEN_CLOSE: "Punto de equilibrio",
   TRAILING_STOP: "Protección dinámica",
   PROTECTED_STOP: "Límite de protección",
   REJECTED_EXTERNAL_POSITION_CONFLICT:

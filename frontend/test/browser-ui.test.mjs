@@ -180,7 +180,13 @@ test(
                 if(u.pathname === '/api/history') {
                   const query=Object.fromEntries(u.searchParams);historyRequests.push(query);
                   let rows=historyEmpty?[]:Array.from({length:21},(_,i)=>({...position,id:i+1,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT',symbol:i===20?'ETHUSDT':'BTCUSDT'}));
-                  if(historyPresentationProbe)rows=rows.map((row,i)=>({...row,side:i%2?'SHORT':'LONG',realizedR:i%2?-.5:.5}));
+                  if(historyPresentationProbe)rows=rows.map((row,i)=>{
+                    const reasons=['TAKE_PROFIT','STOP_LOSS','BREAK_EVEN','MANUAL','TRAILING_STOP','TIME_STOP','SAFETY_CLOSE_STOP_REPLACE','MANUAL_BINANCE_CLOSE'];
+                    const net=[6,-6,.02,-.1,1,0,-1,.1][i%8];
+                    return {...row,side:i%2?'SHORT':'LONG',remainingQuantity:0,netPnl:net,grossPnl:net+.27,realizedR:net/12,
+                      closeReason:reasons[i%8],pnlPct:999,...(i===8?{mode:'LIVE',thesis:undefined}:{}),...(i===9?{netPnl:null,grossPnl:null,realizedR:null}:{})};
+                  });
+                  rows=rows.map(row=>({...row,...require('../../backend/src/services/position-history').projectPositionHistory(row)}));
                   for(const [key,field]of [['symbol','symbol'],['strategy','strategy'],['direction','side'],['closeReason','closeReason']])if(query[key])rows=rows.filter(p=>key==='symbol'?p.symbol.includes(query[key]):p[field]===query[key]);
                   if(query.from)rows=rows.filter(p=>p.closedAt.slice(0,10)>=query.from);if(query.to)rows=rows.filter(p=>p.closedAt.slice(0,10)<=query.to);
                   const total=rows.length,page=Number(query.page||1),pageSize=Number(query.pageSize||20);
@@ -855,8 +861,19 @@ test(
             assert.equal(await evaluate('document.querySelector(".positions-card").innerText.includes("cantidad")'),false,'quantity removed only from open-position table');
             assert.equal(await evaluate('[...document.querySelectorAll(".positions-card tbody tr")].every(e=>e.children[2].innerText.includes("nocional")&&e.children[2].innerText.includes("margen"))'),true,'exposure and margin retained');
             assert.equal(await evaluate('document.querySelectorAll(".positions-card tbody tr")[1].children[4].innerText.includes("−0,50R")'),true,'open R has signed compact notation and exactly two decimals');
-            assert.equal(await evaluate('document.querySelector(".positions-card .position-roi").textContent'),'· — ROI','missing canonical ROI is not reconstructed from PnL or margin');
-          }else assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,2).map(e=>e.children[8].textContent)'),['0,50','-0,50'],'historical R has exactly two decimals');
+            assert.equal(await evaluate('document.querySelector(".positions-card .position-roi").textContent'),'· ROI —','missing canonical ROI is not reconstructed from PnL or margin');
+          }else{
+            assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card th")].map(e=>e.textContent)'),['Cierre','Contrato','Estrategia','Dirección','Entrada / Salida','Resultado neto','Motivo de cierre',''],'history uses eight coherent grouped columns');
+            assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,2).map(e=>e.children[5].querySelector(".position-result-r").textContent)'),['+0,50R','−0,50R'],'historical R is signed and grouped with final net');
+            assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,2).map(e=>e.children[5].querySelector(".position-roi").textContent)'),['· ROI +3,00%','· ROI −3,00%'],'history renders canonical final ROI and ignores floating pnlPct');
+            assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,2).map(e=>e.children[3].textContent)'),['LONG3×','SHORT3×'],'leverage is secondary direction text, not another badge');
+            assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,8).map(e=>e.children[6].textContent)'),['Objetivo de beneficio','Límite de pérdida','Punto de equilibrio','Cierre manual','Protección dinámica','Cierre por tiempo','Cierre de seguridad: fallo de Stop Loss','Cierre manual en Binance'],'human close copies retained');
+            assert.ok(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(8,10).every(e=>!e.children[5].querySelector(".position-roi"))'),'history omits ROI without initial margin or net evidence');
+            assert.equal(await evaluate('document.querySelectorAll(".history-card tbody tr")[9].children[5].innerText'),'—\n—','missing final result/R do not become zero');
+            assert.ok(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,2).every(e=>{const result=e.children[5],r=result.querySelector(".position-result-r");return getComputedStyle(r).color!==getComputedStyle(result).color&&r.getBoundingClientRect().top>=result.querySelector(".position-pnl-line").getBoundingClientRect().bottom;})'),'R stays on the second line with softer result color');
+            assert.ok(await evaluate('(()=>{const root=document.querySelector(".history-card .table-wrap");return root.scrollWidth<=root.clientWidth+2;})()'),'compact history does not force extra horizontal scroll '+width);
+          }
+          assert.ok(await evaluate(`[...document.querySelectorAll('${selector} .financial-cell,${selector} .event-timestamp,${selector} .history-direction')].every(e=>getComputedStyle(e).fontVariantNumeric.includes('tabular-nums'))`),'financial values inherit tabular numbers '+route+' '+width);
           await checkPageFlow(route,width);
           if(process.env.QA_SCREENSHOT_DIR&&[1440,390].includes(width)){
             const clip=await evaluate(`(()=>{const r=document.querySelector('${selector}').getBoundingClientRect();return{x:r.left+scrollX,y:r.top+scrollY,width:r.width,height:Math.min(r.height,1100),scale:1};})()`);
@@ -895,9 +912,9 @@ test(
         assert.ok(await evaluate(`(()=>{const root=document.querySelector('.open-positions-table'),groups=[...root.querySelectorAll('${selector} .position-management-badges')];return groups.every(g=>{const rows=[...g.children].map(e=>e.getBoundingClientRect());return g.getBoundingClientRect().height<=54&&rows.every((r,i)=>i===0||r.top>=rows[i-1].bottom);}) && [...root.querySelectorAll('${selector} .status-dot')].every(e=>{const s=getComputedStyle(e);return s.width==='5px'&&s.height==='5px'&&Number(s.opacity)===.65;});})()`),'compact aligned lines and subtle state dots '+width);
         assert.equal(await evaluate(`document.querySelector('.open-positions-table tbody tr ${selector}').textContent.trim()`),width>1100?'—':'','no-management placeholder preserved '+width);
         if(width<541)assert.ok(await evaluate('[...document.querySelectorAll(".position-management-mobile")].filter(e=>e.children.length).every(e=>e.getBoundingClientRect().top>=Math.max(...[...e.parentElement.children].filter(s=>s!==e).map(s=>s.getBoundingClientRect().bottom)))'),'mobile management sits below SL/TP without squeezing prices');
-        if(width>1100)assert.deepEqual(await evaluate('[...document.querySelectorAll(".open-positions-table th")].slice(4,7).map(h=>h.textContent)'),['PnL no realizado','Protección','Gestión']);
+        if(width>1100)assert.deepEqual(await evaluate('[...document.querySelectorAll(".open-positions-table th")].slice(4,7).map(h=>h.textContent)'),['PnL / ROI','Protección','Gestión']);
         assert.deepEqual(await evaluate('[...document.querySelectorAll(".open-positions-table .position-roi")].map(e=>e.textContent)'),
-          ['· +0,50% ROI','· −1,01% ROI','· +1,50% ROI','· −0,50% ROI'],'canonical margin ROI: signed PAPER/LIVE, 1x/3x '+width);
+          ['· ROI +0,50%','· ROI −1,01%','· ROI +1,50%','· ROI −0,50%'],'canonical margin ROI: signed PAPER/LIVE, 1x/3x '+width);
         assert.deepEqual(await evaluate('[...document.querySelectorAll(".open-positions-table tbody tr")].map(r=>r.children[4].querySelector("small").textContent)'),
           ['+0,23R · Riesgo restante 12,00 USDT','−0,19R · Riesgo restante 12,00 USDT','+0,23R · Riesgo restante 0,00 USDT','−0,27R · Riesgo restante 0,00 USDT'],'R and canonical remaining risk stay distinct '+width);
         assert.deepEqual(await evaluate('[...document.querySelectorAll(".open-positions-table tbody tr")].map(r=>r.children[4].className)'),['positive','negative','positive','negative'],'PnL keeps its sign color '+width);

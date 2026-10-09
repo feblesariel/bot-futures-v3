@@ -136,6 +136,12 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
       p.thesis?.executionState?.exchangeFlatConfirmed!==true || p.thesis?.executionState?.orderResolutionState!=='CLOSE_CONFIRMED' ||
       p.thesis?.executionState?.historicalFillState!=='CONFIRMED' || p.thesis?.executionState?.reconciliationPending) ? 'ACCOUNTING_INCOMPLETE' : null;
   realizedResult.accountingComplete = realizedResult.blockingReason===null;
+  // Read-only return on the confirmed original margin. The paginated history
+  // query exposes the same entry evidence as initialMargin without its JSON.
+  // Never use remaining/closed margin or floating pnlPct for a final return.
+  const roiMargin = positive(p.initialMargin) ?? positive(historical.margin);
+  realizedResult.roiPct = p.status==='CLOSED' && roiMargin!==null && finite(p.netPnl)!==null && realizedResult.netPnl!==null
+    ? realizedResult.netPnl / roiMargin * 100 : null;
   const unrealizedResult = {
     accumulatedNetPnl: realizedResult.netPnl!=null && finite(p.unrealizedPnl)!=null ? realizedResult.netPnl+finite(p.unrealizedPnl) : null,
     pnl: finite(p.unrealizedPnl), quantity: remainingQuantity,
