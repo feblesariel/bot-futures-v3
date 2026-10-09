@@ -103,22 +103,24 @@ export function ManagementBadges({ management, empty = false }) {
   return (
     <div className="position-management-badges" aria-label="Gestión de la posición">
       {partial && (
-        <Badge size="sm" tone="good">
+        <span className="position-management-item position-management-partial">
           Parcial{" "}
           {management.partial.actualPct != null
             ? management.partial.actualPct < 1 ? "<1%" : `${num(management.partial.actualPct, 0)}%`
             : "ejecutado"}
-        </Badge>
+        </span>
       )}
       {breakEven && (
-        <Badge size="sm" tone="good">
+        <span className="position-management-item position-management-active">
+          <span className="status-dot" aria-hidden="true" />
           BE activo
-        </Badge>
+        </span>
       )}
       {trailing && (
-        <Badge size="sm" tone="paper">
+        <span className="position-management-item position-management-active">
+          <span className="status-dot" aria-hidden="true" />
           Trailing activo
-        </Badge>
+        </span>
       )}
     </div>
   );
