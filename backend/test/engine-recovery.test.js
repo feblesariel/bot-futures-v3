@@ -1562,7 +1562,7 @@ require('./helpers').runIsolatedSuites({
     function fixture(saved = {}) {
       const now = Date.now(), events = [], fills = [], orders = [], bot = row({ mode: 'PAPER', state: 'RUNNING', settlementAsset: 'USDT', paperBalance: 1000, policy: {} });
       const position = row({ id: 1, mode: 'PAPER', settlementAsset:'USDT', symbol: 'TESTUSDT', managedByBot: true, status: 'OPEN_PROTECTED', side: 'LONG', strategy: 'TREND_PULLBACK', entryPrice: 100, quantity: 10, remainingQuantity: 5,
-        partialTaken: true, stopPrice: 95, currentStop: 101, targetPrice: 115, margin: 250, notional: 500, highestPrice: 108, lowestPrice: 99, mfe: 80, mae: 10, fees: 0, grossPnl: 0, netPnl: 0,
+        exchangeSnapshot:{tick:'0.01',step:'0.001'},partialTaken: true, stopPrice: 95, currentStop: 101, targetPrice: 115, margin: 250, notional: 500, highestPrice: 108, lowestPrice: 99, mfe: 80, mae: 10, fees: 0, grossPnl: 0, netPnl: 0,
         policySnapshot: { paperFeePct: 0, paperSlippagePct: 0, paperAdaptiveSlippageMaxPct: 0, strategyPolicies: { TREND_PULLBACK: { timeStopHours: 36 } } },
         openedAt: new Date(now - 3600000), updatedAt: new Date(now - 600000), thesis: {}, exitState: { lastObservedAt:new Date(now-600000).toISOString(),lastObservedPrice:105,partialTaken: true, stopUpdates: [{ reason: 'ATR_TRAILING', price: 101 }], excursion: { maxMfeR: 1.6, maxMaeR: .2, reachedR: {}, timings: {}, source: 'OBSERVED_PRICES' } },
         fundingState: { nextFundingTime: now - 600000, intervalHours: 4, rate: .001 }, ...saved });
@@ -1573,7 +1573,7 @@ require('./helpers').runIsolatedSuites({
       const readCandles=async({startTime,endTime})=>Array.from({length:(endTime+1-startTime)/60000},(_,i)=>({openTime:startTime+i*60000,closeTime:startTime+(i+1)*60000-1,low:102,high:106}));
       const eventService = { add: async (...args) => events.push(args) }, execution = new Execution(noNetwork, eventService, noNetwork), exits = new Exit(execution, eventService,()=>{},{readCandles});
       const candle=(price,time)=>({openTime:Math.floor(time/300000)*300000,low:Math.min(price,105),high:Math.max(price,105),close:price});
-      const tick=(price,time=now,manager=exits)=>manager.onPrice(position.symbol,price,time,null,null,candle(price,time));
+      const tick=(price,time=now,manager=exits)=>{manager.marks.set(position.symbol,{price,eventTime:time,receivedAt:time});manager.trackPosition(position,time-1);return manager.onPrice(position.symbol,price,time,null,null,candle(price,time));};
       return { now, bot, position, events, execution, exits, fills, orders, tick, candle };
     }
 

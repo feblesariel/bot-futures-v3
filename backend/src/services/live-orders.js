@@ -53,4 +53,46 @@ function lotQuantity(value, stepSize) {
     throw Object.assign(Error('Cantidad no canónica en unidades de Binance.'),{code:'EXCHANGE_FILTER',postNotSent:true});
   }
 }
-module.exports={protectiveOrders,coversPosition,orderClientId,lotQuantity};
+// Contract metadata is public and shared by both execution adapters.
+function entryProtection(op, exchange) {
+  const filter=exchange.filters?.find(f=>f.filterType==='PRICE_FILTER');
+  const tick=filter?.tickSize||exchange.tick;
+  if(!(Number(tick)>0))throw Object.assign(Error('Falta PRICE_FILTER del contrato.'),{code:'EXCHANGE_FILTER',postNotSent:true});
+  const {quantize}=require('./binance');
+  const prices=[op.stopPrice,op.targetCandidates?.[0]].map(value=>Number(quantize(value,tick,'round')));
+  if(prices.some(value=>!Number.isFinite(value)||value<=0||Number(filter?.minPrice)>0&&value<Number(filter.minPrice)||Number(filter?.maxPrice)>0&&value>Number(filter.maxPrice)))
+    throw Object.assign(Error('Protección fuera de PRICE_FILTER.'),{code:'EXCHANGE_FILTER',postNotSent:true});
+  const sign=op.direction==='LONG'?1:-1;
+  if((Number(op.entryReference)-prices[0])*sign<=0||(prices[1]-Number(op.entryReference))*sign<=0)
+    throw Object.assign(Error('Protección cuantizada inválida.'),{code:'EXCHANGE_FILTER',postNotSent:true});
+  return {stopPrice:prices[0],targetPrice:prices[1],tickSize:tick};
+}
+function reductionQuantity(position, fraction) {
+  const exchange=position.exchangeSnapshot||{},filters=exchange.filters||[];
+  const lot=filters.find(f=>f.filterType==='MARKET_LOT_SIZE'&&Number(f.stepSize)>0)||filters.find(f=>f.filterType==='LOT_SIZE');
+  const step=lot?.stepSize||exchange.step;
+  if(!(Number(step)>0))throw Object.assign(Error('Falta LOT_SIZE para reducir exposición.'),{code:'EXCHANGE_FILTER'});
+  const {quantize}=require('./binance'),remaining=lotQuantity(position.remainingQuantity,step);
+  const quantity=lotQuantity(quantize(remaining.quantity*Math.max(0,Math.min(1,Number(fraction))),step,'floor'),step);
+  if(quantity.steps>remaining.steps||quantity.quantity<Number(lot?.minQty||0)||Number(lot?.maxQty)>0&&quantity.quantity>Number(lot.maxQty))
+    throw Object.assign(Error('Reducción fuera de LOT_SIZE.'),{code:'EXCHANGE_FILTER'});
+  return {...quantity,remainingQuantity:Number((remaining.quantity-quantity.quantity).toPrecision(15))};
+}
+// Only preparation/check failures that explicitly prove zero dispatch may
+// settle another downsize. Never retry an exchange POST or a committed fill.
+async function settleFinalAdmission(check,commit,onPrepared=()=>{}) {
+  for(let attempt=0;attempt<4;attempt++){
+    let executionStarted=false;
+    try{
+      const prepared=await check.prepare?.();onPrepared(prepared);check();
+      executionStarted=true;return await commit();
+    }
+    catch(error){
+      if(!executionStarted)error.postNotSent=true;
+      if(error.postNotSent!==true||error.admissionReason!=='FINAL_QUANTITY_CHANGED')throw error;
+      if(attempt===3)throw Object.assign(Error('La cantidad final no se estabilizó antes de ejecutar.'),{
+        code:'REJECTED_ENTRY_ADMISSION',admissionReason:'FINAL_QUANTITY_UNSTABLE',postNotSent:true});
+    }
+  }
+}
+module.exports={protectiveOrders,coversPosition,orderClientId,lotQuantity,entryProtection,reductionQuantity,settleFinalAdmission};

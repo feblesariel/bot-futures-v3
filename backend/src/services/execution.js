@@ -135,6 +135,9 @@ class ExecutionService {
   }
   paperFill(op, policy) {
     const cost = paperExecutionPrice(op.entryReference, op.direction, policy, op, 'ENTRY');
+    // Never simulate a better entry than the public book used for admission.
+    const vwap=Number(op.executionLiquidity?.expectedPrice),sign=op.direction==='LONG'?1:-1;
+    if(vwap>0&&(vwap-cost.price)*sign>0){cost.price=vwap;cost.slippagePct=(vwap/op.entryReference-1)*sign*100;cost.referenceSource='PUBLIC_DEPTH_VWAP';}
     return { entry: cost.price, slippagePct: cost.slippagePct, cost };
   }
   async open(op, plan, policy, mode, exchange, riskContext = {}) {
@@ -154,29 +157,8 @@ class ExecutionService {
         throw Object.assign(Error("Ya existe una posición en este símbolo."), {
           code: "REJECTED_EXPOSURE",
         });
-      let paperFill = null;
-      if (mode === "PAPER") {
-        paperFill = this.paperFill(op, policy);
-        const risk = this.portfolio?.validatePostFill({
-          ...riskContext,
-          op,
-          fillPrice: paperFill.entry,
-          entryCommission: paperFill.entry * n(plan.quantity) * n(policy.paperFeePct) / 100,
-          quantity: plan.quantity,
-          leverage: plan.leverage,
-          policy,
-          exchange,
-          plan,
-        });
-        if (risk && !risk.accepted)
-          throw Object.assign(
-            Error(
-              `Fill PAPER rechazado por límites: ${risk.violations.join(", ")}.`,
-            ),
-            { code: "REJECTED_POST_FILL_RISK", risk },
-          );
-        paperFill.risk = risk;
-      }
+      const protection=require('./live-orders').entryProtection(op,exchange);
+      op.stopPrice=protection.stopPrice;op.targetCandidates[0]=protection.targetPrice;op.referenceTarget=protection.targetPrice;
       const position = await db.Position.create({
         mode,
         paperGeneration: mode === 'PAPER' ? n((await db.Configuration.findOne({ where: { singletonKey: 1 } })).paperGeneration) : 0,
@@ -198,7 +180,7 @@ class ExecutionService {
         plannedRiskUsd: plan.riskUsd,
         initialRiskUsd: plan.riskUsd,
         openedAt: new Date(),
-        thesis: { opportunity: op, allocation: plan, ...(mode==='LIVE'?{orderNamespace:randomUUID(),
+        thesis: { opportunity: op, allocation: plan, orderNamespace:randomUUID(), ...(mode==='LIVE'?{
           accountingPeriod:{generation:riskContext.portfolio?.accountingGeneration || 1,
             initialEquity:riskContext.portfolio?.initialEquity ?? null,startedAt:riskContext.portfolio?.accountingStartedAt ?? null}}: {}) },
         policySnapshot: structuredClone(policy),
@@ -210,11 +192,11 @@ class ExecutionService {
           intervalHours: op.fundingIntervalHours || 8,
           intervalSource: op.fundingIntervalSource || 'ESTIMATED_8H',
         },
-        exchangeSnapshot: mode === 'PAPER' ? { filters: exchange.filters || [], tick: exchange.tick, step: exchange.step } : {},
+        exchangeSnapshot: { filters: exchange.filters || [], tick: exchange.tick, step: exchange.step },
       });
       try {
         if (mode === "PAPER")
-          await this.openPaper(position, op, plan, policy, paperFill);
+          await this.openPaper(position, op, plan, policy);
         else await this.openLive(position, op, plan, exchange, riskContext);
         await this.events.add(
           "POSITION_OPENED",
@@ -224,7 +206,7 @@ class ExecutionService {
         );
         return position;
       } catch (error) {
-        if (mode === 'LIVE' && error.postNotSent) {
+        if (error.postNotSent) {
           // The ENTRY intent was never dispatched. No lookup/flatten is needed;
           // preserve the intent and a terminal, zero-exposure local outcome.
           await position.update({status:'ENTRY_FAILED',remainingQuantity:0,quantity:0,notional:0,margin:0,
@@ -260,6 +242,7 @@ class ExecutionService {
                 .catch(() => {});
             }
         }
+        if(position.status==='CLOSED')throw error;
         await position.update({
           status: mode === "LIVE" ? "RECONCILING" : "ERROR",
           thesis: { ...position.thesis, executionFailure: {...position.thesis?.executionFailure,code:error.code || 'UNKNOWN', message:error.message, at:new Date().toISOString()} },
@@ -268,18 +251,46 @@ class ExecutionService {
       }
     });
   }
-  async openPaper(position, op, plan, policy, fill) {
+  async openPaper(position, op, plan, policy) {
+    const intent=await db.Order.create({positionId:position.id,mode:'PAPER',symbol:position.symbol,kind:'ENTRY',
+      clientOrderId:orderClientId(position,'ENTRY'),status:'SUBMITTING',side:op.direction,quantity:plan.quantity,filledQuantity:0});
+    const params={quantity:plan.quantity,newClientOrderId:intent.clientOrderId};
+    let check;
+    try {
+      if(!this.entryAdmission)throw Object.assign(Error('Falta la admisión final canónica.'),{code:'REJECTED_ENTRY_ADMISSION',admissionReason:'ADMISSION_MISSING',postNotSent:true});
+      try{check=await this.entryAdmission(position,params,intent);}
+      catch(error){throw Object.assign(error,{postNotSent:true});}
+      await require('./live-orders').settleFinalAdmission(check,()=>this.commitPaperFill(position,op,plan,policy,intent,params,check));
+      const risk=this.portfolio?.validatePostFill({...check.riskContext,op,fillPrice:position.entryPrice,quantity:position.quantity,
+        leverage:position.leverage,entryCommission:position.entryFee,policy,plan});
+      if(risk){await position.update({thesis:{...position.thesis,postFillRisk:risk}});
+        if(!risk.accepted){await this.closePaper(position,op.entryReference,'POST_FILL_RISK',1,op);
+          throw Object.assign(Error('Fill simulado fuera de límites; cierre de seguridad confirmado.'),{code:'REJECTED_POST_FILL_RISK',risk});}}
+    } catch(error){
+      if(error.postNotSent)await intent.update({status:'NOT_SENT',filledQuantity:0});
+      throw error;
+    }
+  }
+  async commitPaperFill(position,op,plan,policy,intent,params,check) {
+    await this.paperTransaction(async transaction=>{
+      const bot=await db.Configuration.findOne({where:{singletonKey:1},transaction,lock:transaction.LOCK.UPDATE});
+      if(bot.mode!=='PAPER'||bot.state!=='RUNNING')throw Object.assign(Error('Motor detenido antes del fill simulado.'),{code:'REJECTED_ENTRY_ADMISSION',admissionReason:'ENGINE_OR_CONFIGURATION_CHANGED',postNotSent:true});
+      const owned=await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE});
+      const durable=await db.Order.findOne({where:{clientOrderId:intent.clientOrderId,positionId:position.id},transaction,lock:transaction.LOCK.UPDATE});
+      if(bot.mode!=='PAPER'||bot.state!=='RUNNING'||!owned?.managedByBot||owned.status!=='PENDING_ENTRY'||durable?.status!=='SUBMITTING')
+        throw Object.assign(Error('Ownership/admisión PAPER perdida antes del fill.'),{code:'REJECTED_ENTRY_ADMISSION',admissionReason:'OWNERSHIP_OR_ADMISSION_LOST',postNotSent:true});
+      // No await between the last common check and the first exposure write.
+      check.verifyFinancialState?.(bot);check();
+      const fill=this.paperFill(op,policy);
     const entryFilledAt=new Date().toISOString();
     const entry = n(fill.entry),
-      qty = n(plan.quantity),
+      qty = n(params.quantity),
       fee = (entry * qty * n(policy.paperFeePct)) / 100,
       risk = Math.abs(entry - n(op.stopPrice)) * qty,
       initialExecution = { entryPrice: entry, quantity: qty, notional: entry * qty, margin: entry * qty / n(plan.leverage), leverage: plan.leverage, riskUsd: risk, entryCost: fill.cost, source: 'CONFIRMED_PAPER_FILL' };
-    await this.paperTransaction(async (transaction) => {
-      const bot = await db.Configuration.findOne({ where: { singletonKey: 1 }, transaction, lock: transaction.LOCK.UPDATE });
-      if (bot.mode !== 'PAPER' || bot.state !== 'RUNNING') throw Object.assign(Error('Entradas PAPER detenidas antes del fill.'), {code:'REJECTED_ENTRY_GUARD'});
       await position.update(
         {
+          quantity:qty,remainingQuantity:qty,
           entryPrice: entry,
           actualSlippagePct: fill.slippagePct,
           notional: entry * qty,
@@ -300,9 +311,9 @@ class ExecutionService {
         { paperBalance: n(bot.paperBalance) - fee },
         { transaction },
       );
-      let entryOrder;
+      let entryOrder=intent;
+      await intent.update({status:'FILLED',quantity:qty,filledQuantity:qty,averagePrice:entry},{transaction});
       for (const [kind, price, status] of [
-        ["ENTRY", entry, "FILLED"],
         ["SL", op.stopPrice, "ACTIVE"],
         ["TP", op.targetCandidates[0], "ACTIVE"],
       ]) {
@@ -319,11 +330,10 @@ class ExecutionService {
             filledQuantity: kind === "ENTRY" ? qty : 0,
             averagePrice: kind === "ENTRY" ? entry : null,
             stopPrice: kind === "ENTRY" ? null : price,
-            workingType: "CONTRACT_PRICE",
+            workingType: "MARK_PRICE",
           },
           { transaction },
         );
-        if (kind === "ENTRY") entryOrder = order;
       }
       await db.Fill.create(
         {
@@ -344,6 +354,40 @@ class ExecutionService {
       );
     });
     this.onEntryFilled?.(position);
+  }
+  async recoverPaperPending() {
+    const pending=await db.Position.findAll({where:{mode:'PAPER',managedByBot:true,status:'PENDING_ENTRY'}});
+    for(const candidate of pending){
+      if(candidate.mode!=='PAPER'||candidate.status!=='PENDING_ENTRY')continue;
+      await this.paperTransaction(async transaction=>{
+        const p=await db.Position.findByPk(candidate.id,{transaction,lock:transaction.LOCK.UPDATE});
+        if(!p?.managedByBot||p.mode!=='PAPER'||p.status!=='PENDING_ENTRY')return;
+        const fills=await db.Fill.findAll({where:{positionId:p.id,mode:'PAPER'},transaction,lock:transaction.LOCK.UPDATE});
+        const orders=await db.Order.findAll({where:{positionId:p.id,mode:'PAPER'},transaction,lock:transaction.LOCK.UPDATE});
+        const entry=orders.find(o=>o.kind==='ENTRY'&&o.status==='FILLED');
+        const confirmed=fills.filter(f=>entry&&f.orderId===entry.id),qty=confirmed.reduce((sum,f)=>sum+n(f.quantity),0);
+        const validFills=confirmed.length===fills.length&&confirmed.every(f=>f.mode==='PAPER'&&f.commission!=null&&
+          f.commissionAsset===(p.settlementAsset||'USDT')&&[n(f.price),n(f.quantity),new Date(f.executedAt).getTime(),n(f.commission)].every(Number.isFinite)&&n(f.price)>0&&n(f.quantity)>0&&n(f.commission)>=0);
+        if(entry&&validFills&&qty>0&&n(p.leverage)>0&&Math.abs(qty-n(entry.filledQuantity))<1e-10&&
+          ['SL','TP'].every(kind=>orders.some(o=>o.kind===kind&&o.status==='ACTIVE'&&o.workingType==='MARK_PRICE'&&n(o.stopPrice)==n(kind==='SL'?p.currentStop||p.stopPrice:p.targetPrice)))){
+          const price=confirmed.reduce((sum,f)=>sum+n(f.price)*n(f.quantity),0)/qty;
+          const fee=confirmed.reduce((sum,f)=>sum+n(f.commission),0),risk=Math.abs(price-n(p.stopPrice))*qty;
+          await p.update({status:'OPEN_PROTECTED',entryPrice:price,quantity:qty,remainingQuantity:qty,
+            notional:price*qty,margin:price*qty/n(p.leverage),initialRiskUsd:risk,plannedRiskUsd:risk,entryFee:fee,fees:fee,netPnl:-fee,
+            thesis:{...p.thesis,entryFilledAt:new Date(Math.max(...confirmed.map(f=>new Date(f.executedAt).getTime()))).toISOString(),
+              entryFilledAtSource:'DURABLE_PAPER_FILL',pendingEntryRecovery:{status:'CONFIRMED_FILL_RESTORED',at:new Date().toISOString()}}},{transaction});
+        }else if(!fills.length&&!orders.some(o=>n(o.filledQuantity)>0)){
+          await p.update({status:'ENTRY_FAILED',quantity:0,remainingQuantity:0,notional:0,margin:0,plannedRiskUsd:0,initialRiskUsd:0,
+            closedAt:new Date(),closeReason:'ENTRY_NOT_SENT',thesis:{...p.thesis,pendingEntryRecovery:{status:'ABORTED_NO_FILL',at:new Date().toISOString()},
+              executionState:{orderStatus:'NOT_SENT',exposure:'NONE',fillConfirmed:false,reconciliationPending:false}}},{transaction});
+          await db.Order.update({status:'NOT_SENT',filledQuantity:0},{where:{positionId:p.id,mode:'PAPER',kind:'ENTRY'},transaction});
+        }else{
+          await p.update({status:'MANUAL_REVIEW_REQUIRED',thesis:{...p.thesis,pendingEntryRecovery:{status:'INCONSISTENT_DURABLE_EVIDENCE',at:new Date().toISOString()}}},{transaction});
+        }
+        await db.Event.create({mode:'PAPER',type:'PAPER_PENDING_ENTRY_RECOVERED',level:p.status==='MANUAL_REVIEW_REQUIRED'?'ERROR':'INFO',
+          message:`${p.symbol}: recovery de intent PAPER sin inferir fills.`,metadata:{positionId:p.id,status:p.status,evidence:p.thesis.pendingEntryRecovery}},{transaction});
+      });
+    }
   }
   async confirmProtections(position, kinds) {
     let lastReadCode=null;
@@ -411,6 +455,9 @@ class ExecutionService {
       await this.events.add('LIVE_FEE_ESTIMATE_FALLBACK',`${position.symbol}: no se pudo consultar la tasa de comisión futura; se usa el límite conservador V3.`, 'WARN',{positionId:position.id,code:error.code||'BINANCE_READ_ERROR'});
     }
     await position.update({thesis:{...position.thesis,liveFeeEstimate:require('./live-fees').liveFeeEstimate(commissionRate,position.policySnapshot.liveFeeEstimatePct)}});
+    // Account-specific fees can only strengthen the common floor; normalized
+    // capability inputs apply through the same authority in either mode.
+    exchange.accountCapabilities={...exchange.accountCapabilities,feeEstimate:position.thesis.liveFeeEstimate};
     const long = op.direction === "LONG",
       entryResult = await this.order(position, "ENTRY", {
           type: "MARKET",
@@ -560,7 +607,9 @@ class ExecutionService {
         const bot = await db.Configuration.findOne({ where: { singletonKey: 1 }, transaction, lock: transaction.LOCK.UPDATE });
         current = await db.Position.findByPk(position.id, { transaction, lock: transaction.LOCK.UPDATE });
         if (!current || current.managedByBot === false || current.strategy === 'IMPORTED' || current.mode !== 'PAPER' || current.status !== 'OPEN_PROTECTED') return false;
-        const remaining = n(current.remainingQuantity), qty = remaining * Math.max(0, Math.min(1, fraction));
+        if(reason==='PARTIAL_TAKE_PROFIT'&&current.partialTaken)return false;
+        const reduction=require('./live-orders').reductionQuantity(current,fraction);
+        const remaining = n(current.remainingQuantity), qty = reduction.quantity;
         if (qty <= 0) return false;
         const policy = current.policySnapshot || {},
           cost = paperExecutionPrice(price, current.side, policy, executionContext || { ...(current.thesis?.opportunity || {}), source: 'ENTRY_SNAPSHOT_FALLBACK' }, 'EXIT'),
@@ -571,7 +620,7 @@ class ExecutionService {
         const nextNet = n(current.netPnl) + gross - fee,
           nextGross = n(current.grossPnl) + gross,
           nextFees = n(current.fees) + fee,
-          nextQty = final ? 0 : remaining - qty,
+          nextQty = final ? 0 : reduction.remainingQuantity,
           nextRisk = final
             ? 0
             : (n(current.plannedRiskUsd) * nextQty) / remaining,
@@ -720,10 +769,8 @@ class ExecutionService {
         throw Error("Posición importada: sólo lectura.");
       if (current.partialTaken || current.status !== 'OPEN_PROTECTED' || require('./stop-replacement').active(current.thesis?.stopReplacement)) return false;
       if((await db.Order.findAll({where:{...liveExecutionState.pendingWhere,positionId:current.id},attributes:['kind','status']})).some(liveExecutionState.unresolved))return false;
-      const qty = await this.binance.qQty(
-        current.symbol,
-        n(current.remainingQuantity) * fraction,
-      );
+      const contract=await this.binance.exchange(current.symbol,{requireTrading:false});
+      const qty = require('./live-orders').reductionQuantity({...current.toJSON(),exchangeSnapshot:contract},fraction).text;
       if (n(qty) <= 0) throw Error("Cantidad parcial inválida.");
       // A confirmed intent survives a crash before the Position update. Reuse it;
       // the deterministic identity also makes an ambiguous intent lookup-only.

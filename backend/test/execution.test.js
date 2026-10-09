@@ -24,10 +24,10 @@ require('./helpers').runIsolatedSuites({
         snapshot:()=>({globalFresh:[...fresh.keys()].filter(s=>market.diagnose(s).fresh).length>fresh.size/2})};
       Object.assign(e,{market,execution,entryAdmissions:new Map(),entryAdmissionEpoch:0,stateEpoch:0,opportunityHandoffs:new Set([op.id]),
         config:async()=>bot,liveAccount:{updatedAt:new Date(now)},lastReconciliation:new Date(now),financial:async()=>({}),
-        portfolio:{state:async()=>({riskBasis:100}),plan:()=>({...plan,accepted:risk}),validatePostFill:()=>({accepted:true})},features:new Map(),persistenceHealth:()=>({snapshot:()=>({state:'HEALTHY'})}),
+        portfolio:{exposure:()=>({maxCorrelation:0}),state:async()=>({riskBasis:100}),plan:()=>({...plan,accepted:risk}),validatePostFill:()=>({accepted:true})},features:new Map(),learning:new (service('learning'))(),persistenceHealth:()=>({snapshot:()=>({state:'HEALTHY'})}),
         validateOpportunity:proposal=>({valid:!proposal.lifecycleTerminal&&proposal.validUntil>Date.now(),status:'EXPIRED'}),
         liveRecoveryBlocker:()=>e.lastMismatchEventAt?{reason:'EXPOSURE_MISMATCH'}:null});
-      const admission={op,plan,policy:{},exchange:{step:'0.02'},revision:1,stateEpoch:0,epoch:0,symbolRevision:0};e.entryAdmissions.set(op.id,admission);
+      const admission={op,plan,policy:{},exchange:{step:'0.02',tick:'0.0001'},revision:1,stateEpoch:0,epoch:0,symbolRevision:0};e.entryAdmissions.set(op.id,admission);
       b.entryAdmission=(...args)=>e.prepareEntryAdmission(...args);
       resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>bot},Opportunity:{findByPk:async()=>persisted},
         Position:{findByPk:async id=>positions.find(p=>p.id===id),findAll:async()=>positions,count:async()=>0,
@@ -49,7 +49,7 @@ require('./helpers').runIsolatedSuites({
       });
       execution.openLive=async p=>{await execution.order(p,'ENTRY',{type:'MARKET',side:'BUY',quantity:'2'});await p.update({status:'OPEN_PROTECTED'});};
       b.poll=async(_,orderId,id)=>({orderId,clientOrderId:id,status:'FILLED',executedQty:'2',avgPrice:'2'});
-      const open=()=>execution.open(op,plan,{maxOpenPositions:15},'LIVE',{});
+      const open=()=>execution.open(op,plan,{maxOpenPositions:15},'LIVE',{tick:'0.0001',step:'0.02'});
       return {b,e,execution,op,plan,bot,market,fresh,revisions,frames,events,orders,positions,posts,lookup,open,
         mutate:fn=>mutation=fn,transportMutate:fn=>transportMutation=fn,postFail:error=>postFailure=error,risk:value=>risk=value,persist:value=>persisted=value};
     }
@@ -363,7 +363,7 @@ require('./helpers').runIsolatedSuites({
       const execution=new Execution(noNetwork,events,telegram);
       execution.openPaper=async p=>p.update({status:'OPEN_PROTECTED'});
       const policy=mergePolicy({maxOpenPositions:1}),op={symbol:'FIRSTUSDT',settlementAsset:'USDT',direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104],funding:0},plan={quantity:1,notional:100,margin:100,leverage:1,riskUsd:2};
-      const first=execution.open(op,plan,policy,'PAPER',{});
+      const first=execution.open(op,plan,policy,'PAPER',{tick:'0.00000001',step:'0.001'});
       await assert.rejects(execution.open({...op,symbol:'SECONDUSDT'},plan,policy,'PAPER',{}),{code:'EXECUTION_LOCKED'});
       release();await first;assert.equal(positions.length,1);
       await assert.rejects(execution.open({...op,symbol:'SECONDUSDT'},plan,policy,'PAPER',{}),{code:'REJECTED_MAX_POSITIONS'});
@@ -382,7 +382,7 @@ require('./helpers').runIsolatedSuites({
         const op={id:'episode-signal-A',dbId:1,symbol:'1000SHIBUSDT',strategy:'BREAKOUT',settlementAsset:'USDT',direction:'SHORT',
           entryReference:.005429,stopPrice:.00545,targetCandidates:[.005387],funding:0};
         const plan={quantity:1000,notional:5.429,margin:5.429,leverage:1,riskUsd:.021};
-        const first=execution.open(op,plan,policy,mode,{});
+        const first=execution.open(op,plan,policy,mode,{tick:'0.00000001',step:'0.001'});
         await assert.rejects(execution.open({...op,id:'episode-signal-B'},plan,policy,mode,{}),{code:'EXECUTION_LOCKED'});
         release();await first;
         await assert.rejects(execution.open({...op,id:'episode-signal-C'},plan,policy,mode,{}),{code:'REJECTED_EXPOSURE'});
@@ -390,10 +390,13 @@ require('./helpers').runIsolatedSuites({
       }
     });
     test('PAPER balance is read under transaction lock, inside accounting queue',async()=>{
-      let balance=1000,lockedReads=0,id=0;
-      resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{async findOne(options){assert.equal(options.lock,'UPDATE');lockedReads++;return {mode:'PAPER',state:'RUNNING',paperBalance:balance,async update(next){balance=next.paperBalance;}};}},Order:{async create(v){return {id:++id,...v};}},Fill:{async create(){}}});
-      const execution=new Execution(noNetwork,events,telegram),policy=mergePolicy({paperFeePct:.04}),plan={quantity:1,leverage:1},op={direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104]};
-      await Promise.all([1,2].map(id=>execution.openPaper(row({id,symbol:'TEST'+id,settlementAsset:'USDT',thesis:{}}),op,plan,policy,{entry:100,slippagePct:0})));
+      let balance=1000,lockedReads=0,id=0;const orders=[],positions=[];
+      resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{async findOne(options){assert.equal(options.lock,'UPDATE');lockedReads++;return {mode:'PAPER',state:'RUNNING',paperBalance:balance,async update(next){balance=next.paperBalance;}};}},
+        Position:{findByPk:async id=>positions.find(p=>p.id===id)},Order:{create:async v=>{const o=row({id:++id,...v});orders.push(o);return o;},findOne:async({where})=>orders.find(o=>o.clientOrderId===where.clientOrderId)},Fill:{async create(){}}});
+      const execution=new Execution(noNetwork,events,telegram),policy=mergePolicy({paperFeePct:.04,paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0}),plan={quantity:1,leverage:1},op={direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104]};
+      execution.entryAdmission=async()=>Object.assign(()=>({}),{prepare:async()=>{}});
+      for(const id of [1,2])positions.push(row({id,managedByBot:true,status:'PENDING_ENTRY',symbol:'TEST'+id,settlementAsset:'USDT',thesis:{}}));
+      await Promise.all(positions.map(p=>execution.openPaper(p,op,plan,policy)));
       assert.equal(lockedReads,2);assert.ok(Math.abs(balance-999.92)<1e-9);
     });
     test('an uncertain persisted order is never POSTed again',async()=>{
@@ -414,9 +417,9 @@ require('./helpers').runIsolatedSuites({
       await assert.rejects(execution.closePaper({id:4,mode:'PAPER',managedByBot:false,strategy:'IMPORTED'},100),{code:'IMPORTED_READ_ONLY'});
     });
     test('STOP received before PAPER fill prevents all financial mutations',async()=>{
-      resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{async findOne(){return {mode:'PAPER',state:'STOPPED'};}}});
-      const execution=new Execution(noNetwork,events,telegram);
-      await assert.rejects(execution.openPaper(row({id:1,symbol:'TEST',thesis:{}}),{direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104]},{quantity:1,leverage:1},mergePolicy(),{entry:100,slippagePct:0}),{code:'REJECTED_ENTRY_GUARD'});
+      resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{async findOne(){return {mode:'PAPER',state:'STOPPED'};}},Order:{create:async values=>row(values)}});
+      const execution=new Execution(noNetwork,events,telegram);execution.entryAdmission=async()=>Object.assign(()=>({}),{prepare:async()=>{}});
+      await assert.rejects(execution.openPaper(row({id:1,symbol:'TEST',thesis:{}}),{direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104]},{quantity:1,leverage:1},mergePolicy()),{code:'REJECTED_ENTRY_ADMISSION',postNotSent:true,admissionReason:'ENGINE_OR_CONFIGURATION_CHANGED'});
     });
     test('a queued PAPER mutation is rejected if database ownership is lost',async()=>{
       const config=require('../src/config');let release,transactions=0;
@@ -1232,7 +1235,7 @@ require('./helpers').runIsolatedSuites({
       resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({mode:'LIVE'})},
         Position:{findAll:async()=>['OPEN_PROTECTED','RECONCILING'].includes(p.status)?[p]:[],findByPk:async()=>p},
         Order:{findAll:async({where})=>orders.filter(o=>(!where.kind||o.kind===where.kind)&&(!where.status||typeof where.status!=='string'||o.status===where.status))}});
-      e.binance={qQty:async(_symbol,qty)=>String(qty)};
+      e.binance={exchange:async()=>({step:'0.001',tick:'0.0001'}),qQty:async(_symbol,qty)=>String(qty)};
       e.order=async(_p,kind,params,identity)=>{assert.equal(kind,'PARTIAL');assert.equal(identity,'strategy-partial');calls.push('PARTIAL');
         const order=row({kind,status:'FILLED',filledQuantity:params.quantity,exchangeOrderId:'123'});orders.push(order);
         return {remote:{status:'FILLED',executedQty:params.quantity,orderId:'123'}};};
@@ -1339,7 +1342,7 @@ require('./helpers').runIsolatedSuites({
         stopPrice: '0.089423101254', currentStop: '0.089423101254', targetPrice: '0.2',
         quantity: 100, remainingQuantity: 50, partialTaken: true, highestPrice: .090404632403,
         lowestPrice: .090404632403, mfe: 0, mae: 0, openedAt: new Date(now),
-        policySnapshot: { paperFeePct: .045, strategyPolicies: { MEAN_REVERSION: { breakEvenAtR: 1 } } },
+        policySnapshot: { liveFeeEstimatePct:.045,paperFeePct: .045, strategyPolicies: { MEAN_REVERSION: { breakEvenAtR: 1 } } },
         exchangeSnapshot: { filters: [{ filterType: 'PRICE_FILTER', tickSize: '0.00001000' }] },
         thesis: {}, exitState: {}, ...overrides,
       };
@@ -1370,7 +1373,8 @@ require('./helpers').runIsolatedSuites({
       const eventService = { add: async (...args) => events.push(args) };
       const execution = new Execution(noNetwork, eventService, noNetwork);
       execution.closePaper = async () => assert.fail('No fills or closes in stop tests');
-      return { now, stored, read, events, writes, eventService, execution, manager: new ExitManager(execution, eventService) };
+      const manager=new ExitManager(execution,eventService);manager.marks.set('ZAMAUSDT',{price:stored.side==='LONG'?.1:.08,eventTime:now,receivedAt:now});
+      return { now, stored, read, events, writes, eventService, execution, manager };
     }
 
     test('ZAMA DECIMAL/JSON regression: BE emits once and 100 subsequent ticks write nothing', async () => {
@@ -1470,7 +1474,7 @@ require('./helpers').runIsolatedSuites({
         findOrCreate:async({where,defaults})=>{const existing=orders.find(o=>matches(o,where));if(existing)return[existing,false];const o=row({...defaults,...where});orders.push(o);return[o,true];},
         update:async(values,{where})=>{for(const o of orders.filter(o=>matches(o,where)))await o.update(values);}
       }});
-      const b={assertTrading:async()=>{},assertPositionExposure:async()=>{},get:async()=>({}),signedTime:async()=>Date.now(),qPrice:async(_s,v)=>Number(v).toFixed(1),exchange:async()=>({tick:'0.1',filters:[{filterType:'PRICE_FILTER',minPrice:'0.1',maxPrice:'1000'}]}),markPrice:async()=>({markPrice:'110'}),positions:async()=>remotePosition?[remotePosition]:[],openOrders:async()=>[...remote.values()].filter(o=>o.status==='NEW'),
+      const b={assertTrading:async()=>{},assertPositionExposure:async()=>{},get:async()=>({}),signedTime:async()=>Date.now(),qPrice:async(_s,v)=>Number(v).toFixed(1),exchange:async()=>({tick:'0.1',step:'0.001',filters:[{filterType:'PRICE_FILTER',minPrice:'0.1',maxPrice:'1000'}]}),markPrice:async()=>({markPrice:'110'}),positions:async()=>remotePosition?[remotePosition]:[],openOrders:async()=>[...remote.values()].filter(o=>o.status==='NEW'),
         safetyLookup:async(_s,id)=>remote.get(id)||null,
         safetyCancel:async o=>{cancels.push(o.clientOrderId);if(options.cancelError)throw Object.assign(Error('cancel'),{code:options.cancelError});remote.set(o.clientOrderId,{...o,status:'CANCELED'});if(options.cancelTimeout)throw Object.assign(Error('timeout'),{code:'ETIMEDOUT'});},
         safetyWrite:async(params,_p,purpose)=>{posts.push(params);assert.equal(orders.find(o=>o.clientOrderId===params.newClientOrderId).status,'SUBMITTING');

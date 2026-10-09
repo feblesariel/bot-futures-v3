@@ -278,11 +278,13 @@ class PortfolioRiskEngine {
     return { accepted: true, quantity, notional: actualNotional, margin, leverage, riskUsd: actualRisk, riskPct: actualRisk / portfolio.riskBasis * 100, stopDistancePct: stopPct * 100, qualityMultiplier, volatilityMultiplier, correlationMultiplier, drawdownMultiplier: portfolio.multiplier, historicalMultiplier, liquidityMultiplier, exposure, sizing, reason: `Riesgo solicitado ${requestedRiskUsd.toFixed(4)}, autorizado ${actualRisk.toFixed(4)} (${sizing.bindingConstraint}); leverage mínimo ${leverage}x.` };
   }
 
-  preparePaperPlan(op, plan, policy, portfolio, positions, featureMap, exchange = {}) {
+  prepareAdmissionPlan(op, plan, policy, portfolio, positions, featureMap, exchange = {}) {
     if (!plan.accepted) return plan;
-    const cost = require('./paper-costs').paperExecutionPrice(op.entryReference, op.direction, policy, op, 'ENTRY');
+    const economic = require('./live-fees').economicViability(op, policy, {quantity:plan.quantity,liquidity:op.executionLiquidity,feeEstimate:exchange.accountCapabilities?.feeEstimate});
+    if(!economic.accepted)return {...plan,accepted:false,reason:economic.reason,economicViability:economic.evidence};
+    const cost = {price:economic.evidence.expectedEntryPrice,model:'CANONICAL_ADMISSION',feeRatePct:economic.evidence.feeRatePct};
     const fill = cost.price, stop = n(op.stopPrice || op.invalidationPrice), unit = Math.abs(fill - stop);
-    const debitPerQty = fill * n(policy.paperFeePct) / 100 + Math.max(0, (fill - op.entryReference) * (op.direction === 'LONG' ? 1 : -1));
+    const debitPerQty = fill * cost.feeRatePct / 100 + Math.max(0, (fill - op.entryReference) * (op.direction === 'LONG' ? 1 : -1));
     const exposure = this.exposure(op, policy, portfolio, positions, featureMap);
     const budgetBase = Math.min(n(portfolio.riskBasis), n(portfolio.capital), n(portfolio.botEquity ?? portfolio.capital), n(portfolio.accountEquity ?? portfolio.capital));
     const caps = [
@@ -295,7 +297,7 @@ class PortfolioRiskEngine {
     ];
     // q*stopUnit <= (basis - q*knownDebit)*cap - existingRisk.
     // Solving for q reserves entry commission + adverse mark without relaxing
-    // the cap. This anticipates our deterministic PAPER model, not a live fill.
+    // the cap. Both adapters reserve the same public VWAP and conservative admission fee.
     const bounds = caps.map(([key,pct,used]) => [key, Math.max(0,budgetBase*pct/100-used)/(unit+debitPerQty*pct/100)]);
     const limits = exchangeLimits(exchange, plan.notional);
     const step = n(limits.lot?.stepSize || 0.001);
@@ -303,20 +305,19 @@ class PortfolioRiskEngine {
     for (const [key,maximum] of bounds) if(maximum<qty){qty=maximum;constraint=key;}
     const capitalQty = Math.max(0,Math.min(n(portfolio.freeCapital),n(portfolio.capital)-n(portfolio.usedMargin))) / (fill/plan.leverage+debitPerQty);
     if(capitalQty<qty){qty=capitalQty;constraint='AVAILABLE_CAPITAL';}
-    qty = Math.floor(qty/step+1e-9)*step;
+    qty = exchangeQuantity(qty,limits.lot?.stepSize||exchange.step);
     const authorizedRiskUsd = Math.abs(op.entryReference-stop)*qty;
     const sizing = {...plan.sizing,bindingConstraint:constraint,authorizedRiskUsd,effectiveRiskPct:authorizedRiskUsd/portfolio.riskBasis*100,effectiveRiskFraction:authorizedRiskUsd/plan.sizing.requestedRiskUsd,
       quantity:qty,authorizedNotional:qty*op.entryReference,estimatedEntryCost:cost,estimatedPostFillRiskUsd:qty*unit,estimatedEquityDebit:qty*debitPerQty,estimatedPostFillBudgetByConstraint:Object.fromEntries(bounds.map(([key,value])=>[key,value*unit])),
       executionCostRiskReductionUsd:plan.riskUsd-authorizedRiskUsd};
     sizing.bindingConstraints = [...new Set([...sizing.bindingConstraints,constraint])];
-    if(sizing.effectiveRiskFraction+1e-10<sizing.minimumEffectiveRiskFraction) return {accepted:false,reason:'REJECTED_INSUFFICIENT_MEANINGFUL_RISK',riskLockReason:'INSUFFICIENT_MEANINGFUL_RISK',detail:'El riesgo restante después de reservar costos de entrada PAPER no conserva la fracción mínima solicitada.',exposure,sizing};
-    let leverage=1;
-    while(leverage<plan.leverage && qty*(fill/leverage+debitPerQty)>portfolio.freeCapital+1e-8)leverage++;
+    if(sizing.effectiveRiskFraction+1e-10<sizing.minimumEffectiveRiskFraction) return {accepted:false,reason:'REJECTED_INSUFFICIENT_MEANINGFUL_RISK',riskLockReason:'INSUFFICIENT_MEANINGFUL_RISK',detail:'El riesgo restante después de reservar costos de admisión no conserva la fracción mínima solicitada.',exposure,sizing};
+    const leverage=plan.leverage;
     Object.assign(sizing,{leverage,margin:qty*op.entryReference/leverage});
     const result={...plan,quantity:qty,notional:qty*op.entryReference,margin:sizing.margin,leverage,riskUsd:authorizedRiskUsd,riskPct:sizing.effectiveRiskPct,sizing};
-    const checked=this.validatePostFill({op,plan:result,fillPrice:fill,quantity:qty,leverage,entryCommission:fill*qty*n(policy.paperFeePct)/100,policy,portfolio,positions,featureMap,exchange});
-    if(!checked.accepted)return {...result,accepted:false,reason:checked.reason,detail:`Fill PAPER estimado inseguro: ${checked.violations.join(', ')}.`,estimatedPostFill:checked};
-    return {...result,estimatedPostFill:checked,reason:`Riesgo solicitado ${sizing.requestedRiskUsd.toFixed(4)}, autorizado ${authorizedRiskUsd.toFixed(4)} (${constraint}); costos PAPER reservados; leverage mínimo ${leverage}x.`};
+    const checked=this.validatePostFill({op,plan:result,fillPrice:fill,quantity:qty,leverage,entryCommission:fill*qty*cost.feeRatePct/100,policy,portfolio,positions,featureMap,exchange});
+    if(!checked.accepted)return {...result,accepted:false,reason:checked.reason,detail:`Admisión estimada insegura: ${checked.violations.join(', ')}.`,estimatedPostFill:checked};
+    return {...result,estimatedPostFill:checked,reason:`Riesgo solicitado ${sizing.requestedRiskUsd.toFixed(4)}, autorizado ${authorizedRiskUsd.toFixed(4)} (${constraint}); costos de admisión reservados; leverage mínimo ${leverage}x.`};
   }
 
   validatePostFill({ opportunity, op, fillPrice, quantity, leverage, policy, portfolio, positions, featureMap, exchange = {}, entryCommission = 0, plan = null }) {

@@ -41,7 +41,10 @@ class BinanceService{
     }
   }
   candles(args){return this.read('futuresCandles',args,true);}
+  async markCandles(args){const rows=await this.publicRest(`/fapi/v1/markPriceKlines?${new URLSearchParams(args)}`);
+    return rows.map(row=>({openTime:Number(row[0]),high:Number(row[2]),low:Number(row[3]),close:Number(row[4]),closeTime:Number(row[6])}));}
   candlesWs(symbol,interval,callback,onError){return observe('binance-ws','futuresCandles','fstream.binance.com',()=>require('./candle-stream')(symbol,interval,callback,onError));}
+  markPriceWs(symbol,callback,onError){return observe('binance-ws','markPrice','fstream.binance.com',()=>require('./candle-stream').markStream(symbol,callback,onError));}
   async publicRest(path){for(let attempt=0;attempt<3;attempt++){if(this.cooldownUntil>Date.now())throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);try{this.publicRequestCount=(this.publicRequestCount||0)+1;const result=await observe('binance-rest','publicRest','fapi.binance.com',async()=>(await axios.get(`https://fapi.binance.com${path}`,{timeout:12000})).data,attempt);this.publicReadHealth={ok:true,at:new Date().toISOString()};return result;}catch(error){this.responseFailure(error);this.publicReadHealth={ok:false,at:new Date().toISOString()};const status=error.response?.status;if(status===429||status===418){throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);}if(attempt===2||!(status>=500||['ETIMEDOUT','ECONNRESET','EAI_AGAIN','ENOTFOUND','ENETUNREACH'].includes(error.code)))throw fail('No se pudieron obtener datos públicos de Binance.','BINANCE_PUBLIC_ERROR',503);await (this.readWait||wait)(400*2**attempt);}}}
   exchangeInfo(){return this.read('futuresExchangeInfo',{},true);}
   tickerBulk(){return this.publicRest('/fapi/v1/ticker/24hr');}
@@ -241,22 +244,16 @@ class BinanceService{
         try{
           // TLS was acquired without flushing headers. Persist a final downsize
           // before rebuilding the signed request path; then release it atomically.
-          for(let attempt=0;attempt<4;attempt++){
-            const finalQuery=await check.prepare?.();
+          await require('./live-orders').settleFinalAdmission(check,()=>{
             if(finished)return;
+            dispatched=true;request.end(); // No await after this final coherent check.
+          },finalQuery=>{
+            if(finished)throw Object.assign(fail('Transporte cerrado antes de autorizar.','REJECTED_ENTRY_ADMISSION'),{postNotSent:true});
             if(finalQuery){
               if(request.headersSent)throw fail('Headers de entrada enviados antes de autorización.','REJECTED_ENTRY_ADMISSION');
               request.path=`/fapi/v1/order?${finalQuery}`;
             }
-            try{check();}
-            catch(error){
-              if(error.admissionReason!=='FINAL_QUANTITY_CHANGED')throw error;
-              if(attempt<3)continue;
-              throw Object.assign(fail('La cantidad final no se estabilizó antes de POST.','REJECTED_ENTRY_ADMISSION'),{admissionReason:'FINAL_QUANTITY_UNSTABLE'});
-            }
-            dispatched=true;request.end(); // No await after this final coherent check.
-            return;
-          }
+          });
         }
         catch(error){finished=true;error.postNotSent=true;request.destroy(error);reject(error);return;}
       };

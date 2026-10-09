@@ -88,13 +88,15 @@ require('./helpers').runIsolatedSuites({
         sequelize:{ transaction:async (options, work) => (work || options)({ LOCK:{ UPDATE:'UPDATE' } }) },
         Configuration:{ findOne:async () => bot },
         Position:{ count:async ({where}) => positions.filter(p=>p.status!=='CLOSED'&&(!where.symbol||p.symbol===where.symbol)).length, create:async value => {const p=row({id:positions.length+1,managedByBot:true,grossPnl:0,funding:0,...structuredClone(value)});positions.push(p);return p;},findByPk:async id=>positions.find(p=>p.id===id),findAll:async ({where})=>positions.filter(p=>!where.symbol||p.symbol===where.symbol) },
-        Order:{ create:async value=>{const o=row({id:orders.length+1,...value});orders.push(o);return o;},update:async()=>{} },
+        Order:{ create:async value=>{const o=row({id:orders.length+1,...value});orders.push(o);return o;},findOne:async({where})=>orders.find(o=>o.clientOrderId===where.clientOrderId),update:async()=>{} },
         Fill:{create:async value=>{const f=row({id:fills.length+1,...value,realizedPnl:value.realizedPnl||0});fills.push(f);return f;}},
         FinancialAccount:{findOne:async()=>({id:1}),findOrCreate:async()=>[ledger]},
         RiskState:{findOrCreate:async()=>[row({baseEquity:1000,peakEquity:1000,state:'NORMAL'})]},
       });
       const execution = new Execution(noNetwork,events,{async send() {}}), exits = new ExitManager(execution,events);
-      const open = async (symbol='TESTUSDT', side='LONG') => execution.open({symbol,strategy:'TREND_PULLBACK',settlementAsset:'USDT',direction:side,entryReference:100,stopPrice:side==='LONG'?98:102,targetCandidates:[side==='LONG'?110:90],funding:0}, { quantity:2,notional:200,margin:100,leverage:2,riskUsd:4 }, policy,'PAPER',{});
+      // Accounting fixture mocks admission; parity suite exercises the real guard.
+      execution.entryAdmission=async()=>Object.assign(()=>({}),{prepare:async()=>{}});exits.marks.set('TESTUSDT',{price:105,eventTime:Date.now(),receivedAt:Date.now()});exits.marks.set('OTHERUSDT',{price:95,eventTime:Date.now(),receivedAt:Date.now()});
+      const open = async (symbol='TESTUSDT', side='LONG') => execution.open({symbol,strategy:'TREND_PULLBACK',settlementAsset:'USDT',direction:side,entryReference:100,stopPrice:side==='LONG'?98:102,targetCandidates:[side==='LONG'?110:90],funding:0}, { quantity:2,notional:200,margin:100,leverage:2,riskUsd:4 }, policy,'PAPER',{tick:'0.01',step:'0.001'});
       const snapshot = async (price=100, now=new Date()) => {
         const active=positions.filter(p=>p.status==='OPEN_PROTECTED'), views=active.map(p=>positionMetrics(p,price,true));
         const floating=views.reduce((s,p)=>s+p.unrealizedPnl,0),margin=active.reduce((s,p)=>s+Number(p.margin),0);
@@ -725,7 +727,7 @@ require('./helpers').runIsolatedSuites({
       execution.commissionResolver=resolver;
       execution.protectionWait=async()=>{};
       const policy=mergePolicy({settlementAsset:'USDC',maxOpenPositions:3}),op={symbol:'SOLUSDC',settlementAsset:'USDC',direction:'SHORT',strategy:'MEAN_REVERSION',entryReference:121.59,stopPrice:122.26,targetCandidates:[120.23]},plan={quantity:0.37,notional:44.9883,margin:44.9883,leverage:1,riskUsd:0.2463};
-      return{execution,positions,intents,fills,sent,records,remotes,open:(riskContext={})=>execution.open(op,plan,policy,'LIVE',{},riskContext),params:{op,plan,policy}};
+      return{execution,positions,intents,fills,sent,records,remotes,open:(riskContext={})=>execution.open(op,plan,policy,'LIVE',{tick:'0.01',step:'0.01'},riskContext),params:{op,plan,policy}};
     }
     test('LIVE entry persists its accounting generation without changing financial execution or historical policy',async()=>{
       for(const generation of [1,2]){

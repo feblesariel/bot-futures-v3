@@ -222,15 +222,18 @@ require('./helpers').runIsolatedSuites({
      const calls=[],events={add:async()=>{}},execution=new (service('execution'))(noNetwork,events,{send:async()=>{}});
      resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({mode})},Position:{findAll:async()=>p.status==='OPEN_PROTECTED'?[p]:[],findByPk:async()=>p},Order:{findAll:async()=>[],update:async()=>{}}});
      execution.closePaper=async(position,price,reason,fraction=1)=>{calls.push({reason,fraction});await position.update({remainingQuantity:position.remainingQuantity*(1-fraction),partialTaken:fraction<1||position.partialTaken,status:fraction<1?'OPEN_PROTECTED':'CLOSED'});};
-     execution.binance={qQty:async(symbol,qty)=>String(qty)};
+     execution.binance={exchange:async()=>({step:'0.001',tick:'0.0001'}),qQty:async(symbol,qty)=>String(qty)};
      execution.order=async(position,kind,params)=>{assert.equal(kind,'PARTIAL');assert.equal(params.type,'MARKET');assert.equal(params.reduceOnly,true);calls.push({reason:'PARTIAL_TAKE_PROFIT',fraction:Number(params.quantity)/Number(position.remainingQuantity)});return {remote:{status:'FILLED',executedQty:params.quantity}};};
      execution.replaceLiveStop=async(position,next,reason)=>{assert.ok(next>Number(p.currentStop));calls.push({reason});await p.update({currentStop:next,exitState:{...p.exitState,stopUpdates:[...p.exitState.stopUpdates,{price:next,reason}]}});};
-     return {p,calls,execution,manager:new ExitManager(execution,events)};
+     const manager=new ExitManager(execution,events),onPrice=ExitManager.prototype.onPrice;
+     // Explicit mark observations and deterministic clock for this management fixture.
+     const tick=async function(symbol,price,now,...rest){this.marks.set(symbol,{price,eventTime:now,receivedAt:now});this.trackPosition(p,start);const wall=Date.now;Date.now=()=>now;try{return await onPrice.call(this,symbol,price,now,...rest);}finally{Date.now=wall;}};
+     manager.onPrice=tick;return {p,calls,execution,manager,tick};
     }
     test('productive PAPER runner takes a single partial, protects and trails beyond the traditional target after restart',async()=>{
      const x=managedRunner('PAPER');await x.manager.onPrice(x.p.symbol,102,start+1000,{'15m':{atr:.5}});
-     assert.equal(x.calls.length,1);assert.equal(x.p.partialTaken,true);assert.equal(x.p.currentStop,100);assert.equal(x.p.exitState.excursion.timings.timeToPartial,1);
-     const restarted=new ExitManager(x.execution,{add:async()=>{}});
+     assert.equal(x.calls.length,1);assert.equal(x.p.partialTaken,true);assert.equal(x.p.currentStop,100.06);assert.equal(x.p.exitState.excursion.timings.timeToPartial,1);
+     const restarted=new ExitManager(x.execution,{add:async()=>{}});restarted.onPrice=x.tick;
      await restarted.onPrice(x.p.symbol,105,start+2000,{'15m':{atr:.5}});
      assert.equal(x.calls.length,1);assert.equal(x.p.status,'OPEN_PROTECTED');assert.equal(x.p.currentStop,104.5);
      await restarted.onPrice(x.p.symbol,104,start+3000,{'15m':{atr:.5}});
@@ -546,7 +549,7 @@ require('./helpers').runIsolatedSuites({
       const quality=q=>({regimeConfidence:q,volatilitySuitability:q,setupQuality:q,momentumQuality:q,structureQuality:q,expectedRR:3*q/100,scoreExpectedRR:3*q/100,liquidityQuality:q,spreadPct:.12*(1-q/100),funding:(1-q/100)/500,holdingHorizonHours:8,volumeQuality:q});
       const signal={id:'threshold-'+strategy,symbol:'TESTUSDT',strategy,direction:'LONG',regime:'TREND_UP',...quality(phase==='BELOW_ADMISSION'?threshold-.01:threshold),entryReference:100,stopPrice:98,invalidationPrice:98,targetCandidates:[104],featuresSnapshot:{},validUntil:Date.now()+60000};
       resetModels({Position:{findAll:async()=>[],findOne:async()=>null}});
-      Object.assign(e,{config:async()=>bot,binance:{exchangeWithBrackets:async()=>({}),executionLiquidity:async()=>({accepted:true,at:Date.now(),worstPrice:100,maxSlippagePct:.12})},reconcileLive:async()=>{},fail:async error=>{throw error;},features:new Map(),opportunities:new Map(),market:{lock:false},closeAll:{busy:false},learning:new Learning(),learningStatistics:async()=>{e.cachedLearning={stats:[]};},financial:async()=>({}),validateOpportunity:op=>{if(planned&&phase==='BELOW_FINAL')Object.assign(op,quality(threshold-.01));return {valid:true};},observeOpportunity:(op,event)=>observed.push(event),rejectOpportunity:async(op,status)=>rejected.push(status),journal:async()=>{},finalizeOpportunity:async()=>{},universe:{get:()=>({})},strategies:{context:()=>({holdPosition(){}}),pullbackTrace:{states:new Map()}},portfolio:{state:async()=>({}),exposure:()=>({maxCorrelation:0}),plan:()=>{planned=true;return {accepted:true,quantity:1};}},execution:{open:async()=>{opened.push(strategy);return {id:1};}}});
+      Object.assign(e,{config:async()=>bot,binance:{exchange:async()=>({tick:'0.01',step:'0.001'}),exchangeWithBrackets:async()=>({}),executionLiquidity:async()=>({accepted:true,at:Date.now(),worstPrice:100,maxSlippagePct:.12})},reconcileLive:async()=>{},fail:async error=>{throw error;},features:new Map(),opportunities:new Map(),market:{lock:false},closeAll:{busy:false},learning:new Learning(),learningStatistics:async()=>{e.cachedLearning={stats:[]};},financial:async()=>({}),validateOpportunity:op=>{if(planned&&phase==='BELOW_FINAL')Object.assign(op,quality(threshold-.01));return {valid:true};},observeOpportunity:(op,event)=>observed.push(event),rejectOpportunity:async(op,status)=>rejected.push(status),journal:async()=>{},finalizeOpportunity:async()=>{},universe:{get:()=>({tick:'0.01',step:'0.001'})},strategies:{context:()=>({holdPosition(){}}),pullbackTrace:{states:new Map()}},portfolio:{state:async()=>({}),exposure:()=>({maxCorrelation:0}),plan:()=>{planned=true;return {accepted:true,quantity:1};}},execution:{open:async()=>{opened.push(strategy);return {id:1};}}});
       await e.decide(signal);
       assert.equal(opened.length,phase==='AT_THRESHOLD'?1:0,strategy+' '+phase);assert.deepEqual(rejected,phase==='AT_THRESHOLD'?[]:['REJECTED_LOW_SCORE']);
       assert.equal(observed.find(event=>event.type==='EVALUATION_STARTED').evidence.policySnapshot.minScore,threshold);
@@ -670,7 +673,7 @@ require('./helpers').runIsolatedSuites({
       const low=economicViability(op,p);assert.equal(low.accepted,true);assert.ok(low.evidence.expectedNetTargetR>=1.5);assert.ok(low.evidence.expectedEntryFeeUsd>0);assert.equal(low.evidence.expectedFundingCostUsd,null);
       const high=economicViability(op,{...p,liveFeeEstimatePct:1});assert.equal(high.accepted,false);assert.equal(high.reason,'NET_RISK_REWARD_INSUFFICIENT');
       assert.equal(economicViability({...op,targetCandidates:[100+sign*2]},p).reason,'REJECTED_LOW_RR');
-      assert.equal(economicViability(op,p,{feeEstimate:{ratePct:0}}).reason,'ECONOMIC_COST_EVIDENCE_INVALID');
+      assert.equal(economicViability(op,p,{feeEstimate:{ratePct:0}}).evidence.feeRatePct,p.liveFeeEstimatePct,'zero cannot weaken the canonical floor');
       assert.equal(economicViability(op,p,{liquidity:{accepted:true,expectedPrice:100+sign*.3,source:'PUBLIC_DEPTH_20'}}).accepted,true);
       const depth=economicViability(op,p,{liquidity:{accepted:true,expectedPrice:100+sign*.45,source:'PUBLIC_DEPTH_20'}});assert.equal(depth.accepted,false);
       const mr={...op,targetCandidates:[100+sign*3.2]};assert.equal(economicViability(mr,p).evidence.grossRiskReward,1.6000000000000014);
@@ -806,8 +809,8 @@ require('./helpers').runIsolatedSuites({
       assert.ok(check({policy:mergePolicy({maxSymbolRiskPct:0.1})}).violations.includes('MAX_SYMBOL_RISK'));
       assert.ok(check({fillPrice:104}).violations.includes('INVALID_TARGET_OR_RR'));
     });
-    test('known adverse PAPER fill is reserved before size; hard caps stay intact',()=>{
-      const policy=mergePolicy(),p=plan(),prepared=risk.preparePaperPlan(op,p,policy,base,[],new Map(),exchange);
+    test('common conservative admission costs are reserved before size; hard caps stay intact',()=>{
+      const policy=mergePolicy(),p=plan(),prepared=risk.prepareAdmissionPlan(op,p,policy,base,[],new Map(),exchange);
       assert.equal(prepared.accepted,true);assert.equal(prepared.sizing.requestedRiskUsd,p.sizing.requestedRiskUsd);assert.ok(prepared.quantity<p.quantity);assert.equal(prepared.estimatedPostFill.accepted,true);
       assert.ok(prepared.estimatedPostFill.actualRisk<=prepared.estimatedPostFill.riskBasisAfterFill*policy.maxRiskPerTradePct/100+1e-8);
     });
@@ -843,7 +846,7 @@ require('./helpers').runIsolatedSuites({
     const events = { async add() {} };
     const policy = profile => applyPreset(mergePolicy({ allocatedCapital: 10000 }), profile);
     const op = { symbol: 'NEWUSDT', strategy: 'TREND_PULLBACK', direction: 'LONG', score: 90, entryReference: 100, stopPrice: 98, invalidationPrice: 98, targetCandidates: [104.4], expectedRR: 2.2, spreadPct: .02, funding: 0, volatility: 1, validUntil: Date.now() + 60000 };
-    const exchange = { filters: [{ filterType: 'MARKET_LOT_SIZE', stepSize: '.001', minQty: '.001', maxQty: '10000' }, { filterType: 'MIN_NOTIONAL', notional: '5' }] };
+    const exchange = { tick:'0.01',step:'0.001',filters: [{ filterType: 'MARKET_LOT_SIZE', stepSize: '.001', minQty: '.001', maxQty: '10000' }, { filterType: 'MIN_NOTIONAL', notional: '5' }] };
 
     function fixture(profile = 'BALANCED', risks = [20, 20, 20]) {
       const bot = row({ mode: 'PAPER', settlementAsset: 'USDT', state: 'RUNNING', revision: 1, policy: policy(profile), paperBalance: 10000 });
@@ -853,13 +856,18 @@ require('./helpers').runIsolatedSuites({
         sequelize: { authenticate: async () => {}, transaction: async work => work({ LOCK: { UPDATE: 'UPDATE' } }) },
         Configuration: { findOne: async () => bot },
         RiskState: { findOrCreate: async () => [row({ baseEquity: 10000, peakEquity: 10000, state: 'NORMAL' })] },
-        Position: { findAll: async ({ where }) => positions.filter(p => where.status === 'CLOSED' ? false : !where.symbol || p.symbol === where.symbol), findByPk: async id => positions.find(p => p.id === id), count: async ({ where }) => positions.filter(p => !where.symbol || p.symbol === where.symbol).length, create: async values => { const p = row({ id: positions.length + 1, ...structuredClone(values) }); positions.push(p); return p; } },
-        Order: { create: async values => { const order = { id: orders.length + 1, ...values }; orders.push(order); return order; }, update: async () => {} },
+        Position: { findAll: async ({ where }) => positions.filter(p => where.status === 'CLOSED' ? false : !where.symbol || p.symbol === where.symbol), findByPk: async id => positions.find(p => p.id === id), count: async ({ where }) => positions.filter(p => !where.symbol || p.symbol === where.symbol).length, create: async values => { const p = row({ id: positions.length + 1,managedByBot:true, ...structuredClone(values) }); positions.push(p); return p; } },
+        Order: { create: async values => { const order = row({ id: orders.length + 1, ...values }); orders.push(order); return order; }, findOne:async({where})=>orders.find(o=>o.clientOrderId===where.clientOrderId),update: async () => {} },
         Fill: { create: async values => fills.push(values) },
       });
       const exitExecution = new Execution(noNetwork, events, noNetwork);
       exitExecution.closePaper = async (p, price, reason, fraction) => { closes.push({ id: p.id, reason, fraction }); await p.update({ partialTaken: fraction < 1, remainingQuantity: p.remainingQuantity * (1 - fraction) }); };
       const exits = new ExitManager(exitExecution, events);
+      const onPrice=exits.onPrice.bind(exits);
+      exits.onPrice=async(symbol,price,now=Date.now(),...args)=>{
+        const clock=Date.now;Date.now=()=>now;
+        try{exits.marks.set(symbol,{price,eventTime:now,receivedAt:now});return await onPrice(symbol,price,now,...args);}finally{Date.now=clock;}
+      };
       const engine = Object.create(Engine.prototype);
       Object.assign(engine, { config: async () => bot, events, exits, binance: {}, opportunities: new Map(), stateEpoch: 0, execution: {}, market: { connected: true, snapshot:()=>({state:'CONNECTED',globalFresh:true}),watch: async symbols => watched.push(symbols), fresh: () => true, features: () => ({ '5m': {} }), stop: () => assert.fail('positions must remain subscribed') }, scan: async () => {}, snapshot: async () => ({ state: bot.state }), watchRows: [], restoreCooldowns: async () => {} });
       const risk = new PortfolioRiskEngine();
@@ -880,6 +888,7 @@ require('./helpers').runIsolatedSuites({
         assert.equal((await f.state()).openRisk, 60); assert.equal((await f.state()).availableRisk, 240);
         const plan = await f.plan(); assert.equal(plan.accepted, true); assert.equal(plan.sizing.maxRiskPerTradePct, 1);
         const execution = new Execution(noNetwork, events, { async send() {} });
+        execution.entryAdmission=async()=>Object.assign(()=>({}),{prepare:async()=>{}});
         const opened = await execution.open(op, plan, f.engine.policy(f.bot), 'PAPER', exchange);
         assert.equal(opened.policySnapshot.riskProfile, 'AGGRESSIVE'); assert.equal(opened.policySnapshot.maxLeverage, 5);
         assert.equal(opened.quantity, plan.quantity); assert.equal(opened.leverage, plan.leverage);
@@ -914,7 +923,7 @@ require('./helpers').runIsolatedSuites({
       await f.exits.onPrice(p.symbol, 101, Date.now() + 10000); assert.equal(f.closes.length, 0); assert.equal(p.currentStop, 98);
       await f.exits.onPrice(p.symbol, 103, Date.now() + 11000);
       assert.equal(f.closes[0].fraction, .33); assert.equal(f.closes[0].reason, 'PARTIAL_TAKE_PROFIT');
-      assert.equal(p.currentStop, 100.09); assert.equal(p.policySnapshot.riskProfile, 'BALANCED');
+      assert.equal(p.currentStop, 100.12); assert.equal(p.policySnapshot.riskProfile, 'BALANCED');
       const timed = f.positions[1]; timed.openedAt = new Date(Date.now() - 37 * 3600000);
       await f.exits.onPrice(timed.symbol, 100.1); assert.equal(f.closes.at(-1).reason, 'TIME_STOP');
       f.bot.policy.strategyPolicies.TREND_PULLBACK.trailingAtR = 100;
@@ -948,7 +957,9 @@ require('./helpers').runIsolatedSuites({
       const original=structuredClone(old.policySnapshot);f.bot.policy=mergePolicy({...f.bot.policy,strategyPolicies:service('policy').factoryPolicy().strategyPolicies});
       await f.exits.onPrice(old.symbol,102.5,Date.now());assert.equal(f.closes.length,0);assert.equal(old.currentStop,98);
       const candidate={...op,targetCandidates:[104],expectedRR:2},plan=await f.plan(candidate);assert.equal(plan.accepted,true);
-      const execution=new Execution(noNetwork,events,{async send(){}}),p=f.engine.policy(f.bot),opened=await execution.open(candidate,plan,p,'PAPER',exchange);
+      const execution=new Execution(noNetwork,events,{async send(){}}),p=f.engine.policy(f.bot);
+      execution.entryAdmission=async()=>Object.assign(()=>({}),{prepare:async()=>{}});
+      const opened=await execution.open(candidate,plan,p,'PAPER',exchange);
       assert.equal(opened.policySnapshot.regimeMinTimeframeEfficiency,.1);assert.equal(opened.policySnapshot.strategyPolicies.MEAN_REVERSION.maxRangePositionLong,.35);
       assert.equal(opened.policySnapshot.policyFingerprint,service('policy').policyFingerprint(opened.policySnapshot));
       p.strategyPolicies.TREND_PULLBACK.partialAtR=99;assert.equal(opened.policySnapshot.strategyPolicies.TREND_PULLBACK.partialAtR,1.25);assert.deepEqual(old.policySnapshot,original);
@@ -977,17 +988,18 @@ require('./helpers').runIsolatedSuites({
     const events={async add(){}},telegram={async send(){}};
     function setup(rules={}) {
       const policy=mergePolicy({paperFeePct:.04,strategyPolicies:{MEAN_REVERSION:rules}}),calls=[];
-      const p=row({id:1,symbol:'TESTUSDT',mode:'PAPER',managedByBot:true,status:'OPEN_PROTECTED',strategy:'MEAN_REVERSION',side:'LONG',entryPrice:100,quantity:10,remainingQuantity:10,stopPrice:98,currentStop:98,targetPrice:110,plannedRiskUsd:20,initialRiskUsd:20,highestPrice:100,lowestPrice:100,openedAt:new Date(0),policySnapshot:policy,thesis:{},exitState:{}});
+      const p=row({id:1,symbol:'TESTUSDT',mode:'PAPER',managedByBot:true,status:'OPEN_PROTECTED',strategy:'MEAN_REVERSION',side:'LONG',entryPrice:100,quantity:10,remainingQuantity:10,exchangeSnapshot:{tick:'0.00000001',step:'0.001'},stopPrice:98,currentStop:98,targetPrice:110,plannedRiskUsd:20,initialRiskUsd:20,highestPrice:100,lowestPrice:100,openedAt:new Date(0),policySnapshot:policy,thesis:{},exitState:{}});
       resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{async findOne(){return {mode:'PAPER'};}},Position:{async findAll(){return p.status==='OPEN_PROTECTED'?[p]:[];},async findByPk(){return p;}},Order:{async update(){}}});
       const execution=new Execution(noNetwork,events,telegram);
       execution.closePaper=async(position,price,reason,fraction)=>{calls.push({price,reason,fraction});position.remainingQuantity*=1-fraction;position.partialTaken ||= fraction<1;position.status=position.remainingQuantity>0?'OPEN_PROTECTED':'CLOSED';};
       const manager=new ExitManager(execution,events);
+      const onPrice=manager.onPrice.bind(manager);manager.onPrice=async(symbol,price,now,...rest)=>{manager.marks.set(symbol,{price,eventTime:now,receivedAt:now});manager.trackPosition(p,0);const original=Date.now;Date.now=()=>now;try{return await onPrice(symbol,price,now,...rest);}finally{Date.now=original;}};
       return {manager,p,calls};
     }
     test('production PAPER partial runs once, BE includes fees and MFE keeps initial quantity',async()=>{
       const {manager,p,calls}=setup({trailingAtR:0,timeStopHours:0});
       await manager.onPrice(p.symbol,102,1000);
-      assert.equal(calls.length,1);assert.equal(calls[0].fraction,.5);assert.equal(p.remainingQuantity,5);assert.equal(p.quantity,10);assert.equal(p.currentStop,100.08);
+      assert.equal(calls.length,1);assert.equal(calls[0].fraction,.5);assert.equal(p.remainingQuantity,5);assert.equal(p.quantity,10);assert.equal(p.currentStop,100.12);
       await manager.onPrice(p.symbol,103,2000);
       assert.equal(calls.length,1);assert.equal(p.mfe,30);assert.equal(p.plannedRiskUsd,0);
     });
@@ -1012,7 +1024,7 @@ require('./helpers').runIsolatedSuites({
     test('actual PAPER partial and final close preserve historical snapshot and realize each fee once',async()=>{
       const policy=mergePolicy({paperFeePct:.04,paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0});let balance=1000,id=0;
       const initial={quantity:10,entryPrice:100,notional:1000,margin:500,leverage:2,riskUsd:20,source:'CONFIRMED_PAPER_FILL'};
-      const p=row({id:1,symbol:'TESTUSDT',mode:'PAPER',managedByBot:true,strategy:'MEAN_REVERSION',side:'LONG',status:'OPEN_PROTECTED',entryPrice:100,quantity:10,remainingQuantity:10,notional:1000,margin:500,leverage:2,plannedRiskUsd:20,initialRiskUsd:20,fees:0,netPnl:0,grossPnl:0,exitState:{},policySnapshot:policy,thesis:{initialExecution:initial}});
+      const p=row({id:1,symbol:'TESTUSDT',mode:'PAPER',managedByBot:true,strategy:'MEAN_REVERSION',side:'LONG',status:'OPEN_PROTECTED',entryPrice:100,quantity:10,remainingQuantity:10,exchangeSnapshot:{tick:'0.00000001',step:'0.001'},notional:1000,margin:500,leverage:2,plannedRiskUsd:20,initialRiskUsd:20,fees:0,netPnl:0,grossPnl:0,exitState:{},policySnapshot:policy,thesis:{initialExecution:initial}});
       const fills=[];
       resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{async findOne({lock}){assert.equal(lock,'UPDATE');return {paperBalance:balance,async update(v){balance=v.paperBalance;}};}},Position:{async findByPk(){return p;}},Order:{async create(v){return {id:++id,...v};},async update(){}},Fill:{async create(v){fills.push(v);}}});
       const execution=new Execution(noNetwork,events,telegram);
@@ -1026,7 +1038,7 @@ require('./helpers').runIsolatedSuites({
     });
     test('funding and queued manual close re-read position under lock and preserve both cash events',async()=>{
       const policy=mergePolicy({paperFeePct:.04,paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0});let balance=1000,release;
-      const stored={id:1,symbol:'TESTUSDT',mode:'PAPER',managedByBot:true,strategy:'MEAN_REVERSION',side:'LONG',status:'OPEN_PROTECTED',entryPrice:100,quantity:10,remainingQuantity:10,notional:1000,margin:1000,plannedRiskUsd:20,initialRiskUsd:20,fees:0,netPnl:0,grossPnl:0,funding:0,fundingState:{nextFundingTime:1,rate:.001,intervalHours:1},policySnapshot:policy,thesis:{},exitState:{}};
+      const stored={id:1,symbol:'TESTUSDT',mode:'PAPER',managedByBot:true,strategy:'MEAN_REVERSION',side:'LONG',status:'OPEN_PROTECTED',entryPrice:100,quantity:10,remainingQuantity:10,exchangeSnapshot:{tick:'0.01',step:'0.001'},notional:1000,margin:1000,plannedRiskUsd:20,initialRiskUsd:20,fees:0,netPnl:0,grossPnl:0,funding:0,fundingState:{nextFundingTime:1,rate:.001,intervalHours:1},policySnapshot:policy,thesis:{},exitState:{}};
       const read=()=>({...stored,async update(v){Object.assign(stored,v);Object.assign(this,v);return this;}});
       resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{async findOne({lock}){assert.equal(lock,'UPDATE');return {paperBalance:balance,async update(v){balance=v.paperBalance;}};}},Position:{async findByPk(id,options){if(options)assert.equal(options.lock,'UPDATE');return read();}},Order:{async create(v){return {id:1,...v};},async update(){}},Fill:{async create(){}}});
       const execution=new Execution(noNetwork,events,telegram),manager=new ExitManager(execution,events);

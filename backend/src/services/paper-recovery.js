@@ -13,14 +13,14 @@ function recoveryLevels(position) {
   if (rules.timeStopHours) levels.push({ kind: 'TIME_STOP', at: new Date(stamp(position.openedAt) + n(rules.timeStopHours) * 3600000).toISOString(), price: entry + direction * unit * .25 });
   return levels;
 }
-function possibleTriggers(position, range, until) {
+function possibleTriggers(position, range, until, levelFilter=()=>true) {
   const long = position.side === 'LONG';
-  return recoveryLevels(position).filter(level => level.kind === 'TIME_STOP'
+  return recoveryLevels(position).filter(levelFilter).filter(level => level.kind === 'TIME_STOP'
     ? until > stamp(level.at) && (long ? range.low < level.price : range.high > level.price)
     : level.kind === 'SL' ? (long ? range.low <= level.price : range.high >= level.price)
     : (long ? range.high >= level.price : range.low <= level.price));
 }
-function evaluateRange(position, rows, from, until) {
+function evaluateRange(position, rows, from, until, levelFilter) {
   const usable = rows.filter(row => row.from <= until && row.until >= from).sort((a,b) => a.from-b.from);
   let covered = from, low = Infinity, high = -Infinity;
   for (const row of usable) {
@@ -29,12 +29,33 @@ function evaluateRange(position, rows, from, until) {
     covered = Math.max(covered,row.until+1); low=Math.min(low,row.low); high=Math.max(high,row.high);
   }
   if (covered <= until || !usable.length) return { safe:false, reason:'HISTORY_INCOMPLETE' };
-  const range={low,high}, triggers=possibleTriggers(position,range,until);
+  const range={low,high}, triggers=possibleTriggers(position,range,until,levelFilter);
   return {safe:!triggers.length,reason:triggers.length?'DOWNTIME_LEVEL_POSSIBLE':'NO_LEVEL_CROSSED',range,triggers,barCount:usable.length};
 }
 class PaperRecovery {
-  constructor(readCandles) { this.readCandles=readCandles; }
-  async assess(position, price, now, currentCandle) {
+  constructor(readCandles,readMarkCandles) { this.readCandles=readCandles;this.readMarkCandles=readMarkCandles; }
+  async markProtection(position,from,until,mark) {
+    if(!mark||until-mark.eventTime>require('../config').staleMs)return {safe:false,reason:'MARK_OBSERVATION_MISSING'};
+    if(until-from>86400000)return {safe:false,reason:'HISTORY_RANGE_TOO_LONG'};
+    const rows=[];
+    try{
+      for(let cursor=Math.floor(from/60000)*60000;cursor<=until;){
+        const batch=await this.readMarkCandles({symbol:position.symbol,interval:'1m',startTime:cursor,endTime:until,limit:1000});
+        if(!Array.isArray(batch)||!batch.length)break;
+        for(const row of batch){
+          const at=n(row.openTime);
+          if(at<cursor||at>until||n(row.closeTime)!==at+59999)return {safe:false,reason:'MARK_HISTORY_INVALID'};
+          rows.push({from:at,until:Math.min(n(row.closeTime),until),low:n(row.low),high:n(row.high)});
+        }
+        const next=Math.max(...batch.map(row=>n(row.openTime)))+60000;if(next<=cursor)break;cursor=next;
+      }
+    }catch{return {safe:false,reason:'MARK_HISTORY_UNAVAILABLE'};}
+    const proof=evaluateRange(position,rows,from,until,level=>['SL','TP'].includes(level.kind));
+    if(proof.range){proof.range.low=Math.min(proof.range.low,mark.price);proof.range.high=Math.max(proof.range.high,mark.price);
+      proof.triggers=possibleTriggers(position,proof.range,until,level=>['SL','TP'].includes(level.kind));proof.safe=!proof.triggers.length;}
+    return {...proof,source:'PUBLIC_MARK_PRICE_OHLC',fillsInferred:false};
+  }
+  async assess(position, price, now, currentCandle,mark) {
     const from=stamp(position.exitState?.lastObservedAt), until=now;
     const window={from:Number.isFinite(from)?new Date(from).toISOString():null,to:new Date(until).toISOString(),durationSeconds:Number.isFinite(from)?(until-from)/1000:null};
     const base={window,levels:recoveryLevels(position),fillsInferred:false,source:'FUTURES_CONTRACT_PRICE_OHLC'};
@@ -62,7 +83,10 @@ class PaperRecovery {
         }
       } catch(error) { return {...base,safe:false,reason:'HISTORY_UNAVAILABLE',errorCode:String(error.code||'PUBLIC_HISTORY_ERROR')}; }
     }
-    const proof=evaluateRange(position,rows,from,until);
+    // Contract bars bound management milestones only. When a mark reader is
+    // supplied (runtime), they cannot substitute for MARK_PRICE protection.
+    const filter=this.readMarkCandles?level=>!['SL','TP'].includes(level.kind):undefined;
+    const proof=evaluateRange(position,rows,from,until,filter);
     // Include the two directly observed prices as well; OHLC cannot establish
     // an execution order or fill price. Only a proof of *no action* can resume.
     if(proof.range) {
@@ -70,8 +94,13 @@ class PaperRecovery {
       proof.range.high=Math.max(proof.range.high,n(position.exitState.lastObservedPrice),price);
       const first=position.exitState.recovery?.status==='MANUAL_REVIEW_REQUIRED'?(position.exitState.recovery.firstFreshPrice??position.exitState.recovery.price):null;
       if(validPrice(first)){proof.range.low=Math.min(proof.range.low,n(first));proof.range.high=Math.max(proof.range.high,n(first));}
-      proof.triggers=possibleTriggers(position,proof.range,until);proof.safe=!proof.triggers.length;
+      proof.triggers=possibleTriggers(position,proof.range,until,filter);proof.safe=!proof.triggers.length;
       proof.reason=proof.safe?'NO_LEVEL_CROSSED':'DOWNTIME_LEVEL_POSSIBLE';
+    }
+    if(this.readMarkCandles){
+      const protection=await this.markProtection(position,from,until,mark);
+      return {...base,...proof,safe:proof.safe&&protection.safe,markProtection:protection,
+        triggers:[...(proof.triggers||[]),...(protection.triggers||[])],source:'CONTRACT_MANAGEMENT_AND_MARK_PROTECTION_OHLC'};
     }
     return {...base,...proof};
   }

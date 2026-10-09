@@ -16,7 +16,9 @@ class ExitManager {
     this.observedPositions = new Map();
     this.recovered = new Set();
     this.reviewChecks = new Map();
-    this.paperRecovery = new (require('./paper-recovery').PaperRecovery)(options.readCandles);
+    this.marks=new Map();this.markStreams=new Map();this.markRetries=new Map();this.markQueues=new Map();
+    this.watchMark=options.watchMark;this.contractPrice=options.contractPrice;
+    this.paperRecovery = new (require('./paper-recovery').PaperRecovery)(options.readCandles,options.readMarkCandles);
   }
   restorePaper(positions) {
     for (const position of positions) if (position.mode === 'PAPER') this.recovered.add(position.id);
@@ -29,7 +31,76 @@ class ExitManager {
     // retaining only already persisted evidence, never candle extrema/downtime.
     const fillAt=Date.parse(position.thesis?.entryFilledAt||position.thesis?.initialExecution?.filledAt||'');
     const point={position,entryAt:Number.isFinite(fillAt)?fillAt:new Date(position.openedAt).getTime(),filledAt:Number.isFinite(fillAt)?Math.max(fillAt,now):now,lastAt:0,excursion:structuredClone(this.checkpoints.get(position.id)?.excursion||position.exitState?.excursion||null)};
-    this.observedPositions.set(position.id,point);return point;
+    this.observedPositions.set(position.id,point);this.ensureMarkStream(position.symbol);return point;
+  }
+  ensureMarkStream(symbol) {
+    if(!this.watchMark||this.markStreams.has(symbol))return;
+    if(!this.markProbe){
+      this.markProbe=setInterval(()=>{
+        const now=Date.now(),timeout=require('../config').staleMs;
+        for(const close of this.markStreams.values())close.probe?.(now,timeout);
+      },5000);this.markProbe.unref?.();
+    }
+    const close=this.watchMark(symbol,mark=>this.onMarkPrice(symbol,mark),error=>{
+      this.markStreams.get(symbol)?.();this.markStreams.delete(symbol);this.marks.delete(symbol);
+      if(this.markRetries.has(symbol))return;
+      Promise.resolve(this.events.add?.('MARK_PRICE_STREAM_RECONNECT',`${symbol}: reconectando observación pública MARK_PRICE.`,'WARN',
+        {symbol,code:error?.code||'WS_ERROR',fillsInferred:false})).catch(()=>{});
+      const timer=setTimeout(()=>{this.markRetries.delete(symbol);
+        if([...this.observedPositions.values()].some(p=>p.position.symbol===symbol&&p.position.status!=='CLOSED'))this.ensureMarkStream(symbol);
+      },2000);timer.unref?.();this.markRetries.set(symbol,timer);
+    });this.markStreams.set(symbol,close);
+  }
+  markObservation(symbol,now=Date.now()) {
+    const mark=this.marks.get(symbol);
+    return mark&&now>=mark.receivedAt&&now-mark.eventTime<=require('../config').staleMs&&now-mark.receivedAt<=require('../config').staleMs?mark:null;
+  }
+  releasePosition(position) {
+    this.observedPositions.delete(position.id);
+    if([...this.observedPositions.values()].some(p=>p.position.symbol===position.symbol&&p.position.status!=='CLOSED'))return;
+    this.markStreams.get(position.symbol)?.();this.markStreams.delete(position.symbol);this.marks.delete(position.symbol);
+    clearTimeout(this.markRetries.get(position.symbol));this.markRetries.delete(position.symbol);
+    if(!this.markStreams.size&&!this.markRetries.size){clearInterval(this.markProbe);this.markProbe=null;}
+  }
+  stopMarkStreams() {
+    for(const close of this.markStreams.values())close();for(const timer of this.markRetries.values())clearTimeout(timer);
+    this.markStreams.clear();this.markRetries.clear();this.marks.clear();
+    clearInterval(this.markProbe);this.markProbe=null;
+  }
+  onMarkPrice(symbol,observation) {
+    const price=Number(observation.price),eventTime=Number(observation.eventTime),receivedAt=Number(observation.receivedAt??Date.now()),now=Date.now();
+    if(![price,eventTime,receivedAt].every(Number.isFinite)||price<=0||now-receivedAt>require('../config').staleMs||
+      receivedAt-eventTime>require('../config').staleMs||eventTime>receivedAt+1000||receivedAt>now+1000||eventTime<=(this.marks.get(symbol)?.eventTime||0))return Promise.resolve(false);
+    const mark={price,eventTime,receivedAt,source:observation.source||'PUBLIC_MARK_PRICE_WS'};this.marks.set(symbol,mark);
+    // Capture the protection actually installed when this mark arrived. A stop
+    // installed later cannot be triggered retrospectively by an earlier mark.
+    const touched=[...this.observedPositions.values()].filter(point=>{
+      const p=point.position;return p.symbol===symbol&&p.mode==='PAPER'&&p.status==='OPEN_PROTECTED'&&eventTime>point.filledAt&&receivedAt>point.filledAt;
+    }).map(point=>{
+      const p=point.position,long=p.side==='LONG',stop=Number(p.currentStop||p.stopPrice),target=Number(p.targetPrice);
+      return {id:p.id,reason:(long?price<=stop:price>=stop)?stopCloseReason(p):(long?price>=target:price<=target)?'TAKE_PROFIT':null,stop,target};
+    }).filter(p=>p.reason);
+    // Queue every accepted mark observation; coalescing could lose a fleeting SL/TP touch.
+    const process=async()=>{
+      for(const touch of touched){
+        const current=await require('../models').Position.findByPk(touch.id);
+        if(!current?.managedByBot||current.mode!=='PAPER'||current.status!=='OPEN_PROTECTED'||current.exitState?.recovery?.status==='MANUAL_REVIEW_REQUIRED'||this.recovered.has(current.id))continue;
+        if(!current.exitState?.protectionTrigger)await this.execution.paperTransaction(async transaction=>{
+          const latest=await db.Position.findByPk(current.id,{transaction,lock:transaction.LOCK.UPDATE});
+          if(!latest?.managedByBot||latest.mode!=='PAPER'||latest.status!=='OPEN_PROTECTED')return;
+          const exitState={...latest.exitState,protectionTrigger:latest.exitState?.protectionTrigger||{reason:touch.reason,stop:touch.stop,target:touch.target,mark}};
+          await latest.update({exitState},{transaction});current.set({exitState});
+        });
+        if(!current.exitState?.protectionTrigger)continue;
+        const contract=Number(this.contractPrice?.(symbol));
+        if(!(contract>0))continue; // A mark is a trigger, never an invented contract fill.
+        const closed=await this.execution.closePaper(current,contract,current.exitState.protectionTrigger.reason,1,{...current.thesis?.opportunity,protectionObservation:mark,source:'MARK_PRICE_TRIGGER'});
+        if(closed){this.releasePosition(current);await this.onClosed(current,new Date());}
+      }
+      return true;
+    };
+    const task=(this.markQueues.get(symbol)||Promise.resolve()).then(process);this.markQueues.set(symbol,task.catch(()=>{}));
+    return task;
   }
   observePrice(symbol, price, at, observedAt=Date.now()) {
     this.observeCandle(symbol,{close:price,eventTime:at,observedAt});
@@ -73,7 +144,7 @@ class ExitManager {
     }
     if(review && now<(this.reviewChecks.get(position.id)||0))return true;
     this.reviewChecks.set(position.id,now+60000);
-    const proof=await this.paperRecovery.assess(position,price,now,currentCandle);
+    const proof=await this.paperRecovery.assess(position,price,now,currentCandle,this.markObservation(position.symbol,now));
     const recovery={...(review?previous:{}),status:proof.safe?'RESUMED':'MANUAL_REVIEW_REQUIRED',reason:proof.safe?'NO_LEVEL_CROSSED':'DOWNTIME_SEQUENCE_UNKNOWN',
       at:previous?.status==='MANUAL_REVIEW_REQUIRED'?previous.at:new Date(now).toISOString(),
       price:previous?.status==='MANUAL_REVIEW_REQUIRED'?previous.price:price,
@@ -201,14 +272,17 @@ class ExitManager {
       const current = await db.Position.findByPk(position.id, { transaction, lock: transaction.LOCK.UPDATE });
       if (!current || current.mode !== 'PAPER' || !current.managedByBot || current.status !== 'OPEN_PROTECTED') return null;
       if (reason === 'BREAK_EVEN' && breakEvenApplied(current)) return null;
-      const price = improvedStop(current, next);
-      if (price === null) return null;
+      const mark=this.markObservation(current.symbol);
+      const validation=require('./stop-improvement').validateStopImprovement(current,next,{markPrice:mark?.price,
+        tick:require('./stop-improvement').stopTick(current),filters:current.exchangeSnapshot?.filters||[]});
+      if(!validation.accepted)return null;
+      const price = validation.next;
       const previousStop = n(current.currentStop) || n(current.stopPrice);
       const at = new Date().toISOString(), values = {
         currentStop: price,
         plannedRiskUsd: Math.max(0, (n(current.entryPrice)-price)*(current.side==='LONG'?1:-1))*n(current.remainingQuantity),
         exitState: { ...current.exitState,
-          ...(reason === 'BREAK_EVEN' ? { breakEven: { applied: true, stopPrice: price, at } } : {}),
+          ...(reason === 'BREAK_EVEN' ? { breakEven: { ...current.exitState?.breakEven, applied: true, stopPrice: price, at } } : {}),
           stopUpdates: [...(current.exitState?.stopUpdates || []), { price, reason, at }],
         },
       };
@@ -380,13 +454,14 @@ class ExitManager {
           stop = n(position.currentStop) || n(position.stopPrice),
           target = n(position.targetPrice);
         if (position.mode === "PAPER") {
-          if (long ? n(price) <= stop : n(price) >= stop) {
+          const mark=this.markObservation(symbol,now);
+          if (position.exitState?.protectionTrigger || mark && mark.eventTime>observed.filledAt && (long ? mark.price <= stop : mark.price >= stop)) {
             await this.flush(position);
-            await this.execution.closePaper(position, price, stopCloseReason(position), 1, executionContext);
+            await this.execution.closePaper(position, price, position.exitState?.protectionTrigger?.reason||stopCloseReason(position), 1, executionContext);
             await this.onClosed(position, new Date());
             continue;
           }
-          if (long ? n(price) >= target : n(price) <= target) {
+          if (mark && mark.eventTime>observed.filledAt && (long ? mark.price >= target : mark.price <= target)) {
             await this.flush(position);
             await this.execution.closePaper(position, price, "TAKE_PROFIT", 1, executionContext);
             await this.onClosed(position, new Date());
@@ -411,8 +486,7 @@ class ExitManager {
           }
           await this.retainBreakEven(position,acquiredR,rules,now);
           if (breakEvenEligible(position,acquiredR,rules) && !breakEvenApplied(position)) {
-            const buffer =
-                ((entry * n(position.policySnapshot?.paperFeePct)) / 100) * 2,
+            const buffer = require('./live-fees').breakEvenBuffer(position),
               next = long ? entry + buffer : entry - buffer;
             await this.updatePaperStop(position, next, "BREAK_EVEN");
           }
@@ -474,8 +548,10 @@ class ExitManager {
           if (rules.trailingAtR && acquiredR >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
             const next = this.trailingPrice(position, rules, values.highestPrice, values.lowestPrice, r, currentFeatures);
             const confirmedStop = n(position.currentStop);
-            if (long ? next > confirmedStop : next < confirmedStop)
-              await this.execution.replaceLiveStop(position, next, `${rules.trailingMode || 'ATR'}_TRAILING`);
+            if (long ? next > confirmedStop : next < confirmedStop) {
+              try {await this.execution.replaceLiveStop(position, next, `${rules.trailingMode || 'ATR'}_TRAILING`);}
+              catch(error){if(error.code!=='INVALID_STOP_IMPROVEMENT'||!error.retryableStopImprovement)throw error;}
+            }
           }
           if (
             rules.timeStopHours &&

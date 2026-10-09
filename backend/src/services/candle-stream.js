@@ -2,7 +2,7 @@ const WebSocket = require('ws');
 
 // MarketService owns reconnect/backoff. Keep the raw socket's error listener
 // attached through close/terminate, including failed or timed-out handshakes.
-function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = WebSocket, url } = {}) {
+function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = WebSocket, url, parseMessage } = {}) {
   const socket = new WebSocketClass(url || `wss://fstream.binance.com/market/ws/${symbol.toLowerCase()}@kline_${interval}`, { handshakeTimeout: 4000 });
   let closed = false, failed = false, openedAt = null, lastMessageAt = null,
     lastHeartbeatAt = null, lastPingAt = null, lastPongAt = null, probeAt = null;
@@ -20,10 +20,12 @@ function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = We
     let candle;
     try {
       const message = JSON.parse(buffer.toString()), k = message.k;
+      if(parseMessage){candle=parseMessage(message);}else{
       if (message.e !== 'kline' || message.s !== symbol || k?.i !== interval || !Number.isFinite(Number(message.E)) || Number(message.E)<=0 ||
           !['t', 'o', 'h', 'l', 'c', 'v'].every(key => Number.isFinite(Number(k[key]))) ||
           Number(k.c) <= 0 || Number(k.t) <= 0) throw Object.assign(Error('Invalid kline payload'), { code: 'WS_INVALID_PAYLOAD' });
       candle = { startTime: k.t, open: k.o, high: k.h, low: k.l, close: k.c, volume: k.v, eventTime: message.E };
+      }
     } catch (error) { error.code='WS_INVALID_PAYLOAD'; report(error); return; }
     // Unexpected application exceptions remain fatal; malformed transport data
     // and socket failures are handled locally before invoking application code.
@@ -47,3 +49,10 @@ function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = We
   return close;
 }
 module.exports = candleStream;
+module.exports.markStream=(symbol,onMark,onError,options={})=>candleStream(symbol,null,onMark,onError,{...options,
+  url:options.url||`wss://fstream.binance.com/market/ws/${symbol.toLowerCase()}@markPrice@1s`,
+  parseMessage:message=>{
+    if(message.e!=='markPriceUpdate'||message.s!==symbol||!Number.isFinite(Number(message.E))||Number(message.E)<=0||
+      !Number.isFinite(Number(message.p))||Number(message.p)<=0)throw Error('Invalid mark price payload');
+    return {price:Number(message.p),eventTime:Number(message.E),receivedAt:Date.now(),source:'PUBLIC_MARK_PRICE_WS'};
+  }});
