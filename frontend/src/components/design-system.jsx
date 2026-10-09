@@ -108,12 +108,16 @@ export function DataTimestamp({ timestamp, source = "Corte de datos" }) {
 export function DataMetadata({ children }) {
   return <div className="data-metadata">{children}</div>;
 }
-export function EventTimestamp({ timestamp, label, compact = false }) {
+export function EventTimestamp({ timestamp, label, compact = false, stacked = false }) {
   const dateTime = timestampDateTime(timestamp);
   const text = dateTime ? compact ? timelineTime(timestamp) : date(timestamp) : "Sin registro";
-  const content = <>{label && `${label}: `}{text}</>;
+  const split = stacked && dateTime && !compact;
+  const [day, time] = split ? text.split(' ') : [];
+  const content = split
+    ? <><span>{label && `${label}: `}{day}</span><small>{time}</small></>
+    : <>{label && `${label}: `}{text}</>;
   return dateTime
-    ? <time className="event-timestamp" dateTime={dateTime} title={`${label || 'Evento'} · ${date(timestamp)} · hora local`}>{content}</time>
+    ? <time className={'event-timestamp' + (split ? ' event-timestamp-stacked' : '')} dateTime={dateTime} title={`${label || 'Evento'} · ${date(timestamp)} · hora local`}>{content}</time>
     : <span className="event-timestamp">{content}</span>;
 }
 export function MetricCard({

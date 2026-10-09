@@ -2172,8 +2172,10 @@ td:first-child {
 .position-pnl-line{display:flex;align-items:baseline;gap:5px;white-space:nowrap}
 .position-roi{font-size:10px;font-weight:400;color:var(--muted)}
 .financial-cell .position-result-r{color:color-mix(in srgb,currentColor 65%,var(--muted))}
-.history-direction{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.history-direction{display:flex;align-items:center;gap:5px;white-space:nowrap}
 .history-direction>span{font-size:11px;color:var(--muted)}
+.history-card .event-timestamp-stacked{display:inline-grid;gap:2px;color:var(--text);white-space:nowrap}
+.history-card .event-timestamp-stacked small{margin:0;font-size:10px;line-height:1.2;color:var(--muted)}
 .history-card td:first-child{min-width:0;white-space:normal}
 .history-card td:nth-child(3),.history-close-reason{white-space:normal}
 @media(min-width:541px) and (max-width:900px){

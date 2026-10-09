@@ -16,7 +16,7 @@ import {
 const require = createRequire(import.meta.url),
   WebSocket = require("../../backend/node_modules/ws");
 const formatSource = await readFile(new URL('../src/format.js', import.meta.url), 'utf8');
-const { money, signedMoney, dataTimestamp, pnlTone } = await import(`data:text/javascript;base64,${Buffer.from(formatSource).toString('base64')}`);
+const { money, signedMoney, dataTimestamp, pnlTone, date } = await import(`data:text/javascript;base64,${Buffer.from(formatSource).toString('base64')}`);
 const errorsSource = await readFile(new URL('../src/errors.js', import.meta.url), 'utf8');
 const { presentStartError } = await import(`data:text/javascript;base64,${Buffer.from(errorsSource).toString('base64')}`);
 test(
@@ -184,7 +184,9 @@ test(
                     const reasons=['TAKE_PROFIT','STOP_LOSS','BREAK_EVEN','MANUAL','TRAILING_STOP','TIME_STOP','SAFETY_CLOSE_STOP_REPLACE','MANUAL_BINANCE_CLOSE'];
                     const net=[6,-6,.02,-.1,1,0,-1,.1][i%8];
                     return {...row,side:i%2?'SHORT':'LONG',remainingQuantity:0,netPnl:net,grossPnl:net+.27,realizedR:net/12,
-                      closeReason:reasons[i%8],pnlPct:999,...(i===8?{mode:'LIVE',thesis:undefined}:{}),...(i===9?{netPnl:null,grossPnl:null,realizedR:null}:{})};
+                      closeReason:reasons[i%8],pnlPct:999,
+                      ...(i===2?{leverage:1,margin:600,thesis:{...row.thesis,initialExecution:{...row.thesis.initialExecution,leverage:1,margin:600}}}:{}),
+                      ...(i===8?{mode:'LIVE',thesis:undefined}:{}),...(i===9?{netPnl:null,grossPnl:null,realizedR:null}:{})};
                   });
                   rows=rows.map(row=>({...row,...require('../../backend/src/services/position-history').projectPositionHistory(row)}));
                   for(const [key,field]of [['symbol','symbol'],['strategy','strategy'],['direction','side'],['closeReason','closeReason']])if(query[key])rows=rows.filter(p=>key==='symbol'?p.symbol.includes(query[key]):p[field]===query[key]);
@@ -434,7 +436,7 @@ test(
           if(item.kind==='data-timestamp')assert.equal(item.text,'Actualizado '+item.localTime,context+' exact local freshness time');
           if(!item.dateTime)assert.ok(item.text.includes('Sin registro'),context+' absent event has no invented date');
         }
-        assert.ok(new Set(timestamps.map(item=>item.color)).size<=1,context+' metadata colors match');
+        assert.ok(new Set(timestamps.filter(item=>!item.kind.includes('event-timestamp-stacked')).map(item=>item.color)).size<=1,context+' metadata colors match');
       }
       async function checkDetailSeparators(context) {
           const borders=await evaluate(`(()=>{
@@ -864,6 +866,10 @@ test(
             assert.equal(await evaluate('document.querySelector(".positions-card .position-roi").textContent'),'· ROI —','missing canonical ROI is not reconstructed from PnL or margin');
           }else{
             assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card th")].map(e=>e.textContent)'),['Cierre','Contrato','Estrategia','Dirección','Entrada / Salida','Resultado neto','Motivo de cierre',''],'history uses eight coherent grouped columns');
+            assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,2).map(e=>{const t=e.children[0].querySelector("time");return{parts:[...t.children].map(c=>c.textContent),dateTime:t.dateTime};})'),Array.from({length:2},()=>({parts:date(at).split(' '),dateTime:at})),'stacked close keeps canonical local date/time and the original instant');
+            assert.ok(await evaluate('[...document.querySelectorAll(".history-card .event-timestamp-stacked")].every(e=>{const [day,time]=e.children,d=getComputedStyle(day),t=getComputedStyle(time);return time.getBoundingClientRect().top>=day.getBoundingClientRect().bottom&&e.getBoundingClientRect().height<=32&&d.color!==t.color&&d.fontFamily===t.fontFamily&&d.fontSize==="12px"&&t.fontSize==="10px"&&e.title.includes("hora local");})'),'date is primary and time is muted below without oversized rows');
+            assert.ok(await evaluate('[...document.querySelectorAll(".history-card .history-direction")].every(e=>getComputedStyle(e).columnGap==="5px"&&e.querySelectorAll(".badge").length===1&&!e.lastElementChild.classList.contains("badge"))'),'direction and plain leverage use a short consistent gap');
+            assert.equal(await evaluate('document.querySelectorAll(".history-card tbody tr")[2].children[3].textContent'),'LONG1×','1× uses the same direction block as leveraged positions');
             assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,2).map(e=>e.children[5].querySelector(".position-result-r").textContent)'),['+0,50R','−0,50R'],'historical R is signed and grouped with final net');
             assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,2).map(e=>e.children[5].querySelector(".position-roi").textContent)'),['· ROI +3,00%','· ROI −3,00%'],'history renders canonical final ROI and ignores floating pnlPct');
             assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,2).map(e=>e.children[3].textContent)'),['LONG3×','SHORT3×'],'leverage is secondary direction text, not another badge');

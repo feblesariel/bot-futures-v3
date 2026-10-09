@@ -42,7 +42,7 @@ function HistoryResults({url,data,filtered,setPage,setOptions,children}){
       loading={!history&&resource.loading} error={resource.error}
       empty={filtered?'No se encontraron operaciones con los filtros seleccionados.':'No hay operaciones cerradas.'}
       rows={(history?.rows||[]).map(position=><tr key={position.id}>
-        <td><EventTimestamp timestamp={position.closedAt}/></td><td><ContractLink symbol={position.symbol}/></td><td>{status(position.strategy)}</td>
+        <td><EventTimestamp timestamp={position.closedAt} stacked/></td><td><ContractLink symbol={position.symbol}/></td><td>{status(position.strategy)}</td>
         <td><div className="history-direction"><DirectionBadge side={position.side}/>{(position.initialExposure?.leverage??position.leverage)!=null&&<span>{num(position.initialExposure?.leverage??position.leverage)}×</span>}</div></td>
         <td><div className="financial-cell">{price(position.entryPrice,position.tickSize)}<small>{price(position.exitPrice,position.tickSize)}</small></div></td>
         <td className={pnlTone(position.netPnl)}><div className="financial-cell">
