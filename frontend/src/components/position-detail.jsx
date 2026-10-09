@@ -112,13 +112,13 @@ export function ManagementBadges({ management, empty = false }) {
       )}
       {breakEven && (
         <span className="position-management-item position-management-active">
-          <span className="status-dot" aria-hidden="true" />
-          BE activo
+          <span className="position-management-check" aria-hidden="true">✓</span>
+          BE aplicado
         </span>
       )}
       {trailing && (
         <span className="position-management-item position-management-active">
-          <span className="status-dot" aria-hidden="true" />
+          <span className="position-management-check" aria-hidden="true">✓</span>
           Trailing activo
         </span>
       )}

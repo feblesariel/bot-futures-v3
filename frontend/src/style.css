@@ -2167,6 +2167,8 @@ td:first-child {
 .position-detail .modal-body>.alert>.button{margin-top:var(--space-4)}
 .positions-card .card-heading-row>.button{margin-left:auto}
 .position-actions-cell .position-actions{justify-content:flex-end;flex-wrap:nowrap}
+.position-exposure-line{display:flex;align-items:baseline;gap:5px;white-space:nowrap}
+.position-exposure-line>span{font-size:11px;color:var(--muted)}
 .position-pnl-line{display:flex;align-items:baseline;gap:5px;white-space:nowrap}
 .position-roi{font-size:10px;font-weight:400;color:var(--muted)}
 .financial-cell .position-result-r{color:color-mix(in srgb,currentColor 65%,var(--muted))}
@@ -2181,7 +2183,7 @@ td:first-child {
 .position-management-badges{display:flex;flex-direction:column;align-items:flex-start;gap:3px;width:max-content;max-width:260px;font-size:11px;line-height:1.45;color:var(--muted)}
 .position-management-item{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .position-management-partial{font-weight:500;color:color-mix(in srgb,var(--text) 70%,var(--muted))}
-.position-management-active .status-dot{width:5px;height:5px;color:var(--accent);opacity:.65}
+.position-management-check{display:inline-block;flex:0 0 10px;width:10px;font-size:10px;line-height:1;text-align:center;color:var(--accent);opacity:.65}
 .position-management-mobile{display:none}
 .management-execution{display:block;margin-top:4px;color:var(--muted);font-size:11px;font-weight:400}
 @media(min-width:1101px) and (max-width:1500px){.position-management-badges{max-width:145px}}
@@ -2191,6 +2193,7 @@ td:first-child {
   .position-management-mobile .position-management-badges{max-width:180px;margin-top:6px}
 }
 @media(max-width:540px){
+  .position-exposure-line{justify-content:flex-end}
   .position-management-mobile .position-management-badges{align-items:flex-end;margin-left:auto}
   .open-positions-table td:has(>.position-management-mobile){flex-wrap:wrap;row-gap:0}
   .open-positions-table .position-management-mobile{flex-basis:100%}

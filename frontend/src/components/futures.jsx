@@ -95,7 +95,10 @@ export function Positions({ positions = [] }) {
             <td>
               <DirectionBadge side={p.side} />
             </td>
-            <td><div className="financial-cell"><strong>{p.leverage != null ? p.leverage + "×" : "—"}</strong><small>{money(p.notional, p.settlementAsset)} nocional</small><small>{money(p.margin, p.settlementAsset)} margen</small></div></td>
+            <td><div className="financial-cell">
+              <div className="position-exposure-line"><strong>{money(p.notional, p.settlementAsset)}</strong><span>· {p.leverage != null ? p.leverage + "×" : "—"}</span></div>
+              <small>Margen {money(p.margin, p.settlementAsset)}</small>
+            </div></td>
             <td><div className="financial-cell">{price(p.entryPrice,p.tickSize)}<small>{price(p.markPrice ?? p.currentPrice,p.tickSize)}</small></div></td>
             <td
               className={pnlTone(p.unrealizedPnl)}
