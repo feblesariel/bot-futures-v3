@@ -9,6 +9,27 @@ import { positionTimelineEvents } from '../src/position-timeline.mjs';
 import { systemStatusRows, systemPresentation } from '../src/system-status.mjs';
 import { createRequire } from 'node:module';
 
+test('position ROI uses canonical committed margin for PAPER/LIVE, independently of current R',async()=>{
+  const require=createRequire(import.meta.url);
+  const {service}=require('../../backend/test/helpers');
+  const {positionMetrics}=service('accounting');
+  const source=await readFile(new URL('../src/format.js',import.meta.url),'utf8');
+  const {signedNumber}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  for(const mode of ['PAPER','LIVE'])for(const leverage of [1,3])for(const mark of [103,97]){
+    const row={mode,side:'LONG',entryPrice:100,quantity:1,remainingQuantity:1,notional:100,
+      margin:100/leverage,leverage,initialRiskUsd:10,netPnl:1,exchangeSnapshot:{markPrice:mark,unrealizedPnl:mark-100}};
+    const metrics=positionMetrics(row,mark,true);
+    assert.equal(metrics.pnlPct,(mark-100)*leverage,'ROI is on margin, not notional, '+mode+' '+leverage+'x');
+    assert.equal(metrics.currentR,(mark-100+1)/10,'R retains its separate initial-risk definition');
+    assert.equal(signedNumber(metrics.pnlPct,'%'),`${mark>100?'+':'−'}${leverage*3},00%`);
+  }
+  assert.equal(positionMetrics({mode:'PAPER',entryPrice:100,quantity:1,side:'LONG',margin:0},103,true).pnlPct,null);
+  for(const value of [null,undefined,'',NaN,Infinity])assert.equal(signedNumber(value,'%'),'—');
+  assert.equal(signedNumber(0,'%'),'0,00%');
+  assert.equal(signedNumber(.93,'R'),'+0,93R');
+  assert.equal(signedNumber(-.25,'R'),'−0,25R');
+});
+
 test('environment failures preserve structured reasons without duplicate copy or internal error messages',async()=>{
   const source=await readFile(new URL('../src/errors.js',import.meta.url),'utf8');
   const {presentError,presentStartError}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);

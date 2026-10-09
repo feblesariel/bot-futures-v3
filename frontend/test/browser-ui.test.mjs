@@ -854,7 +854,8 @@ test(
           if(route==='/'){
             assert.equal(await evaluate('document.querySelector(".positions-card").innerText.includes("cantidad")'),false,'quantity removed only from open-position table');
             assert.equal(await evaluate('[...document.querySelectorAll(".positions-card tbody tr")].every(e=>e.children[2].innerText.includes("nocional")&&e.children[2].innerText.includes("margen"))'),true,'exposure and margin retained');
-            assert.equal(await evaluate('document.querySelectorAll(".positions-card tbody tr")[1].children[4].innerText.includes("-0,50 R")'),true,'open R has exactly two decimals');
+            assert.equal(await evaluate('document.querySelectorAll(".positions-card tbody tr")[1].children[4].innerText.includes("−0,50R")'),true,'open R has signed compact notation and exactly two decimals');
+            assert.equal(await evaluate('document.querySelector(".positions-card .position-roi").textContent'),'· — ROI','missing canonical ROI is not reconstructed from PnL or margin');
           }else assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-card tbody tr")].slice(0,2).map(e=>e.children[8].textContent)'),['0,50','-0,50'],'historical R has exactly two decimals');
           await checkPageFlow(route,width);
           if(process.env.QA_SCREENSHOT_DIR&&[1440,390].includes(width)){
@@ -868,13 +869,17 @@ test(
       // confirmed orders. No exchange, productive account or trading action.
       const savedManagementPosition=structuredClone(position),managementPositions=f.positions;
       const project=require('../../backend/src/services/position-history').projectPositionHistory;
+      const {positionMetrics}=require('../../backend/src/services/accounting');
       const managementFixture=(id,{partial=false,be=false,trailing=false}={})=>{
         const row={...savedManagementPosition,id,stepSize:'0.0001',partialTaken:partial,remainingQuantity:partial ? .0067 : .01,
           currentStop:trailing?60100:be?60050:58800,
           exitState:{excursion:structuredClone(savedManagementPosition.exitState.excursion),breakEven:{eligible:partial,applied:be},stopUpdates:[
             ...(be?[{reason:'BREAK_EVEN',price:60050,at}]:[]),...(trailing?[{reason:'ATR_TRAILING',price:60100,at}]:[])]},
           Orders:partial?[{id:40+id,kind:'PARTIAL',status:'FILLED',filledQuantity:.0033}]:[]};
-        return {...row,...project(row,row.Orders)};
+        const mode=id>2?'LIVE':'PAPER',leverage=id===1||id===4?1:3,mark=id%2?60300:59700;
+        Object.assign(row,{mode,leverage,margin:row.notional/leverage,plannedRiskUsd:be?0:12,
+          exchangeSnapshot:{markPrice:mark,unrealizedPnl:id%2?3:-3}});
+        return {...positionMetrics(row,mark,true),...project(row,row.Orders)};
       };
       const managementRows=[managementFixture(1),managementFixture(2,{partial:true}),managementFixture(3,{partial:true,be:true}),managementFixture(4,{partial:true,be:true,trailing:true})];
       f.positions=managementRows;
@@ -890,7 +895,13 @@ test(
         assert.ok(await evaluate(`(()=>{const root=document.querySelector('.open-positions-table'),groups=[...root.querySelectorAll('${selector} .position-management-badges')];return groups.every(g=>{const rows=[...g.children].map(e=>e.getBoundingClientRect());return g.getBoundingClientRect().height<=54&&rows.every((r,i)=>i===0||r.top>=rows[i-1].bottom);}) && [...root.querySelectorAll('${selector} .status-dot')].every(e=>{const s=getComputedStyle(e);return s.width==='5px'&&s.height==='5px'&&Number(s.opacity)===.65;});})()`),'compact aligned lines and subtle state dots '+width);
         assert.equal(await evaluate(`document.querySelector('.open-positions-table tbody tr ${selector}').textContent.trim()`),width>1100?'—':'','no-management placeholder preserved '+width);
         if(width<541)assert.ok(await evaluate('[...document.querySelectorAll(".position-management-mobile")].filter(e=>e.children.length).every(e=>e.getBoundingClientRect().top>=Math.max(...[...e.parentElement.children].filter(s=>s!==e).map(s=>s.getBoundingClientRect().bottom)))'),'mobile management sits below SL/TP without squeezing prices');
-        if(width>1100)assert.deepEqual(await evaluate('[...document.querySelectorAll(".open-positions-table th")].slice(4,7).map(h=>h.textContent)'),['PnL no realizado','Gestión','Protección']);
+        if(width>1100)assert.deepEqual(await evaluate('[...document.querySelectorAll(".open-positions-table th")].slice(4,7).map(h=>h.textContent)'),['PnL no realizado','Protección','Gestión']);
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".open-positions-table .position-roi")].map(e=>e.textContent)'),
+          ['· +0,50% ROI','· −1,01% ROI','· +1,50% ROI','· −0,50% ROI'],'canonical margin ROI: signed PAPER/LIVE, 1x/3x '+width);
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".open-positions-table tbody tr")].map(r=>r.children[4].querySelector("small").textContent)'),
+          ['+0,23R · Riesgo restante 12,00 USDT','−0,19R · Riesgo restante 12,00 USDT','+0,23R · Riesgo restante 0,00 USDT','−0,27R · Riesgo restante 0,00 USDT'],'R and canonical remaining risk stay distinct '+width);
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".open-positions-table tbody tr")].map(r=>r.children[4].className)'),['positive','negative','positive','negative'],'PnL keeps its sign color '+width);
+        assert.ok(await evaluate('(()=>{const root=document.querySelector(".open-positions-table");return [...root.querySelectorAll(".position-roi")].every(e=>{const line=e.parentElement.getBoundingClientRect(),r=e.getBoundingClientRect(),cell=e.closest("td").getBoundingClientRect();return getComputedStyle(e).color===getComputedStyle(e.closest(".financial-cell").querySelector("small")).color&&r.right<=cell.right+1&&Math.abs(r.bottom-line.bottom)<5;});})()'),'ROI stays secondary and on the same line '+width);
         if(process.env.QA_SCREENSHOT_DIR&&[1440,390].includes(width)){
           const clip=await evaluate('(()=>{const r=document.querySelector(".positions-card").getBoundingClientRect();return{x:r.left+scrollX,y:r.top+scrollY,width:r.width,height:r.height,scale:1};})()');
           const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip});

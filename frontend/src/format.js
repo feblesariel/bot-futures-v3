@@ -15,6 +15,10 @@ export const opportunityScore = (opportunity, threshold = 100) =>
   missing(opportunity.score)
     ? opportunity.active === true ? "En evaluación" : "No calculada"
     : `${num(opportunity.score, 2, 2)} / ${num(threshold, 2)}`;
+export const signedNumber = (value, suffix = "") =>
+  !missing(value) && Number.isFinite(Number(value))
+    ? `${Number(value) > 0 ? "+" : Number(value) < 0 ? "−" : ""}${num(Math.abs(Number(value)), 2, 2)}${suffix}`
+    : "—";
 export const money = (value, asset = settlementAsset) =>
   !missing(value) && Number.isFinite(Number(value))
     ? `${num(value, 2, 2)} ${asset}`

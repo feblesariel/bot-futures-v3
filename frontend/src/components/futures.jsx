@@ -8,6 +8,7 @@ import {
   buildBinanceFuturesUrl,
   money,
   signedMoney,
+  signedNumber,
   num,
   price,
   compactMoney,
@@ -79,8 +80,8 @@ export function Positions({ positions = [] }) {
           "Exposición / Margen",
           "Entrada / Actual",
           "PnL no realizado",
-          "Gestión",
           "Protección",
+          "Gestión",
           "",
         ]}
         rows={positions.map((p) => (
@@ -99,10 +100,13 @@ export function Positions({ positions = [] }) {
             <td
               className={pnlTone(p.unrealizedPnl)}
             >
-              <div className="financial-cell">{signedMoney(p.unrealizedPnl, p.settlementAsset)}<small>{num(p.currentR, 2, 2)} R · Riesgo {money(p.currentRiskUsd ?? p.plannedRiskUsd, p.settlementAsset)}</small></div>
-            </td>
-            <td className="position-management-cell">
-              <ManagementBadges management={positionManagement(p)} empty />
+              <div className="financial-cell">
+                <div className="position-pnl-line">
+                  <span>{signedMoney(p.unrealizedPnl, p.settlementAsset)}</span>
+                  <span className="position-roi" title="PnL no realizado sobre el margen de la posición">· {signedNumber(p.pnlPct, "%")} ROI</span>
+                </div>
+                <small>{signedNumber(p.currentR, "R")} · Riesgo restante {money(p.riskEvolution?.currentRiskUsd ?? p.currentRiskUsd ?? p.plannedRiskUsd, p.settlementAsset)}</small>
+              </div>
             </td>
             <td>
               <span className="table-primary">
@@ -111,6 +115,9 @@ export function Positions({ positions = [] }) {
               <small>TP {price(p.targetPrice, p.tickSize)}</small>
               <div className="position-management-mobile"><ManagementBadges management={positionManagement(p)} /></div>
               {p.mode==='PAPER'&&p.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED' && <small className="system-status-warning position-review-warning" title="Revisión requerida después de una desconexión">Revisión requerida · gestión pausada</small>}
+            </td>
+            <td className="position-management-cell">
+              <ManagementBadges management={positionManagement(p)} empty />
             </td>
             <td className="position-actions-cell">
               <div className="button-group position-actions">
