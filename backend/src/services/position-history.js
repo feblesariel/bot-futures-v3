@@ -104,9 +104,10 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
   const valuationPending=p.thesis?.commissionAccounting?.status && p.thesis.commissionAccounting.status!=='VALUED' || convertedFees.some(value=>value===null);
   const fees = valuationPending ? null : finite(p.fees) ?? fillFees;
   const gross = finite(p.grossPnl) ?? fillGross ?? (entryFills.length ? 0 : null);
-  const funding = finite(p.funding) ?? 0;
+  const fundingEvidence = require('./accounting').fundingResult(p);
+  const funding = fundingEvidence.fundingAmount;
   const commissionAssetsValid = convertedFees.every(value=>value !== null);
-  const calculatedNet = gross != null && fees != null && commissionAssetsValid ? gross - fees + funding : null;
+  const calculatedNet = gross != null && fees != null && commissionAssetsValid && fundingEvidence.fundingKnown ? gross - fees + funding : null;
   const feeEvidence=fills.length
     ? fills.map((fill,index)=>({amount:fill.commission??0,asset:fill.commissionAsset||p.settlementAsset,convertedAmount:convertedFees[index]}))
     : p.thesis?.commissionAccounting?.commissions || [];
@@ -119,14 +120,22 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     commissionSummary,
     grossPnl: gross, commissions: fees, funding,
     nativeFees:p.thesis?.commissionAccounting?.feesNative||[],valuationStatus:p.thesis?.commissionAccounting?.status||'VALUED',pendingFees:p.thesis?.commissionAccounting?.commissions?.filter(item=>item.status==='PENDING')||[],
-    netPnl: valuationPending ? null : finite(p.netPnl) ?? calculatedNet,
+    netPnl: valuationPending || !fundingEvidence.fundingKnown ? null : finite(p.netPnl) ?? calculatedNet,
     formula: 'grossRealizedPnl - commissions + funding',
-    source: valuationPending ? 'UNAVAILABLE' : finite(p.netPnl) != null ? 'POSITION_ACCOUNTING' : calculatedNet != null ? 'PERSISTED_FILLS' : 'UNAVAILABLE',
+    source: valuationPending || !fundingEvidence.fundingKnown ? 'UNAVAILABLE' : finite(p.netPnl) != null ? 'POSITION_ACCOUNTING' : calculatedNet != null ? 'PERSISTED_FILLS' : 'UNAVAILABLE',
     commissionAssetsValid,
     commissionValuationStatus:p.thesis?.commissionAccounting?.status || (commissionAssetsValid?'VALUED':'PENDING'),
     nativeCommissions:fills.map(fill=>({amount:fill.commission,asset:fill.commissionAsset})),
     reconciles: calculatedNet == null || finite(p.netPnl) == null ? null : Math.abs(calculatedNet - finite(p.netPnl)) < 1e-8,
   };
+  Object.assign(realizedResult,fundingEvidence,{realizedR:finite(p.realizedR)});
+  realizedResult.blockingReason = !fundingEvidence.fundingKnown ? 'FUNDING_UNKNOWN' : valuationPending || !commissionAssetsValid ? 'COMMISSION_VALUATION_PENDING' :
+    [gross,fees,realizedResult.netPnl].some(v=>v===null) || realizedResult.reconciles!==true || p.status==='CLOSED' && remainingQuantity!==0 ? 'ACCOUNTING_INCOMPLETE' :
+    p.status==='CLOSED' && finite(p.realizedR)===null ? 'REALIZED_R_PENDING' :
+    p.mode==='LIVE' && p.status==='CLOSED' && (p.thesis?.commissionAccounting?.status!=='VALUED' ||
+      p.thesis?.executionState?.exchangeFlatConfirmed!==true || p.thesis?.executionState?.orderResolutionState!=='CLOSE_CONFIRMED' ||
+      p.thesis?.executionState?.historicalFillState!=='CONFIRMED' || p.thesis?.executionState?.reconciliationPending) ? 'ACCOUNTING_INCOMPLETE' : null;
+  realizedResult.accountingComplete = realizedResult.blockingReason===null;
   const unrealizedResult = {
     accumulatedNetPnl: realizedResult.netPnl!=null && finite(p.unrealizedPnl)!=null ? realizedResult.netPnl+finite(p.unrealizedPnl) : null,
     pnl: finite(p.unrealizedPnl), quantity: remainingQuantity,

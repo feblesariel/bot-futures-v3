@@ -2689,7 +2689,8 @@ class AutonomousEngine {
       funding,
       grossPnl: gross,
       netPnl: commissions === null ? null : gross - commissions + funding,
-      fundingState: { ...(position.fundingState || {}), events: [...durableFunding.values()].sort((a, b) => new Date(a.at) - new Date(b.at)) },
+      fundingState: { ...(position.fundingState || {}), accountingStatus:'KNOWN',accountingSource:'BINANCE_CONFIRMED_INCOME',
+        events: [...durableFunding.values()].sort((a, b) => new Date(a.at) - new Date(b.at)) },
       realizedR: commissions !== null && n(position.initialRiskUsd)
         ? (gross - commissions + funding) / n(position.initialRiskUsd)
         : null,

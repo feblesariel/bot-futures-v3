@@ -87,7 +87,7 @@ require('./helpers').runIsolatedSuites({
       resetModels({
         sequelize:{ transaction:async (options, work) => (work || options)({ LOCK:{ UPDATE:'UPDATE' } }) },
         Configuration:{ findOne:async () => bot },
-        Position:{ count:async ({where}) => positions.filter(p=>p.status!=='CLOSED'&&(!where.symbol||p.symbol===where.symbol)).length, create:async value => {const p=row({id:positions.length+1,managedByBot:true,grossPnl:0,funding:0,...structuredClone(value)});positions.push(p);return p;},findByPk:async id=>positions.find(p=>p.id===id),findAll:async ({where})=>positions.filter(p=>!where.symbol||p.symbol===where.symbol) },
+        Position:{ count:async ({where}) => positions.filter(p=>p.status!=='CLOSED'&&(!where.symbol||p.symbol===where.symbol)).length, create:async value => {const p=row({id:positions.length+1,managedByBot:true,grossPnl:0,funding:null,...structuredClone(value)});positions.push(p);return p;},findByPk:async id=>positions.find(p=>p.id===id),findAll:async ({where})=>positions.filter(p=>!where.symbol||p.symbol===where.symbol) },
         Order:{ create:async value=>{const o=row({id:orders.length+1,...value});orders.push(o);return o;},findOne:async({where})=>orders.find(o=>o.clientOrderId===where.clientOrderId),update:async()=>{} },
         Fill:{create:async value=>{const f=row({id:fills.length+1,...value,realizedPnl:value.realizedPnl||0});fills.push(f);return f;}},
         FinancialAccount:{findOne:async()=>({id:1}),findOrCreate:async()=>[ledger]},
@@ -118,6 +118,8 @@ require('./helpers').runIsolatedSuites({
 
     test('actual partial and full close reconcile every fill, net history result, remaining margin and risk',async()=>{
       const f=fixture(),p=await f.open();await f.execution.closePaper(p,102,'PARTIAL_TAKE_PROFIT',.5);
+      assert.equal(p.funding,0,'confirmed PAPER fill initializes known zero instead of inheriting NULL');
+      assert.equal(p.fundingState.accountingStatus,'KNOWN');
       near(p.remainingQuantity,1);near(p.margin,50);near(p.plannedRiskUsd,2);near(p.netPnl,1.8792);
       const partial=await f.snapshot(103);near(partial.capital.unrealizedPnl,3);near(partial.capital.botEquity,1004.8792);
       await f.execution.closePaper(p,104,'TAKE_PROFIT');

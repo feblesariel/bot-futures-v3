@@ -14,6 +14,7 @@ require('./helpers').runIsolatedSuites({
         const or=w[Op.or];return !or || or.some(compare);
       };
       resetModels({sequelize:{transaction:async fn=>fn({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({})},
+        FinancialAccount:{findOne:async()=>({accountKey:'LIVE:USDT',startedAt:new Date(now-1)})},
         TelegramConfiguration:{findOne:async()=>({notificationPreferences:{}})},
         Event:{findOne:async({where})=>events.filter(e=>matches(e,where)).at(-1)||null,findAll:async({where})=>events.filter(e=>matches(e,where)),create:async data=>{const e=row({...data,id:events.length+1,createdAt:new Date(now)});events.push(e);return e;}},
         Position:{findAll:async()=>positions,findOne:async()=>positions.find(p=>p.status==='OPEN_PROTECTED')||null,findByPk:async id=>positions.find(p=>p.id===id)},
@@ -214,6 +215,207 @@ require('./helpers').runIsolatedSuites({
       assert.equal(f.sent.length,0);await f.n.riskTransition(f.bot,{state:'NORMAL',operatingCapital:96.47});
       f.engine.starting=false;await f.n.sweep();assert.equal(f.sent.length,1);
       assert.match(f.sent[0],/Capital operativo: 96,47 USDT/);assert.doesNotMatch(f.sent[0],/Capital asignado|100,00/);
+    });
+  },
+  "telegram-close-accounting": () => {
+    const {test}=require('node:test'),assert=require('node:assert/strict');
+    const {service,resetModels,row}=require('./helpers'),Notifications=service('operational-notifications');
+    const {fundingResult}=service('accounting'),{projectPositionHistory}=service('position-history'),{Op}=require('sequelize');
+    function matches(value,where={}) {
+      if(where.attribute?.path)return matches(where.attribute.path.split('.').reduce((v,k)=>v?.[k],value),where.logic);
+      if(Array.isArray(where))return where.includes(value);
+      if(where===null || typeof where!=='object' || where instanceof Date)return value===where;
+      return Reflect.ownKeys(where).every(key=>{
+        const expected=where[key];
+        if(key===Op.and)return (Array.isArray(expected)?expected:[expected]).every(w=>matches(value,w));
+        if(key===Op.or)return expected.some(w=>matches(value,w));
+        if(key===Op.gte)return value>=expected;
+        if(key===Op.lte)return value<=expected;
+        if(key===Op.gt)return value>expected;
+        if(key===Op.in)return expected.includes(value);
+        if(key===Op.ne)return value!==expected;
+        return matches(value?.[key],expected);
+      });
+    }
+    function fixture(mode='PAPER') {
+      let now=Date.parse('2026-10-09T13:00:00Z'),updates=0,transactionTail=Promise.resolve(),loseSendAck=false;
+      const measurementStart=new Date(now-3600000),events=[],positions=[],orders=[],fills=[],sent=[];
+      const bot={mode,settlementAsset:'USDT',state:'RUNNING',paperGeneration:1,paperAccountStartedAt:measurementStart};
+      let stage=null;
+      const select=(items,options={})=>{
+        let values=items.filter(v=>matches(v,options.where));
+        if(options.order)values=values.slice().sort((a,b)=>options.order[0][1]==='DESC'?b.id-a.id:a.id-b.id);
+        return options.limit?values.slice(0,options.limit):values;
+      };
+      resetModels({sequelize:{transaction:fn=>{const task=transactionTail.then(()=>fn({LOCK:{UPDATE:'UPDATE'}}));transactionTail=task.catch(()=>{});return task;}},Configuration:{findOne:async()=>bot},
+        FinancialAccount:{findOne:async options=>typeof options.where.accountKey==='string'?{accountKey:'LIVE:USDT',startedAt:measurementStart}:stage},
+        TelegramConfiguration:{findOne:async()=>{if(bot.notificationReadFailure)throw Error('isolated notification config read failure');return {enabled:true,notificationPreferences:bot.preferences || {}};}},
+        Event:{findAll:async options=>select(events,options),findOne:async options=>select(events,options)[0] || null,
+          create:async data=>{const e=row({...data,id:events.length+1,createdAt:new Date(now)}),update=e.update;e.update=async next=>{
+            if(loseSendAck && e.type==='TELEGRAM_DELIVERY' && next.metadata?.status==='SENT'){loseSendAck=false;throw Error('lost DB ACK after Telegram HTTP');}
+            updates++;return update.call(e,next);};events.push(e);return e;}},
+        Position:{findAll:async options=>select(positions,options),findByPk:async id=>positions.find(p=>p.id===id)},
+        Order:{findAll:async options=>select(orders,options)},Fill:{findAll:async options=>select(fills,options)}});
+      const engine={config:async()=>bot,positionView:p=>p,execution:{lock:false},marketReady:()=>false,events:{}};
+      const make=()=>new Notifications(engine,{send:async text=>{sent.push(text);return {ok:true};}},{now:()=>now});
+      let n=make();
+      const p=row({id:1,mode,paperGeneration:1,managedByBot:true,symbol:'CASEUSDT',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'LONG',
+        status:'OPEN_PROTECTED',quantity:100,remainingQuantity:100,entryPrice:100,stopPrice:99,currentStop:99,targetPrice:102,leverage:1,
+        initialRiskUsd:100,grossPnl:0,fees:1,netPnl:-1,funding:0,realizedR:null,openedAt:new Date(now+1),updatedAt:new Date(now+1),
+        fundingState:{nextFundingTime:now+10800000,lastAppliedTime:null,events:[]},
+        thesis:{initialExecution:{quantity:100,entryPrice:100,leverage:1,riskUsd:100},commissionAccounting:{status:'VALUED'},
+          executionState:{fillConfirmed:true,protectionsConfirmed:true,historicalFillState:'CONFIRMED'}}});
+      positions.push(p);orders.push({id:1,positionId:1,kind:'ENTRY',createdAt:p.openedAt});
+      fills.push({id:1,positionId:1,orderId:1,side:'BUY',quantity:100,price:100,commission:1,commissionAsset:'USDT',executedAt:p.openedAt});
+      const addExit=(kind,quantity,price,gross)=>{
+        now+=10000;const id=orders.length+1;
+        orders.push({id,positionId:1,kind,status:'FILLED',filledQuantity:quantity,createdAt:new Date(now)});
+        fills.push({id,positionId:1,orderId:id,side:'SELL',quantity,price,realizedPnl:gross,commission:1,commissionAsset:'USDT',executedAt:new Date(now)});
+        p.remainingQuantity-=quantity;p.grossPnl+=gross;p.fees+=1;p.netPnl=p.grossPnl-p.fees+Number(p.funding || 0);p.realizedR=p.netPnl/100;p.updatedAt=new Date(now);
+      };
+      return {bot,p,positions,orders,fills,events,sent,measurementStart,engine,get n(){return n;},now:()=>now,advance:ms=>now+=ms,updates:()=>updates,
+        restart:()=>{n=make();return n;},setStage:value=>stage=value,loseSendAck:()=>loseSendAck=true,
+        partial:()=>{addExit('PARTIAL',33,101,33);p.partialTaken=true;},
+        close:(reason='TAKE_PROFIT',gross=134,kind='CLOSE')=>{addExit(kind,p.remainingQuantity,102,gross);p.status='CLOSED';p.closedAt=new Date(now);p.closeReason=reason;
+          Object.assign(p.thesis.executionState,{exchangeFlatConfirmed:true,orderResolutionState:'CLOSE_CONFIRMED',reconciliationPending:false});},
+        pending:()=>events.find(e=>e.type==='TELEGRAM_PENDING'),deliveries:category=>events.filter(e=>e.type==='TELEGRAM_DELIVERY'&&e.metadata.category===category)};
+    }
+    for(const mode of ['PAPER','LIVE']) {
+      for(const [reason,icon]of [['TAKE_PROFIT','✅'],['STOP_LOSS','❌'],['BREAK_EVEN','⚪']])test(`${mode}: ENTRY → PARTIAL → BE → final ${reason}, one partial and one final`,async()=>{
+        const f=fixture(mode);await f.n.onEvent({type:'POSITION_OPENED',metadata:{positionId:1}});
+        f.partial();await f.n.onEvent({type:'POSITION_PARTIAL',metadata:{positionId:1}});
+        f.p.exitState={stopUpdates:[{at:new Date(f.now()).toISOString(),price:100.1,reason:'BREAK_EVEN'}]};
+        f.close(reason,reason==='STOP_LOSS'?-134:reason==='BREAK_EVEN'?-31:134);
+        await f.n.onEvent({type:'POSITION_CLOSED',metadata:{positionId:1}});await f.n.observePosition(f.p);f.restart();await f.n.sweep();
+        assert.equal(f.deliveries('ENTRY').length,1);assert.equal(f.deliveries('PARTIAL').length,1);assert.equal(f.deliveries('CLOSE').length,1);
+        assert.equal(f.sent.length,3);assert.match(f.sent.at(-1),new RegExp(icon));assert.equal(f.pending().metadata.state,'DONE');
+        assert.equal(f.pending().metadata.attemptCount,1);assert.equal(f.pending().metadata.finalStatus,'SENT');
+      });
+      for(const [reason,kind]of [['TAKE_PROFIT','TP'],['STOP_LOSS','SL'],['BREAK_EVEN','SL'],['TRAILING_STOP','SL'],['TIME_STOP','CLOSE'],['MANUAL','CLOSE'],['SAFETY_CLOSE_STOP_REPLACE','CLOSE'],...(mode==='LIVE'?[['MANUAL_BINANCE_CLOSE','MANUAL_BINANCE_CLOSE']]:[])])
+        test(`${mode}: ${reason}/${kind} persisted fills converge on final observer`,async()=>{
+          const f=fixture(mode);await f.n.observePosition(f.p);f.close(reason,reason==='STOP_LOSS'?-100:100,kind);
+          await f.n.onEvent({type:reason==='MANUAL_BINANCE_CLOSE'?'MANUAL_BINANCE_CLOSE':'POSITION_CLOSED',metadata:{positionId:1}});
+          await f.n.sweep();assert.equal(f.deliveries('CLOSE').length,1);assert.equal(f.sent.length,2);
+        });
+      for(const funding of [0,5,-5])test(`${mode}: known funding ${funding} preserves net, R and final message`,async()=>{
+        const f=fixture(mode);f.p.funding=funding;if(mode==='PAPER'&&funding)f.p.fundingState.events=[{amount:funding,at:new Date(f.now()).toISOString()}];
+        f.close();await f.n.observePosition(f.p);const result=projectPositionHistory(f.p,f.orders,f.fills).realizedResult;
+        assert.equal(result.fundingAmount,funding);assert.equal(result.fundingKnown,true);assert.equal(result.accountingComplete,true);
+        assert.equal(result.netPnl,134-2+funding);assert.equal(result.realizedR,(134-2+funding)/100);assert.equal(f.deliveries('CLOSE').length,1);
+      });
+      test(`${mode}: incomplete funding stays WAITING across restart, then one final after accounting`,async()=>{
+        const f=fixture(mode);f.close();f.p.funding=null;f.p.fundingState.accountingStatus='UNKNOWN';await f.n.observePosition(f.p);
+        assert.equal(f.sent.length,0);assert.equal(f.pending().metadata.blockingReason,'FUNDING_UNKNOWN');assert.equal(f.pending().metadata.fundingKnown,false);
+        const updates=f.updates();await f.n.observePosition(f.p);assert.equal(f.updates(),updates,'unchanged WAITING does not write each sweep');
+        f.advance(60000);f.restart();await f.n.sweep();assert.equal(f.sent.length,0);
+        f.p.funding=0;f.p.fundingState.accountingStatus='KNOWN';await f.n.sweep();await f.n.sweep();assert.equal(f.deliveries('CLOSE').length,1);assert.equal(f.pending().metadata.state,'DONE');
+      });
+      test(`${mode}: crash before pending recovers current measurement close before notifier startedAt`,async()=>{
+        const f=fixture(mode);f.close();f.advance(60000);f.restart();await f.n.sweep();await f.n.sweep();
+        assert.equal(f.deliveries('CLOSE').length,1);assert.equal(f.pending().metadata.state,'DONE');
+      });
+      test(`${mode}: partial SENT + persisted final + crash recovers only missing final`,async()=>{
+        const f=fixture(mode);f.partial();await f.n.observePosition(f.p);f.close();f.advance(60000);f.restart();await f.n.sweep();await f.n.sweep();
+        assert.equal(f.deliveries('PARTIAL').length,1);assert.equal(f.deliveries('CLOSE').length,1);assert.equal(f.sent.length,3);
+        assert.equal(f.deliveries('ENTRY').length,1);
+      });
+      test(`${mode}: close-all MANUAL result is one final per position`,async()=>{
+        const f=fixture(mode);f.p.thesis.closeAllAttempt={requestId:'isolated-close-all'};f.close('MANUAL');await f.n.observePosition(f.p);await f.n.observePosition(f.p);
+        assert.equal(f.deliveries('CLOSE').length,1);assert.match(f.sent[0],/🔵/);
+      });
+      for(const status of ['CLAIMED','SENT','DELIVERY_UNCONFIRMED'])test(`${mode}: crash with ${status} final claim never repeats HTTP`,async()=>{
+        const f=fixture(mode);f.close();f.events.push(row({id:1,mode,type:'TELEGRAM_DELIVERY',createdAt:new Date(f.now()),metadata:{key:'position:1:close',category:'CLOSE',status}}));
+        f.advance(60000);f.restart();await f.n.sweep();await f.n.sweep();assert.equal(f.sent.length,0);
+        assert.equal(f.pending().metadata.state,status==='SENT'?'DONE':'REVIEW_REQUIRED');assert.equal(f.pending().metadata.finalStatus,status);
+      });
+    }
+    test('PYTH equivalent legacy NULL proves no funding due; partial does not block final winner',async()=>{
+      const f=fixture();Object.assign(f.p,{symbol:'PYTHUSDT',quantity:3995,remainingQuantity:2677,entryPrice:.084426696972,stopPrice:.08314,targetPrice:.0869,
+        initialRiskUsd:5.140354403359,grossPnl:9.051418720784,fees:.307629327388,funding:null,netPnl:8.743789393395,realizedR:1.70100906,
+        status:'CLOSED',closedAt:new Date(f.now()+20000),closeReason:'TAKE_PROFIT',exitPrice:.087002471120,partialTaken:true});
+      f.p.thesis.initialExecution={quantity:3995,entryPrice:.084426696972,leverage:1,riskUsd:5.140354403359};
+      Object.assign(f.orders[0],{filledQuantity:3995});Object.assign(f.fills[0],{quantity:3995,price:.084426696972,commission:.151778094482});
+      f.orders.push({id:4,positionId:1,kind:'PARTIAL',status:'FILLED',filledQuantity:1318,createdAt:new Date(f.now()+10000)},
+        {id:5,positionId:1,kind:'CLOSE',status:'FILLED',filledQuantity:2677,createdAt:f.p.closedAt});
+      f.fills.push({orderId:4,positionId:1,side:'SELL',quantity:1318,price:.086062562926,realizedPnl:2.156071326776,commission:.051043706071,commissionAsset:'USDT',executedAt:new Date(f.now()+10000)},
+        {orderId:5,positionId:1,side:'SELL',quantity:2677,price:.087002471120,realizedPnl:6.895347394008,commission:.104807526835,commissionAsset:'USDT',executedAt:f.p.closedAt});
+      f.p.remainingQuantity=0;await f.n.onEvent({type:'POSITION_CLOSED',metadata:{positionId:1}});await f.n.observePosition(f.p);
+      assert.equal(f.p.funding,null,'legacy resolution is read-only, not an UPDATE');assert.equal(f.deliveries('PARTIAL').length,1);assert.equal(f.deliveries('CLOSE').length,1);
+      assert.match(f.sent.at(-1),/✅ PYTHUSDT · CERRADA CON GANANCIA/);assert.match(f.sent.at(-1),/Neto: \+8,74 USDT/);assert.match(f.sent.at(-1),/R: \+1,70/);
+      assert.equal(f.pending().metadata.fundingAmount,0);assert.equal(f.pending().metadata.finalStatus,'SENT');
+    });
+    for(const corruption of ['missing schedule','payment contradicts NULL','payment contradicts zero','overdue payment','explicit unknown'])test(`PAPER refuses invented funding zero: ${corruption}`,async()=>{
+      const f=fixture();f.close();f.p.funding=null;
+      if(corruption==='missing schedule')f.p.fundingState={};
+      if(corruption.startsWith('payment contradicts')){f.p.fundingState.events=[{amount:-1}];if(corruption.endsWith('zero'))f.p.funding=0;}
+      if(corruption==='overdue payment')f.p.fundingState.nextFundingTime=f.now()-1;
+      if(corruption==='explicit unknown'){f.p.funding=0;f.p.fundingState.accountingStatus='UNKNOWN';}
+      assert.equal(fundingResult(f.p).fundingKnown,false);await f.n.observePosition(f.p);assert.equal(f.sent.length,0);assert.equal(f.pending().metadata.blockingReason,'FUNDING_UNKNOWN');
+    });
+    test('LIVE NULL remains unknown even when PAPER schedule could prove zero',async()=>{
+      const f=fixture('LIVE');f.close();f.p.funding=null;await f.n.observePosition(f.p);assert.equal(fundingResult(f.p).fundingAmount,null);assert.equal(f.sent.length,0);
+    });
+    for(const field of ['commissions','R','reconciliation'])test(`explicit accounting blocker ${field} eventually retries once`,async()=>{
+      const f=fixture('LIVE');f.close();
+      const reason=field==='commissions'?'COMMISSION_VALUATION_PENDING':field==='R'?'REALIZED_R_PENDING':'ACCOUNTING_INCOMPLETE';
+      if(field==='commissions')f.p.thesis.commissionAccounting.status='PENDING';if(field==='R')f.p.realizedR=null;if(field==='reconciliation')f.p.thesis.executionState.reconciliationPending=true;
+      await f.n.observePosition(f.p);assert.equal(f.sent.length,0);assert.equal(f.pending().metadata.blockingReason,reason);
+      f.p.thesis.commissionAccounting.status='VALUED';f.p.realizedR=f.p.netPnl/100;f.p.thesis.executionState.reconciliationPending=false;
+      await f.n.observePosition(f.p);await f.n.observePosition(f.p);assert.equal(f.deliveries('CLOSE').length,1);
+    });
+    test('recovery excludes other environment, asset, generation and prior START lifecycle',async()=>{
+      const f=fixture();f.close();const old=row({...f.p.toJSON(),id:2,paperGeneration:0}),other=row({...f.p.toJSON(),id:3,mode:'LIVE'}),asset=row({...f.p.toJSON(),id:4,settlementAsset:'USDC'});
+      f.positions.push(old,other,asset);f.events.push(row({id:1,mode:'PAPER',type:'TELEGRAM_ENGINE_PENDING',createdAt:new Date(f.now()+1),metadata:{type:'START',state:'DONE',data:{settlementAsset:'USDT',at:new Date(f.now()+1).toISOString()}}}));
+      f.advance(60000);f.restart();await f.n.sweep();assert.equal(f.sent.length,0);
+      f.p.closedAt=new Date(f.now()+1);f.p.updatedAt=f.p.closedAt;await f.n.sweep();assert.equal(f.deliveries('CLOSE').length,1);
+    });
+    test('LIVE recovery respects current financial stage generation',async()=>{
+      const f=fixture('LIVE');f.setStage({accountKey:'LIVE:USDT:STAGE:2',startedAt:f.measurementStart});f.close();
+      f.advance(60000);f.restart();await f.n.sweep();assert.equal(f.sent.length,0);
+      f.p.thesis.accountingPeriod={generation:2};f.p.updatedAt=new Date(f.now());await f.n.sweep();
+      // Reconciled during downtime: explicit current-stage pending is safely recoverable.
+      f.restart();await f.n.sweep();assert.equal(f.deliveries('CLOSE').length,1);
+    });
+    test('missing measurement boundary fails closed for historical replay',async()=>{
+      const f=fixture();f.close();delete f.bot.paperAccountStartedAt;f.advance(60000);f.restart();await f.n.sweep();assert.equal(f.sent.length,0);
+    });
+    test('CLOSED with remaining exposure is not a final accounting-complete notification',async()=>{
+      const f=fixture();f.close();f.p.remainingQuantity=10;await f.n.observePosition(f.p);
+      assert.equal(f.sent.length,0);assert.equal(f.pending().metadata.blockingReason,'ACCOUNTING_INCOMPLETE');
+      f.p.remainingQuantity=0;await f.n.observePosition(f.p);assert.equal(f.deliveries('CLOSE').length,1);
+    });
+    test('disabled notification has explicit WAITING and retries when preference is enabled',async()=>{
+      const f=fixture();f.close();f.bot.preferences={close:false};await f.n.observePosition(f.p);
+      assert.equal(f.pending().metadata.blockingReason,'NOTIFICATION_DISABLED');assert.equal(f.deliveries('CLOSE').length,0);
+      f.bot.preferences={};await f.n.sweep();assert.equal(f.deliveries('CLOSE').length,1);
+    });
+    test('HTTP uncertainty preserves claim and REVIEW_REQUIRED, never falsely DONE or retried',async()=>{
+      const f=fixture();f.close();let calls=0;f.n.telegram.send=async()=>{calls++;throw Error('timeout after acceptance');};
+      await f.n.observePosition(f.p);assert.equal(calls,1);assert.equal(f.pending().metadata.state,'REVIEW_REQUIRED');assert.equal(f.pending().metadata.blockingReason,'DELIVERY_UNCONFIRMED');
+      f.restart();await f.n.sweep();assert.equal(calls,1);assert.equal(f.sent.length,0);
+    });
+    test('pre-claim failure has explicit WAITING, then retries without losing final',async()=>{
+      const f=fixture();f.close();f.bot.notificationReadFailure=true;await f.n.observePosition(f.p);
+      assert.equal(f.sent.length,0);assert.equal(f.pending().metadata.blockingReason,'NOTIFICATION_PREPARATION_FAILED');
+      f.bot.notificationReadFailure=false;await f.n.sweep();assert.equal(f.deliveries('CLOSE').length,1);
+    });
+    test('concurrent close observations serialize claim and send exactly once',async()=>{
+      const f=fixture();f.close();await Promise.all([f.n.observePosition(f.p),f.n.observePosition(f.p)]);
+      assert.equal(f.sent.length,1);assert.equal(f.deliveries('CLOSE').length,1);
+    });
+    test('startup recovery runs before a new START lifecycle can exclude a downtime close',async()=>{
+      const f=fixture();f.close();f.advance(60000);f.restart();f.n.start();
+      try {await f.n.queue;assert.equal(f.deliveries('CLOSE').length,1);}finally{f.n.stop();}
+    });
+    test('a new START after notifier startup cannot shift its recovery boundary',async()=>{
+      const f=fixture();f.close();f.advance(60000);f.restart();
+      f.advance(1);f.events.push(row({id:1,mode:'PAPER',type:'TELEGRAM_ENGINE_PENDING',createdAt:new Date(f.now()),metadata:{type:'START',state:'DONE',data:{settlementAsset:'USDT',at:new Date(f.now()).toISOString()}}}));
+      await f.n.sweep();assert.equal(f.deliveries('CLOSE').length,1);
+    });
+    test('HTTP acknowledged but SENT persistence fails: restart preserves claim without repeating send',async()=>{
+      const f=fixture();f.close();f.loseSendAck();await f.n.observePosition(f.p);
+      assert.equal(f.sent.length,1);assert.equal(f.deliveries('CLOSE')[0].metadata.status,'CLAIMED');assert.equal(f.pending().metadata.state,'REVIEW_REQUIRED');
+      f.restart();await f.n.sweep();assert.equal(f.sent.length,1);
     });
   },
   "telegram-formatters": () => {
@@ -1983,7 +2185,9 @@ require('./helpers').runIsolatedSuites({
 
     test('Binance funding replay is idempotent; shortened REST history cannot erase proved payments',async()=>{
       const f=fixture();try{const payment={tranId:7,incomeType:'FUNDING_FEE',symbol:f.p.symbol,time:Date.now()-100000,income:'-.15',asset:'USDT'};
+        f.p.funding=null;f.p.fundingState={accountingStatus:'UNKNOWN'};
         f.e.binance.income=async()=>[payment];await f.e.reconcileLive();assert.equal(f.p.funding,-.15);const net=f.p.netPnl;
+        assert.equal(f.p.fundingState.accountingStatus,'KNOWN');assert.equal(service('accounting').fundingResult(f.p).fundingKnown,true);
         await f.e.reconcileLive();assert.equal(f.p.fundingState.events.length,1);assert.equal(f.p.netPnl,net);
         f.e.binance.income=async()=>[];await f.e.reconcileLive();assert.equal(f.p.funding,-.15);assert.equal(f.p.netPnl,net);
         f.e.binance.income=async()=>[{...payment,income:'10'}];await assert.rejects(f.e.reconcileLive(),{code:'LIVE_ACCOUNTING_INVALID'});assert.equal(f.p.funding,-.15);

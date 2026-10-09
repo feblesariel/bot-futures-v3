@@ -4,6 +4,32 @@ const n = value => Number(value || 0);
 const fault = (message, code) => Object.assign(Error(message), { code, status: 409 });
 const {valuedFillCommission,nativeTotals,commissionPresentation} = require('./commissions');
 
+// Funding zero is an amount, not a substitute for missing reconciliation.
+// Legacy PAPER rows can prove zero from their original funding schedule only.
+function fundingResult(position) {
+  const p=position?.toJSON ? position.toJSON() : position, state=p.fundingState || {};
+  const finite=value=>value!==null && value!==undefined && value!=='' && Number.isFinite(Number(value));
+  const unknown=reason=>({fundingAmount:null,fundingKnown:false,fundingSource:reason});
+  if(['UNKNOWN','PENDING','INCONSISTENT'].includes(state.accountingStatus))return unknown(state.accountingStatus);
+  const events=state.events ?? [];
+  if(!Array.isArray(events) || events.some(e=>!finite(e.amount)))return unknown('INCONSISTENT_EVENTS');
+  const amount=finite(p.funding)?Number(p.funding):null;
+  if(p.mode==='PAPER'){
+    const end=p.closedAt==null?NaN:new Date(p.closedAt).getTime(),next=Number(state.nextFundingTime);
+    if(p.status==='CLOSED' && next>0 && Number.isFinite(end) && next<=end)return unknown('PAPER_FUNDING_OVERDUE');
+    if(events.length && (amount===null || Math.abs(events.reduce((sum,e)=>sum+Number(e.amount),0)-amount)>1e-8))return unknown('INCONSISTENT_EVENTS');
+    if(amount===null){
+      const entry=p.thesis?.entryFilledAt || p.openedAt;
+      const entryTime=entry==null?NaN:new Date(entry).getTime();
+      if(p.status==='CLOSED' && Number.isFinite(entryTime) && Number.isFinite(end) && end>=entryTime &&
+        finite(state.nextFundingTime) && next>end && state.lastAppliedTime==null && events.length===0)
+        return {fundingAmount:0,fundingKnown:true,fundingSource:'PAPER_NO_PAYMENT_DUE'};
+      return unknown('PAPER_FUNDING_EVIDENCE_MISSING');
+    }
+  }
+  return amount===null ? unknown('FUNDING_UNKNOWN') : {fundingAmount:amount,fundingKnown:true,fundingSource:state.accountingSource || 'PERSISTED_ACCOUNTING'};
+}
+
 function riskNet(position) {
   const accounting=position.thesis?.commissionAccounting;
   if(accounting?.status==='FILL_UNKNOWN')throw fault('Fills LIVE incompletos; no se confirma riesgo financiero.','BINANCE_FILL_UNKNOWN');
@@ -359,4 +385,4 @@ function positionMetrics(position, marketPrice = null, fresh = false) {
   return { ...p, currentPrice: valid ? mark : null, markPrice: valid ? mark : null, unrealizedPnl, pnlPct: unrealizedPnl !== null && n(p.margin) > 0 ? unrealizedPnl / n(p.margin) * 100 : null, currentR: p.managedByBot !== false && unrealizedPnl !== null && n(p.initialRiskUsd) > 0 ? (unrealizedPnl + n(p.netPnl)) / n(p.initialRiskUsd) : null, marketFresh: live ? Date.now() - n(p.exchangeSnapshot?.lastSync) < 60000 : fresh, tickSize: p.exchangeSnapshot?.tick || filters.find(f => f.filterType === 'PRICE_FILTER')?.tickSize, stepSize: p.exchangeSnapshot?.step || filters.find(f => f.filterType === 'MARKET_LOT_SIZE')?.stepSize || filters.find(f => f.filterType === 'LOT_SIZE')?.stepSize, external: p.managedByBot === false, liquidationPrice: p.exchangeSnapshot?.liquidationPrice, marginMode: p.exchangeSnapshot?.marginType || p.policySnapshot?.marginMode };
 }
 
-module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement,riskNet,capitalStage,startCapitalBase,validateCapitalBaseReset,capitalBaseLimit,capitalAvailability,allocationMargin,validateCapitalAllocation,reportingStatistics };
+module.exports = { AccountingService, financialMetrics, initializePaper, hasPaperActivity, periodKeys, positionMetrics, transferPaperSettlement,riskNet,capitalStage,startCapitalBase,validateCapitalBaseReset,capitalBaseLimit,capitalAvailability,allocationMargin,validateCapitalAllocation,reportingStatistics,fundingResult };

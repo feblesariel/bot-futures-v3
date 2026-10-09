@@ -109,7 +109,7 @@ function formatNotification(type,data={}) {
   }
   if(type==='CLOSE'){
     const result=p.realizedResult||p;
-    if(pending(p)||!finite(result.netPnl)||result.reconciles===false || p.mode==='LIVE' && result.source!=='POSITION_ACCOUNTING')return null;
+    if(pending(p)||result.accountingComplete===false||result.fundingKnown===false||!finite(result.netPnl)||result.reconciles===false || p.mode==='LIVE' && result.source!=='POSITION_ACCOUNTING')return null;
     const initial=p.initialExposure || p.thesis?.initialExecution || {},be=['BREAK_EVEN','BREAK_EVEN_CLOSE'].includes(p.closeReason),
       manual=['MANUAL','MANUAL_CLOSE','MANUAL_BINANCE_CLOSE'].includes(p.closeReason),safety=/^(SAFETY_FLATTEN_|SAFETY_CLOSE_)/.test(p.closeReason || '');
     const net=Number(result.netPnl),icon=safety?'⚠️':manual?'🔵':be||net===0?'⚪':net<0?'❌':'✅';

@@ -6,7 +6,7 @@ const plain = row => row?.toJSON ? row.toJSON() : row;
 const keyed = key => where(json('metadata.key'), key);
 const positionEvents = new Set(['POSITION_OPENED','POSITION_CLOSED','POSITION_PARTIAL','MANUAL_BINANCE_CLOSE','MANUAL_BINANCE_PARTIAL','COMMISSION_VALUED','SAFETY_POSITION_CLOSED']);
 const criticalEvents = new Set(['UNPROTECTED_AUTO_CLOSE','UNPROTECTED_CLOSE_FAILED','LIVE_OWNERSHIP_CONFLICT','LIVE_MANUAL_REVIEW_REQUIRED','LIVE_ORDER_ERROR','PROTECTION_FAILED','LEASE_LOST','LIVE_RECONCILIATION_TIMEOUT','BINANCE_AUTH_FAILURE']);
-const finite = value => value!==null && value!==undefined && value!=='' && Number.isFinite(Number(value));
+const timestamp = value => value==null ? NaN : new Date(value).getTime();
 
 class OperationalNotifications {
   constructor(engine, telegram, { now = () => Date.now(), incidentDelayMs = 10000, incidentCooldownMs = 300000 } = {}) {
@@ -39,7 +39,10 @@ class OperationalNotifications {
       };
       portfolio.state=this.observedRiskState;
     }
-    this.enqueue(async()=>{this.baselineOpen=new Set((await db.Position.findAll({where:{managedByBot:true,status:'OPEN_PROTECTED'}})).map(p=>p.id));});
+    this.enqueue(async()=>{
+      this.baselineOpen=new Set((await db.Position.findAll({where:{managedByBot:true,status:'OPEN_PROTECTED'}})).map(p=>p.id));
+      await this.recoverCloses(await this.engine.config());
+    });
     this.engine.events.onOperationalEvent = event => {
       if(positionEvents.has(event.type)||criticalEvents.has(event.type)||['ENGINE_STATE_CHANGED','ENGINE_DEGRADATION_ESCALATED','MARKET_SYMBOL_STALE','MARKET_SYMBOL_RECOVERED'].includes(event.type))
         return this.enqueue(() => this.onEvent(event));
@@ -68,14 +71,20 @@ class OperationalNotifications {
     if (!message) return {ignored:true};
     const context=data.position||data;
     const marker=await this.claim(key,context,type,options);
-    if (!marker) return {duplicate:true};
+    if (!marker) {
+      const existing=await db.Event.findOne({where:{type:'TELEGRAM_DELIVERY',[Op.and]:keyed(key)}});
+      return {duplicate:true,deliveryStatus:existing?.metadata.status || 'CLAIMED',attemptCount:existing?.metadata.attemptCount,
+        attemptedAt:existing?.metadata.lastAttemptAt};
+    }
     if (marker.metadata.suppressed) return {suppressed:true};
     // At most one POST. A transport timeout can mean Telegram accepted it;
     // automatic retries cannot guarantee idempotency on Telegram's API.
     let result;
+    const attemptedAt=new Date(this.now()).toISOString();
     try { result=await this.telegram.send(message,{parseMode:'HTML'}); } catch { result={ok:false}; }
-    await marker.update({metadata:{...marker.metadata,status:result?.ok?'SENT':result?.disabled?'DISABLED':'DELIVERY_UNCONFIRMED'}}).catch(()=>{});
-    return result;
+    let deliveryStatus=result?.ok?'SENT':result?.disabled?'DISABLED':'DELIVERY_UNCONFIRMED';
+    try {await marker.update({metadata:{...marker.metadata,status:deliveryStatus,attemptCount:1,lastAttemptAt:attemptedAt}});} catch {deliveryStatus='CLAIMED';}
+    return {...result,deliveryStatus,attemptCount:1,attemptedAt};
   }
   async onEvent(event) {
     const meta=event.metadata||{};
@@ -149,6 +158,10 @@ class OperationalNotifications {
   async observePosition(record) {
     const p=plain(record);
     if (!p.managedByBot || p.strategy==='IMPORTED') return;
+    const bot=await this.engine.config();
+    if(p.mode!==bot.mode || p.settlementAsset!==bot.settlementAsset ||
+      p.mode==='PAPER' && Number(bot.paperGeneration)>0 && Number(p.paperGeneration)!==Number(bot.paperGeneration) ||
+      p.mode==='LIVE' && this.activeCloseScope?.mode==='LIVE' && Number(p.thesis?.accountingPeriod?.generation || 1)!==this.activeCloseScope.generation)return;
     const [orders,fills] = await Promise.all([
       db.Order.findAll({where:{positionId:p.id},order:[['id','ASC']]}),db.Fill.findAll({where:{positionId:p.id},order:[['id','ASC']]})
     ]);
@@ -187,33 +200,98 @@ class OperationalNotifications {
           triggerR:d.triggerR,remainingPct:size?.quantity>0&&d.remainingQuantity!=null?d.remainingQuantity/size.quantity*100:null,commission:d.commission,valuationPending:d.netPnl==null||d.commission==null}},{positionId:p.id});
       }
     }
-    if (p.status==='CLOSED' && new Date(p.closedAt).getTime()>=since) await this.waitPosition(p,since);
-    if(p.status==='CLOSED'&&new Date(p.closedAt).getTime()>=since&&size?.quantity>0&&
-      (p.mode!=='LIVE'||state.exchangeFlatConfirmed===true&&state.orderResolutionState==='CLOSE_CONFIRMED')) {
-      const confirmed=p.mode!=='LIVE'||p.thesis?.commissionAccounting?.status==='VALUED' && !state.reconciliationPending && state.historicalFillState==='CONFIRMED';
-      if (!confirmed || ![audit.realizedResult.netPnl,audit.realizedResult.grossPnl,audit.realizedResult.commissions,p.funding,p.realizedR].every(finite) ||
-          audit.realizedResult.reconciles!==true || audit.realizedResult.commissionAssetsValid!==true ||
-          p.mode==='LIVE' && audit.realizedResult.source!=='POSITION_ACCOUNTING') return;
-      await this.deliver(`position:${p.id}:close`,'CLOSE',{position},{positionId:p.id});
-      await this.finishPosition(p.id);
+    if(p.status==='CLOSED' && Number.isFinite(timestamp(p.closedAt)) && timestamp(p.closedAt)>=since) {
+      const result=audit.realizedResult;
+      const previousDelivery=await db.Event.findOne({where:{type:'TELEGRAM_DELIVERY',[Op.and]:keyed(`position:${p.id}:close`)}});
+      if(previousDelivery){
+        const pending=await db.Event.findOne({where:{type:'TELEGRAM_PENDING',[Op.and]:keyed(`position:${p.id}:accounting`)}}) ||
+          await this.waitPosition(p,since,{kind:'FINAL_CLOSE',dedupeKey:`position:${p.id}:close`,closeReason:p.closeReason,closedAt:p.closedAt,
+            accountingComplete:result.accountingComplete,fundingKnown:result.fundingKnown,fundingAmount:result.fundingAmount,realizedR:result.realizedR});
+        if(pending.metadata.state==='WAITING')await this.finishPosition(p.id,{deliveryStatus:previousDelivery.metadata.status,
+          attemptCount:previousDelivery.metadata.attemptCount,attemptedAt:previousDelivery.metadata.lastAttemptAt},pending);
+        return;
+      }
+      const blockingReason=!(size?.quantity>0) ? 'ENTRY_FILL_EVIDENCE_MISSING' : result.blockingReason ||
+        (p.mode==='LIVE' && result.source!=='POSITION_ACCOUNTING' ? 'ACCOUNTING_INCOMPLETE' : null);
+      const pending=await this.waitPosition(p,since,{kind:'FINAL_CLOSE',dedupeKey:`position:${p.id}:close`,closeReason:p.closeReason,closedAt:p.closedAt,
+        accountingComplete:result.accountingComplete,fundingKnown:result.fundingKnown,fundingAmount:result.fundingAmount,
+        fundingSource:result.fundingSource,realizedR:result.realizedR,blockingReason});
+      if(blockingReason)return;
+      // A durable claim is never retried, including an ambiguous HTTP outcome.
+      let delivery;
+      try {delivery=await this.deliver(`position:${p.id}:close`,'CLOSE',{position},{positionId:p.id});}
+      catch {
+        await this.waitPosition(p,since,{blockingReason:'NOTIFICATION_PREPARATION_FAILED'});
+        return;
+      }
+      await this.finishPosition(p.id,delivery,pending);
     }
     if (p.status==='OPEN_PROTECTED' && !accountingPending && this.pendingPositions.has(p.id)) await this.finishPosition(p.id);
   }
-  async finishPosition(id) {
+  async finishPosition(id,delivery=null,pendingRecord=null) {
     this.pendingPositions.delete(id);this.pendingSince.delete(id);
-    const pending=await db.Event.findOne({where:{type:'TELEGRAM_PENDING',[Op.and]:keyed(`position:${id}:accounting`)}});
-    if (pending) await pending.update({metadata:{...pending.metadata,state:'DONE'}});
+    const pending=pendingRecord || await db.Event.findOne({where:{type:'TELEGRAM_PENDING',[Op.and]:keyed(`position:${id}:accounting`)}});
+    if(!pending)return;
+    const status=delivery?.deliveryStatus;
+    const state=!delivery || status==='SENT' ? 'DONE' : status ? 'REVIEW_REQUIRED' : 'WAITING';
+    const metadata={...pending.metadata,state,finalStatus:status || (delivery?.disabled?'DISABLED':delivery?.ignored?'FORMATTER_UNAVAILABLE':'DONE'),
+      ...(delivery?{attemptCount:delivery.attemptCount ?? (status==='CLAIMED'?null:['SENT','DELIVERY_UNCONFIRMED'].includes(status)?1:0),
+        lastAttemptAt:delivery.attemptedAt || null,blockingReason:state==='WAITING'?(delivery.disabled?'NOTIFICATION_DISABLED':'FORMATTER_UNAVAILABLE'):
+          state==='REVIEW_REQUIRED'?(status==='DISABLED'?'NOTIFICATION_DISABLED':status==='SUPPRESSED'?'NOTIFICATION_SUPPRESSED':'DELIVERY_UNCONFIRMED'):null}:{} )};
+    await pending.update({metadata});
+    if(state==='WAITING'){this.pendingPositions.add(id);this.pendingSince.set(id,metadata.since);}
   }
-  async waitPosition(p,since) {
+  async waitPosition(p,since,evidence={}) {
     this.pendingPositions.add(p.id);this.pendingSince.set(p.id,since);
-    await db.sequelize.transaction(async transaction=>{
+    return db.sequelize.transaction(async transaction=>{
       await db.Configuration.findOne({where:{singletonKey:1},transaction,lock:transaction.LOCK.UPDATE});
       const key=`position:${p.id}:accounting`;
       const previous=await db.Event.findOne({where:{type:'TELEGRAM_PENDING',[Op.and]:keyed(key)},transaction});
-      if (previous?.metadata.state==='DONE') await previous.update({metadata:{...previous.metadata,since,state:'WAITING'}},{transaction});
-      else if (!previous)
-        await db.Event.create({mode:p.mode,type:'TELEGRAM_PENDING',level:'INFO',message:'Notificación pendiente de contabilidad confirmada.',metadata:{key,positionId:p.id,since,state:'WAITING'}},{transaction});
+      const metadata={...previous?.metadata,key,positionId:p.id,environment:p.mode,since,state:'WAITING',attemptCount:previous?.metadata.attemptCount || 0,
+        ...evidence,lastEvaluatedAt:new Date(this.now()).toISOString()};
+      if(previous){
+        if(previous.metadata.state==='REVIEW_REQUIRED')return previous;
+        const changed=Object.keys(evidence).some(k=>JSON.stringify(previous.metadata[k])!==JSON.stringify(evidence[k]));
+        if(previous.metadata.state!=='WAITING' || changed || this.now()-Date.parse(previous.metadata.lastEvaluatedAt || 0)>=30000)
+          await previous.update({metadata},{transaction});
+        return previous;
+      }
+      return db.Event.create({mode:p.mode,type:'TELEGRAM_PENDING',level:'INFO',message:'Notificación pendiente de contabilidad confirmada.',metadata},{transaction});
     });
+  }
+  async closeRecoveryScope(bot) {
+    // Only the selected measurement/lifecycle. No accounting computations or writes.
+    let generation,startedAt;
+    if(bot.mode==='PAPER'){generation=Number(bot.paperGeneration);startedAt=timestamp(bot.paperAccountStartedAt);}
+    else {
+      const stage=await require('./accounting').capitalStage(bot);
+      const ledger=stage || await db.FinancialAccount.findOne({where:{accountKey:`LIVE:${bot.settlementAsset}`}});
+      generation=stage ? Number(stage.accountKey.split(':').at(-1)) : 1;
+      startedAt=timestamp(ledger?.startedAt || ledger?.createdAt);
+    }
+    if(!(generation>0) || !Number.isFinite(startedAt) || startedAt>this.now())return null;
+    const latest=await db.Event.findOne({where:{mode:bot.mode,type:'TELEGRAM_ENGINE_PENDING',createdAt:{[Op.lte]:new Date(this.startedAt)},[Op.and]:[
+      where(json('metadata.type'),'START'),where(json('metadata.state'),'DONE'),where(json('metadata.data.settlementAsset'),bot.settlementAsset)]},order:[['id','DESC']]});
+    if(latest && Number.isFinite(timestamp(latest.metadata.data?.at || latest.createdAt)))startedAt=Math.max(startedAt,timestamp(latest.metadata.data?.at || latest.createdAt));
+    return {mode:bot.mode,settlementAsset:bot.settlementAsset,generation,startedAt};
+  }
+  async recoverCloses(bot) {
+    const scope=await this.closeRecoveryScope(bot);
+    this.activeCloseScope=scope;
+    if(!scope)return;
+    const scopeKey=JSON.stringify(scope);
+    if(scopeKey!==this.closeRecoveryKey){this.closeRecoveryKey=scopeKey;this.closeRecoveryCursor=0;}
+    const candidates=await db.Position.findAll({where:{mode:scope.mode,settlementAsset:scope.settlementAsset,managedByBot:true,status:'CLOSED',
+      ...(scope.mode==='PAPER'?{paperGeneration:scope.generation}:{}),closedAt:{[Op.gte]:new Date(scope.startedAt)},id:{[Op.gt]:this.closeRecoveryCursor}},order:[['id','ASC']],limit:25});
+    for(const record of candidates){
+      const p=plain(record);
+      if(p.mode!==scope.mode || p.settlementAsset!==scope.settlementAsset || p.status!=='CLOSED' || timestamp(p.closedAt)<scope.startedAt ||
+        Number(p.mode==='PAPER'?p.paperGeneration:p.thesis?.accountingPeriod?.generation || 1)!==scope.generation)continue;
+      // All claims, not just SENT, prevent a second physical POST after a crash.
+      this.pendingSince.set(p.id,scope.startedAt);
+      await this.observePosition(record);
+    }
+    if(candidates.length)this.closeRecoveryCursor=Math.max(this.closeRecoveryCursor,...candidates.map(p=>Number(p.id)));
   }
   async incident(key,data,{recovered=false,immediate=false,type='DEGRADED'}={}) {
     const record=await db.sequelize.transaction(async transaction=>{
@@ -307,18 +385,19 @@ class OperationalNotifications {
   }
   async sweep() {
     // Persisted data only: never REST calls, orders or accounting mutations.
-    const since=this.sweepSince,next=this.now();
+    const since=this.sweepSince,next=this.now(),bot=await this.engine.config();
+    await this.recoverCloses(bot);
     for(const record of await db.Event.findAll({where:{type:'TELEGRAM_ENGINE_PENDING',[Op.and]:where(json('metadata.state'),'WAITING')}})) await this.flushLifecycle(record);
-    const pending=await db.Event.findAll({where:{type:'TELEGRAM_PENDING',[Op.and]:where(json('metadata.state'),'WAITING')}});
+    const pending=await db.Event.findAll({where:{mode:bot.mode,type:'TELEGRAM_PENDING',[Op.and]:where(json('metadata.state'),'WAITING')}});
     for(const row of pending){this.pendingPositions.add(row.metadata.positionId);this.pendingSince.set(row.metadata.positionId,row.metadata.since);}
-    const positions=await db.Position.findAll({where:{managedByBot:true,status:['OPEN_PROTECTED','CLOSED'],[Op.or]:[
+    const positions=await db.Position.findAll({where:{mode:bot.mode,settlementAsset:bot.settlementAsset,...(bot.mode==='PAPER' && Number(bot.paperGeneration)>0?{paperGeneration:Number(bot.paperGeneration)}:{}),managedByBot:true,status:['OPEN_PROTECTED','CLOSED'],[Op.or]:[
       {updatedAt:{[Op.gte]:new Date(since-1000)}},{id:{[Op.in]:[...this.pendingPositions]}},
       // A restart must not lose a close waiting on canonical fees/funding.
       {closedAt:{[Op.gte]:new Date(this.startedAt)},status:'CLOSED'}
     ]},order:[['id','ASC']]});
     for(const p of positions)await this.observePosition(p);
     this.sweepSince=next;
-    await this.recoverIncidents(await this.engine.config());
+    await this.recoverIncidents(bot);
     const incidents=await db.Event.findAll({where:{type:'TELEGRAM_INCIDENT',[Op.or]:[where(json('metadata.state'),'OPEN'),where(json('metadata.recoveryPending'),true)]}});
     for(const incident of incidents)await this.flushIncident(incident);
   }

@@ -299,6 +299,8 @@ class ExecutionService {
           initialRiskUsd: risk,
           entryFee: fee,
           fees: fee,
+          funding: 0,
+          fundingState: {...position.fundingState,accountingStatus:'KNOWN',accountingSource:'CONFIRMED_PAPER_FILL'},
           netPnl: -fee,
           highestPrice: entry,
           lowestPrice: entry,
@@ -639,6 +641,8 @@ class ExecutionService {
             },
             { transaction },
           );
+        const closedAt=final ? new Date() : null;
+        const fundingEvidence=final ? require('./accounting').fundingResult({...(current.toJSON ? current.toJSON() : current),status:'CLOSED',closedAt}) : null;
         await current.update(
           {
             remainingQuantity: nextQty,
@@ -647,12 +651,14 @@ class ExecutionService {
             notional: final ? 0 : n(current.notional)*nextQty/remaining,
             grossPnl: nextGross,
             fees: nextFees,
+            ...(fundingEvidence?.fundingKnown && current.funding==null ? {funding:fundingEvidence.fundingAmount,
+              fundingState:{...current.fundingState,accountingStatus:'KNOWN',accountingSource:fundingEvidence.fundingSource}} : {}),
             netPnl: nextNet,
             realizedR: nextNet / Math.max(1e-12, n(current.initialRiskUsd)),
             partialTaken: !final || current.partialTaken,
             exitPrice: final ? fill : current.exitPrice,
             status: final ? "CLOSED" : "OPEN_PROTECTED",
-            closedAt: final ? new Date() : null,
+            closedAt,
             closeReason: final ? reason : null,
             exitState: {
               ...(current.exitState || {}),
