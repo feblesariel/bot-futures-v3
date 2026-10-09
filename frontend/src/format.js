@@ -400,6 +400,17 @@ export const elapsed = (ms) =>
 export const pnlTone = value => value == null || !Number.isFinite(Number(value)) || Number(value) === 0 ? "" : Number(value) > 0 ? "positive" : "negative";
 export const buildBinanceFuturesUrl = symbol => `https://www.binance.com/es-AR/futures/${encodeURIComponent(String(symbol))}`;
 
+// Read the recorded excursion; current price/PnL and stop levels are not inputs.
+// Backend stores MAE as a nonnegative magnitude. Only its display sign changes.
+export function positionExcursion(position = {}) {
+  const magnitude = value => value != null && value !== '' && Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null;
+  const recorded = position.excursion || position.exitState?.excursion || {};
+  const mfeR = magnitude(recorded.maxMfeR), maeR = magnitude(recorded.maxMaeR);
+  const mfeAmount = magnitude(position.mfe), maeAmount = magnitude(position.mae);
+  return { mfeR, maeR: maeR == null ? null : -maeR || 0,
+    mfeAmount, maeAmount: maeAmount == null ? null : -maeAmount || 0 };
+}
+
 // Presentation uses confirmed reductions, never a change in PnL, risk or stop.
 // Overview already includes Orders; detail also supplies the canonical projection.
 export function positionManagement(position = {}) {

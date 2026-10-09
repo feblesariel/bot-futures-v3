@@ -13,6 +13,7 @@ import {
   formatDuration,
   formatEntryReason,
   positionManagement,
+  positionExcursion,
 } from "../format";
 import { Modal, MetricCard as Metric, Badge, DataTimestamp, EventTimestamp, Button, Alert } from "./ui";
 import {paperReviewDescription} from './paper-review';
@@ -32,6 +33,30 @@ function DetailFields({ fields }) {
         </div>
       ))}
     </dl>
+  );
+}
+
+function PositionExcursion({ position }) {
+  const e = positionExcursion(position);
+  const r = value => value == null ? "—" : `${value > 0 ? "+" : value < 0 ? "−" : ""}${num(Math.abs(value), 2, 2)} R`;
+  return (
+    <section className="position-excursion" aria-label="Evolución de la operación">
+      <h3>Evolución</h3>
+      <dl>
+        {[
+          ["MFE", e.mfeR, e.mfeAmount, "Máximo avance favorable observado por el bot desde la entrada."],
+          ["MAE", e.maeR, e.maeAmount, "Máximo movimiento adverso observado por el bot desde la entrada; se muestra con signo negativo."],
+        ].map(([label, value, amount, help]) => (
+          <div key={label}>
+            <dt title={help}>{label}</dt>
+            <dd>
+              <strong className={pnlTone(value)}>{r(value)}</strong>
+              {amount != null && <small title="Excursión bruta registrada por el backend. No es PnL realizado ni incluye comisiones o funding.">{signedMoney(amount, position.settlementAsset)}</small>}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
   );
 }
 
@@ -375,6 +400,7 @@ export default function PositionDetail({ position, close, onReview }) {
         )}
         <Metric label="Duración" value={formatDuration(duration)} />
       </div>
+      {!external && <PositionExcursion position={position} />}
       {closed && (
         <div
           className={
@@ -450,7 +476,6 @@ export default function PositionDetail({ position, close, onReview }) {
             </section>
           )}
           <EntryExplanation position={position} />
-          <details className="technical"><summary>Evidencia técnica y ejecución</summary><p>Apalancamiento: {initial.leverage ?? position.leverage ?? "—"}×</p><dl className="compact-details">{(position.Fills||[]).map((fill,i)=><div key={fill.id||i}><dt>Fill · <EventTimestamp timestamp={fill.executedAt} /></dt><dd>{level(fill.price)} · {qty(fill.quantity)}</dd></div>)}</dl><pre>{JSON.stringify({orders:position.Orders,fills:position.Fills,entry:position.entryContext || position.thesis,liquidationPrice:position.liquidationPrice},null,2)}</pre></details>
         </>
       )}
     </Modal>

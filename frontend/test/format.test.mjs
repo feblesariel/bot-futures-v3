@@ -237,6 +237,19 @@ test('canonical Futures prices use fixed tick precision, including fractional ti
  assert.equal(format.price(null,'.01'),'—');assert.equal(format.price(.00000001),'0,00000001');
 });
 test('PnL colors distinguish gains, losses and neutral or missing results',()=>{assert.equal(format.pnlTone(1),'positive');assert.equal(format.pnlTone(-1),'negative');for(const value of [0,null,undefined,NaN])assert.equal(format.pnlTone(value),'');});
+test('excursion presentation uses recorded MFE/MAE only, with the same semantics across modes and lifecycle states',()=>{
+  for(const mode of ['PAPER','LIVE'])for(const status of ['OPEN_PROTECTED','CLOSED']){
+    const p={mode,status,excursion:{maxMfeR:1.26,maxMaeR:.31,frozenAt:status==='CLOSED'?'2026-10-09T12:00:00Z':null},
+      mfe:'5.02',mae:'1.24',entryPrice:100,currentPrice:200,currentR:99,unrealizedPnl:999,stopPrice:98,initialRiskUsd:100};
+    const before=structuredClone(p);
+    assert.deepEqual(format.positionExcursion(p),{mfeR:1.26,maeR:-.31,mfeAmount:5.02,maeAmount:-1.24});
+    assert.deepEqual(p,before);
+  }
+  assert.deepEqual(format.positionExcursion({exitState:{excursion:{maxMfeR:0,maxMaeR:0}},mfe:0,mae:0}),{mfeR:0,maeR:0,mfeAmount:0,maeAmount:0});
+  assert.deepEqual(format.positionExcursion({entryPrice:100,currentPrice:101,currentR:1,unrealizedPnl:20,stopPrice:99}),{mfeR:null,maeR:null,mfeAmount:null,maeAmount:null});
+  assert.deepEqual(format.positionExcursion({mfe:5,mae:2}),{mfeR:null,maeR:null,mfeAmount:5,maeAmount:-2},'legacy amounts never fabricate R');
+  for(const invalid of [null,undefined,'',NaN,Infinity,-1])assert.deepEqual(format.positionExcursion({excursion:{maxMfeR:invalid,maxMaeR:invalid},mfe:invalid,mae:invalid}),{mfeR:null,maeR:null,mfeAmount:null,maeAmount:null});
+});
 test('management presentation requires confirmed partial evidence and uses executed quantities, not a configured fraction',()=>{
   const base={initialExposure:{quantity:100},remainingQuantity:67,quantity:67,currentR:2,currentStop:110,unrealizedPnl:20,
     exitState:{breakEven:{eligible:true}},managementState:{partial:{state:'PENDING',configuredFraction:.5},breakEven:{state:'PENDING'},trailing:{state:'PENDING'}}};

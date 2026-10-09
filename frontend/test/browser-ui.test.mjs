@@ -109,6 +109,8 @@ test(
     const at=new Date().toISOString();
     const position={tickSize:'0.01',id:1,symbol:'BTCUSDT',mode:'PAPER',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,entryPrice:60000,currentPrice:60300,markPrice:60300,quantity:.01,remainingQuantity:.01,notional:600,margin:200,leverage:3,initialRiskUsd:12,plannedRiskUsd:12,stopPrice:58800,currentStop:58800,targetPrice:62640,unrealizedPnl:3,currentR:.25,fees:.27,funding:0,netPnl:-.27,openedAt:at,policySnapshot:p,thesis:{initialExecution:{entryPrice:60000,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12},opportunity:{strategy:'TREND_PULLBACK',regime:'TREND_UP',regimeConfidence:72,score:74,expectedRR:2.2,reasons:['Corrección observada y recuperación de momentum con estructura intacta.']}}};
     position.exitState={stopUpdates:[{reason:'BREAK_EVEN',price:60050,at}]}; position.currentStop=60050;
+    position.exitState.excursion={maxMfeR:1.26,maxMaeR:.31,source:'OBSERVED_PRICES'};
+    position.mfe=15.12;position.mae=3.72;
     f.positions=[position];
     f.asOf=at; f.paperGeneration=1;
     f.scan.last=new Date(new Date(at).getTime()-300000).toISOString();
@@ -429,10 +431,8 @@ test(
         assert.ok(new Set(timestamps.map(item=>item.color)).size<=1,context+' metadata colors match');
       }
       async function checkDetailSeparators(context) {
-        for(const expanded of [false,true]) {
           const borders=await evaluate(`(()=>{
-            const modal=document.querySelector('.position-detail,.opportunity-detail'),body=modal.querySelector('.modal-body'),technical=body.querySelector('.technical');
-            technical.open=${expanded};
+            const modal=document.querySelector('.position-detail,.opportunity-detail'),body=modal.querySelector('.modal-body');
             const visibleBorder=(element,side)=>{
               if(!element)return 0;
               const style=getComputedStyle(element),color=style['border'+side+'Color'];
@@ -442,24 +442,23 @@ test(
             return {
               innerDividers:items.slice(0,-1).map(item=>visibleBorder(item,'Bottom')),
               timelineEnd:visibleBorder(last,'Bottom')+visibleBorder(timeline,'Bottom')+visibleBorder(section,'Bottom')+visibleBorder(section.nextElementSibling,'Top'),
-              evidenceStart:visibleBorder(technical.previousElementSibling,'Bottom')+visibleBorder(technical,'Top'),
-              evidenceEnd:visibleBorder(technical,'Bottom')+visibleBorder(technical.lastElementChild,'Bottom'),
-              footer:visibleBorder(body,'Bottom')+visibleBorder(technical,'Bottom')+visibleBorder(modal.querySelector('.modal-footer'),'Top'),
+              technicalSections:body.querySelectorAll('.technical,pre').length,
+              footer:visibleBorder(body,'Bottom')+visibleBorder(body.lastElementChild,'Bottom')+visibleBorder(modal.querySelector('.modal-footer'),'Top'),
               hasFooter:!!modal.querySelector('.modal-footer'),
+              timelineHasNext:!!section.nextElementSibling,
+              lastContent:body.lastElementChild.className,
               rowPadding:getComputedStyle(last).padding,
               scroll:getComputedStyle(body).overflowY,
             };
           })()`);
           assert.ok(borders.innerDividers.length>0,context+' multiple timeline events');
           assert.ok(borders.innerDividers.every(width=>width===1),context+' dividers between events remain');
-          assert.equal(borders.timelineEnd,1,context+' single divider after evolution');
-          assert.equal(borders.evidenceStart,1,context+' single divider before evidence');
-          assert.equal(borders.evidenceEnd,0,context+' evidence adds no duplicate bottom divider');
+          assert.equal(borders.timelineEnd,borders.timelineHasNext?1:0,context+' no orphan divider after evolution');
+          assert.equal(borders.technicalSections,0,context+' technical evidence sections removed');
+          assert.ok(/entry-explanation|opportunity-evolution/.test(borders.lastContent),context+' final useful content has no empty evidence wrapper');
           assert.equal(borders.footer,borders.hasFooter?1:0,context+' footer owns its divider');
           assert.equal(borders.rowPadding,'14px 0px',context+' timeline padding unchanged');
           assert.equal(borders.scroll,'auto',context+' body still scrolls');
-        }
-        await evaluate('document.querySelector("[role=dialog] .technical").open=false');
       }
       async function checkHistoryFilters(width,count) {
         const layout=await evaluate(`(()=>{const form=document.querySelector('.history-filters'),controls=[...form.querySelectorAll(':scope>label')].map(e=>e.querySelector('input,select')),rects=controls.map(e=>e.getBoundingClientRect());return {count:controls.length,rows:new Set(rects.map(r=>Math.round(r.top))).size,columns:new Set(rects.map(r=>Math.round(r.left))).size,heights:new Set(rects.map(r=>r.height)).size,minimumWidth:Math.min(...rects.map(r=>r.width)),fits:form.scrollWidth<=form.clientWidth+2};})()`);
@@ -689,6 +688,8 @@ test(
             assert.equal(await evaluate('document.querySelector("[role=dialog]").innerText.includes("Apalancamiento")'),true,'leverage visible');
             assert.equal(await evaluate('document.querySelector("[role=dialog] .contract-link").target'), '_blank');
             if(route==='/') {
+              assert.deepEqual(await evaluate('[...document.querySelectorAll(".position-excursion strong")].map(e=>e.textContent)'),['+1,26 R','−0,31 R'],'excursion independent of current R');
+              assert.deepEqual(await evaluate('[...document.querySelectorAll(".position-excursion small")].map(e=>e.textContent)'),['+15,12 USDT','−3,72 USDT'],'recorded monetary excursions');
               const beCount='[...document.querySelectorAll(".position-timeline h4")].filter(e=>e.textContent==="Movió la protección al punto de equilibrio").length';
               assert.equal(await evaluate(beCount),1,'duplicate event identity appears once');
               const detailRequests=requests.filter(p=>p==='/api/positions/1').length;
@@ -698,7 +699,7 @@ test(
               assert.equal(await evaluate(beCount),1,'refetch replaces timeline without appending events');
             }
             if(route==='/opportunities'){
-              assert.equal(await evaluate('document.querySelector("[role=dialog] .technical").open'),false);
+              assert.equal(await evaluate('document.querySelector("[role=dialog] .technical")'),null);
               assert.equal(await evaluate('document.querySelectorAll(".opportunity-quality .metric").length'),3);
               assert.equal(await evaluate('getComputedStyle(document.querySelector(".opportunity-columns")).gridTemplateColumns.split(" ").length'),width<=600?1:2);
               assert.equal(await evaluate('document.querySelectorAll(".opportunity-columns .position-section").length'),2);
@@ -742,6 +743,7 @@ test(
             Object.assign(opDetail,patch);await evaluate('[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Detalle").click()');await until('!!document.querySelector(".opportunity-detail")');
             assert.equal(await evaluate('document.querySelector(".opportunity-detail .modal-footer")===null'),true,'unexecuted/unlinked opportunity has no action footer');
             assert.equal(await evaluate('document.querySelector(".opportunity-detail").innerText.includes("Ver posición")'),false);
+            assert.equal(await evaluate('document.querySelector(".opportunity-detail .technical")'),null,'unexecuted opportunity also omits advanced evidence');
             await evaluate('document.querySelector("[aria-label=Cerrar]").click()');await until('!document.querySelector("[role=dialog]")');
           }
           Object.assign(opDetail,original);
@@ -760,6 +762,9 @@ test(
           await until('document.querySelector(".history-card").innerText.includes("ETHUSDT")');
           await evaluate('[...document.querySelectorAll(".history-card button")].find(b=>b.textContent.trim()==="Detalle").click()');
           await until('!!document.querySelector("[role=dialog]")');
+          await until('!!document.querySelector(".position-excursion")');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".position-excursion strong")].map(e=>e.textContent)'),['+1,26 R','−0,31 R'],'historical closed excursions remain visible');
+          assert.equal(await evaluate('document.querySelector(".position-detail .technical")'),null,'history shares the cleaned position modal');
           await evaluate('document.querySelector("[aria-label=Cerrar]").click()');
           assert.equal(historyRequests.at(-1).page,'2');assert.equal(historyRequests.at(-1).pageSize,'20');
           historyManualProbe=true;
@@ -866,7 +871,7 @@ test(
       const managementFixture=(id,{partial=false,be=false,trailing=false}={})=>{
         const row={...savedManagementPosition,id,stepSize:'0.0001',partialTaken:partial,remainingQuantity:partial ? .0067 : .01,
           currentStop:trailing?60100:be?60050:58800,
-          exitState:{breakEven:{eligible:partial,applied:be},stopUpdates:[
+          exitState:{excursion:structuredClone(savedManagementPosition.exitState.excursion),breakEven:{eligible:partial,applied:be},stopUpdates:[
             ...(be?[{reason:'BREAK_EVEN',price:60050,at}]:[]),...(trailing?[{reason:'ATR_TRAILING',price:60100,at}]:[])]},
           Orders:partial?[{id:40+id,kind:'PARTIAL',status:'FILLED',filledQuantity:.0033}]:[]};
         return {...row,...project(row,row.Orders)};
@@ -891,6 +896,21 @@ test(
       assert.equal(await evaluate('document.querySelector(".management-execution").textContent'),'33% · 0,0033 ejecutados');
       assert.ok(await evaluate('document.querySelector(".management-strip").textContent.includes("Elegible · pendiente de aplicación")'),'eligible BE never shown as applied');
       assert.ok(await evaluate('document.querySelector(".position-fields").textContent.includes("Cantidad restante")'),'confirmed remaining quantity visible in detail');
+      const managementMode=f.mode;
+      for(const mode of ['PAPER','LIVE'])for(const [index,row] of managementRows.entries()){
+        Object.assign(position,structuredClone(row),{id:1,mode});f.mode=mode;
+        f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();
+        await until('document.querySelector(".position-detail .data-timestamp")?.dateTime==='+JSON.stringify(f.asOf));
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".position-excursion strong")].map(e=>e.textContent)'),['+1,26 R','−0,31 R'],mode+' excursion persists with management fixture '+index);
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".position-excursion small")].map(e=>e.textContent)'),['+15,12 USDT','−3,72 USDT'],mode+' recorded amounts after partial/BE/trailing '+index);
+        assert.equal(await evaluate('document.querySelector(".position-detail .technical")'),null);
+      }
+      f.mode=managementMode;
+      delete position.exitState.excursion;delete position.excursion;delete position.mfe;delete position.mae;
+      f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();
+      await until('document.querySelector(".position-detail .data-timestamp")?.dateTime==='+JSON.stringify(f.asOf));
+      assert.deepEqual(await evaluate('[...document.querySelectorAll(".position-excursion strong")].map(e=>e.textContent)'),['—','—'],'missing evidence never becomes zero or current R');
+      assert.equal(await evaluate('document.querySelectorAll(".position-excursion small").length'),0,'no invented monetary excursion');
       await evaluate('document.querySelector(".modal-header button").click()');
       for(const key of Object.keys(position))delete position[key];Object.assign(position,savedManagementPosition);
       f.positions=managementPositions;
