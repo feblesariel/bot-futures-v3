@@ -259,13 +259,13 @@ test(
                   };
                 if (u.pathname === '/api/scanner' && marketPresentationProbe) {
                   const base=value.rows[0];
-                  value.rows=[base,
-                    {...base,symbol:'ETHUSDT',activeWatch:false},
-                    {...base,symbol:'SOLUSDT'},
-                    {...base,symbol:'LTCUSDT',activeWatch:false}];
+                  value.rows=[{...base,confidence:69.01,score:84.42,quoteVolume:67720000},
+                    {...base,symbol:'ETHUSDT',activeWatch:false,confidence:7.42,score:5.03,quoteVolume:6120000000},
+                    {...base,symbol:'SOLUSDT',confidence:98.84,score:99.96},
+                    {...base,symbol:'LTCUSDT',activeWatch:false,confidence:null,score:null}];
                   value.analyzed=[{symbol:'BTCUSDT'},{symbol:'ETHUSDT'},{symbol:'SOLUSDT'}];
-                  value.regimes={...value.regimes,ETHUSDT:{name:'TREND_UP'},SOLUSDT:{name:'TREND_DOWN'},
-                    LTCUSDT:{name:'TREND_DOWN',volatility:'HIGH_VOLATILITY'}};
+                  value.regimes={...value.regimes,ETHUSDT:{name:'RANGE'},SOLUSDT:{name:'TREND_DOWN'},
+                    LTCUSDT:{name:'UNCERTAIN',volatility:'HIGH_VOLATILITY'}};
                 }
                 if (u.pathname === "/api/decision-opportunities/counts")
                   value = { active: 2, executed: 14, notExecuted: 38 };
@@ -430,10 +430,11 @@ test(
           return {kind:e.className,text:e.textContent,dateTime:e.dateTime,size:style.fontSize,weight:style.fontWeight,lineHeight:style.lineHeight,color:style.color,expectedColor:getComputedStyle(document.documentElement).getPropertyValue('--muted').trim(),localTime};
         }))`);
         for(const item of timestamps) {
-          assert.equal(item.size,'12px',context+' timestamp size');
+          const compact=item.kind.includes('data-timestamp-compact');
+          assert.equal(item.size,compact?'10px':'12px',context+' timestamp size');
           assert.equal(item.weight,'400',context+' timestamp weight');
-          assert.equal(item.lineHeight,'18px',context+' timestamp line height');
-          if(item.kind==='data-timestamp')assert.equal(item.text,'Actualizado '+item.localTime,context+' exact local freshness time');
+          assert.equal(item.lineHeight,compact?'15px':'18px',context+' timestamp line height');
+          if(item.kind.includes('data-timestamp'))assert.equal(item.text,compact?item.localTime:'Actualizado '+item.localTime,context+' exact local freshness time');
           if(!item.dateTime)assert.ok(item.text.includes('Sin registro'),context+' absent event has no invented date');
         }
         assert.ok(new Set(timestamps.filter(item=>!item.kind.includes('event-timestamp-stacked')).map(item=>item.color)).size<=1,context+' metadata colors match');
@@ -801,19 +802,30 @@ test(
           assert.equal(await evaluate('document.querySelector(".watch-volatility").closest(".metric").querySelector(".badge")===null'),true,'calculating is muted text without a pill');
           f.scan.watchVolatility={asOf:new Date().toISOString(),watchCount:25,highVolatilityWatchCount:19,status:'CURRENT',
             symbols:[{symbol:'BTCUSDT',name:'TREND_UP',volatility:'HIGH_VOLATILITY',fresh:true}]};
-          await until('document.querySelector(".watch-volatility")?.textContent.includes("19 con alta volatilidad")');
+          await until('document.querySelector(".watch-volatility")?.textContent==="Alta volatilidad: 19"');
           assert.ok(await evaluate('document.querySelector(".watch-volatility").title.includes("uno de los motivos")'));
           assert.ok(await evaluate('document.querySelector(".markets-table").textContent.includes("Alta volatilidad")'));
           marketPresentationProbe=true;
           f.scan.last=new Date(new Date(f.scan.last).getTime()+60000).toISOString();
           await until('document.querySelectorAll(".markets-table tbody tr").length===4');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-metrics .metric>span")].map(e=>e.textContent)'),['Universo','Elegibles','Analizados','Seguimiento'],'short funnel labels preserve their concepts');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-metrics .metric>strong")].map(e=>e.textContent)'),['600','142','50','25'],'KPI values still come from the same counters');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-table th")].map(e=>e.textContent)'),['Contrato','Volumen','Régimen','Claridad','Prioridad','Estado']);
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].map(e=>e.children[3].textContent)'),['69 / 100','7 / 100','99 / 100','—'],'clarity uses integer display without changing stored values');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].map(e=>e.children[4].textContent)'),['84,4 / 100','5,0 / 100','100,0 / 100','—'],'Watch Priority uses one decimal and never invents missing values');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].slice(0,2).map(e=>e.children[1].textContent)'),['67,72 M USDT','6,12 B USDT'],'compact M/B volume format preserved');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].map(e=>e.children[2].textContent)'),['Tendencia alcista','Mercado lateral','Tendencia bajista','Mercado sin dirección clara'],'all regime copies unchanged');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".market-status")].map(e=>[...e.querySelectorAll(".badge")].map(b=>b.textContent))'),[
-            ['Seguimiento','Active Watch','Alta volatilidad'],['Seguimiento'],['Seguimiento','Active Watch'],['Alta volatilidad']]);
+            ['Watch activo'],['Seguimiento'],['Watch activo'],[]],'the most specific operational state replaces redundant badges');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".market-status")].map(e=>e.querySelector(".market-volatility")?.textContent||"")'),[
             'Alta volatilidad','','','Alta volatilidad']);
           assert.equal(await evaluate('document.querySelector(".watch-volatility").closest(".metric").querySelector(".badge")===null'),true,'watch summary is secondary text without pills');
           assert.equal(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].every(e=>!e.children[2].querySelector(".badge")&&!e.children[2].textContent.includes("Alta volatilidad"))'),true,'regime column contains only regime');
-          assert.equal(await evaluate('[...document.querySelectorAll(".market-volatility")].every(e=>e.querySelector(".badge.warn.badge-sm"))'),true,'volatility uses the existing amber badge');
+          assert.equal(await evaluate('[...document.querySelectorAll(".market-volatility")].every(e=>!e.querySelector(".badge")&&getComputedStyle(e).fontSize==="10px"&&getComputedStyle(e).backgroundColor==="rgba(0, 0, 0, 0)")'),true,'volatility is a secondary warning, not another pill');
+          assert.equal(await evaluate('document.querySelector(".page-actions button").textContent.trim()'),'Actualizar','refresh copy stays unambiguous within Markets');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-metrics time")].map(e=>({at:e.dateTime,title:e.title,text:e.textContent}))'),[
+            {at:f.scan.last,title:'Último escaneo completado · '+date(f.scan.last)+' · hora local',text:date(f.scan.last).split(' ')[1]},
+            {at:f.scan.watchVolatility.asOf,title:'Corte del estado de seguimiento · '+date(f.scan.watchVolatility.asOf)+' · hora local',text:date(f.scan.watchVolatility.asOf).split(' ')[1]}],'scan completion and watch-state snapshot remain separate timestamps');
           for(const width of [1920,1440,1280,1024,768,540,390]){
             await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});
             await pause(70);
@@ -822,20 +834,26 @@ test(
             const badgeSizes=await evaluate('[...document.querySelectorAll(".market-status .badge")].map(e=>{const s=getComputedStyle(e);return [e.getBoundingClientRect().height,s.fontSize,s.paddingTop,s.paddingBottom,s.paddingLeft,s.paddingRight,s.borderRadius,s.lineHeight];})');
             assert.ok(badgeSizes.every(s=>JSON.stringify(s)===JSON.stringify(badgeSizes[0])),'all status badges have identical sizes at '+width);
             assert.equal(badgeSizes[0][0],22,'status badges keep fixed height');
+            const metrics=await evaluate('[...document.querySelectorAll(".markets-metrics .metric")].map(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e),v=e.querySelector("strong"),n=getComputedStyle(v);return{height:r.height,top:r.top,padding:s.padding,size:n.fontSize,labelHeight:e.firstElementChild.getBoundingClientRect().height};})');
+            assert.ok(metrics.every(m=>Math.abs(m.height-metrics[0].height)<1&&m.padding===metrics[0].padding&&m.size===metrics[0].size),'all market KPI cards share height, padding and value scale at '+width);
+            assert.equal(new Set(metrics.map(m=>Math.round(m.top))).size,width>900?1:2,'four cards on desktop and orderly two-column reflow at '+width);
+            assert.ok(await evaluate('[...document.querySelectorAll(".markets-metrics time")].every(e=>parseFloat(getComputedStyle(e).opacity)<1&&getComputedStyle(e).fontSize==="10px")'),'KPI timestamps are secondary');
+            assert.ok(await evaluate('[...document.querySelectorAll(".markets-table td")].every(e=>getComputedStyle(e).fontVariantNumeric.includes("tabular-nums"))'),'financial table keeps tabular numbers');
+            assert.ok(await evaluate('(()=>{const e=document.querySelector(".markets-table .table-wrap");return e.scrollWidth<=e.clientWidth+2;})()'),'Markets has no additional horizontal table scroll '+width);
             if(width>=1280){
-              const statusLayout=await evaluate('(()=>{const e=document.querySelector(".market-status");return {rows:new Set([...e.children].map(e=>Math.round(e.getBoundingClientRect().top))).size,width:e.getBoundingClientRect().width,column:e.closest("td").getBoundingClientRect().width,table:e.closest("table").getBoundingClientRect().width,badges:[...e.children].map(x=>({width:x.getBoundingClientRect().width,top:x.getBoundingClientRect().top}))};})()');
-              assert.equal(statusLayout.rows,1,'three badges share one desktop line at '+width+' '+JSON.stringify(statusLayout));
+              const statusLayout=await evaluate('(()=>{const e=document.querySelector(".market-status");return {rows:new Set([...e.children].map(e=>{const r=e.getBoundingClientRect();return Math.round((r.top+r.bottom)/2);})).size,width:e.getBoundingClientRect().width,column:e.closest("td").getBoundingClientRect().width,table:e.closest("table").getBoundingClientRect().width,badges:[...e.children].map(x=>({width:x.getBoundingClientRect().width,top:x.getBoundingClientRect().top}))};})()');
+              assert.equal(statusLayout.rows,1,'watch badge and secondary volatility share one desktop line at '+width+' '+JSON.stringify(statusLayout));
             }
             await checkPageFlow(route,width);
           }
           f.scan.watchVolatility={...f.scan.watchVolatility,status:'STALE'};
-          await until('document.querySelector(".watch-volatility")?.textContent.includes("Volatilidad: dato desactualizado")');
+          await until('document.querySelector(".watch-volatility")?.textContent==="Volatilidad: desactualizada"');
           assert.ok(await evaluate('document.querySelector(".market-volatility").title.includes("Dato desactualizado")'),'stale row volatility stays explicit without changing badge height');
           f.scan.watchVolatility={...f.scan.watchVolatility,asOf:new Date().toISOString(),status:'CURRENT',highVolatilityWatchCount:6};
-          await until('document.querySelector(".watch-volatility")?.textContent.includes("6 con alta volatilidad")');
+          await until('document.querySelector(".watch-volatility")?.textContent==="Alta volatilidad: 6"');
           f.scan.watchVolatility={...f.scan.watchVolatility,asOf:new Date().toISOString(),status:'CURRENT',highVolatilityWatchCount:0,
             symbols:[{symbol:'BTCUSDT',name:'TREND_UP',volatility:'NORMAL',fresh:true}]};
-          await until('document.querySelector(".watch-volatility")?.textContent.includes("0 con alta volatilidad")');
+          await until('document.querySelector(".watch-volatility")?.textContent==="Alta volatilidad: 0"');
           const scannerRequests=requests.filter(p=>p==='/api/scanner').length;
           f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();
           await pause(4300);

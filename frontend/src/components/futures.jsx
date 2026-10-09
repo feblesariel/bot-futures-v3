@@ -355,7 +355,7 @@ export function Markets() {
   const volatility=data?.scan?.watchVolatility,
     volatilityStale=volatility&&(stale||volatility.status==='STALE'||dataIsStale(Date.parse(volatility.asOf),false,now)),
     volatilityLoading=!volatility||volatility.status==='CALCULATING',
-    volatilityText=volatilityLoading?'Volatilidad: calculando…':volatilityStale?'Volatilidad: dato desactualizado':`${volatility.highVolatilityWatchCount} con alta volatilidad`,
+    volatilityText=volatilityLoading?'Volatilidad: calculando…':volatilityStale?'Volatilidad: desactualizada':`Alta volatilidad: ${volatility.highVolatilityWatchCount}`,
     volatilityHelp=volatilityLoading?'Esperando contextos válidos de los mercados en seguimiento.':
       volatilityStale?'El último estado de volatilidad está desactualizado. Esperando datos actuales.':
       `${volatility.highVolatilityWatchCount} de los ${volatility.watchCount} mercados en seguimiento presentan volatilidad alta. La volatilidad alta es uno de los motivos que puede reducir las oportunidades y descartar nuevas entradas aunque la tendencia sea clara.`,
@@ -372,12 +372,12 @@ export function Markets() {
         description="Universo de contratos y condiciones observadas en el último escaneo."
       >
         <Button variant="ghost" loading={busy} onClick={scan}>
-          Actualizar mercados
+          Actualizar
         </Button>
       </PageHeader>
-      <div className="metrics four">
+      <div className="metrics four markets-metrics">
         <MetricCard
-          label="Mercados del universo"
+          label="Universo"
           value={r.data?.counters?.universe ?? "—"}
         />
         <MetricCard
@@ -385,14 +385,14 @@ export function Markets() {
           value={r.data?.counters?.eligible ?? "—"}
         />
         <MetricCard
-          label="Analizados en el último escaneo"
+          label="Analizados"
           value={r.data?.counters?.analyzed ?? "—"}
-          sub={<DataTimestamp timestamp={r.data?.last} source="Último escaneo completado" />}
+          sub={<><span>Último scan</span><DataTimestamp timestamp={r.data?.last} source="Último escaneo completado" compact /></>}
         />
-        <MetricCard label="Seguimiento activo" value={volatility?.watchCount ?? r.data?.counters?.activeWatch ?? "—"}
+        <MetricCard label="Seguimiento" value={volatility?.watchCount ?? r.data?.counters?.activeWatch ?? "—"}
           sub={<><span className="watch-volatility" title={volatilityHelp} tabIndex={0} aria-label={`${volatilityText}. ${volatilityHelp}`}>
             {volatilityText}
-          </span><DataTimestamp timestamp={volatility?.asOf} source="Contexto del seguimiento activo" /></>} />
+          </span><DataTimestamp timestamp={volatility?.asOf} source="Corte del estado de seguimiento" compact /></>} />
       </div>
       <Card
         title="Contratos"
@@ -410,7 +410,7 @@ export function Markets() {
         }
       >
         <div className="markets-table"><DataTable
-          headers={["Contrato", "Volumen", "Régimen", "Confianza", "Puntaje", "Estado"]}
+          headers={["Contrato", "Volumen", "Régimen", "Claridad", "Prioridad", "Estado"]}
           loading={r.loading}
           error={scanError || r.error}
           rows={rows.map((row) => (
@@ -424,14 +424,13 @@ export function Markets() {
                 )}
               </td>
               <td>{status(watchedContexts.get(row.symbol)?.name||r.data?.regimes?.[row.symbol]?.name||'—')}</td>
-              <td>{row.confidence == null ? "—" : `${num(row.confidence, 2, 2)} / 100`}</td>
-              <td>{row.score == null ? "—" : `${num(row.score, 2, 2)} / 100`}</td>
+              <td title="Claridad del régimen observado; no representa una probabilidad de ganar.">{row.confidence == null ? "—" : `${num(row.confidence, 0)} / 100`}</td>
+              <td title="Watch Priority: prioridad de seguimiento, independiente del Score de una Opportunity.">{row.score == null ? "—" : `${num(row.score, 1, 1)} / 100`}</td>
               <td>
                 <div className="market-status">
-                  {analyzedSymbols.has(row.symbol) && <Badge size="sm">Seguimiento</Badge>}
-                  {row.activeWatch && <Badge tone="good" size="sm">Active Watch</Badge>}
+                  {row.activeWatch ? <Badge tone="good" size="sm">Watch activo</Badge> : analyzedSymbols.has(row.symbol) && <Badge size="sm">Seguimiento</Badge>}
                   {(watchedContexts.get(row.symbol)?.volatility||r.data?.regimes?.[row.symbol]?.volatility)==='HIGH_VOLATILITY'&&
-                    <span className="market-volatility" title={`HIGH_VOLATILITY · clasificación de volatilidad existente; puede limitar nuevas entradas.${watchedContexts.has(row.symbol)&&(volatilityStale||!watchedContexts.get(row.symbol).fresh)?' Dato desactualizado.':''}`}><Badge tone="warn" size="sm">Alta volatilidad</Badge></span>
+                    <span className="market-volatility" title={`HIGH_VOLATILITY · clasificación de volatilidad existente; puede limitar nuevas entradas.${watchedContexts.has(row.symbol)&&(volatilityStale||!watchedContexts.get(row.symbol).fresh)?' Dato desactualizado.':''}`}>Alta volatilidad</span>
                   }
                 </div>
               </td>

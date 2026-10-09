@@ -563,6 +563,13 @@ details > summary::-webkit-details-marker {
 .watch-volatility {
   display: block;
 }
+.metrics.four.markets-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+.markets-metrics .metric{display:grid;grid-template-rows:auto auto minmax(34px,auto);align-content:start}
+.markets-metrics .metric>small{display:flex;flex-direction:column;gap:3px;line-height:1.4;align-self:start}
+.markets-metrics .data-timestamp{font-size:10px;line-height:1.5;opacity:.75}
+@media(max-width:900px){
+  .metrics.four.markets-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 .markets-table .market-status {
   display: flex;
   flex-wrap: wrap;
@@ -581,6 +588,7 @@ details > summary::-webkit-details-marker {
   white-space: nowrap;
   flex-shrink: 0;
 }
+.market-status .market-volatility{font-size:10px;line-height:1.4;color:color-mix(in srgb,var(--warning) 75%,var(--muted))}
 @media (max-width: 540px) {
   .markets-table .market-status {
     justify-content: flex-end;
@@ -801,7 +809,7 @@ td:first-child {
     width: auto;
   }
   .markets-table th:last-child {
-    width: 32%;
+    width: 28%;
   }
   .markets-table tbody td {
     border-bottom: 0;
@@ -817,7 +825,7 @@ td:first-child {
 }
 @media (min-width: 1025px) {
   .markets-table th:last-child {
-    width: 280px;
+    width: 220px;
   }
   .markets-table th,
   .markets-table td {

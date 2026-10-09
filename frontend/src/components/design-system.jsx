@@ -101,9 +101,9 @@ export function Card({ title, description, children, extra, className = "" }) {
   );
 }
 export const Section = Card;
-export function DataTimestamp({ timestamp, source = "Corte de datos" }) {
+export function DataTimestamp({ timestamp, source = "Corte de datos", compact = false }) {
   const text = dataTimestamp(timestamp);
-  return text ? <time className="data-timestamp" dateTime={timestampDateTime(timestamp)} title={`${source} · ${date(timestamp)} · hora local`}>{text}</time> : null;
+  return text ? <time className={'data-timestamp' + (compact ? ' data-timestamp-compact' : '')} dateTime={timestampDateTime(timestamp)} title={`${source} · ${date(timestamp)} · hora local`}>{compact ? timelineTime(timestamp) : text}</time> : null;
 }
 export function DataMetadata({ children }) {
   return <div className="data-metadata">{children}</div>;
