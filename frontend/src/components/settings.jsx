@@ -284,6 +284,7 @@ export function FuturesSettings({ connections }) {
   }
   async function changeMode() {
     setBusy(true);
+    setError(null);
     try {
       await api.put("/config", {
         mode: switchTo,
@@ -292,7 +293,7 @@ export function FuturesSettings({ connections }) {
       });
       setSwitchTo(null);
       await r.reload();
-      await refresh();
+      await refresh({afterCurrent:true});
     } catch (e) {
       setError(e);
     } finally {
@@ -312,6 +313,7 @@ export function FuturesSettings({ connections }) {
           disabled={disabled}
           onChange={(m) => {
             if (m !== c.mode) {
+              setError(null);
               setSwitchTo(m);
               setAccepted(false);
             }
@@ -699,8 +701,8 @@ export function FuturesSettings({ connections }) {
       )}
       {switchTo && (
         <ConfirmModal
-          title={"Cambiar Futuros a " + switchTo}
-          close={() => setSwitchTo(null)}
+          title={"Cambiar Futures a " + switchTo}
+          close={() => {if(!busy){setSwitchTo(null);setError(null);}}}
           confirmLabel="Cambiar entorno"
           onConfirm={changeMode}
           loading={busy}

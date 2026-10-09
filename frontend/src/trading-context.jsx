@@ -18,8 +18,10 @@ export function TradingProvider({ children, onLogout }) {
     [now, setNow] = useState(Date.now()),
     flight = useRef(null),
     mounted = useRef(true);
-  const refresh = useCallback(() => {
-    if (flight.current) return flight.current;
+  const refresh = useCallback(({afterCurrent=false}={}) => {
+    if (flight.current) return afterCurrent
+      ? flight.current.catch(()=>{}).then(()=>refresh())
+      : flight.current;
     const request = (async () => {
       try {
         const result = await api.get("/overview", { timeout: 20000 });

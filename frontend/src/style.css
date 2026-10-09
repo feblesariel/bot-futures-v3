@@ -1300,10 +1300,10 @@ td:first-child {
   color: var(--muted);
   font-size: 11px;
 }
-.live-start-modal {
+.engine-start-modal {
   width: 520px;
 }
-.live-start-modal .modal-body {
+.engine-start-modal .modal-body {
   gap: 16px;
 }
 .start-error {
@@ -1349,12 +1349,12 @@ td:first-child {
 .start-error.operational-warning {border-color:#f4c36b40;background:#f4c36b08}
 .start-error.operational-warning > strong {color:var(--warning)}
 .engine-card > .start-error {margin-top:12px;width:fit-content;max-width:min(100%,560px);padding:10px 12px}
-.live-start-modal .confirmation-summary {
+.engine-start-modal .confirmation-summary {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
 }
 @media (max-width: 600px) {
-  .live-start-modal .confirmation-summary {
+  .engine-start-modal .confirmation-summary {
     grid-template-columns: minmax(0, 1fr);
   }
 }

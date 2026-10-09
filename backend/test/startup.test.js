@@ -13,6 +13,7 @@ require('./helpers').runIsolatedSuites({
       const calls = { initialize: 0, shutdown: 0, notifications: 0 };
       let credentialsPhase = false;
       let capitalBasePhase=false;
+      let modeSwitchPhase=false;
       let pendingOrders=[],resetRisk={state:'NORMAL'};
       const capitalHistory=[{id:1,mode:'LIVE',settlementAsset:'USDT',managedByBot:true,strategy:'TREND_PULLBACK',status:'CLOSED',remainingQuantity:0,
         grossPnl:-.05,fees:.16,funding:0,netPnl:-.21,thesis:{}}],capitalStages=[],capitalEvents=[];
@@ -48,6 +49,7 @@ require('./helpers').runIsolatedSuites({
         // Configuration must not mutate existing financial rows or query them to
         // forbid a profile-only change. Any such access fails the integration test.
         Position: new Proxy({}, { get(target, property) { if(capitalBasePhase && property==='findAll')return async()=>capitalHistory;
+          if(modeSwitchPhase && property==='count')return async({where})=>capitalHistory.filter(p=>p.mode===where.mode&&p.managedByBot!==false&&where.status.includes(p.status)).length;
           if ((capitalBasePhase || credentialsPhase) && property === 'count') return async () => capitalBasePhase ? capitalHistory.filter(p=>p.status!=='CLOSED').length : 0; throw Error('Profile save touched positions'); } }),
         RiskState:{findOne:async()=>resetRisk},
         Order: new Proxy({}, { get() { throw Error('Profile save touched orders'); } }),
@@ -66,6 +68,7 @@ require('./helpers').runIsolatedSuites({
         async config() {
           return futures;
         }
+        async changeMode(){calls.modeChanges=(calls.modeChanges||0)+1;}
         async snapshot() {
           return futures;
         }
@@ -73,6 +76,7 @@ require('./helpers').runIsolatedSuites({
           return {lastError:{code:null,message:'ENGINE_ERROR'}};
         }
         async reconcileLive(options) {
+          calls.reconciliations=(calls.reconciliations||0)+1;
           calls.reconcileOptions=options;
           this.liveAccount={updatedAt:new Date(Date.now()-(calls.balanceAge || 0)),assets:[{asset:'USDT',walletBalance:'97.63424933',accountEquity:'97.63424933',availableBalance:'97.63424933'}]};
         }
@@ -305,6 +309,47 @@ require('./helpers').runIsolatedSuites({
         assert.equal((await capitalResponse.json()).code,'CONFIG_CONTEXT_CHANGED');assert.equal(capitalStages.length,1,'locked confirmation rejects a resume after the quote');
         delete calls.reloadState;futures.state='STOPPED';
         capitalBasePhase=false;Object.assign(futures,savedContext);
+        modeSwitchPhase=true;
+        const switchContext={...futures},paperPolicy=mergePolicy({...futures.policy,allocatedCapital:100}),livePolicy=mergePolicy({...futures.policy,allocatedCapital:2900.26});
+        futures.environmentPolicies={PAPER:{policy:paperPolicy,settlementAsset:'USDT'},LIVE:{policy:livePolicy,settlementAsset:'USDC'}};
+        futures.mode='PAPER';futures.policy=paperPolicy;futures.settlementAsset='USDT';futures.state='STOPPED';
+        const historyBefore=JSON.stringify(capitalHistory),ledgersBefore=JSON.stringify(capitalStages),riskBefore=JSON.stringify(resetRisk),paperFunds=futures.paperBalance;
+        const reconciliationsBefore=calls.reconciliations;
+        calls.engine.liveAccount=null;
+        const switchMode=(mode,extra={})=>fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,
+          body:JSON.stringify({mode,revision:futures.revision,confirmLive:mode==='LIVE',...extra})});
+        for(const mode of ['LIVE','PAPER']) {
+          const response=await switchMode(mode);assert.equal(response.status,200,JSON.stringify(calls.lastError));
+          const result=await response.json();assert.equal(result.mode,mode);assert.equal(futures.state,'STOPPED','selecting context never starts the engine');
+          assert.deepEqual(futures.policy,mode==='LIVE'?livePolicy:paperPolicy,'target policy is selected without retuning');
+          assert.equal(futures.settlementAsset,mode==='LIVE'?'USDC':'USDT');assert.equal(futures.paperBalance,paperFunds);
+          assert.equal(JSON.stringify(capitalHistory),historyBefore);assert.equal(JSON.stringify(capitalStages),ledgersBefore);assert.equal(JSON.stringify(resetRisk),riskBefore);
+        }
+        assert.equal(calls.reconciliations,reconciliationsBefore,'a mode-only PUT never reads/reconciles Binance or authorizes the old LIVE allocation');
+        for(const state of ['RUNNING','PAUSED']){futures.state=state;const rejected=await switchMode('LIVE');assert.equal(rejected.status,409);assert.equal((await rejected.json()).code,'ENGINE_MUST_STOP');}
+        futures.state='STOPPED';calls.engine.starting=true;
+        let rejected=await switchMode('LIVE');assert.equal(rejected.status,409);assert.equal((await rejected.json()).code,'CONTEXT_BUSY');calls.engine.starting=false;
+        rejected=await switchMode('LIVE',{confirmLive:false});assert.equal(rejected.status,400);assert.equal((await rejected.json()).code,'LIVE_CONFIRMATION_REQUIRED');
+        rejected=await switchMode('LIVE',{revision:futures.revision-1});assert.equal(rejected.status,409);assert.equal((await rejected.json()).code,'CONFIG_CONTEXT_CHANGED');
+        rejected=await switchMode('LIVE',{policy:{allocatedCapital:paperFunds}});assert.equal(rejected.status,409);assert.equal((await rejected.json()).code,'ENVIRONMENT_CHANGE_ONLY');
+        for(const mode of ['PAPER','LIVE']) {
+          futures.mode=mode;futures.policy=mode==='LIVE'?livePolicy:paperPolicy;futures.settlementAsset=mode==='LIVE'?'USDC':'USDT';
+          capitalHistory.push({id:99,mode,managedByBot:true,status:'OPEN_PROTECTED'});
+          rejected=await switchMode(mode==='LIVE'?'PAPER':'LIVE');assert.equal(rejected.status,409);
+          const failure=await rejected.json();assert.equal(failure.code,'MANAGED_POSITION_OPEN');assert.equal(failure.details.mode,mode);assert.equal(failure.details.openPositions,1);
+          assert.ok(failure.message.includes(mode));assert.equal(futures.mode,mode);capitalHistory.pop();
+        }
+        futures.mode='PAPER';futures.policy=paperPolicy;futures.settlementAsset='USDT';
+        capitalHistory.push({id:99,mode:'LIVE',managedByBot:true,status:'OPEN_PROTECTED'});
+        assert.equal((await switchMode('LIVE')).status,200,'target positions are preserved and do not block selecting their environment');
+        assert.equal(capitalHistory.at(-1).status,'OPEN_PROTECTED');capitalHistory.pop();
+        calls.reloadState='RUNNING';rejected=await switchMode('PAPER');assert.equal(rejected.status,409);assert.equal((await rejected.json()).code,'ENGINE_MUST_STOP');
+        delete calls.reloadState;futures.state='STOPPED';futures.paperInitialEquity=0;futures.paperBalance=0;
+        const unfundedGeneration=futures.paperGeneration;
+        assert.equal((await switchMode('PAPER')).status,200,'selecting an unfunded PAPER context does not initialize an account');
+        assert.equal(futures.paperInitialEquity,0);assert.equal(futures.paperBalance,0);assert.equal(futures.paperGeneration,unfundedGeneration);
+        assert.equal(JSON.stringify(capitalStages),ledgersBefore);assert.equal(JSON.stringify(capitalHistory),historyBefore);
+        modeSwitchPhase=false;Object.assign(futures,switchContext);calls.engine.contextBusy=false;
         const health = await fetch(url + "/health");
         assert.equal(health.status, 200);
         const healthBody = await health.json();

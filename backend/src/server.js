@@ -346,6 +346,7 @@ async function main() {
       ).toUpperCase();
       if (
         bot.state !== "STOPPED" &&
+        (!req.body.mode || req.body.mode===bot.mode) &&
         requestedSettlement !== (bot.settlementAsset || "USDT")
       )
         throw fault(
@@ -360,6 +361,9 @@ async function main() {
           409,
         );
       const nextMode = req.body.mode || bot.mode, modeChanged = nextMode !== bot.mode;
+      const previousMode=bot.mode,previousRevision=bot.revision;
+      if(modeChanged && (Object.keys(req.body.policy || {}).length || req.body.applyRiskProfile || req.body.settlementAsset || resetInitialBalance))
+        throw fault('Cambiar de entorno es una acción separada de editar su configuración o capital.', 'ENVIRONMENT_CHANGE_ONLY',409);
       if ((resetInitialBalance || req.body.capitalBaseMode==='NEW_BASE') &&
           (!resetInitialBalance || req.body.confirmResetInitialBalance!==true))
         throw fault('Confirme explícitamente Resetear saldo inicial.', 'INITIAL_BALANCE_CONFIRMATION_REQUIRED',409);
@@ -375,7 +379,7 @@ async function main() {
       let policy = require('./services/policy-context').contextPolicy(bot,nextMode,req.body.policy);
       const profiles = require('./services/risk-profiles');
       if (req.body.applyRiskProfile) policy = profiles.applyPreset(policy,req.body.applyRiskProfile);
-      policy.riskProfile = profiles.profileName(policy);
+      if(!modeChanged)policy.riskProfile = profiles.profileName(policy);
       policy=mergePolicy(policy);
       engine.validatePolicy(policy, { allowUnallocatedCapital: true });
       const nextSettlement = requestedSettlement;
@@ -397,24 +401,23 @@ async function main() {
           "OPEN_POSITIONS_BLOCK_SETTLEMENT_CHANGE",
           409,
         );
-      if (req.body.mode && req.body.mode !== bot.mode) {
-        if (!["PAPER", "LIVE"].includes(req.body.mode))
-          throw fault("Modo inválido.");
-        if (
-          await db.Position.count({ where: { mode: bot.mode, managedByBot: true, status: active } })
-        )
-          throw fault(
-            "Cierre las posiciones administradas por V3 antes de cambiar de modo.",
+      const validateModeChange=async transaction=>{
+        if(bot.state!=='STOPPED')throw fault('Detenga el motor antes de cambiar de entorno.','ENGINE_MUST_STOP',409);
+        const count=await db.Position.count({ where: { mode: bot.mode, managedByBot: true, status: active },transaction });
+        if (count)
+          throw Object.assign(fault(
+            `No se puede cambiar de entorno mientras existen posiciones ${bot.mode} propias abiertas o pendientes.`,
             "MANAGED_POSITION_OPEN",
             409,
-          );
+          ),{details:{mode:bot.mode,openPositions:count}});
         if (req.body.mode === "LIVE" && req.body.confirmLive !== true)
           throw fault(
             "Confirme el cambio a dinero real.",
             "LIVE_CONFIRMATION_REQUIRED",
           );
-      }
-      const firstFunding = nextMode==='PAPER' && !(Number(bot.paperInitialEquity)>0) && Number(policy.allocatedCapital)>0;
+      };
+      if(modeChanged)await validateModeChange();
+      const firstFunding = !modeChanged && nextMode==='PAPER' && !(Number(bot.paperInitialEquity)>0) && Number(policy.allocatedCapital)>0;
       const previousAllocation = Number(bot.policy.allocatedCapital);
       let capitalBaseEvidence=null, allocationEvidence=null;
       if (capitalBaseMode==='NEW_BASE') {
@@ -424,9 +427,10 @@ async function main() {
         if (own.some(p=>!['CLOSED','ENTRY_FAILED'].includes(p.status) || Number(p.remainingQuantity || 0)!==0))
           throw fault('Resetear saldo inicial requiere no tener posiciones propias ni entradas pendientes.', 'MANAGED_POSITION_OPEN',409);
       }
-      if (nextMode === 'LIVE' && Number(policy.allocatedCapital) > 0) {
-        // Selecting the read-only LIVE context is not permission to trade.
-        // Private execution gates remain in start/livePreflight.
+      if (!modeChanged && nextMode === 'LIVE' && Number(policy.allocatedCapital) > 0) {
+        // Validate an allocation edit, never a context selection. Selecting an
+        // existing environment does not reconcile, authorize capital or trade;
+        // private execution gates remain in start/livePreflight.
         try { await engine.reconcileLive({safetyActions:capitalBaseMode!=='NEW_BASE'}); }
         catch { throw fault('No se pudo consultar Binance. Verifique las credenciales en Preparación LIVE.', 'LIVE_ACCOUNT_UNAVAILABLE', 409); }
         if (Number(policy.allocatedCapital) > 0) {
@@ -447,6 +451,12 @@ async function main() {
       const environmentPolicies = { ...(bot.environmentPolicies || {}), [bot.mode]: { policy: bot.policy, settlementAsset: bot.settlementAsset } };
       if (modeChanged) await engine.changeMode();
       await db.sequelize.transaction(async transaction => {
+      if(modeChanged){
+        await bot.reload({transaction,lock:transaction.LOCK.UPDATE});
+        if(bot.mode!==previousMode || Number(bot.revision)!==Number(previousRevision))
+          throw fault('La configuración cambió. Recargue antes de cambiar de entorno.','CONFIG_CONTEXT_CHANGED',409);
+        await validateModeChange(transaction);
+      }
       if (capitalBaseMode==='NEW_BASE') {
         await bot.reload({transaction,lock:transaction.LOCK.UPDATE});
         if (!['STOPPED','PAUSED'].includes(bot.state) || req.body.revision==null || Number(req.body.revision)!==Number(bot.revision))

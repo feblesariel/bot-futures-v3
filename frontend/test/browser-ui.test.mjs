@@ -21,7 +21,7 @@ const errorsSource = await readFile(new URL('../src/errors.js', import.meta.url)
 const { presentStartError } = await import(`data:text/javascript;base64,${Buffer.from(errorsSource).toString('base64')}`);
 test(
   "navigation, market presentation, controls and responsive layouts",
-  { timeout: 180000 },
+  { timeout: 240000 },
   async () => {
     const binary = await browserBinary();
     assert.ok(binary, "Local Edge/Chromium required");
@@ -35,6 +35,8 @@ test(
     const strategyConfigWrites = [];
     const capitalBaseWrites=[];
     let startFailure = null, startDelay = 0;
+    const modeWrites=[];
+    let environmentContexts=null,modeSwitchFailure=null,holdNextOverview=null,heldOverview=null;
     let liveMaximum=null;
     let marketPresentationProbe=false;
     let configReadFailure=null, configurationPolicy=null;
@@ -118,6 +120,11 @@ test(
                 requests.push(u.pathname);
                 if(u.pathname==='/api/session'&&!sessionAuthenticated){res.statusCode=401;res.end('{}');return;}
                 if (u.pathname === '/api/overview' && backendOffline) { req.socket.destroy(); return; }
+                if(u.pathname==='/api/overview' && holdNextOverview){
+                  const snapshot=JSON.stringify({...f,at:new Date().toISOString()});
+                  heldOverview=()=>{res.setHeader('Content-Type','application/json');res.end(snapshot);};
+                  const ready=holdNextOverview;holdNextOverview=null;ready();return;
+                }
                 if (u.pathname === '/api/config' && req.method==='GET' && configReadFailure) {
                   res.statusCode=503;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(configReadFailure));return;
                 }
@@ -164,6 +171,11 @@ test(
                 if (u.pathname === '/api/config' && req.method === 'PUT') {
                   let body='';for await(const chunk of req)body+=chunk;
                   const patch=JSON.parse(body);
+                  if(patch.mode && environmentContexts){
+                    modeWrites.push(patch);
+                    if(modeSwitchFailure){res.statusCode=409;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(modeSwitchFailure));return;}
+                    Object.assign(f,{mode:patch.mode,policy:environmentContexts[patch.mode].policy,capital:environmentContexts[patch.mode].capital,state:'STOPPED',asOf:new Date().toISOString()});
+                  }
                   capitalBaseWrites.push(patch);
                   if(patch.resetInitialBalance===true)Object.assign(f.capital,{accountingGeneration:2,initialEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,netPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0,closedNetPnlToday:0});
                   if(patch.policy?.strategyPolicies){
@@ -1037,17 +1049,22 @@ test(
         await until('!!document.querySelector("[role=dialog]")');
         const summary = await evaluate('Object.fromEntries([...document.querySelectorAll("[role=dialog] .confirmation-summary > div")].map(e=>[e.querySelector("span").textContent,e.querySelector("strong").textContent]))');
         const expected = {
-          'Capital': money(f.policy.allocatedCapital, 'USDT'),
-          'Perfil de riesgo': 'Moderado', 'Riesgo por operación': '0,50 %',
+          'Capital asignado':money(f.policy.allocatedCapital,'USDT'),
+          'Capital autorizado actual':money(f.capital?.authorizedCapital,'USDT'),
+          [cut.estimated?'Patrimonio actual del bot (estimado)':'Patrimonio actual del bot']:money(f.capital?.botEquity,'USDT'),
+          'Capital operativo actual':money(f.capital?.operatingCapital,'USDT'),'Base actual de riesgo':money(f.capital?.riskBasis,'USDT'),
+          'Margen reservado':money(f.capital?.reservedMargin,'USDT'),'Margen disponible para entradas':money(f.capital?.availableCapital,'USDT'),
+          'Perfil de riesgo':'Moderado','Riesgo máximo por operación':'0,50 %',
         };
         assert.deepEqual(summary, expected, cut.name + ' shows configured capital used by preflight, profile and risk');
         const copy = await evaluate('document.querySelector("[role=dialog]").innerText');
         assert.ok(copy.includes('Iniciar Futures LIVE'));
         assert.ok(copy.includes('El bot comenzará a operar con fondos reales según la configuración actual.'));
         assert.ok(copy.includes('Se utilizarán fondos reales de Binance Futures.'));
-        for(const removed of ['Capital autorizado actual','Patrimonio actual del bot','Capital operativo actual','Base actual de riesgo','Margen reservado','Margen disponible','Reinversión','STOP, PLAY','patrimonio exacto está pendiente'])assert.ok(!copy.includes(removed),cut.name+' removes '+removed);
-        assert.equal(await evaluate('!!document.querySelector("[role=dialog] .data-timestamp")'),false);
-        const startButton='[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Iniciar LIVE")';
+        assert.match(copy,/reinversión/i);assert.ok(copy.includes('STOP, PLAY'));
+        assert.equal(copy.includes('El patrimonio exacto está pendiente'),!!(cut.missing||cut.estimated));
+        assert.equal(await evaluate('!!document.querySelector("[role=dialog] .data-timestamp")'),true);
+        const startButton='[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Iniciar Futures LIVE")';
         assert.equal(await evaluate('('+startButton+').disabled'),true,'LIVE requires explicit confirmation');
         await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").click()');
         assert.equal(await evaluate('('+startButton+').disabled'),false);
@@ -1061,7 +1078,111 @@ test(
         }
         await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');
       }
-      assert.equal(requests.filter(x => x === '/api/engine/start').length, startRequests, 'LIVE modal QA sends no start requests');
+      // One visual base for both modes; values and LIVE confirmation stay independent.
+      async function modalScreenshot(name){
+        if(process.env.QA_START_MODALS!=='1')return;
+        const shot=await call('Page.captureScreenshot',{format:'png'}),file=path.join(dir,name+'.png');
+        await writeFile(file,Buffer.from(shot.data,'base64'));console.log('MODAL_QA_IMAGE '+file);
+      }
+      for(const [width,height] of [[1920,1080],[1440,1000],[1280,1000],[1024,768],[768,1024],[390,844],[390,600]]) {
+        const visuals={};
+        for(const mode of ['LIVE','PAPER']) {
+          Object.assign(f,{mode,state:'STOPPED',policy:{...p,allocatedCapital:98},asOf:new Date().toISOString(),
+            capital:{authorizedCapital:105,botEquity:95,operatingCapital:90,riskBasis:89,reservedMargin:20,
+              availableCapital:65,reinvestmentMode:'OFF',asOf:new Date().toISOString()}});
+          await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<600});
+          await call('Page.navigate',{url:origin+'/'});await until('!!document.querySelector(".engine-card")');
+          await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").click()');
+          await until('!!document.querySelector(".engine-start-modal")');
+          const view=await evaluate(`(()=>{
+            const dialog=document.querySelector('[role=dialog]'),body=dialog.querySelector('.modal-body'),summary=dialog.querySelector('.confirmation-summary');
+            const styles=(selector,keys)=>{const s=getComputedStyle(dialog.querySelector(selector));return Object.fromEntries(keys.map(key=>[key,s[key]]));};
+            const box=['padding','borderRadius','borderColor','backgroundColor','gap','display','alignItems','justifyContent'];
+            const font=['fontFamily','fontSize','fontWeight','lineHeight','color'];
+            const ds=getComputedStyle(dialog),r=dialog.getBoundingClientRect();
+            return {visual:{container:{width:ds.width,maxWidth:ds.maxWidth,maxHeight:ds.maxHeight,borderRadius:ds.borderRadius,border:ds.border,backgroundColor:ds.backgroundColor,overflow:ds.overflow,display:ds.display,flexDirection:ds.flexDirection},
+              header:styles('.modal-header',box),title:styles('.modal-header h2',font),body:styles('.modal-body',[...box,'overflowX','overflowY','overscrollBehavior']),
+              grid:styles('.confirmation-summary',box),label:styles('.confirmation-summary span',font),value:styles('.confirmation-summary strong',font),
+              footer:styles('.modal-actions',[...box,'borderTop','flexWrap']),
+              cancel:styles('.modal-actions .button.ghost',[...box,...font,'minHeight']),start:styles('.modal-actions .button.primary',[...box,...font,'minHeight'])},
+              columns:getComputedStyle(summary).gridTemplateColumns.split(' ').length,
+              contained:r.top>=0&&r.bottom<=innerHeight+1&&r.left>=0&&r.right<=innerWidth+1,
+              horizontalOverflow:dialog.scrollWidth>dialog.clientWidth+2,verticalOverflow:body.scrollHeight>body.clientHeight+2,
+              summary:Object.fromEntries([...summary.children].map(e=>[e.querySelector('span').textContent,e.querySelector('strong').textContent])),
+              actions:[...dialog.querySelectorAll('.modal-actions button')].map(e=>e.textContent.trim()),checkbox:!!dialog.querySelector('input[type=checkbox]')};
+          })()`);
+          visuals[mode]=view.visual;
+          assert.equal(view.contained,true,mode+' fits viewport '+width+'x'+height);
+          assert.equal(view.horizontalOverflow,false,mode+' no horizontal scroll '+width);
+          assert.equal(view.columns,width<=600?1:3,mode+' canonical responsive columns '+width);
+          assert.deepEqual(view.actions,['Cancelar','Iniciar Futures '+mode]);
+          assert.equal(view.checkbox,mode==='LIVE','only LIVE requires real-funds confirmation');
+          assert.deepEqual(view.summary,{
+            'Capital asignado':money(98,'USDT'),'Capital autorizado actual':money(105,'USDT'),
+            'Patrimonio actual del bot':money(95,'USDT'),'Capital operativo actual':money(90,'USDT'),
+            'Base actual de riesgo':money(89,'USDT'),'Margen reservado':money(20,'USDT'),
+            'Margen disponible para entradas':money(65,'USDT'),'Perfil de riesgo':'Moderado','Riesgo máximo por operación':'0,50 %',
+          },mode+' retains every distinct financial value');
+          if(width>=1280)assert.equal(view.verticalOverflow,false,mode+' no needless desktop scroll');
+          await evaluate('document.querySelector("[role=dialog] .modal-body").scrollTop=1e6');
+          assert.equal(await evaluate('(()=>{const b=document.querySelector("[role=dialog] .modal-body"),a=b.querySelector(".modal-actions");return a.getBoundingClientRect().bottom<=b.getBoundingClientRect().bottom+1;})()'),true,mode+' footer reachable by internal scroll');
+          if(process.env.QA_SCREENSHOT_DIR&&((width===1440&&height===1000)||(width===390&&height===844))){
+            await evaluate('document.querySelector("[role=dialog] .modal-body").scrollTop=0');
+            const shot=await call('Page.captureScreenshot',{format:'png'});
+            await writeFile(path.join(process.env.QA_SCREENSHOT_DIR,'play-'+mode.toLowerCase()+'-'+width+'.png'),Buffer.from(shot.data,'base64'));
+          }
+          if((width===1440&&height===1000)||(width===390&&height===844)){
+            await evaluate('document.querySelector("[role=dialog] .modal-body").scrollTop=0');
+            await modalScreenshot('play-'+mode.toLowerCase()+'-'+width);
+          }
+          await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');
+        }
+        assert.deepEqual(visuals.PAPER,visuals.LIVE,'identical container/header/spacing/grid/typography/footer/buttons '+width+'x'+height);
+      }
+      const beforeModeChange={mode:f.mode,policy:f.policy,capital:f.capital,state:f.state,asOf:f.asOf,positions:f.positions};
+      environmentContexts={PAPER:{policy:{...p,allocatedCapital:98},capital:{...f.capital,botEquity:95}},
+        LIVE:{policy:{...p,allocatedCapital:200},capital:{...f.capital,authorizedCapital:205,botEquity:195,operatingCapital:190,riskBasis:189,availableCapital:165}}};
+      const contextsBefore=JSON.stringify(environmentContexts);f.mode='PAPER';f.positions=[];
+      Object.assign(f,environmentContexts.PAPER);f.state='STOPPED';
+      for(const target of ['LIVE','PAPER']){
+        await call('Page.navigate',{url:origin+'/configuration'});await until('!!document.querySelector(".environment-card")');
+        await evaluate('[...document.querySelectorAll(".environment-card button")].find(b=>b.textContent.startsWith('+JSON.stringify(target)+')).click()');
+        await until('!!document.querySelector("[role=dialog]")');
+        assert.ok(await evaluate('document.querySelector("[role=dialog]").innerText.includes('+JSON.stringify('Cambiar Futures a '+target)+')'));
+        assert.ok(await evaluate('document.querySelector("[role=dialog]").innerText.includes("Esta acción no inicia operaciones.")'));
+        assert.equal(await evaluate('!!document.querySelector("[role=dialog] .confirmation-summary")'),false,'environment selection is not PLAY');
+        const confirm='[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cambiar entorno")';
+        if(target==='LIVE'){
+          assert.equal(await evaluate('('+confirm+').disabled'),true);
+          await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").click()');
+        }
+        for(const width of [1440,390]){
+          await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+          assert.equal(await evaluate('(()=>{const d=document.querySelector("[role=dialog]"),r=d.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight+1&&d.scrollWidth<=d.clientWidth+2;})()'),true,'switch '+target+' layout '+width);
+          await modalScreenshot('switch-to-'+target.toLowerCase()+'-'+width);
+        }
+        if(target==='LIVE'){
+          modeSwitchFailure={code:'MANAGED_POSITION_OPEN',message:'No se puede cambiar de entorno mientras existen posiciones PAPER propias abiertas o pendientes.',details:{mode:'PAPER',openPositions:1}};
+          await evaluate(confirm+'.click()');await until('!!document.querySelector("[role=dialog] [role=alert]")');
+          assert.equal(await evaluate('document.querySelector("[role=dialog] [role=alert] h3").textContent'),'No se puede cambiar de entorno');
+          assert.equal(await evaluate('document.querySelector("[role=dialog] [role=alert] p").textContent'),modeSwitchFailure.message);
+          assert.equal(f.mode,'PAPER');modeSwitchFailure=null;
+          // Hold an overview taken before PUT: successful refresh must wait for it and then request the new environment.
+          await new Promise(resolve=>{holdNextOverview=resolve;});
+        }
+        await evaluate(confirm+'.click()');await until('!document.querySelector("[role=dialog]")');
+        if(heldOverview){heldOverview();heldOverview=null;}
+        await until('document.querySelector(".environment-card .active").textContent.startsWith('+JSON.stringify(target)+')');
+        assert.equal(f.state,'STOPPED');assert.equal(JSON.stringify(environmentContexts),contextsBefore,'selection preserves both financial contexts');
+        await call('Page.navigate',{url:origin+'/'});await until('!!document.querySelector(".financial-card")');
+        await until('[...document.querySelectorAll(".financial-card .badge")].some(b=>b.textContent.includes('+JSON.stringify(target)+'))');
+        assert.equal(await evaluate('document.querySelector(".financial-hero>strong").textContent'),money(environmentContexts[target].capital.botEquity,'USDT'),'new environment values rendered');
+      }
+      assert.equal(modeWrites.length,3,'one rejected change and two successful changes');
+      assert.ok(modeWrites.every(body=>!('policy' in body)&&!('resetInitialBalance' in body)&&body.revision===1));
+      environmentContexts=null;Object.assign(f,beforeModeChange);
+      assert.equal(requests.filter(x => x === '/api/engine/start').length, startRequests, 'modal and context QA sends no start requests');
+      if(process.env.QA_START_MODALS==='1'){console.log('MODAL_QA_READY');await pause(30000);}
       // Synthetic local API only: exercise failure/retry without a Binance client or real START.
       f.mode='LIVE';f.state='STOPPED';f.policy={...p,allocatedCapital:98};f.asOf=new Date().toISOString();
       Object.assign(f,{state:'DEGRADED',systemHealth:'DEGRADED',degradedReason:'START_FAILED',currentSafety:{state:'CONFIRMED'},
@@ -1123,7 +1244,7 @@ test(
       await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").click()');
       await until('!!document.querySelector("[role=dialog]")');
       await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").click()');
-      const begin='[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Iniciar LIVE")';
+      const begin='[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Iniciar Futures LIVE")';
       await evaluate('(()=>{const b='+begin+';b.click();b.click();})()');
       await until('[...document.querySelectorAll("[role=dialog] button")].some(b=>b.textContent.trim()==="Iniciando…"&&b.disabled)');
       await until('!!document.querySelector(".start-error")');

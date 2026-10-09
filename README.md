@@ -81,6 +81,10 @@ El **lease** garantiza que un solo proceso tenga ownership operativo de la base.
 
 STOP detiene nuevas entradas; **no cierra por sí mismo las posiciones existentes**.
 
+**Seleccionar entorno no equivale a PLAY.** Configuración usa `PUT /api/config` con modo, revisión y confirmación explícita al seleccionar LIVE. Requiere STOPPED, ninguna transición concurrente y ninguna posición propia abierta o pendiente en el entorno que se abandona; se revalida dentro de la transacción antes de persistir. Las posiciones del entorno destino se conservan. Se seleccionan su policy y stablecoin guardadas, sin copiar capital, crear/resetear cuentas o mediciones, borrar historia, conciliar Binance ni autorizar de nuevo la asignación existente. Editar capital es una acción separada y conserva su validación Binance; iniciar LIVE conserva todos los gates de PLAY, credenciales, conciliación, capital y Risk. Un bloqueo Risk del entorno destino no se elimina por seleccionarlo.
+
+Los modales **Iniciar Futures PAPER/LIVE** comparten `FuturesStartSummary`: capital asignado/autorizado, patrimonio, capital operativo, base de riesgo, margen reservado/disponible, perfil, riesgo máximo, timestamp y reinversión provienen del overview del entorno activo. Los importes ausentes quedan sin valor, nunca se sustituyen por fondos del otro entorno. LIVE agrega su advertencia y acknowledgement de fondos reales. El modal **Cambiar Futures a PAPER/LIVE** confirma sólo la selección y muestra errores estructurados, sin iniciar el motor.
+
 ### Cambios de perfil con posiciones abiertas
 
 Para cambiar el perfil de riesgo, usá **STOP → Configuración → elegir perfil → Guardar → PLAY**. Guardar policy requiere **STOPPED (Detenido)** y ninguna transición en curso; **PAUSED (Pausado) no alcanza**. PAUSE suspende entradas y conserva scanner/seguimiento; STOP detiene el scanner periódico, descarta oportunidades runtime y mantiene suscritos los símbolos de posiciones propias protegidas. Ambos mantienen su gestión con mercado fresco y ownership válido; no cierran posiciones por sí mismos. STOP no apaga el servidor.

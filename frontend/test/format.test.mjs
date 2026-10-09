@@ -9,6 +9,22 @@ import { positionTimelineEvents } from '../src/position-timeline.mjs';
 import { systemStatusRows, systemPresentation } from '../src/system-status.mjs';
 import { createRequire } from 'node:module';
 
+test('environment failures preserve structured reasons without duplicate copy or internal error messages',async()=>{
+  const source=await readFile(new URL('../src/errors.js',import.meta.url),'utf8');
+  const {presentError}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  for(const mode of ['PAPER','LIVE']){
+    const failure=presentError({code:'MANAGED_POSITION_OPEN',details:{mode,openPositions:1},message:'internal stack must not be rendered'});
+    assert.equal(failure.code,'MANAGED_POSITION_OPEN');assert.ok(failure.message.includes(mode));assert.equal(failure.details.openPositions,1);
+    assert.notEqual(failure.title,failure.message.replace(/\.$/,''));assert.ok(!failure.message.includes('internal'));
+  }
+  assert.ok(!presentError({code:'MANAGED_POSITION_OPEN'}).message.includes('entorno'),'shared code does not invent an environment action for capital reset');
+  for(const code of ['CONTEXT_BUSY','LIVE_CONFIRMATION_REQUIRED','ENVIRONMENT_CHANGE_ONLY','ENVIRONMENT_MISMATCH','LIVE_ACCOUNT_UNAVAILABLE','CONFIG_CONTEXT_CHANGED','ENGINE_MUST_STOP']){
+    const failure=presentError({code});assert.equal(failure.code,code);assert.notEqual(failure.title,'No se pudo completar la operación');
+  }
+  const unknown=presentError({code:'SERVER_ERROR',message:'TypeError: sensitive internal path'});
+  assert.notEqual(unknown.title,unknown.message.replace(/\.$/,''));assert.ok(!unknown.message.includes('TypeError'));
+});
+
 test('canonical strategy settings are editable without a load/restore preset',async()=>{
   const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
   const schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);

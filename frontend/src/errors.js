@@ -1,4 +1,11 @@
 const messages = {
+  MANAGED_POSITION_OPEN: ['Hay posiciones propias abiertas', 'La acción requiere no tener posiciones propias abiertas o pendientes. No se cerraron posiciones automáticamente.'],
+  CONTEXT_BUSY: ['Operación en curso', 'Esperá a que termine la transición o la operación actual del motor.'],
+  LIVE_CONFIRMATION_REQUIRED: ['Confirmación LIVE pendiente', 'Confirmá explícitamente que LIVE utilizará fondos reales cuando lo inicies.'],
+  ENVIRONMENT_CHANGE_ONLY: ['Seleccioná el entorno primero', 'El cambio de entorno se realiza por separado de los cambios de configuración y capital.'],
+  ENVIRONMENT_MISMATCH: ['El entorno cambió', 'Actualizá la vista para consultar el entorno seleccionado actualmente.'],
+  LIVE_ACCOUNT_UNAVAILABLE: ['Cuenta Futures pendiente de verificación', 'No se pudo confirmar el saldo real de Binance. Revisá la conexión y el estado de la cuenta.'],
+  LIVE_ALLOCATION_EXCEEDS_AVAILABLE: ['Capital asignado demasiado alto', 'La autorización supera el capital utilizable confirmado por Binance. Actualizá el saldo y revisá el capital antes de guardarlo.'],
   CONFIGURATION_UNVERIFIED: ['Configuración pendiente de verificación', 'No se habilita la edición hasta confirmar los valores persistidos.'],
   BINANCE_CREDENTIALS_REQUIRED: ['Credenciales Binance pendientes', 'No hay credenciales Binance guardadas en esta instalación. No se pudo verificar el saldo ni la exposición.'],
   LIVE_RECONCILIATION_NOT_VERIFIED: ['Verificación de Binance pendiente', 'La cuenta LIVE todavía no fue verificada con Binance.'],
@@ -103,11 +110,12 @@ const messages = {
 export function presentError(error) {
   const code = typeof error === "string" ? error : error?.code;
   const match = messages[code];
+  const blockedMode=code==='MANAGED_POSITION_OPEN' && ['PAPER','LIVE'].includes(error?.details?.mode) ? error.details.mode : null;
   return {
-    title: match?.[0] || "No se pudo completar la operación",
+    title: (blockedMode ? "No se puede cambiar de entorno" : match?.[0]) || "No se pudo completar la operación",
     message:
-      match?.[1] ||
-      "No se pudo completar la operación.",
+      (blockedMode ? `No se puede cambiar de entorno mientras existen posiciones ${blockedMode} propias abiertas o pendientes.` : match?.[1]) ||
+      "La solicitud no pudo completarse. Revisá la conexión o el estado del sistema.",
     code: code || "UNKNOWN_ERROR",
     details: error?.details,
     technicalDetail: typeof error?.message==='string' ? error.message : null,
