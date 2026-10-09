@@ -164,7 +164,7 @@ test(
                   connectionsConfigured=true;value={ok:true};
                 }
                 if(['/api/positions/1','/api/positions/21'].includes(u.pathname)) {
-                  value={...position,asOf:f.asOf,paperRecoveryLevels:require('../../backend/src/services/paper-recovery').recoveryLevels(position),...require('../../backend/src/services/position-history').projectPositionHistory(position,[],[],[])};
+                  value={...position,asOf:f.asOf,paperRecoveryLevels:require('../../backend/src/services/paper-recovery').recoveryLevels(position),...require('../../backend/src/services/position-history').projectPositionHistory(position,position.Orders||[],position.Fills||[],[])};
                   const be=value.managementTimeline.find(e=>e.type==='BREAK_EVEN_ACTIVATED');
                   value.managementTimeline.push({...be}); // Duplicate identity tests frontend defense.
                   if(u.pathname.endsWith('/21'))value={...value,id:21,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT'};
@@ -859,6 +859,41 @@ test(
         }
       }
       f.positions=savedPositions;historyPresentationProbe=false;
+      // Render management evidence from the existing backend projection and
+      // confirmed orders. No exchange, productive account or trading action.
+      const savedManagementPosition=structuredClone(position),managementPositions=f.positions;
+      const project=require('../../backend/src/services/position-history').projectPositionHistory;
+      const managementFixture=(id,{partial=false,be=false,trailing=false}={})=>{
+        const row={...savedManagementPosition,id,stepSize:'0.0001',partialTaken:partial,remainingQuantity:partial ? .0067 : .01,
+          currentStop:trailing?60100:be?60050:58800,
+          exitState:{breakEven:{eligible:partial,applied:be},stopUpdates:[
+            ...(be?[{reason:'BREAK_EVEN',price:60050,at}]:[]),...(trailing?[{reason:'ATR_TRAILING',price:60100,at}]:[])]},
+          Orders:partial?[{id:40+id,kind:'PARTIAL',status:'FILLED',filledQuantity:.0033}]:[]};
+        return {...row,...project(row,row.Orders)};
+      };
+      const managementRows=[managementFixture(1),managementFixture(2,{partial:true}),managementFixture(3,{partial:true,be:true}),managementFixture(4,{partial:true,be:true,trailing:true})];
+      f.positions=managementRows;
+      await call('Page.navigate',{url:origin+'/'});
+      await until('document.querySelectorAll(".open-positions-table tbody tr").length===4');
+      for(const width of [1920,1440,1280,1024,768,390]){
+        await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});await pause(70);
+        const selector=width>1100?'.position-management-cell':'.position-management-mobile';
+        assert.deepEqual(await evaluate(`[...document.querySelectorAll('.open-positions-table tbody tr')].map(row=>[...row.querySelectorAll('${selector} .badge')].map(b=>b.textContent))`),
+          [[],['Parcial 33%'],['Parcial 33%','BE activo'],['Parcial 33%','BE activo','Trailing activo']],'persisted management states '+width);
+        assert.ok(await evaluate(`(()=>{const root=document.querySelector('.open-positions-table');return root.scrollWidth<=root.clientWidth+2 && [...root.querySelectorAll('${selector} .badge')].every(b=>{const cell=b.closest('td').getBoundingClientRect(),r=b.getBoundingClientRect();return r.left>=cell.left-1&&r.right<=cell.right+1;});})()`),'management fits without additional horizontal scroll '+width);
+        assert.ok(await evaluate(`(()=>{const badges=[...document.querySelectorAll('${selector} .badge')];return new Set(badges.map(b=>b.getBoundingClientRect().height)).size===1 && new Set(badges.map(b=>getComputedStyle(b).fontSize)).size===1;})()`),'uniform compact badges '+width);
+        if(width===1920)assert.equal(await evaluate('new Set([...[...document.querySelectorAll(".position-management-cell")][3].querySelectorAll(".badge")].map(b=>b.getBoundingClientRect().top)).size'),1,'all three badges on one line on wide desktop');
+        if(width>1100)assert.deepEqual(await evaluate('[...document.querySelectorAll(".open-positions-table th")].slice(4,7).map(h=>h.textContent)'),['PnL no realizado','Gestión','Protección']);
+      }
+      Object.assign(position,managementRows[1]);
+      await evaluate('[...document.querySelectorAll(".open-positions-table button")].find(b=>b.textContent.trim()==="Detalle").click()');
+      await until('!!document.querySelector(".position-detail .management-execution")');
+      assert.equal(await evaluate('document.querySelector(".management-execution").textContent'),'33% · 0,0033 ejecutados');
+      assert.ok(await evaluate('document.querySelector(".management-strip").textContent.includes("Elegible · pendiente de aplicación")'),'eligible BE never shown as applied');
+      assert.ok(await evaluate('document.querySelector(".position-fields").textContent.includes("Cantidad restante")'),'confirmed remaining quantity visible in detail');
+      await evaluate('document.querySelector(".modal-header button").click()');
+      for(const key of Object.keys(position))delete position[key];Object.assign(position,savedManagementPosition);
+      f.positions=managementPositions;
       const originalFinancialFixture = structuredClone(f);
       const previousMaximum=liveMaximum;
       Object.assign(f,{mode:'LIVE',state:'PAUSED',positions:[]});

@@ -13,6 +13,7 @@ import {
   compactMoney,
   opportunityScore,
   status,
+  positionManagement,
 } from "../format";
 import {
   PageHeader,
@@ -30,7 +31,7 @@ import {
   EventTimestamp,
   DataTimestamp,
 } from "./ui";
-import PositionDetail from "./position-detail";
+import PositionDetail, { ManagementBadges } from "./position-detail";
 import PaperReviewModal from './paper-review';
 import { dataIsStale } from '../data-freshness.mjs';
 export function PositionView({ id, close }) {
@@ -71,13 +72,14 @@ export function Positions({ positions = [] }) {
   }
   return (
     <>
-      <DataTable
+      <div className="open-positions-table"><DataTable
         headers={[
           "Contrato",
           "Dirección",
           "Exposición / Margen",
           "Entrada / Actual",
           "PnL no realizado",
+          "Gestión",
           "Protección",
           "",
         ]}
@@ -99,11 +101,15 @@ export function Positions({ positions = [] }) {
             >
               <div className="financial-cell">{signedMoney(p.unrealizedPnl, p.settlementAsset)}<small>{num(p.currentR, 2, 2)} R · Riesgo {money(p.currentRiskUsd ?? p.plannedRiskUsd, p.settlementAsset)}</small></div>
             </td>
+            <td className="position-management-cell">
+              <ManagementBadges management={positionManagement(p)} empty />
+            </td>
             <td>
               <span className="table-primary">
                 SL {price(p.currentStop ?? p.stopPrice, p.tickSize)}
               </span>
               <small>TP {price(p.targetPrice, p.tickSize)}</small>
+              <div className="position-management-mobile"><ManagementBadges management={positionManagement(p)} /></div>
               {p.mode==='PAPER'&&p.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED' && <small className="system-status-warning position-review-warning" title="Revisión requerida después de una desconexión">Revisión requerida · gestión pausada</small>}
             </td>
             <td className="position-actions-cell">
@@ -128,7 +134,7 @@ export function Positions({ positions = [] }) {
           </tr>
         ))}
         empty="No hay posiciones abiertas. Las operaciones aparecerán cuando Futuros esté activo y encuentre una oportunidad elegible."
-      />
+      /></div>
       {selected && (
         <PositionView id={selected} close={() => setSelected(null)} />
       )}{" "}

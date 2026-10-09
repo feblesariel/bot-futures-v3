@@ -237,6 +237,37 @@ test('canonical Futures prices use fixed tick precision, including fractional ti
  assert.equal(format.price(null,'.01'),'—');assert.equal(format.price(.00000001),'0,00000001');
 });
 test('PnL colors distinguish gains, losses and neutral or missing results',()=>{assert.equal(format.pnlTone(1),'positive');assert.equal(format.pnlTone(-1),'negative');for(const value of [0,null,undefined,NaN])assert.equal(format.pnlTone(value),'');});
+test('management presentation requires confirmed partial evidence and uses executed quantities, not a configured fraction',()=>{
+  const base={initialExposure:{quantity:100},remainingQuantity:67,quantity:67,currentR:2,currentStop:110,unrealizedPnl:20,
+    exitState:{breakEven:{eligible:true}},managementState:{partial:{state:'PENDING',configuredFraction:.5},breakEven:{state:'PENDING'},trailing:{state:'PENDING'}}};
+  const before=structuredClone(base);
+  assert.equal(format.positionManagement(base).partial.state,'PENDING');
+  assert.equal(format.positionManagement(base).partial.actualPct,null);
+  assert.equal(format.positionManagement(base).breakEven.state,'PENDING');
+  const confirmed={...base,Orders:[{id:1,kind:'PARTIAL',status:'FILLED',filledQuantity:'33'},
+    {id:1,kind:'PARTIAL',status:'FILLED',filledQuantity:'33'},{id:2,kind:'PARTIAL',status:'NOT_SENT',quantity:20,filledQuantity:0},
+    {id:3,kind:'MANUAL_BINANCE_PARTIAL',filledQuantity:5}]};
+  assert.equal(format.positionManagement(confirmed).partial.actualPct,33);
+  assert.equal(format.positionManagement(confirmed).partial.actualQuantity,33);
+  assert.equal(format.positionManagement(confirmed).partial.state,'COMPLETED');
+  assert.equal(format.positionManagement({...base,partialTaken:true}).partial.actualPct,null,'no ratio inferred from remaining quantity');
+  assert.equal(format.positionManagement({...base,managementState:{partial:{state:'COMPLETED',actualQuantity:50,actualPct:33}}}).partial.actualPct,50);
+  assert.equal(format.positionManagement({...base,partialTaken:true,initialExposure:{quantity:null},Orders:[{id:1,kind:'PARTIAL',filledQuantity:33}]}).partial.actualPct,null);
+  assert.equal(format.positionManagement({...confirmed,external:true}),null);
+  assert.equal(format.positionManagement({...confirmed,managedByBot:false}),null);
+  assert.equal(format.positionManagement({...confirmed,strategy:'IMPORTED'}),null);
+  assert.deepEqual(base,before,'presentation never mutates persistence evidence');
+});
+test('management keeps applied BE and trailing separate from eligibility and handles quantized partial percentages',()=>{
+  const p={initialExposure:{quantity:3995},Orders:[{id:4,kind:'PARTIAL',filledQuantity:1318}],
+    exitState:{breakEven:{eligible:true,applied:false}},managementState:{breakEven:{state:'PENDING'},trailing:{state:'PENDING'}}};
+  const pending=format.positionManagement(p);
+  assert.equal(Math.round(pending.partial.actualPct),33);
+  assert.equal(pending.breakEven.state,'PENDING');assert.equal(pending.trailing.state,'PENDING');
+  const active=format.positionManagement({...p,managementState:{...p.managementState,breakEven:{state:'ACTIVE'},trailing:{state:'ACTIVE'}}});
+  assert.equal(active.breakEven.state,'ACTIVE');assert.equal(active.trailing.state,'ACTIVE');
+  assert.equal(format.positionManagement({...p,Orders:[{id:4,kind:'PARTIAL',filledQuantity:5000}]}).partial.actualPct,null,'inconsistent evidence never invents a percentage');
+});
 test('contract URL uses one escaped public Futures route',()=>{assert.equal(format.buildBinanceFuturesUrl('ZECUSDT'),'https://www.binance.com/es-AR/futures/ZECUSDT');assert.equal(format.buildBinanceFuturesUrl('X/Y'),'https://www.binance.com/es-AR/futures/X%2FY');});
 }
 

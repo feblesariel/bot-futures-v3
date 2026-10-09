@@ -12,8 +12,9 @@ import {
   formatR,
   formatDuration,
   formatEntryReason,
+  positionManagement,
 } from "../format";
-import { Modal, MetricCard as Metric, Badge, BadgeGroup, DataTimestamp, EventTimestamp, Button, Alert } from "./ui";
+import { Modal, MetricCard as Metric, Badge, DataTimestamp, EventTimestamp, Button, Alert } from "./ui";
 import {paperReviewDescription} from './paper-review';
 import { positionTimelineEvents } from '../position-timeline.mjs';
 import { CommissionLine, commissionSummary } from "./commissions";
@@ -69,35 +70,37 @@ function EntryExplanation({ position }) {
     </section>
   );
 }
-export function ManagementBadges({ management }) {
-  if (!management) return null;
+export function ManagementBadges({ management, empty = false }) {
+  const partial = management?.partial?.state === "COMPLETED",
+    breakEven = management?.breakEven?.state === "ACTIVE",
+    trailing = management?.trailing?.state === "ACTIVE";
+  if (!partial && !breakEven && !trailing) return empty ? <span className="hint">—</span> : null;
   return (
-    <BadgeGroup>
-      {management.partial?.state === "COMPLETED" && (
+    <div className="position-management-badges" aria-label="Gestión de la posición">
+      {partial && (
         <Badge size="sm" tone="good">
-          PARCIAL{" "}
+          Parcial{" "}
           {management.partial.actualPct != null
-            ? `${num(management.partial.actualPct, 1)}% `
-            : ""}
-          ✓
+            ? management.partial.actualPct < 1 ? "<1%" : `${num(management.partial.actualPct, 0)}%`
+            : "ejecutado"}
         </Badge>
       )}
-      {management.breakEven?.state === "ACTIVE" && (
+      {breakEven && (
         <Badge size="sm" tone="good">
-          BE ACTIVO
+          BE activo
         </Badge>
       )}
-      {management.trailing?.state === "ACTIVE" && (
+      {trailing && (
         <Badge size="sm" tone="paper">
-          PROTECCIÓN DINÁMICA ACTIVA
+          Trailing activo
         </Badge>
       )}
-    </BadgeGroup>
+    </div>
   );
 }
 function AutomaticManagement({ position }) {
-  const m = position.managementState;
-  if (!m) return <p className="hint">Gestión histórica no disponible.</p>;
+  const m = positionManagement(position);
+  if (!position.managementState) return <p className="hint">Gestión histórica no disponible.</p>;
   const state = (value, trigger) =>
     ({
       COMPLETED: "✓ Realizado",
@@ -119,8 +122,9 @@ function AutomaticManagement({ position }) {
       <h3>Gestión automática</h3>
       <dl className="management-strip">
         {[
-          ["Parcial", state(m.partial?.state, m.partial?.triggerR)],
-          ["Punto de equilibrio", state(m.breakEven?.state, m.breakEven?.triggerR)],
+          ["Parcial", <>{state(m.partial?.state, m.partial?.triggerR)}{m.partial?.state === "COMPLETED" &&
+            <small className="management-execution">{m.partial.actualPct != null && `${num(m.partial.actualPct, 0)}% · `}{m.partial.actualQuantity != null ? `${quantity(m.partial.actualQuantity, position.stepSize)} ejecutados` : "Cantidad no disponible"}</small>}</>],
+          ["Punto de equilibrio", m.breakEven?.state === "PENDING" && position.exitState?.breakEven?.eligible === true ? "Elegible · pendiente de aplicación" : state(m.breakEven?.state, m.breakEven?.triggerR)],
           ["Protección dinámica", state(m.trailing?.state, m.trailing?.triggerR)],
           [
             "Cierre por tiempo",
@@ -390,7 +394,7 @@ export default function PositionDetail({ position, close, onReview }) {
         <h3>{closed ? "Operación cerrada" : "Posición"}</h3>
         <DetailFields fields={[...main,
           ["Apalancamiento", available(initial.leverage ?? position.leverage, v => `${v}×`)],
-          ...(!closed ? [["Cantidad actual", qty(current.quantity ?? position.remainingQuantity ?? position.quantity)]] : []),
+          ...(!closed ? [[positionManagement(position)?.partial?.state === "COMPLETED" ? "Cantidad restante" : "Cantidad actual", qty(current.quantity ?? position.remainingQuantity ?? position.quantity)]] : []),
           ...(closed || changed(initial.notional,current.notional ?? position.notional) ? [["Nocional inicial", cash(initial.notional ?? position.notional)]] : []),
           ...(closed || changed(initial.margin,current.margin ?? position.margin) ? [["Margen inicial", cash(initial.margin ?? position.margin)]] : []),
           ["Riesgo inicial", cash(risk.initialRiskUsd ?? position.initialRiskUsd)],

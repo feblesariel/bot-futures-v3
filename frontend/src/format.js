@@ -399,3 +399,23 @@ export const elapsed = (ms) =>
 
 export const pnlTone = value => value == null || !Number.isFinite(Number(value)) || Number(value) === 0 ? "" : Number(value) > 0 ? "positive" : "negative";
 export const buildBinanceFuturesUrl = symbol => `https://www.binance.com/es-AR/futures/${encodeURIComponent(String(symbol))}`;
+
+// Presentation uses confirmed reductions, never a change in PnL, risk or stop.
+// Overview already includes Orders; detail also supplies the canonical projection.
+export function positionManagement(position = {}) {
+  if (position.external || position.managedByBot === false || position.strategy === 'IMPORTED') return null;
+  const saved = position.managementState || {};
+  const positive = value => value != null && value !== '' && Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null;
+  const orders = [...new Map((position.Orders || []).filter(order => order.kind === 'PARTIAL')
+    .map(order => [order.id ?? order.clientOrderId, order])).values()];
+  const filledQuantity = orders.reduce((total, order) => total + (positive(order.filledQuantity) || 0), 0);
+  const confirmed = saved.partial?.state === 'COMPLETED' || position.partialTaken === true || filledQuantity > 0;
+  const actualQuantity = confirmed ? positive(saved.partial?.actualQuantity) ?? positive(filledQuantity) : null;
+  const initialQuantity = positive(position.initialExposure?.quantity) ?? positive(position.historicalSize?.quantity) ?? positive(position.thesis?.initialExecution?.quantity);
+  const actualPct = actualQuantity && initialQuantity ? actualQuantity / initialQuantity * 100 : confirmed ? positive(saved.partial?.actualPct) : null;
+  return {
+    ...saved,
+    partial: { ...saved.partial, state: confirmed ? 'COMPLETED' : saved.partial?.state, actualQuantity,
+      actualPct: actualPct > 0 && actualPct <= 100 ? actualPct : null },
+  };
+}
