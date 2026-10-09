@@ -5,7 +5,7 @@ import { money, num, date } from "../format";
 import { operationalError } from "../execution-safety.mjs";
 import { presentError, presentStartError } from "../errors";
 import { systemPresentation } from '../system-status.mjs';
-import { Button, Modal, Alert, Icon, DataTimestamp } from "./ui";
+import { Button, Modal, Alert, Icon } from "./ui";
 export function OperationalNotice({ error, start = false, children }) {
   if (!error) return null;
   const reconciliation=['RECONCILIATION_REQUIRED','LIVE_RECONCILIATION_REQUIRED','RECONCILIATION_IN_PROGRESS','RECONCILIATION_TIMEOUT'].includes(error.code);
@@ -27,33 +27,11 @@ export function OperationalNotice({ error, start = false, children }) {
   </div>;
 }
 export function FuturesStartSummary({ overview: f }) {
-  const c=f.capital || {};
-  const fields=[
-    ["Capital asignado", f.policy.allocatedCapital, "Autorización base configurada; no es el saldo actual ni un depósito."],
-    ["Capital autorizado actual", c.authorizedCapital, "Autorización base más ganancias realizadas cuya reinversión permite la política."],
-    [c.botEquityEstimated ? "Patrimonio actual del bot (estimado)" : "Patrimonio actual del bot", c.botEquity, "Patrimonio propio realizado y flotante; incluye pérdidas, comisiones y funding."],
-    ["Capital operativo actual", c.operatingCapital, "Capital limitado por autorización, patrimonio propio y respaldo de cuenta. No descuenta el margen reservado."],
-    ["Base actual de riesgo", c.riskBasis, "Base financiera de los porcentajes de riesgo; con reinversión OFF tampoco supera el capital inicial."],
-    ["Margen reservado", c.reservedMargin, "Compromiso de posiciones propias abiertas; no es una pérdida."],
-    ["Margen disponible para entradas", c.availableCapital, "Capacidad tras reservas, margen utilizado y restricciones del patrimonio y la cuenta."],
-  ];
-  return <>
-    <div className="confirmation-summary">
-      {fields.map(([label,value,help])=><div key={label}><span title={help}>{label}</span><strong>{money(value,f.settlementAsset)}</strong></div>)}
-      <div><span>Perfil de riesgo</span><strong>{({CONSERVATIVE:"Conservador",BALANCED:"Moderado",AGGRESSIVE:"Agresivo"})[f.policy.riskProfile] || "Personalizado"}</strong></div>
-      <div><span>Riesgo máximo por operación</span><strong>{num(f.policy.maxRiskPerTradePct,2,2)} %</strong></div>
-    </div>
-    <DataTimestamp timestamp={c.asOf || f.asOf} />
-    <p className="hint">
-      {c.reinvestmentMode === "AUTOMATIC"
-        ? "Reinversión ON: las ganancias netas realizadas y confirmadas amplían la autorización. Las ganancias flotantes no la amplían."
-        : c.reinvestmentMode === "OFF"
-          ? "Reinversión OFF: las ganancias permanecen en el patrimonio, sin ampliar la autorización ni la base de riesgo."
-          : "La política de reinversión está pendiente de validación."}
-      {" "}STOP, PLAY y reiniciar el backend conservan el patrimonio y el historial financiero.
-    </p>
-    {(!f.capital || c.botEquityEstimated) && <Alert>El patrimonio exacto está pendiente de validación. Los importes ausentes no se reemplazan por el capital asignado; el inicio comprobará el estado financiero.</Alert>}
-  </>;
+  return <div className="confirmation-summary">
+    <div><span>Capital</span><strong>{money(f.policy.allocatedCapital,f.settlementAsset)}</strong></div>
+    <div><span>Perfil de riesgo</span><strong>{({CONSERVATIVE:"Conservador",BALANCED:"Moderado",AGGRESSIVE:"Agresivo"})[f.policy.riskProfile] || "Personalizado"}</strong></div>
+    <div><span>Riesgo por operación</span><strong>{num(f.policy.maxRiskPerTradePct,2,2)} %</strong></div>
+  </div>;
 }
 export function EngineControls({ navigate, compact = false, children }) {
   const { data, refresh, stale } = useTrading(),
@@ -130,13 +108,13 @@ export function EngineControls({ navigate, compact = false, children }) {
       {modal && (
         <Modal
           title={"Iniciar Futures " + f.mode}
-          className="engine-start-modal"
+          className="live-start-modal"
           close={() => {if(!busy){setModal(false);setError(null);}}}
         >
           <p className="hint">
             {f.mode === "LIVE"
               ? "El bot comenzará a operar con fondos reales según la configuración actual."
-              : "Futuros buscará oportunidades y administrará sus posiciones de forma autónoma dentro de los límites configurados."}
+              : "El bot comenzará a operar en PAPER según la configuración actual."}
           </p>
           <FuturesStartSummary overview={f} />
           {f.mode === "LIVE" && (
@@ -180,7 +158,7 @@ export function EngineControls({ navigate, compact = false, children }) {
               disabled={stale || (f.mode === "LIVE" && !accepted)}
               onClick={() => perform(true)}
             >
-              {busy ? "Iniciando…" : "Iniciar Futures " + f.mode}
+              {busy ? "Iniciando…" : "Iniciar " + f.mode}
             </Button>
           </div>
         </Modal>

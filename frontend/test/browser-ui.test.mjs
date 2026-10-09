@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { createServer } from "vite";
+import { createServer, transformWithEsbuild } from "vite";
 import {
   browserBinary,
   devtools,
@@ -36,6 +36,20 @@ test(
     const capitalBaseWrites=[];
     let startFailure = null, startDelay = 0;
     const modeWrites=[];
+    const historicalRef=process.env.QA_HISTORICAL_LIVE_REF,virtualSources={};
+    if(historicalRef){
+      const show=file=>execFileSync('git',['show',historicalRef+':frontend/src/'+file],{cwd:path.resolve(import.meta.dirname,'../..'),encoding:'utf8'});
+      virtualSources['virtual:historical-live-start.jsx']=show('components/engine-controls.jsx')
+        .replace(/from (["'])\.\.\/errors\1/g,'from "virtual:historical-live-errors.js"')
+        .replace(/from (["'])\.\.\/([^"']+)\1/g,'from "/src/$2"')
+        .replace(/from (["'])\.\/ui\1/g,'from "/src/components/ui.jsx"');
+      virtualSources['virtual:historical-live-errors.js']=show('errors.js');
+      virtualSources['virtual:historical-live.css']=show('style.css');
+      for(const file of ['api.js','components/design-system.jsx','components/ui.jsx','format.js','execution-safety.mjs','system-status.mjs']){
+        const current=await readFile(new URL('../src/'+file,import.meta.url),'utf8');
+        assert.equal(current.replace(/\r\n/g,'\n'),show(file).replace(/\r\n/g,'\n'),'unchanged historical LIVE helper '+file);
+      }
+    }
     let environmentContexts=null,modeSwitchFailure=null,holdNextOverview=null,heldOverview=null;
     let liveMaximum=null;
     let marketPresentationProbe=false;
@@ -113,6 +127,12 @@ test(
         (await import("@vitejs/plugin-react")).default(),
         {
           name: "fixture",
+          resolveId(id){if(id in virtualSources)return '\0'+id;},
+          async load(id){
+            const source=virtualSources[id.replace(/^\0/,'')];
+            if(source && id.endsWith('.jsx'))return (await transformWithEsbuild(source,'historical-live-start.jsx',{loader:'jsx',jsx:'transform'})).code;
+            return source;
+          },
           configureServer(s) {
             s.middlewares.use(async (req, res, next) => {
               const u = new URL(req.url, "http://local");
@@ -256,6 +276,12 @@ test(
                 res.end(JSON.stringify(value));
                 return;
               }
+              if(historicalRef && ['/__live-historical.html','/__live-current.html'].includes(u.pathname)){
+                const historical=u.pathname.includes('historical'),component=historical?'virtual:historical-live-start.jsx':'/src/components/engine-controls.jsx',css=historical?'virtual:historical-live.css':'/src/style.css';
+                res.setHeader('Content-Type','text/html');
+                res.end(await s.transformIndexHtml(u.pathname,'<html lang="es"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module">import React from"react";import{createRoot}from"react-dom/client";import{TradingProvider,useTrading}from"/src/trading-context.jsx";import{EngineControls}from"'+component+'";import"'+css+'";function LoadedStart(){return useTrading().data?React.createElement("div",{className:"engine-card"},React.createElement(EngineControls,{compact:true})):null;}createRoot(document.getElementById("root")).render(React.createElement(TradingProvider,{onLogout:()=>{}},React.createElement(LoadedStart)));</script></html>'));
+                return;
+              }
               if (
                 !u.searchParams.has("html-proxy") &&
                 (!u.pathname.includes(".") ||
@@ -341,6 +367,53 @@ test(
             (await evaluate("document.body.innerText.slice(0,1200)")),
         );
       };
+      // One visual base for both modes; values and LIVE confirmation stay independent.
+      async function modalScreenshot(name){
+        if(process.env.QA_START_MODALS!=='1')return;
+        const shot=await call('Page.captureScreenshot',{format:'png'}),file=path.join(dir,name+'.png');
+        await writeFile(file,Buffer.from(shot.data,'base64'));console.log('MODAL_QA_IMAGE '+file);
+      }
+      // Opt-in forensic comparison loads the actual Git component/CSS in memory.
+      // It never changes a checkout or submits an engine request.
+      if(historicalRef){
+        const startsBeforeHistory=requests.filter(x=>x==='/api/engine/start').length;
+        const keys=['mode','state','policy','capital','asOf','systemHealth','degradedReason','startup','activeIncident','currentSafety','reconciliation','engineTransition'];
+        const saved=Object.fromEntries(keys.map(key=>[key,f[key]]));
+        const cases=[null,'MANAGED_POSITION_OPEN','CONTEXT_BUSY','LIVE_CONFIRMATION_REQUIRED','ENVIRONMENT_CHANGE_ONLY','ENVIRONMENT_MISMATCH','LIVE_ACCOUNT_UNAVAILABLE'];
+        for(const [width,height] of [[1440,900],[1024,768],[390,844]])for(const code of cases){
+          Object.assign(f,{mode:'LIVE',state:code?'DEGRADED':'STOPPED',policy:{...p,allocatedCapital:98},capital:null,
+            asOf:new Date().toISOString(),systemHealth:code?'DEGRADED':'HEALTHY',degradedReason:code?'START_FAILED':null,
+            startup:code?{lastError:{code,message:'Synthetic start evidence'}}:null,
+            activeIncident:code?{code:'START_FAILED',component:'START',state:'ACTIVE'}:null,
+            currentSafety:{state:'CONFIRMED'},reconciliation:null,engineTransition:null});
+          const snapshots={};
+          for(const variant of ['historical','current']){
+            await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<600});
+            await call('Page.navigate',{url:origin+'/__live-'+variant+'.html'});
+            await until('!!document.querySelector(".engine-operation button")');
+            await evaluate('[...document.querySelectorAll(".engine-operation button")].find(b=>b.textContent.trim()==="PLAY").click()');
+            await until('!!document.querySelector("[role=dialog]")');
+            snapshots[variant]=[];
+            for(const accepted of [false,true]){
+              if(accepted)await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").click()');
+              snapshots[variant].push(await evaluate(`(()=>{
+                const d=document.querySelector('[role=dialog]'),copy=d.cloneNode(true);
+                copy.removeAttribute('aria-labelledby');copy.querySelector('h2').removeAttribute('id');
+                const elements=[d,...d.querySelectorAll('*')];
+                return {html:copy.outerHTML,styles:elements.map(e=>{const s=getComputedStyle(e);return Object.fromEntries([...s].map(key=>[key,s.getPropertyValue(key)]));}),
+                  boxes:elements.map(e=>{const r=e.getBoundingClientRect();return {width:r.width,height:r.height};}),
+                  controls:[...d.querySelectorAll('input,button')].map(e=>({disabled:e.disabled,checked:e.checked}))};
+              })()`));
+            }
+            if(!code && [1440,390].includes(width))await modalScreenshot('historical-comparison-'+variant+'-'+width);
+            await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');
+          }
+          assert.deepEqual(snapshots.current,snapshots.historical,'LIVE matches Git '+historicalRef+' DOM, every computed style, geometry and acknowledgement: '+width+' '+(code||'normal'));
+        }
+        for(const key of keys){if(saved[key]===undefined)delete f[key];else f[key]=saved[key];}
+        assert.equal(requests.filter(x=>x==='/api/engine/start').length,startsBeforeHistory,'historical comparison never submits PLAY');
+        console.log('HISTORICAL_LIVE_MATCH '+historicalRef+' 21 cases, unchecked/accepted, exact DOM/styles/geometry');
+      }
       async function checkTimestamps(context) {
         const timestamps = await evaluate(`([...document.querySelectorAll('.data-timestamp,.event-timestamp')].map(e=>{
           const style=getComputedStyle(e), localTime=e.dateTime?new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date(e.dateTime)):null;
@@ -1049,22 +1122,17 @@ test(
         await until('!!document.querySelector("[role=dialog]")');
         const summary = await evaluate('Object.fromEntries([...document.querySelectorAll("[role=dialog] .confirmation-summary > div")].map(e=>[e.querySelector("span").textContent,e.querySelector("strong").textContent]))');
         const expected = {
-          'Capital asignado':money(f.policy.allocatedCapital,'USDT'),
-          'Capital autorizado actual':money(f.capital?.authorizedCapital,'USDT'),
-          [cut.estimated?'Patrimonio actual del bot (estimado)':'Patrimonio actual del bot']:money(f.capital?.botEquity,'USDT'),
-          'Capital operativo actual':money(f.capital?.operatingCapital,'USDT'),'Base actual de riesgo':money(f.capital?.riskBasis,'USDT'),
-          'Margen reservado':money(f.capital?.reservedMargin,'USDT'),'Margen disponible para entradas':money(f.capital?.availableCapital,'USDT'),
-          'Perfil de riesgo':'Moderado','Riesgo máximo por operación':'0,50 %',
+          'Capital':money(f.policy.allocatedCapital,'USDT'),
+          'Perfil de riesgo':'Moderado','Riesgo por operación':'0,50 %',
         };
         assert.deepEqual(summary, expected, cut.name + ' shows configured capital used by preflight, profile and risk');
         const copy = await evaluate('document.querySelector("[role=dialog]").innerText');
         assert.ok(copy.includes('Iniciar Futures LIVE'));
         assert.ok(copy.includes('El bot comenzará a operar con fondos reales según la configuración actual.'));
         assert.ok(copy.includes('Se utilizarán fondos reales de Binance Futures.'));
-        assert.match(copy,/reinversión/i);assert.ok(copy.includes('STOP, PLAY'));
-        assert.equal(copy.includes('El patrimonio exacto está pendiente'),!!(cut.missing||cut.estimated));
-        assert.equal(await evaluate('!!document.querySelector("[role=dialog] .data-timestamp")'),true);
-        const startButton='[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Iniciar Futures LIVE")';
+        assert.doesNotMatch(copy,/reinversión|Capital autorizado|Patrimonio actual|Capital operativo|Base actual de riesgo|Margen reservado|Margen disponible/);
+        assert.equal(await evaluate('!!document.querySelector("[role=dialog] .data-timestamp")'),false);
+        const startButton='[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Iniciar LIVE")';
         assert.equal(await evaluate('('+startButton+').disabled'),true,'LIVE requires explicit confirmation');
         await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").click()');
         assert.equal(await evaluate('('+startButton+').disabled'),false);
@@ -1078,14 +1146,8 @@ test(
         }
         await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');
       }
-      // One visual base for both modes; values and LIVE confirmation stay independent.
-      async function modalScreenshot(name){
-        if(process.env.QA_START_MODALS!=='1')return;
-        const shot=await call('Page.captureScreenshot',{format:'png'}),file=path.join(dir,name+'.png');
-        await writeFile(file,Buffer.from(shot.data,'base64'));console.log('MODAL_QA_IMAGE '+file);
-      }
       for(const [width,height] of [[1920,1080],[1440,1000],[1280,1000],[1024,768],[768,1024],[390,844],[390,600]]) {
-        const visuals={};
+        const visuals={},commonHeights={};
         for(const mode of ['LIVE','PAPER']) {
           Object.assign(f,{mode,state:'STOPPED',policy:{...p,allocatedCapital:98},asOf:new Date().toISOString(),
             capital:{authorizedCapital:105,botEquity:95,operatingCapital:90,riskBasis:89,reservedMargin:20,
@@ -1093,36 +1155,38 @@ test(
           await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<600});
           await call('Page.navigate',{url:origin+'/'});await until('!!document.querySelector(".engine-card")');
           await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").click()');
-          await until('!!document.querySelector(".engine-start-modal")');
+          await until('!!document.querySelector(".live-start-modal")');
           const view=await evaluate(`(()=>{
             const dialog=document.querySelector('[role=dialog]'),body=dialog.querySelector('.modal-body'),summary=dialog.querySelector('.confirmation-summary');
             const styles=(selector,keys)=>{const s=getComputedStyle(dialog.querySelector(selector));return Object.fromEntries(keys.map(key=>[key,s[key]]));};
             const box=['padding','borderRadius','borderColor','backgroundColor','gap','display','alignItems','justifyContent'];
             const font=['fontFamily','fontSize','fontWeight','lineHeight','color'];
             const ds=getComputedStyle(dialog),r=dialog.getBoundingClientRect();
+            const safety=[...body.children].filter(e=>e.matches('.alert,.check-field'));
             return {visual:{container:{width:ds.width,maxWidth:ds.maxWidth,maxHeight:ds.maxHeight,borderRadius:ds.borderRadius,border:ds.border,backgroundColor:ds.backgroundColor,overflow:ds.overflow,display:ds.display,flexDirection:ds.flexDirection},
               header:styles('.modal-header',box),title:styles('.modal-header h2',font),body:styles('.modal-body',[...box,'overflowX','overflowY','overscrollBehavior']),
               grid:styles('.confirmation-summary',box),label:styles('.confirmation-summary span',font),value:styles('.confirmation-summary strong',font),
               footer:styles('.modal-actions',[...box,'borderTop','flexWrap']),
               cancel:styles('.modal-actions .button.ghost',[...box,...font,'minHeight']),start:styles('.modal-actions .button.primary',[...box,...font,'minHeight'])},
               columns:getComputedStyle(summary).gridTemplateColumns.split(' ').length,
+              commonHeight:r.height-safety.reduce((sum,e)=>sum+e.getBoundingClientRect().height,0)-safety.length*parseFloat(getComputedStyle(body).gap),
               contained:r.top>=0&&r.bottom<=innerHeight+1&&r.left>=0&&r.right<=innerWidth+1,
               horizontalOverflow:dialog.scrollWidth>dialog.clientWidth+2,verticalOverflow:body.scrollHeight>body.clientHeight+2,
               summary:Object.fromEntries([...summary.children].map(e=>[e.querySelector('span').textContent,e.querySelector('strong').textContent])),
               actions:[...dialog.querySelectorAll('.modal-actions button')].map(e=>e.textContent.trim()),checkbox:!!dialog.querySelector('input[type=checkbox]')};
           })()`);
           visuals[mode]=view.visual;
+          commonHeights[mode]=view.commonHeight;
           assert.equal(view.contained,true,mode+' fits viewport '+width+'x'+height);
           assert.equal(view.horizontalOverflow,false,mode+' no horizontal scroll '+width);
           assert.equal(view.columns,width<=600?1:3,mode+' canonical responsive columns '+width);
-          assert.deepEqual(view.actions,['Cancelar','Iniciar Futures '+mode]);
+          assert.deepEqual(view.actions,['Cancelar','Iniciar '+mode]);
           assert.equal(view.checkbox,mode==='LIVE','only LIVE requires real-funds confirmation');
           assert.deepEqual(view.summary,{
-            'Capital asignado':money(98,'USDT'),'Capital autorizado actual':money(105,'USDT'),
-            'Patrimonio actual del bot':money(95,'USDT'),'Capital operativo actual':money(90,'USDT'),
-            'Base actual de riesgo':money(89,'USDT'),'Margen reservado':money(20,'USDT'),
-            'Margen disponible para entradas':money(65,'USDT'),'Perfil de riesgo':'Moderado','Riesgo máximo por operación':'0,50 %',
-          },mode+' retains every distinct financial value');
+            'Capital':money(98,'USDT'),'Perfil de riesgo':'Moderado','Riesgo por operación':'0,50 %',
+          },mode+' uses exactly the three canonical LIVE fields');
+          assert.doesNotMatch(await evaluate('document.querySelector("[role=dialog]").innerText'),/reinversión|Capital autorizado|Patrimonio actual|Capital operativo|Base actual de riesgo|Margen reservado|Margen disponible/);
+          assert.equal(await evaluate('!!document.querySelector("[role=dialog] .data-timestamp")'),false);
           if(width>=1280)assert.equal(view.verticalOverflow,false,mode+' no needless desktop scroll');
           await evaluate('document.querySelector("[role=dialog] .modal-body").scrollTop=1e6');
           assert.equal(await evaluate('(()=>{const b=document.querySelector("[role=dialog] .modal-body"),a=b.querySelector(".modal-actions");return a.getBoundingClientRect().bottom<=b.getBoundingClientRect().bottom+1;})()'),true,mode+' footer reachable by internal scroll');
@@ -1138,6 +1202,7 @@ test(
           await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Cancelar").click()');
         }
         assert.deepEqual(visuals.PAPER,visuals.LIVE,'identical container/header/spacing/grid/typography/footer/buttons '+width+'x'+height);
+        if(width>=1280)assert.ok(Math.abs(commonHeights.PAPER-commonHeights.LIVE)<=1,'same compact height except the required LIVE safety blocks');
       }
       const beforeModeChange={mode:f.mode,policy:f.policy,capital:f.capital,state:f.state,asOf:f.asOf,positions:f.positions};
       environmentContexts={PAPER:{policy:{...p,allocatedCapital:98},capital:{...f.capital,botEquity:95}},
@@ -1244,7 +1309,7 @@ test(
       await evaluate('[...document.querySelectorAll(".engine-card button")].find(b=>b.textContent.trim()==="PLAY").click()');
       await until('!!document.querySelector("[role=dialog]")');
       await evaluate('document.querySelector("[role=dialog] input[type=checkbox]").click()');
-      const begin='[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Iniciar Futures LIVE")';
+      const begin='[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="Iniciar LIVE")';
       await evaluate('(()=>{const b='+begin+';b.click();b.click();})()');
       await until('[...document.querySelectorAll("[role=dialog] button")].some(b=>b.textContent.trim()==="Iniciando…"&&b.disabled)');
       await until('!!document.querySelector(".start-error")');

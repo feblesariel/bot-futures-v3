@@ -162,5 +162,8 @@ export function presentStartError(error) {
         ? 'La cuenta o sus permisos no cumplen las condiciones para iniciar Futures LIVE.'
         : 'La configuración o los límites de seguridad impiden iniciar LIVE.'
     : null;
-  return {title:'No se pudo iniciar Futures LIVE',message:capital ? 'Binance respalda un capital menor al configurado. Ajustalo antes de iniciar.' : startMessages[code] || preflightMessage || messages[code]?.[1] || 'No se pudo completar la operación.',code,capital,technicalDetail:typeof error?.message==='string'?error.message:null};
+  // Environment-selection copy must not change the historical LIVE start modal.
+  // These codes retain their structured presentation through presentError.
+  const environmentOnly=['MANAGED_POSITION_OPEN','CONTEXT_BUSY','LIVE_CONFIRMATION_REQUIRED','ENVIRONMENT_CHANGE_ONLY','ENVIRONMENT_MISMATCH'].includes(code);
+  return {title:'No se pudo iniciar Futures LIVE',message:capital ? 'Binance respalda un capital menor al configurado. Ajustalo antes de iniciar.' : startMessages[code] || preflightMessage || (!environmentOnly && messages[code]?.[1]) || 'No se pudo completar la operación.',code,capital,technicalDetail:typeof error?.message==='string'?error.message:null};
 }

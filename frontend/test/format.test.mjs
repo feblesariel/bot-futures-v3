@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 
 test('environment failures preserve structured reasons without duplicate copy or internal error messages',async()=>{
   const source=await readFile(new URL('../src/errors.js',import.meta.url),'utf8');
-  const {presentError}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const {presentError,presentStartError}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
   for(const mode of ['PAPER','LIVE']){
     const failure=presentError({code:'MANAGED_POSITION_OPEN',details:{mode,openPositions:1},message:'internal stack must not be rendered'});
     assert.equal(failure.code,'MANAGED_POSITION_OPEN');assert.ok(failure.message.includes(mode));assert.equal(failure.details.openPositions,1);
@@ -23,6 +23,10 @@ test('environment failures preserve structured reasons without duplicate copy or
   }
   const unknown=presentError({code:'SERVER_ERROR',message:'TypeError: sensitive internal path'});
   assert.notEqual(unknown.title,unknown.message.replace(/\.$/,''));assert.ok(!unknown.message.includes('TypeError'));
+  for(const code of ['MANAGED_POSITION_OPEN','CONTEXT_BUSY','LIVE_CONFIRMATION_REQUIRED','ENVIRONMENT_CHANGE_ONLY','ENVIRONMENT_MISMATCH']){
+    assert.equal(presentStartError({code}).message,'No se pudo completar la operación.','LIVE retains its historical start copy: '+code);
+    assert.notEqual(presentError({code}).title,'No se pudo completar la operación','environment selection retains its specific error: '+code);
+  }
 });
 
 test('canonical strategy settings are editable without a load/restore preset',async()=>{
