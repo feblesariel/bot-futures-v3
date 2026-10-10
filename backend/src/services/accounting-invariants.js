@@ -74,6 +74,10 @@ function reconcilePaperAccounting({ bot, positions, orders, fills, financial = n
       check('daily loss percent',financial.dailyLossPct,n(financial.dailyStartBotEquity)>0?Math.max(0,-n(financial.dailyPnl))/n(financial.dailyStartBotEquity)*100:0);
       check('weekly loss percent',financial.weeklyLossPct,n(financial.weeklyStartBotEquity)>0?Math.max(0,-n(financial.weeklyPnl))/n(financial.weeklyStartBotEquity)*100:0);
       check('drawdown from observed peak',financial.drawdownPct,n(financial.peakBotEquity)>0?Math.max(0,n(financial.peakBotEquity)-n(financial.botEquity))/n(financial.peakBotEquity)*100:0);
+      if (financial.currentDrawdownUsd != null) {
+        check('signed measurement drawdown',financial.currentDrawdownUsd,n(financial.botEquity)-n(financial.peakBotEquity));
+        check('measurement drawdown percent uses peak',financial.currentDrawdownPct,n(financial.currentDrawdownUsd)/n(financial.peakBotEquity)*100);
+      }
     }
   }
   return { generation:n(bot.paperGeneration), rows, totals, checks, failures:checks.filter(c=>!c.ok), moneyTolerance };

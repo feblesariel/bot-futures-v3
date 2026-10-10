@@ -22,6 +22,22 @@ test('measurement returns use full canonical amounts and positive initial capita
   assert.equal(measurementReturnPct(Number.MAX_VALUE,Number.MIN_VALUE),null,'overflow is never shown');
 });
 
+test('drawdown display keeps signed two-decimal amounts, suppresses negative zero and never supplies missing accounting',async()=>{
+  const source=await readFile(new URL('../src/format.js',import.meta.url),'utf8');
+  const {drawdownDisplayValue,signedMoney,signedNumber,pnlTone}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  for(const raw of [0,-0,-.00001,-.0049,'-0.00001']){
+    const value=drawdownDisplayValue(raw);assert.equal(Object.is(value,-0),false);
+    assert.equal(signedMoney(value,'USDT'),'0,00 USDT');assert.equal(signedNumber(value,'%'),'0,00%');assert.equal(pnlTone(value),'');
+  }
+  for(const [raw,text] of [[-19,'−19,00 USDT'],[-12.45,'−12,45 USDT'],[-.005,'−0,01 USDT']]){
+    const value=drawdownDisplayValue(raw);assert.equal(signedMoney(value,'USDT'),text);assert.equal(pnlTone(value),'negative');
+  }
+  assert.equal(signedNumber(drawdownDisplayValue(-19/2920*100),'%'),'−0,65%');
+  for(const raw of [null,undefined,'',' ',NaN,Infinity,'invalid',false,[],{},1]){
+    assert.equal(drawdownDisplayValue(raw),null);assert.equal(signedMoney(drawdownDisplayValue(raw)),'—');
+  }
+});
+
 test('position ROI uses canonical committed margin for PAPER/LIVE, independently of current R',async()=>{
   const require=createRequire(import.meta.url);
   const {service}=require('../../backend/test/helpers');

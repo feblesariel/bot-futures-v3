@@ -16,7 +16,7 @@ import {
 const require = createRequire(import.meta.url),
   WebSocket = require("../../backend/node_modules/ws");
 const formatSource = await readFile(new URL('../src/format.js', import.meta.url), 'utf8');
-const { money, signedMoney, signedNumber, measurementReturnPct, dataTimestamp, pnlTone, date } = await import(`data:text/javascript;base64,${Buffer.from(formatSource).toString('base64')}`);
+const { money, signedMoney, signedNumber, measurementReturnPct, drawdownDisplayValue, dataTimestamp, pnlTone, date } = await import(`data:text/javascript;base64,${Buffer.from(formatSource).toString('base64')}`);
 const errorsSource = await readFile(new URL('../src/errors.js', import.meta.url), 'utf8');
 const { presentStartError } = await import(`data:text/javascript;base64,${Buffer.from(errorsSource).toString('base64')}`);
 test(
@@ -117,6 +117,7 @@ test(
     f.system.publicRest={ok:true,at:new Date(new Date(at).getTime()-15000).toISOString()};
     Object.assign(f.capital,{initialEquity:1000,realizedCapital:999.73,realizedBotEquity:999.73,botEquity:1002.73,netPnl:-.27,unrealizedPnl:3,accumulatedPnl:2.73,feesAccumulated:.27,fundingAccumulated:0,closedPositionCount:1,cashFreeCapital:799.73,reservedMargin:200});
     f.capital.closedNetPnlToday = -.27;
+    Object.assign(f.capital,{peakBotEquity:1012.73,currentDrawdownUsd:-10,currentDrawdownPct:-10/1012.73*100});
     f.finances.selected.realizedPnlToday = -.27;
     f.history={rows:[{...position,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT'}],total:21,pages:2};
     const op={id:7,symbol:'BTCUSDT',strategy:'TREND_PULLBACK',direction:'LONG',status:'EXECUTED',statusLabel:'Ejecutada',score:74,scoreMin:60,detectedAt:at,positionId:1,mode:'PAPER',settlementAsset:'USDT'};
@@ -207,7 +208,7 @@ test(
                     Object.assign(f,{mode:patch.mode,policy:environmentContexts[patch.mode].policy,capital:environmentContexts[patch.mode].capital,state:'STOPPED',asOf:new Date().toISOString()});
                   }
                   capitalBaseWrites.push(patch);
-                  if(patch.resetInitialBalance===true)Object.assign(f.capital,{accountingGeneration:2,initialEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,netPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0,closedNetPnlToday:0});
+                  if(patch.resetInitialBalance===true)Object.assign(f.capital,{accountingGeneration:2,initialEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,netPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0,closedNetPnlToday:0,peakBotEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,currentDrawdownUsd:0,currentDrawdownPct:0});
                   if(patch.policy?.strategyPolicies){
                     strategyConfigWrites.push(patch);
                     f.policy=require('../../backend/src/services/policy').mergePolicy({...f.policy,...patch.policy});
@@ -621,7 +622,7 @@ test(
           if(route==='/connections'&&width>1100)assert.equal(await evaluate('Math.abs(document.querySelectorAll(".connection-card")[0].getBoundingClientRect().height-document.querySelectorAll(".connection-card")[1].getBoundingClientRect().height)<1'),true,'equal connection card heights');
           if(route==='/') {
             assert.equal(await evaluate('[...document.querySelectorAll("main h2")].filter(x=>x.textContent==="Posiciones abiertas").length'),1);
-            for(const label of ['Patrimonio del bot','Capital disponible','Margen reservado','Flotante actual','Resultado de hoy · UTC','Resultado realizado','Resultado total','Capital inicial','Capital realizado','Comisiones acumuladas','Funding acumulado','Drawdown / límite'])assert.equal(await evaluate('([...document.querySelectorAll(".metric>span,dl dt")].filter(x=>x.textContent==='+JSON.stringify(label)+')).length'),1,'unique metric '+label);
+            for(const label of ['Patrimonio del bot','Capital disponible','Margen reservado','Flotante actual','Drawdown actual','Resultado realizado','Resultado total','Capital inicial','Capital realizado','Comisiones acumuladas','Funding acumulado','Drawdown / límite'])assert.equal(await evaluate('([...document.querySelectorAll(".metric>span,dl dt")].filter(x=>x.textContent==='+JSON.stringify(label)+')).length'),1,'unique metric '+label);
             assert.equal(await evaluate('document.querySelector(".history-card")===null'),true,'history moved out of command center');
             assert.equal(await evaluate('document.body.innerText.includes("Capital operativo")||document.body.innerText.includes("Fin del barrido de mercado. El capital se actualiza por separado.")'),false,'removed financial heading and scanner caption');
             assert.equal(await evaluate('document.body.innerText.includes("Muestra insuficiente")&&document.body.innerText.includes("Muestra disponible")'),true,'strategy samples');
@@ -683,7 +684,8 @@ test(
             assert.ok(finances['Resultado realizado'].includes('0,27'), 'net comes from shared overview');
             assert.ok(finances['Comisiones acumuladas'].includes('0,27'), 'fees come from overview, not independent portfolio response');
             assert.ok(finances['Resultado total'].includes('2,73'));
-            assert.equal(await evaluate('document.body.innerText.includes("Resultado de hoy · UTC")'), true);
+            assert.equal(await evaluate('document.body.innerText.includes("Drawdown actual")'), true);
+            assert.equal(await evaluate('document.body.innerText.includes("Resultado de hoy · UTC")'), false);
             assert.equal(await evaluate('document.body.innerText.includes("medición actual")'), true);
             await checkFinancialCard(width);
           }
@@ -996,13 +998,13 @@ test(
       await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent==="Comenzar desde este saldo").click()');
       await until('!document.querySelector("[role=dialog]")');assert.equal(capitalBaseWrites.length,1);assert.equal(capitalBaseWrites[0].resetInitialBalance,true);assert.equal(capitalBaseWrites[0].confirmResetInitialBalance,true);
       await call('Page.navigate',{url:origin+'/'});await until('document.body.innerText.includes("resultado de la medición actual")');
-      const todayValue='[...document.querySelectorAll(".financial-results > div")].find(e=>e.querySelector("dt").textContent==="Resultado de hoy · UTC").querySelector("dd").firstChild.textContent';
-      assert.equal(await evaluate(todayValue),signedMoney(0,f.settlementAsset),'new stage excludes prior-stage daily profit');
+      const drawdownValue='[...document.querySelectorAll(".financial-results > div")].find(e=>e.querySelector("dt").textContent==="Drawdown actual").querySelector("dd").firstChild.textContent';
+      assert.equal(await evaluate(drawdownValue),signedMoney(0,f.settlementAsset),'new stage begins at its own peak');
       Object.assign(f.capital,{closedNetPnlToday:.20,netPnl:.20,accumulatedPnl:.20});
       f.finances.selected.realizedPnlToday=.50;
       await call('Page.navigate',{url:origin+'/'});
       await until('document.body.innerText.includes("resultado de la medición actual")');
-      assert.equal(await evaluate(todayValue),signedMoney(.20,f.settlementAsset),'daily result uses current stage instead of account-wide fills');
+      assert.equal(await evaluate(drawdownValue),signedMoney(0,f.settlementAsset),'daily closed PnL and account fills cannot replace canonical drawdown');
       f.positions=[{id:101},{id:102}];
       await call('Page.navigate',{url:origin+'/configuration'});await until('!!('+resetButton+')');
       assert.equal(await evaluate(resetButton+'.disabled'),true,'paused exposure still blocks reset');
@@ -1011,14 +1013,18 @@ test(
       Object.assign(f,originalFinancialFixture);
       liveMaximum=previousMaximum;
       const financialCases = [
-        {name:'zero-paper',mode:'PAPER',today:0,capital:{initialEquity:1000,realizedCapital:1000,botEquity:1000,cashFreeCapital:1000,reservedMargin:0,netPnl:0,unrealizedPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0}},
-        {name:'positive-paper',mode:'PAPER',today:21.27,capital:{initialEquity:2885,netPnl:19.95085042,accumulatedPnl:28.221234,botEquity:2913.221234,dailyStartBotEquity:2890}},
-        {name:'negative-live',mode:'LIVE',today:-12.4,capital:{initialEquity:2885,netPnl:-12.4,accumulatedPnl:-20.2,botEquity:2864.8,dailyStartBotEquity:2900}},
+        {name:'zero-paper',mode:'PAPER',today:0,capital:{initialEquity:1000,realizedCapital:1000,botEquity:1000,cashFreeCapital:1000,reservedMargin:0,netPnl:0,unrealizedPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0,peakBotEquity:1000,currentDrawdownUsd:0,currentDrawdownPct:0}},
+        {name:'positive-paper',mode:'PAPER',today:21.27,capital:{initialEquity:2885,netPnl:19.95085042,accumulatedPnl:28.221234,botEquity:2913.221234,dailyStartBotEquity:2890,peakBotEquity:2920,currentDrawdownUsd:-6.778766,currentDrawdownPct:-6.778766/2920*100}},
+        {name:'negative-live',mode:'LIVE',today:-12.4,capital:{initialEquity:2885,netPnl:-12.4,accumulatedPnl:-20.2,botEquity:2864.8,dailyStartBotEquity:2900,peakBotEquity:3000,currentDrawdownUsd:-135.2,currentDrawdownPct:-135.2/3000*100,drawdownPct:99}},
+        {name:'peak-denominator',mode:'PAPER',today:20.73,capital:{initialEquity:2885,botEquity:2901,netPnl:17.78,unrealizedPnl:-1.78,accumulatedPnl:16,peakBotEquity:2920,currentDrawdownUsd:-19,currentDrawdownPct:-19/2920*100}},
+        {name:'negative-zero',mode:'PAPER',today:0,capital:{currentDrawdownUsd:-0,currentDrawdownPct:-0}},
+        {name:'rounded-zero',mode:'PAPER',today:0,capital:{currentDrawdownUsd:-.004,currentDrawdownPct:-.0001}},
+        {name:'missing-drawdown',mode:'LIVE',today:21.27,capital:{currentDrawdownUsd:undefined,currentDrawdownPct:undefined,drawdownPct:8}},
         {name:'missing-base',mode:'PAPER',today:21.27,capital:{initialEquity:undefined,netPnl:19.95,accumulatedPnl:28.22}},
         {name:'zero-base',mode:'PAPER',today:0,capital:{initialEquity:0,netPnl:19.95,accumulatedPnl:28.22}},
         {name:'invalid-base',mode:'PAPER',today:0,capital:{initialEquity:'invalid',netPnl:19.95,accumulatedPnl:28.22}},
-        {name:'large-live',mode:'LIVE',today:-12345.67,capital:{initialEquity:123456789000,realizedCapital:123469134678.9,botEquity:123469134580.14,cashFreeCapital:123468134678.9,reservedMargin:1000000,netPnl:12345678.9,unrealizedPnl:-98.76,accumulatedPnl:12345580.14,feesAccumulated:9876.54,fundingAccumulated:-12.34}},
-        {name:'pending-paper',mode:'PAPER',today:undefined,capital:{accountingStatus:'PARTIALLY_VALUED',netPnl:-12345.67,unrealizedPnl:0,accumulatedPnl:-12345.67,feesAccumulated:null,fundingAccumulated:0}},
+        {name:'large-live',mode:'LIVE',today:-12345.67,capital:{initialEquity:123456789000,realizedCapital:123469134678.9,botEquity:123469134580.14,cashFreeCapital:123468134678.9,reservedMargin:1000000,netPnl:12345678.9,unrealizedPnl:-98.76,accumulatedPnl:12345580.14,feesAccumulated:9876.54,fundingAccumulated:-12.34,peakBotEquity:123469146925.81,currentDrawdownUsd:-12345.67,currentDrawdownPct:-12345.67/123469146925.81*100}},
+        {name:'pending-live',mode:'LIVE',today:undefined,capital:{accountingStatus:'PARTIALLY_VALUED',netPnl:null,unrealizedPnl:0,accumulatedPnl:null,feesAccumulated:null,fundingAccumulated:0,currentDrawdownUsd:null,currentDrawdownPct:null}},
         {name:'missing-timestamp',mode:'PAPER',today:0,asOf:null,capital:{}},
       ];
       for (const fixture of financialCases) {
@@ -1117,9 +1123,16 @@ test(
             assert.ok(returns[index].fontVariant.includes('tabular-nums'));
           }
         }
-        assert.equal(returns[2],null,'daily closed-trade PnL has no verified midnight measurement baseline, even with Risk dailyStartBotEquity '+width);
+        const drawdownPct=drawdownDisplayValue(c.currentDrawdownPct);
+        if(drawdownPct===null)assert.equal(returns[2],null,'missing canonical drawdown stays unavailable '+width);
+        else{
+          assert.equal(returns[2].text,signedNumber(drawdownPct,'%'),'API percentage is used without initial-capital or Risk fallback '+width);
+          assert.ok(returns[2].smaller&&returns[2].sameColor&&returns[2].below,'drawdown percent uses the same secondary style '+width);
+        }
+        assert.equal(await evaluate('document.body.innerText.includes("Resultado de hoy · UTC")'),false);
+        assert.equal(await evaluate('[...document.querySelectorAll(".financial-results dt")].find(e=>e.textContent==="Drawdown actual").title'),'Caída del patrimonio actual respecto del máximo alcanzado durante la medición.');
         assert.ok(await evaluate(`(()=>{const sub=document.querySelector('.financial-hero>small');return sub?.textContent==='Resultado realizado + flotante actual'&&getComputedStyle(sub).textOverflow!=='ellipsis'&&sub.scrollWidth<=sub.clientWidth+1;})()`),'equity explanation remains fully visible '+width);
-        assert.ok(await evaluate('(()=>{const labels=[...document.querySelectorAll(".financial-card dt,.financial-operating .metric>span")].filter(e=>["Flotante actual","Resultado realizado","Resultado total","Resultado de hoy · UTC"].includes(e.textContent));return labels.length===4&&labels.every(e=>getComputedStyle(e).textOverflow!=="ellipsis"&&e.scrollWidth<=e.clientWidth+1);})()'),'all four renamed labels remain fully visible '+width);
+        assert.ok(await evaluate('(()=>{const labels=[...document.querySelectorAll(".financial-card dt,.financial-operating .metric>span")].filter(e=>["Flotante actual","Resultado realizado","Resultado total","Drawdown actual"].includes(e.textContent));return labels.length===4&&labels.every(e=>getComputedStyle(e).textOverflow!=="ellipsis"&&e.scrollWidth<=e.clientWidth+1);})()'),'all four renamed labels remain fully visible '+width);
         for(const panel of rendered.resultPanels){
           assert.ok(Math.abs(panel.height-rendered.resultPanels[0].height)<1,'result panels equal height '+width);
           assert.ok(panel.padding>=18,'result panels have internal breathing room');
@@ -1156,10 +1169,11 @@ test(
         assert.equal(rendered.metrics['Flotante actual'].value,signedMoney(c.unrealizedPnl,asset));
         const floatingTone=pnlTone(c.unrealizedPnl);
         assert.equal(/positive|negative/.exec(rendered.metrics['Flotante actual'].tone)?.[0]||'',floatingTone);
-        for(const [label,value]of Object.entries({'Resultado realizado':c.netPnl,'Resultado total':c.accumulatedPnl,'Resultado de hoy · UTC':c.closedNetPnlToday})) {
+        for(const [label,value]of Object.entries({'Resultado realizado':c.netPnl,'Resultado total':c.accumulatedPnl,'Drawdown actual':drawdownDisplayValue(c.currentDrawdownUsd)})) {
           assert.equal(rendered.stats[label].value,signedMoney(value,asset));
           assert.equal(rendered.stats[label].tone,pnlTone(value),'semantic PnL color '+label);
         }
+        assert.notEqual(rendered.stats['Drawdown actual'].tone,'positive','drawdown never uses green');
         for(const [label,value]of Object.entries({'Capital inicial':c.initialEquity,'Capital realizado':c.realizedCapital,'Comisiones acumuladas':c.feesAccumulated})) {
           assert.equal(rendered.stats[label].value,label==='Comisiones acumuladas'&&c.accountingStatus==='PARTIALLY_VALUED'?'Valoración pendiente':money(value,asset));
           assert.equal(rendered.stats[label].tone,'','secondary amounts neutral '+label);

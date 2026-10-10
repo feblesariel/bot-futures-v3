@@ -156,6 +156,9 @@ async function startCapitalBase(bot, account, safety, transaction) {
 function financialMetrics({ accountEquity, accountAvailable, walletBalance, allocatedCapital, authorizedCapital = allocatedCapital, initialEquity, netPnl = 0, unrealizedPnl = 0, usedMargin = 0, reservedMargin = usedMargin, peakEquity, dailyStartEquity, weeklyStartEquity }) {
   const botEquity = n(initialEquity) + n(netPnl) + n(unrealizedPnl);
   const peakBotEquity = Math.max(n(peakEquity), botEquity);
+  // Signed performance of this measurement; Risk retains its positive loss %.
+  const currentDrawdownUsd = peakBotEquity > 0 ? Math.min(0, botEquity - peakBotEquity) || 0 : null;
+  const currentDrawdownPct = currentDrawdownUsd === null ? null : currentDrawdownUsd / peakBotEquity * 100;
   const realizedBotEquity = n(initialEquity) + n(netPnl);
   // Realized cash is not mark-to-market. LIVE supplies the whole account wallet
   // so external floating PnL can never grant additional V3 authorization.
@@ -168,7 +171,7 @@ function financialMetrics({ accountEquity, accountAvailable, walletBalance, allo
   const availableCapital = Math.max(0, Math.min(cashFreeCapital, capital - n(usedMargin), n(accountAvailable)));
   const dailyPnl = botEquity - n(dailyStartEquity);
   const weeklyPnl = botEquity - n(weeklyStartEquity);
-  return { accountEquity: n(accountEquity), accountAvailable: n(accountAvailable), walletBalance: realizedAccountBalance, allocatedCapital: n(allocatedCapital), realizedBotEquity, realizedCapital, cashFreeCapital, botEquity, equity: n(accountEquity), initialEquity: n(initialEquity), peakBotEquity, capital, availableCapital, freeCapital: availableCapital, netPnl: n(netPnl), unrealizedPnl: n(unrealizedPnl), usedMargin: n(usedMargin), reservedMargin: n(reservedMargin), dailyStartBotEquity: n(dailyStartEquity), weeklyStartBotEquity: n(weeklyStartEquity), dailyPnl, weeklyPnl, dailyLossPct: n(dailyStartEquity) > 0 ? Math.max(0, -dailyPnl) / n(dailyStartEquity) * 100 : 0, weeklyLossPct: n(weeklyStartEquity) > 0 ? Math.max(0, -weeklyPnl) / n(weeklyStartEquity) * 100 : 0, drawdownPct: peakBotEquity > 0 ? Math.max(0, peakBotEquity - botEquity) / peakBotEquity * 100 : 0 };
+  return { accountEquity: n(accountEquity), accountAvailable: n(accountAvailable), walletBalance: realizedAccountBalance, allocatedCapital: n(allocatedCapital), realizedBotEquity, realizedCapital, cashFreeCapital, botEquity, equity: n(accountEquity), initialEquity: n(initialEquity), peakBotEquity, currentDrawdownUsd, currentDrawdownPct, capital, availableCapital, freeCapital: availableCapital, netPnl: n(netPnl), unrealizedPnl: n(unrealizedPnl), usedMargin: n(usedMargin), reservedMargin: n(reservedMargin), dailyStartBotEquity: n(dailyStartEquity), weeklyStartBotEquity: n(weeklyStartEquity), dailyPnl, weeklyPnl, dailyLossPct: n(dailyStartEquity) > 0 ? Math.max(0, -dailyPnl) / n(dailyStartEquity) * 100 : 0, weeklyLossPct: n(weeklyStartEquity) > 0 ? Math.max(0, -weeklyPnl) / n(weeklyStartEquity) * 100 : 0, drawdownPct: peakBotEquity > 0 ? Math.max(0, peakBotEquity - botEquity) / peakBotEquity * 100 : 0 };
 }
 
 async function hasPaperActivity(transaction) {
@@ -346,6 +349,8 @@ class AccountingService {
         await stage.update({peakEquity:reportMetrics.peakBotEquity,lastEquity:reportMetrics.botEquity},{transaction});
       }
       return { ...reportMetrics, ...reportReinvestment,
+        currentDrawdownUsd:valuationPending?null:reportMetrics.currentDrawdownUsd,
+        currentDrawdownPct:valuationPending?null:reportMetrics.currentDrawdownPct,
         // Safety follows the continuous original curve even when reporting starts over.
         dailyPnl:metrics.dailyPnl,weeklyPnl:metrics.weeklyPnl,dailyLossPct:metrics.dailyLossPct,weeklyLossPct:metrics.weeklyLossPct,
         dailyStartBotEquity:metrics.dailyStartBotEquity,weeklyStartBotEquity:metrics.weeklyStartBotEquity,drawdownPct:metrics.drawdownPct,

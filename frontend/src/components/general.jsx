@@ -1,7 +1,7 @@
 import React from "react";
 import { useTrading, useApiResource } from "../trading-context";
 import { systemStatusRows, systemPresentation } from "../system-status.mjs";
-import { pnlTone, money, signedMoney, signedNumber, measurementReturnPct, percent, num, status, formatRunningTime } from "../format";
+import { pnlTone, money, signedMoney, signedNumber, measurementReturnPct, drawdownDisplayValue, percent, num, status, formatRunningTime } from "../format";
 import {
   PageHeader,
   Card,
@@ -27,7 +27,8 @@ function ResultAmount({ value, asset, percentage = null }) {
 }
 function CapitalAndPerformance({ data }) {
   const c = data.capital || {}, asset = data.settlementAsset;
-  const dayPnl = c.closedNetPnlToday;
+  const drawdown = drawdownDisplayValue(c.currentDrawdownUsd);
+  const drawdownPct = drawdownDisplayValue(c.currentDrawdownPct);
   const equity = money(c.botEquity, asset), unitAt = equity.lastIndexOf(' ');
   return (
     <Card
@@ -53,9 +54,7 @@ function CapitalAndPerformance({ data }) {
         <dl className="financial-results">
           <div><dt title="Neto de la medición actual: bruto menos comisiones más funding. Incluye parciales y costos de posiciones abiertas.">Resultado realizado</dt><ResultAmount value={c.netPnl} asset={asset} percentage={measurementReturnPct(c.netPnl, c.initialEquity)} /></div>
           <div><dt title="Resultado realizado más flotante del mismo corte financiero.">Resultado total</dt><ResultAmount value={c.accumulatedPnl} asset={asset} percentage={measurementReturnPct(c.accumulatedPnl, c.initialEquity)} /></div>
-          {/* The daily Risk baseline is last observed equity, not a verified
-              midnight baseline for this measurement's closed-trade result. */}
-          <div><dt title="PnL neto de operaciones de la medición actual cerradas hoy UTC. Incluye sus comisiones y funding; excluye posiciones abiertas y mediciones anteriores.">Resultado de hoy · UTC</dt><ResultAmount value={dayPnl} asset={asset} /></div>
+          <div><dt title="Caída del patrimonio actual respecto del máximo alcanzado durante la medición.">Drawdown actual</dt><ResultAmount value={drawdown} asset={asset} percentage={drawdownPct} /></div>
         </dl>
       </section>
       <footer className="financial-footer">

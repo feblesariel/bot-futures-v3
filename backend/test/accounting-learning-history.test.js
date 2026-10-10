@@ -20,6 +20,23 @@ require('./helpers').runIsolatedSuites({
       const m=financialMetrics({initialEquity:1000,allocatedCapital:2000,authorizedCapital:2000,netPnl:0,unrealizedPnl:0,walletBalance:1000,accountEquity:3000,accountAvailable:800,usedMargin:0,peakEquity:1000,dailyStartEquity:1000,weeklyStartEquity:1000});
       assert.equal(m.realizedCapital,1000);assert.equal(m.cashFreeCapital,1000);assert.equal(m.freeCapital,800);
     });
+    test('measurement drawdown uses canonical equity and its peak, with signed amounts and no initial-capital denominator',()=>{
+      for(const [initialEquity,netPnl,unrealizedPnl,peakEquity,equity,peak,usd,pct] of [
+        [3000,0,0,3000,3000,3000,0,0],
+        [3000,-20,-10,3000,2970,3000,-30,-1],
+        [2885,20,-4,2920,2901,2920,-19,-19/2920*100],
+        [3000,20,10,3000,3030,3030,0,0],
+      ]){
+        const m=financialMetrics({initialEquity,netPnl,unrealizedPnl,peakEquity});
+        assert.equal(m.botEquity,equity);assert.equal(m.peakBotEquity,peak);
+        assert.equal(m.currentDrawdownUsd,usd);assert.equal(m.currentDrawdownPct,pct);
+        assert.equal(Object.is(m.currentDrawdownUsd,-0),false);assert.equal(Object.is(m.currentDrawdownPct,-0),false);
+        assert.equal(m.drawdownPct,Math.abs(pct),'existing positive Risk convention is unchanged');
+        assert.equal(Object.hasOwn(m,'maxDrawdownPct'),false,'no historical maximum inferred from a single peak');
+      }
+      const empty=financialMetrics({initialEquity:0,peakEquity:0});
+      assert.equal(empty.currentDrawdownUsd,null);assert.equal(empty.currentDrawdownPct,null,'zero peak cannot be a percentage denominator');
+    });
     test('closed PAPER size is original, zero remaining values stay separate',()=>{
       const size=historicalSize({mode:'PAPER',managedByBot:true,side:'LONG',quantity:2,entryPrice:100,leverage:2,remainingQuantity:0,notional:0,margin:0,status:'CLOSED'});
       assert.equal(size.quantity,2);assert.equal(size.notional,200);assert.equal(size.margin,100);assert.equal(size.remainingQuantity,0);
@@ -66,6 +83,71 @@ require('./helpers').runIsolatedSuites({
       assert.equal((await learning.status({mode:'LIVE',settlementAsset:'USDT'})).sampleCount,0,'Decision rows never become Learning trade samples');
     });
 
+  },
+  "measurement-drawdown": () => {
+    const {test}=require('node:test'),assert=require('node:assert/strict');
+    const {service,resetModels,row}=require('./helpers'),{Op}=require('sequelize');
+    const {AccountingService,initializePaper,periodKeys}=service('accounting');
+    const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-9,`${actual} vs ${expected}`);
+    const now=new Date('2026-10-10T12:00:00Z');
+    function fixture(){
+      const bot=row({mode:'PAPER',state:'RUNNING',settlementAsset:'USDT',paperGeneration:1,paperInitialEquity:1000,paperBalance:990,
+        policy:{allocatedCapital:1000,reinvestmentMode:'AUTOMATIC',maxDailyLossPct:100,maxWeeklyLossPct:100}});
+      const ledger=(accountKey,initialEquity,peakEquity)=>{
+        const result=row({accountKey,initialEquity,peakEquity,lastEquity:initialEquity,dailyStartEquity:initialEquity,
+          weeklyStartEquity:initialEquity,manualReinvestedProfit:0,...periodKeys(now)});
+        result.reload=async()=>result;return result;
+      };
+      const ledgers=new Map([
+        ['PAPER:USDT',ledger('PAPER:USDT',1000,1100)],['PAPER:USDC',ledger('PAPER:USDC',2000,2200)],
+        ['LIVE:USDT',ledger('LIVE:USDT',3000,3100)],['LIVE:USDT:STAGE:2',ledger('LIVE:USDT:STAGE:2',500,550)],
+      ]);
+      const position=(id,values)=>row({id,mode:'PAPER',settlementAsset:'USDT',paperGeneration:1,managedByBot:true,
+        strategy:'TREND_PULLBACK',status:'CLOSED',openedAt:now,closedAt:now,grossPnl:0,fees:0,funding:0,thesis:{},...values});
+      const history=[position(1,{netPnl:-10}),position(2,{paperGeneration:0,netPnl:999}),
+        position(3,{settlementAsset:'USDC',netPnl:-20}),position(4,{mode:'LIVE',netPnl:-30}),
+        position(5,{mode:'LIVE',netPnl:10,thesis:{accountingPeriod:{generation:2}}}),
+        position(6,{managedByBot:false,netPnl:999}),position(7,{strategy:'IMPORTED',netPnl:999})];
+      const scoped=where=>history.filter(p=>p.mode===where.mode&&p.settlementAsset===where.settlementAsset&&
+        p.managedByBot===where.managedByBot&&p.strategy!==where.strategy[Op.ne]&&
+        (where.paperGeneration===undefined||p.paperGeneration===where.paperGeneration));
+      resetModels({sequelize:{transaction:async(options,work)=>(work||options)({LOCK:{UPDATE:'UPDATE'}})},
+        Position:{findAll:async({where})=>scoped(where)},
+        FinancialAccount:{findOne:async({where})=>typeof where.accountKey==='string'?ledgers.get(where.accountKey):
+          [...ledgers.values()].filter(r=>r.accountKey.startsWith(where.accountKey[Op.like].slice(0,-1))).at(-1)||null,
+          findOrCreate:async({where})=>[ledgers.get(where.accountKey)]},RiskState:{upsert:async()=>{}},
+      });
+      const snapshot=(positions=[],accounting=new AccountingService())=>accounting.snapshot(bot,
+        {walletBalance:5000,accountEquity:5000,accountAvailable:5000},positions,now);
+      return {bot,ledgers,history,snapshot};
+    }
+    test('measurement peak stays scoped to mode, settlement asset and PAPER generation; LIVE stage differs from safety',async()=>{
+      const f=fixture();let c=await f.snapshot();
+      near(c.botEquity,990);near(c.peakBotEquity,1100);near(c.currentDrawdownUsd,-110);near(c.currentDrawdownPct,-10);
+      f.bot.settlementAsset='USDC';c=await f.snapshot();
+      near(c.botEquity,1980);near(c.peakBotEquity,2200);near(c.currentDrawdownUsd,-220);
+      f.bot.mode='LIVE';f.bot.settlementAsset='USDT';
+      c=await f.snapshot([{mode:'LIVE',settlementAsset:'USDT',managedByBot:true,strategy:'TREND_PULLBACK',unrealizedPnl:20,margin:0}]);
+      near(c.botEquity,530);near(c.peakBotEquity,550);near(c.currentDrawdownUsd,-20);near(c.currentDrawdownPct,-20/550*100);
+      near(c.safetyBotEquity,3000);near(c.safetyPeakBotEquity,3100);near(c.drawdownPct,100/3100*100);
+      near(f.ledgers.get('LIVE:USDT:STAGE:2').peakEquity,550);
+      assert.equal(Object.hasOwn(c,'maxDrawdownPct'),false);
+    });
+    test('PAPER restart and STOP preserve persisted peak; explicit generation reset starts a fresh peak without rewriting history',async()=>{
+      const f=fixture(),before=await f.snapshot(),history=JSON.stringify(f.history);
+      f.bot.state='STOPPED';let c=await f.snapshot([],new AccountingService());
+      near(c.peakBotEquity,before.peakBotEquity);near(c.currentDrawdownUsd,before.currentDrawdownUsd);
+      await initializePaper(f.bot,750,{},true);c=await f.snapshot();
+      assert.equal(f.bot.paperGeneration,2);near(c.botEquity,750);near(c.peakBotEquity,750);
+      near(c.currentDrawdownUsd,0);near(c.currentDrawdownPct,0);assert.equal(JSON.stringify(f.history),history);
+    });
+    test('pending LIVE commission valuation does not present estimated drawdown as exact',async()=>{
+      const f=fixture();f.bot.mode='LIVE';
+      f.history.find(p=>p.id===5).thesis.commissionAccounting={status:'PENDING',riskConvertedTotal:.1,provisionalReserve:.1,
+        commissions:[{tradeId:'5',asset:'BNB',amount:.001,assetVerified:true,status:'PENDING',provisionalAmount:.1}]};
+      const c=await f.snapshot();assert.equal(c.botEquityEstimated,true);
+      assert.equal(c.currentDrawdownUsd,null);assert.equal(c.currentDrawdownPct,null);
+    });
   },
   "accounting-invariants": () => {
     const { test } = require('node:test'), assert = require('node:assert/strict');
@@ -371,6 +453,7 @@ require('./helpers').runIsolatedSuites({
         assert.equal(JSON.stringify(f.ledger),safety);assert.equal(f.baseEvents[0].metadata.safetyReset,false);
         let {capital}=await e.snapshot();near(capital.initialEquity,97.63);near(capital.netPnl,0);near(capital.botEquity,97.63);near(capital.feesAccumulated,0);
         near(capital.lifetime.netPnl,-3);near(capital.safetyBotEquity,95);
+        near(capital.peakBotEquity,97.63);near(capital.currentDrawdownUsd,0);near(capital.currentDrawdownPct,0);
         f.history.push(row({id:3,mode:'LIVE',settlementAsset:'USDT',managedByBot:true,strategy:'TREND_PULLBACK',status:'CLOSED',
           grossPnl:.2,fees:.03,netPnl:.17,funding:0,openedAt:new Date(),closedAt:new Date(),thesis:{accountingPeriod:{generation:2}}}));
         const restarted=f.engine();({capital}=await restarted.snapshot());
@@ -378,8 +461,14 @@ require('./helpers').runIsolatedSuites({
         near(capital.safetyBotEquity,95.17);assert.equal(capital.accountingGeneration,2);near(f.stages[0].peakEquity,97.80);
         near(service('position-history').projectPositionHistory(f.history[0]).accountingGeneration,1);
         near(service('position-history').projectPositionHistory(f.history[1]).accountingGeneration,2);
+        f.history[1].netPnl=.10;capital=(await restarted.snapshot()).capital;
+        near(capital.peakBotEquity,97.80);near(capital.currentDrawdownUsd,-.07);near(capital.currentDrawdownPct,-.07/97.8*100);
+        await restarted.stop();const stopped=(await restarted.snapshot()).capital;
+        near(stopped.peakBotEquity,97.8);near(stopped.currentDrawdownUsd,-.07);
+        f.history[1].netPnl=.17;
         f.bot.policy.allocatedCapital=97.8;assert.equal((await beginBase(f)).generation,3);
         const next=await e.snapshot();near(next.capital.netPnl,0);near(next.capital.lifetime.netPnl,-2.83);assert.equal(f.stages.length,2);
+        near(next.capital.peakBotEquity,97.8);near(next.capital.currentDrawdownUsd,0);near(next.capital.currentDrawdownPct,0);
       }finally{f.cleanup();}
     });
     test('daily performance uses current-stage closed net PnL and UTC close date, including fees and funding',async()=>{
@@ -512,7 +601,7 @@ require('./helpers').runIsolatedSuites({
       try { const before = await original.start(true); await original.stop(); const restarted = f.engine();
         await restarted.initialize(); assert.equal(f.bot.state, 'STOPPED'); const after = await restarted.start(true);
         for (const field of ['initialEquity', 'botEquity', 'realizedBotEquity', 'netPnl', 'feesAccumulated', 'fundingAccumulated',
-          'reservedMargin', 'availableCapital', 'riskBasis', 'peakBotEquity', 'dailyStartBotEquity', 'weeklyStartBotEquity']) {
+          'reservedMargin', 'availableCapital', 'riskBasis', 'peakBotEquity', 'currentDrawdownUsd', 'currentDrawdownPct', 'dailyStartBotEquity', 'weeklyStartBotEquity']) {
           near(after.capital[field], before.capital[field]);
         }
         assert.equal(f.bot.paperGeneration, 1);

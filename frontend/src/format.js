@@ -31,6 +31,13 @@ export const money = (value, asset = settlementAsset) =>
   !missing(value) && Number.isFinite(Number(value))
     ? `${num(value, 2, 2)} ${asset}`
     : "—";
+// Display rounding only: accounting supplies both drawdown amounts and percent.
+// Suppress a minus on amounts that display as zero; invalid/positive DD is absent.
+export const drawdownDisplayValue = value => {
+  if (missing(value) || typeof value === "string" && value.trim() === "" || !["number", "string"].includes(typeof value) ||
+      !Number.isFinite(Number(value)) || Number(value) > 0) return null;
+  return Math.abs(Number(value)) < 0.005 ? 0 : Number(value);
+};
 const timeFields = {
   hour: "2-digit",
   minute: "2-digit",
