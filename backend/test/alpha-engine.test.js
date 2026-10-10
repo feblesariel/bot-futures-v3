@@ -729,8 +729,66 @@ require('./helpers').runIsolatedSuites({
       assert.equal(assessDepth(book,{...options,now:start+60001}).accepted,false);
       assert.equal(assessDepth({...book,T:start+2000},options).accepted,false);
       for(const invalid of [{...book,bids:[]},{...book,asks:[[100.01,-1]]},{...book,asks:[[100.02,100],[100.01,100]]},{...book,bids:[[100.5,100]]}])assert.equal(assessDepth(invalid,options).accepted,false);
-      const client=Object.create(Binance.prototype);let calls=0;client.publicRest=async url=>{calls++;assert.equal(url,'/fapi/v1/depth?symbol=TESTUSDT&limit=20');return {...book,T:Date.now()};};
+      const client=new Binance({},{});client.filters.set('TESTUSDT',{symbol:'TESTUSDT',status:'TRADING',contractType:'PERPETUAL',quoteAsset:'USDT',marginAsset:'USDT'});client.filtersUpdatedAt=Date.now();let calls=0;client.publicRest=async url=>{calls++;assert.equal(url,'/fapi/v1/depth?symbol=TESTUSDT&limit=20');return {...book,T:Date.now()};};
       const result=await client.executionLiquidity('TESTUSDT','LONG',1,p,100);assert.equal(result.accepted,true);assert.equal(calls,1);assert.equal(result.plannedOrderNotional,100);
+    });
+    test('official Unicode contracts reach the unchanged depth gate; exact metadata membership authorizes both modes',async()=>{
+      const Binance=service('binance'),p=service('policy').factoryPolicy(),client=new Binance({},{}),symbol='币安人生USDT';
+      assert.equal(/^[A-Z0-9]{1,32}$/.test(symbol),false,'regression: the old guard rejected Opportunity 181');
+      const symbols=[symbol,'BTCUSDT','ETHUSDT','DOGEUSDT'].map(symbol=>({symbol,status:'TRADING',contractType:'PERPETUAL',quoteAsset:'USDT',marginAsset:'USDT',filters:[
+        {filterType:'PRICE_FILTER',tickSize:'.01'},{filterType:'LOT_SIZE',stepSize:'.001',minQty:'.001',maxQty:'10000'},{filterType:'MIN_NOTIONAL',notional:'5'}]}));
+      let metadataReads=0;client.publicClient={futuresExchangeInfo:async()=>{metadataReads++;return {symbols};}};
+      const info=await client.exchangeInfo();assert.deepEqual(info.symbols,symbols);
+      let book={bids:[[99.99,100]],asks:[[100.01,100]]};const paths=[];
+      client.publicRest=async path=>{paths.push(path);const url=new URL(path,'https://fapi.binance.com');assert.equal(url.pathname,'/fapi/v1/depth');assert.equal(url.searchParams.get('limit'),'20');return {...book,T:Date.now()};};
+      for(const mode of ['PAPER','LIVE'])for(const name of [symbol,'BTCUSDT','ETHUSDT','DOGEUSDT']){
+        const result=await client.executionLiquidity(name,'LONG',1,p,100);
+        assert.equal(result.accepted,true,`${mode}: ${name}`);assert.equal(new URL(paths.at(-1),'https://fapi.binance.com').searchParams.get('symbol'),name);
+      }
+      assert.ok(paths[0].includes(encodeURIComponent(symbol)));assert.equal(metadataReads,1,'reuse scanner metadata, no extra ExchangeInfo/depth requests');
+      book={bids:[[99.99,1]],asks:[[100.01,1]]};
+      for(const direction of ['LONG','SHORT']){const result=await client.executionLiquidity(symbol,direction,1,p,100);assert.equal(result.accepted,false);assert.equal(result.reason,'REJECTED_EXECUTION_LIQUIDITY');assert.match(result.detail,/10%/);}
+      const before=paths.length;
+      for(const invalid of ['',null,undefined,{},'FAKEUSDT','币安人生usdt','币安人生USDT\n','BTCUSDT\0','BTCUSDT\u202e','BTCUSDT/../order','BTCUSDT?limit=1000','BTCUSDT&symbol=ETHUSDT','%42TCUSDT',' BTCUSDT','ＢTCUSDT']){
+        await assert.rejects(client.executionLiquidity(invalid,'LONG',1,p,100),{code:'REJECTED_EXECUTION_LIQUIDITY'});
+        await assert.rejects(client.candles({symbol:invalid,interval:'5m'}),{code:'INVALID_SYMBOL'});
+        await assert.rejects(client.markCandles({symbol:invalid,interval:'1m'}),{code:'INVALID_SYMBOL'});
+        await assert.rejects(client.markPrice(invalid),{code:'INVALID_SYMBOL'});
+        await assert.rejects(client.fundingHistory(invalid,1,2),{code:'INVALID_SYMBOL'});
+        assert.throws(()=>client.candlesWs(invalid,'5m',()=>{},()=>{}),{code:'INVALID_SYMBOL'});
+        assert.throws(()=>client.markPriceWs(invalid,()=>{},()=>{}),{code:'INVALID_SYMBOL'});
+      }
+      assert.equal(paths.length,before,'invalid inputs never reach symbol-specific HTTP');assert.equal(metadataReads,1);
+      assert.equal(client.assertKnownSymbol(symbol).symbol,symbol);
+      assert.equal(await client.qQty(symbol,1.2349),'1.234');assert.equal(await client.qPrice(symbol,100.013),'100.01');
+      await client.validate(symbol,1,100);await assert.rejects(client.validate(symbol,.0001,100),{code:'EXCHANGE_FILTER'});
+      await assert.rejects(client.validate(symbol,1,1),{code:'EXCHANGE_FILTER'});
+    });
+    test('public symbol requests preserve Unicode identity and encode queries; cold metadata fetches coalesce',async()=>{
+      const Binance=service('binance'),client=new Binance({},{}),symbol='币安人生USDT',calls=[];let metadataReads=0;
+      const metadata={symbol,status:'TRADING',contractType:'PERPETUAL',quoteAsset:'USDT',marginAsset:'USDT',filters:[{filterType:'PRICE_FILTER',tickSize:'.001'},{filterType:'LOT_SIZE',stepSize:'1',minQty:'1',maxQty:'10000'}]};
+      client.publicClient={futuresExchangeInfo:async()=>{metadataReads++;await new Promise(resolve=>setImmediate(resolve));return {symbols:[metadata]};},
+        futuresCandles:async args=>{calls.push(args);return [];},futuresMarkPrice:async args=>{calls.push(args);return {symbol:args.symbol,markPrice:'100'};}};
+      await Promise.all([client.candles({symbol,interval:'5m'}),client.markPrice(symbol)]);assert.equal(metadataReads,1);assert.equal(calls.length,2);assert.ok(calls.every(args=>args.symbol===symbol));
+      client.publicRest=async path=>{const url=new URL(path,'https://fapi.binance.com');assert.equal(url.searchParams.get('symbol'),symbol);assert.ok(path.includes(encodeURIComponent(symbol)));return [];};
+      await client.markCandles({symbol,interval:'1m',limit:2});await client.fundingHistory(symbol,1,2);
+      // Refresh replaces the official set; an absent contract cannot survive in an old allowlist.
+      client.publicClient.futuresExchangeInfo=async()=>({symbols:[]});await client.exchangeInfo();
+      await assert.rejects(client.exchange(symbol),{code:'INVALID_SYMBOL'});
+    });
+    test('Unicode kline and mark streams encode the path and retain exact payload identity',async()=>{
+      const {EventEmitter}=require('node:events'),stream=service('candle-stream'),symbol='币安人生USDT',sockets=[];
+      class Socket extends EventEmitter{constructor(url){super();this.url=url;sockets.push(this);}terminate(){}}
+      const received=[],errors=[],onError=error=>errors.push(error);
+      const candleClose=stream(symbol,'5m',value=>received.push(value),onError,{WebSocketClass:Socket});
+      const markClose=stream.markStream(symbol,value=>received.push(value),onError,{WebSocketClass:Socket});
+      assert.equal(sockets[0].url,`wss://fstream.binance.com/market/ws/${encodeURIComponent('币安人生usdt')}@kline_5m`);
+      assert.equal(sockets[1].url,`wss://fstream.binance.com/market/ws/${encodeURIComponent('币安人生usdt')}@markPrice@1s`);
+      sockets[0].emit('message',JSON.stringify({e:'kline',s:symbol,E:start,k:{i:'5m',t:start-60000,o:'100',h:'101',l:'99',c:'100',v:'10'}}));
+      sockets[1].emit('message',JSON.stringify({e:'markPriceUpdate',s:symbol,E:start,p:'100'}));
+      await new Promise(resolve=>setImmediate(resolve));assert.equal(received.length,2);assert.equal(errors.length,0);
+      sockets[1].emit('message',JSON.stringify({e:'markPriceUpdate',s:'FAKEUSDT',E:start,p:'100'}));assert.equal(errors[0].code,'WS_INVALID_PAYLOAD');
+      candleClose();markClose();
     });
     test('scan cycles coalesce instead of overlapping',async()=>{
       const Engine=service('engine'),e=Object.create(Engine.prototype);let resolve,calls=0;e.performScan=()=>{calls++;return new Promise(r=>{resolve=r;});};

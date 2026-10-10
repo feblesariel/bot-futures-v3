@@ -1,9 +1,12 @@
 const WebSocket = require('ws');
+// Binance stream names lowercase the ASCII ticker suffix; keep Unicode
+// identifiers intact and encode the path segment rather than interpolating it.
+const streamSymbol=symbol=>encodeURIComponent(symbol.replace(/[A-Z]/g,char=>char.toLowerCase()));
 
 // MarketService owns reconnect/backoff. Keep the raw socket's error listener
 // attached through close/terminate, including failed or timed-out handshakes.
 function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = WebSocket, url, parseMessage } = {}) {
-  const socket = new WebSocketClass(url || `wss://fstream.binance.com/market/ws/${symbol.toLowerCase()}@kline_${interval}`, { handshakeTimeout: 4000 });
+  const socket = new WebSocketClass(url || `wss://fstream.binance.com/market/ws/${streamSymbol(symbol)}@kline_${encodeURIComponent(interval)}`, { handshakeTimeout: 4000 });
   let closed = false, failed = false, openedAt = null, lastMessageAt = null,
     lastHeartbeatAt = null, lastPingAt = null, lastPongAt = null, probeAt = null;
   const report = error => {
@@ -50,7 +53,7 @@ function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = We
 }
 module.exports = candleStream;
 module.exports.markStream=(symbol,onMark,onError,options={})=>candleStream(symbol,null,onMark,onError,{...options,
-  url:options.url||`wss://fstream.binance.com/market/ws/${symbol.toLowerCase()}@markPrice@1s`,
+  url:options.url||`wss://fstream.binance.com/market/ws/${streamSymbol(symbol)}@markPrice@1s`,
   parseMessage:message=>{
     if(message.e!=='markPriceUpdate'||message.s!==symbol||!Number.isFinite(Number(message.E))||Number(message.E)<=0||
       !Number.isFinite(Number(message.p))||Number(message.p)<=0)throw Error('Invalid mark price payload');

@@ -213,7 +213,6 @@ class AutonomousEngine {
       ...new Set([...paper.map((x) => x.symbol)]),
     ];
     this.exits.restorePaper(paper);
-    for(const position of paper)this.exits.trackPosition?.(position);
     if (watched.length) {
       try {
         // One ExchangeInfo read primes formatting metadata for all symbols,
@@ -221,6 +220,9 @@ class AutonomousEngine {
         if (paper.length && typeof this.binance.exchange === 'function') {
           try { await this.binance.exchange(paper[0].symbol); } catch {}
         }
+        // Validate recovered stream identifiers against the official metadata
+        // already fetched above, before opening either mark or candle sockets.
+        for(const position of paper)this.exits.trackPosition?.(position);
         await this.market.watch(watched);
         await this.events.add(
           `${bot.mode}_RECOVERED`,

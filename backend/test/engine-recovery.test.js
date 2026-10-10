@@ -1069,10 +1069,10 @@ require('./helpers').runIsolatedSuites({
       bot.state = 'DEGRADED';
       const positions = [1, 2, 3].map(id => ({ id, symbol: `P${id}USDT` }));
       db.Position.findAll = async () => positions;
-      let watched = [];
+      let watched = [], metadataReady = false, tracked = [];
       engine.restoreCooldowns = async () => {};
-      engine.exits = { restorePaper() {} };
-      engine.binance = { exchange: async () => ({}) };
+      engine.exits = { restorePaper() {}, trackPosition(position) { assert.equal(metadataReady,true,'official metadata precedes recovered mark subscriptions');tracked.push(position.symbol); } };
+      engine.binance = { exchange: async () => { metadataReady=true;return {}; } };
       engine.market.watch = async symbols => { watched = symbols; };
       try {
         await engine.initialize();
@@ -1082,6 +1082,7 @@ require('./helpers').runIsolatedSuites({
         assert.equal(bot.state, 'STOPPED');
         assert.notEqual(engine.reconcileTimer, firstTimer);
         assert.equal(records.filter(([type]) => type === 'PAPER_RECOVERED').length, 2);
+        assert.deepEqual(tracked, [...watched,...watched]);
       } finally { clearInterval(engine.reconcileTimer); }
     });
 

@@ -106,6 +106,8 @@ En **PAPER**, PLAY puede dejar el motor RUNNING con entradas bloqueadas por Risk
 
 El universo incluye contratos **PERPETUAL**, en estado **TRADING**, cuyo quote asset y margin asset coincidan con la stablecoin elegida. El volumen es el volumen cotizado de las últimas 24 horas.
 
+Los identificadores de contrato se validan por pertenencia exacta al metadata oficial `exchangeInfo`, reutilizando el cache de filtros que carga el scanner. Se admiten símbolos Unicode sin transliterarlos ni normalizarlos; los parámetros REST y segmentos de WebSocket se codifican para transporte. Símbolos desconocidos, controles o delimitadores inseguros se rechazan antes de consultar el contrato. Esta validación es común a PAPER/LIVE y no sustituye ni relaja los gates de depth, economics o filtros del contrato.
+
 | Parámetro | Valor de fábrica | Función |
 | --- | --- | --- |
 | Stablecoin | USDT; admite USDC | Define contratos y liquidación |

@@ -6,6 +6,9 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const deadline=async (promise,ms=12000)=>{let timer;try{return await Promise.race([promise,new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('Binance request timeout'),{code:'ETIMEDOUT'})),ms);})]);}finally{clearTimeout(timer);}};
 const fail=(message,code,status=409)=>Object.assign(Error(message),{code,status});
 const truth=value=>value===true||value==='true';
+// Syntax is only a transport safeguard. Official ExchangeInfo membership is
+// the authority; do not normalize/transliterate the exchange's identifier.
+const symbolIdentifier=value=>typeof value==='string'&&value.length>0&&!/[\p{C}\p{Z}\s/\\?#&=%]/u.test(value);
 
 function normalizeOrder(order,algo=false){
   return {...order,algo,orderId:String(order.algoId??order.orderId),clientOrderId:order.clientAlgoId||order.clientOrderId,
@@ -25,6 +28,7 @@ class BinanceService{
   async get(write=false){const key=write?'writeClient':'client';if(!this[key]){const keys=await this.secrets.binance();if(write)this.writeKeys=keys;this[key]=Binance({...keys,getTime:async()=>{const stamp=await this.signedTime();if(write)await this.assertWriteLease();return stamp;},httpFutures:'https://fapi.binance.com'});}return this[key];}
   async read(method,args={},publicOnly=false){
     if(!['futuresTime','futuresCandles','futuresMarkPrice','futuresAccountInfo','futuresPositionRisk','futuresPositionMode','futuresUserTrades','futuresIncome','futuresOpenOrders','futuresGetOpenAlgoOrders','futuresGetAlgoOrder','futuresGetOrder','futuresExchangeInfo','futuresLeverageBracket','futuresCommissionRate','futuresAllOrders'].includes(method))throw fail('Este endpoint no está permitido como lectura.','READ_ONLY_GUARD');
+    if(publicOnly&&Object.hasOwn(args,'symbol'))await this.exchange(args.symbol,{requireTrading:false});
     for(let attempt=0;attempt<3;attempt++){
       if(this.cooldownUntil>Date.now())throw fail('Binance limitó las consultas. Se reintentará tras la pausa del servidor.','BINANCE_RATE_LIMIT',503);
       try{if(publicOnly)this.publicRequestCount=(this.publicRequestCount||0)+1;const result=await observe('binance-rest',method,'fapi.binance.com',async()=>deadline((publicOnly?this.publicClient:await this.get())[method](args)),attempt);if(publicOnly)this.publicReadHealth={ok:true,at:new Date().toISOString()};return result;}
@@ -41,22 +45,36 @@ class BinanceService{
     }
   }
   candles(args){return this.read('futuresCandles',args,true);}
-  async markCandles(args){const rows=await this.publicRest(`/fapi/v1/markPriceKlines?${new URLSearchParams(args)}`);
+  async markCandles(args){await this.exchange(args.symbol,{requireTrading:false});const rows=await this.publicRest(`/fapi/v1/markPriceKlines?${new URLSearchParams(args)}`);
     return rows.map(row=>({openTime:Number(row[0]),high:Number(row[2]),low:Number(row[3]),close:Number(row[4]),closeTime:Number(row[6])}));}
-  candlesWs(symbol,interval,callback,onError){return observe('binance-ws','futuresCandles','fstream.binance.com',()=>require('./candle-stream')(symbol,interval,callback,onError));}
-  markPriceWs(symbol,callback,onError){return observe('binance-ws','markPrice','fstream.binance.com',()=>require('./candle-stream').markStream(symbol,callback,onError));}
+  candlesWs(symbol,interval,callback,onError){this.assertKnownSymbol(symbol);return observe('binance-ws','futuresCandles','fstream.binance.com',()=>require('./candle-stream')(symbol,interval,callback,onError));}
+  markPriceWs(symbol,callback,onError){this.assertKnownSymbol(symbol);return observe('binance-ws','markPrice','fstream.binance.com',()=>require('./candle-stream').markStream(symbol,callback,onError));}
   async publicRest(path){for(let attempt=0;attempt<3;attempt++){if(this.cooldownUntil>Date.now())throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);try{this.publicRequestCount=(this.publicRequestCount||0)+1;const result=await observe('binance-rest','publicRest','fapi.binance.com',async()=>(await axios.get(`https://fapi.binance.com${path}`,{timeout:12000})).data,attempt);this.publicReadHealth={ok:true,at:new Date().toISOString()};return result;}catch(error){this.responseFailure(error);this.publicReadHealth={ok:false,at:new Date().toISOString()};const status=error.response?.status;if(status===429||status===418){throw fail('Binance limitó temporalmente las consultas públicas.','BINANCE_RATE_LIMIT',503);}if(attempt===2||!(status>=500||['ETIMEDOUT','ECONNRESET','EAI_AGAIN','ENOTFOUND','ENETUNREACH'].includes(error.code)))throw fail('No se pudieron obtener datos públicos de Binance.','BINANCE_PUBLIC_ERROR',503);await (this.readWait||wait)(400*2**attempt);}}}
-  exchangeInfo(){return this.read('futuresExchangeInfo',{},true);}
+  async exchangeInfo(){
+    // Scanner refresh and contract filters share this single official cache.
+    // Coalesce cold-start hydration instead of fetching metadata per symbol.
+    if(this.exchangeInfoPromise)return this.exchangeInfoPromise;
+    this.exchangeInfoPromise=this.read('futuresExchangeInfo',{},true).then(info=>{
+      const filters=new Map();
+      for(const s of info.symbols){if(!symbolIdentifier(s.symbol))continue;const f=Object.fromEntries((s.filters||[]).map(x=>[x.filterType,x]));const lot=Number(f.MARKET_LOT_SIZE?.stepSize)>0?f.MARKET_LOT_SIZE:f.LOT_SIZE;if(!lot||!f.PRICE_FILTER)continue;filters.set(s.symbol,{symbol:s.symbol,status:s.status,contractType:s.contractType,quoteAsset:s.quoteAsset,marginAsset:s.marginAsset,pricePrecision:s.pricePrecision,quantityPrecision:s.quantityPrecision,filters:s.filters,tick:f.PRICE_FILTER.tickSize,step:lot.stepSize,minQty:Number(lot.minQty),maxQty:Number(lot.maxQty),minNotional:Number(f.MIN_NOTIONAL?.notional||f.NOTIONAL?.minNotional||0)});}
+      this.filters=filters;this.filtersUpdatedAt=Date.now();return info;
+    }).finally(()=>{this.exchangeInfoPromise=null;});
+    return this.exchangeInfoPromise;
+  }
+  assertKnownSymbol(symbol){
+    if(!symbolIdentifier(symbol)||!this.filters?.has(symbol))throw fail('Contrato no presente en el metadata oficial de Binance Futures.','INVALID_SYMBOL',400);
+    return this.filters.get(symbol);
+  }
   tickerBulk(){return this.publicRest('/fapi/v1/ticker/24hr');}
   bookBulk(){return this.publicRest('/fapi/v1/ticker/bookTicker');}
   async executionLiquidity(symbol,direction,quantity,policy,referencePrice){
-    if(!/^[A-Z0-9]{1,32}$/.test(symbol))throw fail('Contrato inválido.','REJECTED_EXECUTION_LIQUIDITY');
+    try{await this.exchange(symbol);}catch(error){if(error.code==='INVALID_SYMBOL')throw fail('Contrato inválido según metadata oficial de Binance Futures.','REJECTED_EXECUTION_LIQUIDITY');throw error;}
     const book=await this.publicRest(`/fapi/v1/depth?${new URLSearchParams({symbol,limit:'20'})}`);
     return assessDepth(book,{direction,quantity,referencePrice,maxSpreadPct:Number(policy.maxSpreadPct),staleMs:require('../config').staleMs});
   }
   async fundingInfo(){if(this.fundingMetadata&&Date.now()-this.fundingMetadata.at<3600000)return this.fundingMetadata.rows;const rows=await this.publicRest('/fapi/v1/fundingInfo');this.fundingMetadata={at:Date.now(),rows};return rows;}
   fundingBulk(){return this.publicRest('/fapi/v1/premiumIndex');}
-  fundingHistory(symbol,startTime,endTime){const query=new URLSearchParams({symbol,startTime:String(startTime),endTime:String(endTime),limit:'1000'});return this.publicRest(`/fapi/v1/fundingRate?${query}`);}
+  async fundingHistory(symbol,startTime,endTime){await this.exchange(symbol,{requireTrading:false});const query=new URLSearchParams({symbol,startTime:String(startTime),endTime:String(endTime),limit:'1000'});return this.publicRest(`/fapi/v1/fundingRate?${query}`);}
   markPrice(symbol){return this.read('futuresMarkPrice',{symbol},true);}
   account(){return this.read('futuresAccountInfo');}
   positions(){return this.read('futuresPositionRisk');}
@@ -379,12 +397,9 @@ class BinanceService{
     catch (error) { this.responseFailure(error); throw error; }
   }
   async exchange(symbol,{requireTrading=true}={}){
-    if(this.filters.has(symbol)&&Date.now()-(this.filtersUpdatedAt||0)<300000){const cached=this.filters.get(symbol);if(requireTrading&&cached.status!=='TRADING'||cached.contractType!=='PERPETUAL'||cached.quoteAsset!==cached.marginAsset||!['USDC','USDT'].includes(cached.marginAsset))throw fail('Contrato no disponible para nuevas órdenes.','INVALID_SYMBOL',400);return cached;}
-    const info=await this.read('futuresExchangeInfo',{},true);
-    this.filters.clear();
-    for(const s of info.symbols){const f=Object.fromEntries((s.filters||[]).map(x=>[x.filterType,x]));const lot=Number(f.MARKET_LOT_SIZE?.stepSize)>0?f.MARKET_LOT_SIZE:f.LOT_SIZE;if(!lot||!f.PRICE_FILTER)continue;this.filters.set(s.symbol,{symbol:s.symbol,status:s.status,contractType:s.contractType,quoteAsset:s.quoteAsset,marginAsset:s.marginAsset,pricePrecision:s.pricePrecision,quantityPrecision:s.quantityPrecision,filters:s.filters,tick:f.PRICE_FILTER.tickSize,step:lot.stepSize,minQty:Number(lot.minQty),maxQty:Number(lot.maxQty),minNotional:Number(f.MIN_NOTIONAL?.notional||f.NOTIONAL?.minNotional||0)});}
-    this.filtersUpdatedAt=Date.now();
-    const result=this.filters.get(symbol);if(!result||requireTrading&&result.status!=='TRADING'||result.contractType!=='PERPETUAL'||result.quoteAsset!==result.marginAsset||!['USDC','USDT'].includes(result.marginAsset))throw fail('El símbolo no está disponible como contrato perpetuo USD-M de la stablecoin seleccionada.','INVALID_SYMBOL',400);return result;
+    if(!symbolIdentifier(symbol))throw fail('Identificador de contrato inválido.','INVALID_SYMBOL',400);
+    if(!this.filtersUpdatedAt||Date.now()-this.filtersUpdatedAt>=300000)await this.exchangeInfo();
+    const result=this.assertKnownSymbol(symbol);if(requireTrading&&result.status!=='TRADING'||result.contractType!=='PERPETUAL'||result.quoteAsset!==result.marginAsset||!['USDC','USDT'].includes(result.marginAsset))throw fail('El símbolo no está disponible como contrato perpetuo USD-M de la stablecoin seleccionada.','INVALID_SYMBOL',400);return result;
   }
   async qPrice(symbol,value){return quantize(value,(await this.exchange(symbol)).tick,'round');}
   async exchangeWithBrackets(symbol){const base=await this.exchange(symbol),raw=await this.leverageBrackets(symbol),item=(Array.isArray(raw)?raw:[]).find(x=>x.symbol===symbol)||raw?.[0]||raw,brackets=(item?.brackets||[]).map(x=>({bracket:x.bracket,initialLeverage:Number(x.initialLeverage),notionalFloor:Number(x.notionalFloor),notionalCap:Number(x.notionalCap),maintMarginRatio:Number(x.maintMarginRatio),cum:Number(x.cum)}));return {...base,brackets};}
