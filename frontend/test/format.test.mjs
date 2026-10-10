@@ -389,6 +389,18 @@ test('recovered and active incidents stay out of the health card; active failure
   assert.equal(systemStatusRows(data).find(row=>row.label==='Incidentes'),undefined);
   assert.equal(executionSafetyError(data).code,'ORDER_UNCERTAIN');
 });
+test('STOPPED PLAY ignores historical pre-entry incidents and shows this action response without masking current safety',()=>{
+  const data={state:'STOPPED',systemHealth:'HEALTHY',lastError:null,
+    lastHistoricalIncident:{eventId:1529,state:'HISTORICAL',code:'REJECTED_EXECUTION_LIQUIDITY',message:'Contrato inválido.'}};
+  assert.equal(operationalError(data),null,'opening PLAY has no action failure');
+  data.activeIncident=data.lastHistoricalIncident;assert.equal(operationalError(data),null,'historical state is never an active error');
+  data.activeIncident={...data.lastHistoricalIncident,state:'ACTIVE'};
+  const error=Object.assign(Error('Metadata no disponible'),{code:'EXCHANGE_METADATA_NOT_READY',endpoint:'/engine/start'});
+  assert.equal(operationalError(data,error).code,error.code);assert.equal(operationalError(data,error).message,error.message);
+  assert.equal(operationalError(data,error).start,true);
+  data.currentSafety={state:'BLOCKED',blocker:'ORDER_UNCERTAIN'};
+  assert.equal(operationalError(data,error).code,'ORDER_UNCERTAIN','actual exposure safety still wins');
+});
 const fixture = (configured=false, mode='PAPER', market='NOT_INITIALIZED') => ({
   mode,market:{state:market},
   system:{backend:'CONNECTED',database:'CONNECTED',

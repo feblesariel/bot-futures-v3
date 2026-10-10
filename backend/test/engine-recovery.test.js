@@ -804,6 +804,21 @@ require('./helpers').runIsolatedSuites({
       f.recovery.currentSafety.state='CONFIRMED';f.recovery.accountingWarnings=[{positionId:5}];assert.equal(f.read().lastRecoveredIncident,null);
       f.recovery.accountingWarnings=[];f.recovery.marketFresh=false;assert.equal(f.read().lastRecoveredIncident,null);
     });
+    test('restart STOPPED preserves a pre-entry liquidity rejection as history, not an active PLAY error',()=>{
+      const f=incidentFixture();f.bot.mode='PAPER';f.bot.state='STOPPED';f.engine.lastRunningAt=null;
+      Object.assign(f.event,{id:1529,message:'Contrato inválido.',createdAt:'2026-10-10T06:57:21Z',
+        metadata:{code:'REJECTED_EXECUTION_LIQUIDITY',component:'EXECUTION',positionIds:[]}});
+      f.recovery.lastError=null;const before=JSON.stringify(f.event),status=f.read();
+      assert.equal(status.activeIncident,null);assert.equal(status.lastError,null);
+      assert.equal(status.lastHistoricalIncident.eventId,1529);assert.equal(status.lastHistoricalIncident.state,'HISTORICAL');
+      assert.equal(JSON.stringify(f.event),before,'no historical evidence is removed');
+      f.recovery.lastError={code:'REJECTED_EXECUTION_LIQUIDITY',message:f.event.message};
+      assert.equal(f.read().activeIncident.eventId,1529,'a current failure is never suppressed');
+      f.recovery.lastError=null;f.event.metadata.positionIds=[999];
+      assert.equal(f.read().activeIncident.eventId,1529,'possible exposure remains an active incident');
+      f.event.metadata.positionIds=[];f.recovery.executionState='RECONCILIATION_REQUIRED';
+      assert.equal(f.read().activeIncident.eventId,1529,'unconfirmed execution is not hidden');
+    });
 
     function activityFixture(){
      const now=Date.UTC(2026,8,30,10),bot={state:'RUNNING',mode:'PAPER',settlementAsset:'USDT'},policy={maxOpenPositions:4};
@@ -1027,6 +1042,78 @@ require('./helpers').runIsolatedSuites({
         assert.notEqual(engine.scanTimer, oldTimer);
         assert.equal(records.filter(([type]) => type === 'ENGINE_STATE_CHANGED').length, 3);
       } finally { clearInterval(oldTimer); clearInterval(engine.scanTimer); }
+    });
+    function metadataStartFixture(){
+      const f=fixture(),Binance=service('binance'),symbol='币安人生USDT';
+      f.bot.state='STOPPED';f.bot.paperGeneration=1;
+      f.engine.binance=new Binance({},{});
+      const metadata={symbol,status:'TRADING',contractType:'PERPETUAL',quoteAsset:'USDT',marginAsset:'USDT',
+        filters:[{filterType:'PRICE_FILTER',tickSize:'.0001'},{filterType:'LOT_SIZE',stepSize:'1',minQty:'1',maxQty:'100000'}]};
+      f.engine.binance.publicClient={futuresExchangeInfo:async()=>({symbols:[metadata]})};
+      Object.assign(f.engine,{scan:async()=>{assert.equal(f.engine.binance.snapshot().exchangeInfoReady,true);},
+        watchRows:[{symbol}],universe:{rows:[]},restoreCooldowns:async()=>{},
+        market:{snapshot:()=>({state:'CONNECTED',globalFresh:true}),fresh:()=>true,features:()=>({'5m':{}}),
+          watch:async symbols=>{for(const name of symbols)f.engine.binance.assertKnownSymbol(name);},stop(){}},
+        snapshot:async()=>({state:f.bot.state}),exits:{restorePaper(){},trackPosition(p){f.engine.binance.assertKnownSymbol(p.symbol);}}});
+      return {...f,symbol,metadata};
+    }
+    test('Unicode metadata -> recovered PAPER STOPPED -> PLAY RUNNING preserves positions and old rejected Opportunity',async()=>{
+      const {engine,bot,records,symbol}=metadataStartFixture();
+      const positions=[{id:12,symbol,mode:'PAPER',status:'OPEN_PROTECTED',quantity:100,remainingQuantity:67,
+        stopPrice:.55,targetPrice:.62,exitState:{partialTaken:true,stopUpdates:[{reason:'BREAK_EVEN',price:.57}]}}];
+      const opportunity={id:181,symbol,status:'REJECTED_EXECUTION_LIQUIDITY',positionId:null};
+      const historical={id:1529,type:'ENGINE_ERROR',message:'Contrato inválido.',createdAt:'2026-10-10T06:57:21Z',
+        metadata:{code:'REJECTED_EXECUTION_LIQUIDITY',component:'EXECUTION',positionIds:[]}};
+      const before=JSON.stringify({positions,opportunity}),reads=[];
+      db.Position.findAll=async()=>positions;
+      // START does not need to rewrite/rearm a historical terminal Opportunity.
+      db.Opportunity={findAll:async()=>{throw Error('Historical Opportunities must not gate START');}};
+      engine.snapshot=async()=>({state:bot.state,...engine.incidentStatus(bot,'HEALTHY',[historical],positions,
+        {lastError:null,executionState:'CONFIRMED',marketFresh:true,accountingWarnings:[]})});
+      const load=engine.binance.publicClient.futuresExchangeInfo;
+      engine.binance.publicClient.futuresExchangeInfo=async()=>{reads.push('metadata');return load();};
+      try{
+        await engine.initialize();assert.equal(bot.state,'STOPPED');assert.equal(engine.binance.snapshot().exchangeInfoReady,true);
+        assert.equal((await engine.snapshot()).activeIncident,null);
+        const result=await engine.start();assert.equal(result.state,'RUNNING');assert.equal(result.activeIncident,null);
+        assert.equal(result.lastRecoveredIncident.eventId,1529);assert.deepEqual(reads,['metadata']);
+        assert.equal(bot.paperGeneration,1);assert.equal(JSON.stringify({positions,opportunity}),before);
+        assert.equal(records.filter(([type])=>type==='PAPER_RECOVERED').length,1);
+        assert.equal(records.filter(([type])=>type==='ENGINE_START_PREFLIGHT_CONFIRMED').length,1);
+      }finally{clearInterval(engine.reconcileTimer);clearInterval(engine.scanTimer);}
+    });
+    test('PLAY waits for cold official metadata before scanning or opening subscriptions',async()=>{
+      const {engine,bot,metadata}=metadataStartFixture();let release,scans=0,watches=0;
+      engine.binance.publicClient.futuresExchangeInfo=()=>new Promise(resolve=>{release=()=>resolve({symbols:[metadata]});});
+      engine.scan=async()=>{scans++;assert.equal(engine.binance.snapshot().exchangeInfoReady,true);};
+      engine.market.watch=async()=>{watches++;assert.equal(engine.binance.snapshot().exchangeInfoReady,true);};
+      try{
+        const start=engine.start();await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(bot.state,'STARTING');assert.equal(engine.startAttempt.phase,'EXCHANGE_METADATA');
+        assert.equal(scans,0);assert.equal(watches,0);assert.equal(engine.binance.snapshot().exchangeInfoReady,false);
+        release();assert.equal((await start).state,'RUNNING');assert.equal(scans,1);assert.equal(watches,1);
+      }finally{clearInterval(engine.scanTimer);}
+    });
+    test('unavailable metadata rejects PLAY with its technical cause and keeps STOPPED, not a liquidity rejection',async()=>{
+      const {engine,bot,records}=metadataStartFixture();let scans=0;
+      engine.binance.publicClient.futuresExchangeInfo=async()=>{throw Error('fixture metadata unavailable');};
+      engine.scan=async()=>{scans++;};db.Position.count=async()=>0;
+      await assert.rejects(engine.start(),error=>error.code==='EXCHANGE_METADATA_NOT_READY' && error.status===503 && error.cause.code==='BINANCE_READ_ERROR');
+      assert.equal(bot.state,'STOPPED');assert.equal(scans,0);assert.equal(engine.binance.snapshot().exchangeInfoReady,false);
+      assert.equal(engine.startAttempt.lastError.code,'EXCHANGE_METADATA_NOT_READY');
+      assert.equal(records.some(([type])=>type==='ENGINE_START_PREFLIGHT_CONFIRMED'),false);
+    });
+    test('failed metadata recovery stops before any recovered subscription and preserves position state',async()=>{
+      const {engine,bot,records,symbol}=metadataStartFixture(),position={id:12,symbol,quantity:100,remainingQuantity:67};
+      db.Position.findAll=async()=>[position];const before=JSON.stringify(position);let subscriptions=0;
+      engine.binance.publicClient.futuresExchangeInfo=async()=>{throw Error('fixture metadata unavailable');};
+      engine.exits.trackPosition=()=>{subscriptions++;};engine.market.watch=async()=>{subscriptions++;};
+      try{
+        await engine.initialize();assert.equal(bot.state,'STOPPED');assert.equal(subscriptions,0);
+        assert.equal(JSON.stringify(position),before);assert.equal(engine.binance.snapshot().exchangeInfoReady,false);
+        assert.equal(records.filter(([type])=>type==='PAPER_RECOVERY_ERROR').length,1);
+        assert.equal(records.some(([type])=>type==='PAPER_RECOVERED'),false);
+      }finally{clearInterval(engine.reconcileTimer);}
     });
 
     test('MarketService watch keeps one socket and one watchdog for the same symbols', async () => {
@@ -1404,6 +1491,9 @@ require('./helpers').runIsolatedSuites({
       const f=fixture();f.bot.state='STOPPED';f.bot.policy.allocatedCapital=100;
       Object.assign(f.engine,{policy:()=>({scanMinutes:5,marginMode:'ISOLATED',watchN:1,settlementAsset:'USDT'}),
         scan:async()=>{},snapshot:async()=>f.bot.toJSON(),binance:Object.create(Binance.prototype)});
+      f.engine.binance.publicClient={futuresExchangeInfo:async()=>({symbols:[{symbol:'TESTUSDT',status:'TRADING',
+        contractType:'PERPETUAL',quoteAsset:'USDT',marginAsset:'USDT',filters:[
+          {filterType:'PRICE_FILTER',tickSize:'.01'},{filterType:'LOT_SIZE',stepSize:'.001',minQty:'.001',maxQty:'100000'}]}]})};
       f.engine.binance.exchangeWithBrackets=async()=>({});
       f.engine.market.watch=async()=>{};f.engine.market.connected=true;f.engine.market.stop=()=>{};
       require('../src/models').Position.count=async()=>0;

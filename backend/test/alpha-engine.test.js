@@ -790,6 +790,19 @@ require('./helpers').runIsolatedSuites({
       sockets[1].emit('message',JSON.stringify({e:'markPriceUpdate',s:'FAKEUSDT',E:start,p:'100'}));assert.equal(errors[0].code,'WS_INVALID_PAYLOAD');
       candleClose();markClose();
     });
+    test('cold metadata is not an invalid contract; failed bootstrap never reaches depth',async()=>{
+      const Binance=service('binance'),client=new Binance({},{}),symbol='币安人生USDT',p=service('policy').factoryPolicy();
+      for(const name of [symbol,'BTCUSDT','ETHUSDT','DOGEUSDT']){
+        assert.throws(()=>client.assertKnownSymbol(name),{code:'EXCHANGE_METADATA_NOT_READY'});
+        assert.throws(()=>client.candlesWs(name,'5m',()=>{},()=>{}),{code:'EXCHANGE_METADATA_NOT_READY'});
+        assert.throws(()=>client.markPriceWs(name,()=>{},()=>{}),{code:'EXCHANGE_METADATA_NOT_READY'});
+      }
+      assert.throws(()=>client.assertKnownSymbol('BTCUSDT?symbol=FAKE'),{code:'INVALID_SYMBOL'});
+      client.publicClient={futuresExchangeInfo:async()=>{throw Error('fixture unavailable');}};
+      client.publicRest=async()=>{throw Error('depth must not be called without metadata');};
+      await assert.rejects(client.executionLiquidity(symbol,'LONG',1,p,100),{code:'EXCHANGE_METADATA_NOT_READY'});
+      assert.equal(client.snapshot().exchangeInfoReady,false);
+    });
     test('scan cycles coalesce instead of overlapping',async()=>{
       const Engine=service('engine'),e=Object.create(Engine.prototype);let resolve,calls=0;e.performScan=()=>{calls++;return new Promise(r=>{resolve=r;});};
       const first=e.scan(),second=e.scan();assert.equal(calls,1);resolve('done');assert.deepEqual(await Promise.all([first,second]),['done','done']);assert.equal(e.scanPromise,null);

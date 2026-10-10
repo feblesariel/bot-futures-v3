@@ -10,6 +10,7 @@ const messages = {
   BINANCE_CREDENTIALS_REQUIRED: ['Credenciales Binance pendientes', 'No hay credenciales Binance guardadas en esta instalación. No se pudo verificar el saldo ni la exposición.'],
   LIVE_RECONCILIATION_NOT_VERIFIED: ['Verificación de Binance pendiente', 'La cuenta LIVE todavía no fue verificada con Binance.'],
   MARKET_NOT_READY: ['Datos de mercado pendientes', 'Los datos de mercado todavía no están actualizados.'],
+  EXCHANGE_METADATA_NOT_READY: ['Contratos pendientes de verificación', 'No se pudo completar la carga del metadata oficial de Binance Futures. El motor no inició nuevas entradas; revisá la conexión antes de volver a intentar.'],
   PRIVATE_VALIDATION_REQUIRED: ['Validación de Binance pendiente', 'Binance todavía está validando la conexión.'],
   RECONCILIATION_REQUIRED: ['Verificación de Binance pendiente', 'El estado de Binance todavía se está verificando.'],
   INSUFFICIENT_CAPITAL: ['Capital insuficiente', 'El capital disponible no alcanza para iniciar.'],

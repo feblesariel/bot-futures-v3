@@ -34,7 +34,11 @@ export function operationalError(data, requestError = null) {
   if(waiting)return null;
   if ((data.currentSafety?.blocker || requestError?.details?.currentSafety?.blocker || ['ORDER_UNCERTAIN','ORDER_RECONCILING'].includes(current?.code)) &&
       current && !['START_FAILURE_RESOLVED','START_FAILED_HISTORY'].includes(current.code)) return current;
-  if (data.activeIncident && data.activeIncident.state!=='RECOVERED') {
+  // A specific response to this PLAY owns its diagnostic. Current exchange
+  // safety above still takes priority; an older incident cannot mask the HTTP.
+  if (requestError?.endpoint==='/engine/start' && requestError.code && requestError.code!=='ENGINE_ERROR')
+    return {...requestError,message:requestError.message,start:true};
+  if (data.activeIncident && !['RECOVERED','HISTORICAL'].includes(data.activeIncident.state)) {
     const incident=data.activeIncident;
     const start=incident.component==='START' || data.degradedReason==='START_FAILED';
     const cause=start && data.startup?.lastError?.code ? data.startup.lastError : incident;

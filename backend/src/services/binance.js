@@ -62,8 +62,17 @@ class BinanceService{
     return this.exchangeInfoPromise;
   }
   assertKnownSymbol(symbol){
-    if(!symbolIdentifier(symbol)||!this.filters?.has(symbol))throw fail('Contrato no presente en el metadata oficial de Binance Futures.','INVALID_SYMBOL',400);
+    if(!symbolIdentifier(symbol))throw fail('Contrato no presente en el metadata oficial de Binance Futures.','INVALID_SYMBOL',400);
+    if(!this.filtersUpdatedAt)throw fail('El metadata oficial de Binance Futures todavía no está disponible.','EXCHANGE_METADATA_NOT_READY',503);
+    if(!this.filters?.has(symbol))throw fail('Contrato no presente en el metadata oficial de Binance Futures.','INVALID_SYMBOL',400);
     return this.filters.get(symbol);
+  }
+  async ensureExchangeInfo(){
+    if(!this.filtersUpdatedAt||Date.now()-this.filtersUpdatedAt>=300000){
+      try{await this.exchangeInfo();}
+      catch(cause){throw Object.assign(fail('No se pudo cargar el metadata oficial de Binance Futures.','EXCHANGE_METADATA_NOT_READY',503),{cause,expectedGuard:true});}
+    }
+    return this.filters;
   }
   tickerBulk(){return this.publicRest('/fapi/v1/ticker/24hr');}
   bookBulk(){return this.publicRest('/fapi/v1/ticker/bookTicker');}
@@ -202,7 +211,8 @@ class BinanceService{
   }
   snapshot() { return { cooldownUntil: this.cooldownUntil > Date.now() ? new Date(this.cooldownUntil).toISOString() : null,
     retryAfterMs: Math.max(0,this.cooldownUntil-Date.now()), timeSyncedAt: this.timeSyncedAt || null,
-    lastFailure: this.lastFailure || null, filtersUpdatedAt: this.filtersUpdatedAt || null }; }
+    lastFailure: this.lastFailure || null, filtersUpdatedAt: this.filtersUpdatedAt || null,
+    exchangeInfoReady: Boolean(this.filtersUpdatedAt) }; }
   async sendEntry(params, context, intent) {
     try {
       if (!this.entryAdmission) throw fail('Falta el verificador final de entrada.','REJECTED_ENTRY_ADMISSION');
@@ -398,7 +408,7 @@ class BinanceService{
   }
   async exchange(symbol,{requireTrading=true}={}){
     if(!symbolIdentifier(symbol))throw fail('Identificador de contrato inválido.','INVALID_SYMBOL',400);
-    if(!this.filtersUpdatedAt||Date.now()-this.filtersUpdatedAt>=300000)await this.exchangeInfo();
+    await this.ensureExchangeInfo();
     const result=this.assertKnownSymbol(symbol);if(requireTrading&&result.status!=='TRADING'||result.contractType!=='PERPETUAL'||result.quoteAsset!==result.marginAsset||!['USDC','USDT'].includes(result.marginAsset))throw fail('El símbolo no está disponible como contrato perpetuo USD-M de la stablecoin seleccionada.','INVALID_SYMBOL',400);return result;
   }
   async qPrice(symbol,value){return quantize(value,(await this.exchange(symbol)).tick,'round');}

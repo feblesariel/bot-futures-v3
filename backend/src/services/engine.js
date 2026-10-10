@@ -215,11 +215,10 @@ class AutonomousEngine {
     this.exits.restorePaper(paper);
     if (watched.length) {
       try {
-        // One ExchangeInfo read primes formatting metadata for all symbols,
-        // including older positions that predate persisted tick/step fields.
-        if (paper.length && typeof this.binance.exchange === 'function') {
-          try { await this.binance.exchange(paper[0].symbol); } catch {}
-        }
+        // Metadata is an explicit recovery dependency, not an error to swallow
+        // and misreport as an unknown contract when opening recovered streams.
+        if (typeof this.binance.ensureExchangeInfo === 'function') await this.binance.ensureExchangeInfo();
+        else if (typeof this.binance.exchange === 'function') await this.binance.exchange(paper[0].symbol);
         // Validate recovered stream identifiers against the official metadata
         // already fetched above, before opening either mark or candle sockets.
         for(const position of paper)this.exits.trackPosition?.(position);
@@ -453,8 +452,13 @@ class AutonomousEngine {
         recovery.executionState==='CONFIRMED' && !recovery.accountingWarnings?.length && recovery.marketFresh &&
         (bot.mode!=='LIVE'||recovery.currentSafety?.state==='CONFIRMED') && resumedAt;
       const resolved=code==='REJECTED_POST_FILL_RISK' ? confirmedClose : resumed;
+      // A pre-entry liquidity rejection without exposure is historical after
+      // restart when no current failure corroborates it. STOPPED is not proof
+      // of an active execution incident; retain the original Event for audit.
+      const historical=code==='REJECTED_EXECUTION_LIQUIDITY' && !descriptor.positionIds.length &&
+        !recovery.lastError && !recovery.degradedReason && recovery.executionState==='CONFIRMED';
       const recoveredAt=confirmedClose ? new Date(Math.max(...affected.map(p=>Date.parse(p.thesis.executionState.resolvedAt)))).toISOString() : resumedAt;
-      return {...descriptor,state:resolved?'RECOVERED':'ACTIVE',...(resolved?{recoveredAt,resolution:confirmedClose?'SAFETY_CLOSE_CONFIRMED':'SAFE_RESUMPTION'}:{})};
+      return {...descriptor,state:resolved?'RECOVERED':historical?'HISTORICAL':'ACTIVE',...(resolved?{recoveredAt,resolution:confirmedClose?'SAFETY_CLOSE_CONFIRMED':'SAFE_RESUMPTION'}:{})};
     });
     const lastRecoveredIncident=incidents.find(e=>e.state==='RECOVERED')||null;
     // Current blockers always outrank historical recovery, even if its close was confirmed.
@@ -463,7 +467,7 @@ class AutonomousEngine {
       ...incidents.find(e=>e.state==='ACTIVE'), state:'ACTIVE', ...recovery.lastError,
       component:recovery.degradedComponent||(this.financialError ? 'ACCOUNTING' : 'ENGINE'), occurredAt:timestamp(recovery.degradedSince || this.financialError?.at),
     } : incidents.find(e=>e.state==='ACTIVE')||null;
-    return {activeIncident,lastRecoveredIncident,lastError:currentFailure && recovery.lastError ? recovery.lastError :
+    return {activeIncident,lastRecoveredIncident,lastHistoricalIncident:incidents.find(e=>e.state==='HISTORICAL')||null,lastError:currentFailure && recovery.lastError ? recovery.lastError :
       activeIncident ? {code:activeIncident.code,message:activeIncident.message} :
       lastRecoveredIncident ? null : recovery.lastError};
   }
@@ -927,6 +931,8 @@ class AutonomousEngine {
       await db.sequelize.authenticate();
       await this.setState("STARTING", "Cargando mercado y cartera.");
       startEpoch=this.stateEpoch;
+      this.startAttempt.phase = 'EXCHANGE_METADATA';
+      if (typeof this.binance?.ensureExchangeInfo === 'function') await this.binance.ensureExchangeInfo();
       this.startAttempt.phase = 'MARKET';
       await this.scan();
       const open = await db.Position.findAll({
