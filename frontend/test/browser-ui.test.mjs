@@ -621,13 +621,13 @@ test(
           if(route==='/connections'&&width>1100)assert.equal(await evaluate('Math.abs(document.querySelectorAll(".connection-card")[0].getBoundingClientRect().height-document.querySelectorAll(".connection-card")[1].getBoundingClientRect().height)<1'),true,'equal connection card heights');
           if(route==='/') {
             assert.equal(await evaluate('[...document.querySelectorAll("main h2")].filter(x=>x.textContent==="Posiciones abiertas").length'),1);
-            for(const label of ['Patrimonio del bot','Capital disponible','Margen reservado','PnL no realizado','Neto hoy · UTC','PnL neto realizado','PnL acumulado','Capital inicial','Capital realizado','Comisiones acumuladas','Funding acumulado','Drawdown / límite'])assert.equal(await evaluate('([...document.querySelectorAll(".metric>span,dl dt")].filter(x=>x.textContent==='+JSON.stringify(label)+')).length'),1,'unique metric '+label);
+            for(const label of ['Patrimonio del bot','Capital disponible','Margen reservado','Flotante actual','Resultado de hoy · UTC','Resultado realizado','Resultado total','Capital inicial','Capital realizado','Comisiones acumuladas','Funding acumulado','Drawdown / límite'])assert.equal(await evaluate('([...document.querySelectorAll(".metric>span,dl dt")].filter(x=>x.textContent==='+JSON.stringify(label)+')).length'),1,'unique metric '+label);
             assert.equal(await evaluate('document.querySelector(".history-card")===null'),true,'history moved out of command center');
             assert.equal(await evaluate('document.body.innerText.includes("Capital operativo")||document.body.innerText.includes("Fin del barrido de mercado. El capital se actualiza por separado.")'),false,'removed financial heading and scanner caption');
             assert.equal(await evaluate('document.body.innerText.includes("Muestra insuficiente")&&document.body.innerText.includes("Muestra disponible")'),true,'strategy samples');
             if(width>1100)assert.equal(await evaluate('Math.abs(document.querySelectorAll(".bottom-grid")[0].querySelectorAll("h2")[0].getBoundingClientRect().top-document.querySelectorAll(".bottom-grid")[0].querySelectorAll("h2")[1].getBoundingClientRect().top)<1'),true,'risk/scanner headers aligned');
           }
-          if(route==='/')assert.equal(await evaluate('[...document.querySelectorAll(".metric")].find(x=>x.textContent.includes("PnL no realizado")).classList.contains("positive")'),true);
+          if(route==='/')assert.equal(await evaluate('[...document.querySelectorAll(".metric")].find(x=>x.textContent.includes("Flotante actual")).classList.contains("positive")'),true);
 
           assert.equal(
             await evaluate(
@@ -679,11 +679,11 @@ test(
           }
           await checkPageFlow(route, width);
           if (route === '/') {
-            const finances = await evaluate('Object.fromEntries([...document.querySelectorAll(".financial-card dl > div")].map(e=>[e.querySelector("dt").textContent,e.querySelector("dd").textContent]))');
-            assert.ok(finances['PnL neto realizado'].includes('0,27'), 'net comes from shared overview');
+            const finances = await evaluate('Object.fromEntries([...document.querySelectorAll(".financial-card dl > div")].map(e=>[e.querySelector("dt").textContent,e.querySelector("dd").firstChild.textContent]))');
+            assert.ok(finances['Resultado realizado'].includes('0,27'), 'net comes from shared overview');
             assert.ok(finances['Comisiones acumuladas'].includes('0,27'), 'fees come from overview, not independent portfolio response');
-            assert.ok(finances['PnL acumulado'].includes('2,73'));
-            assert.equal(await evaluate('document.body.innerText.includes("Neto hoy · UTC")'), true);
+            assert.ok(finances['Resultado total'].includes('2,73'));
+            assert.equal(await evaluate('document.body.innerText.includes("Resultado de hoy · UTC")'), true);
             assert.equal(await evaluate('document.body.innerText.includes("medición actual")'), true);
             await checkFinancialCard(width);
           }
@@ -996,7 +996,7 @@ test(
       await evaluate('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent==="Comenzar desde este saldo").click()');
       await until('!document.querySelector("[role=dialog]")');assert.equal(capitalBaseWrites.length,1);assert.equal(capitalBaseWrites[0].resetInitialBalance,true);assert.equal(capitalBaseWrites[0].confirmResetInitialBalance,true);
       await call('Page.navigate',{url:origin+'/'});await until('document.body.innerText.includes("resultado de la medición actual")');
-      const todayValue='[...document.querySelectorAll(".financial-results > div")].find(e=>e.querySelector("dt").textContent==="Neto hoy · UTC").querySelector("dd").textContent';
+      const todayValue='[...document.querySelectorAll(".financial-results > div")].find(e=>e.querySelector("dt").textContent==="Resultado de hoy · UTC").querySelector("dd").firstChild.textContent';
       assert.equal(await evaluate(todayValue),signedMoney(0,f.settlementAsset),'new stage excludes prior-stage daily profit');
       Object.assign(f.capital,{closedNetPnlToday:.20,netPnl:.20,accumulatedPnl:.20});
       f.finances.selected.realizedPnlToday=.50;
@@ -1082,7 +1082,7 @@ test(
         const rendered = await evaluate(`(() => {
           const card=document.querySelector('.financial-card');
           const metrics=Object.fromEntries([...card.querySelectorAll('.metric')].map(e=>[e.querySelector('span').textContent,{value:e.querySelector('strong').textContent,tone:e.className}]));
-          const stats=Object.fromEntries([...card.querySelectorAll('dl>div')].map(e=>[e.querySelector('dt').textContent,{value:e.querySelector('dd').textContent,tone:e.querySelector('dd').className}]));
+          const stats=Object.fromEntries([...card.querySelectorAll('dl>div')].map(e=>[e.querySelector('dt').textContent,{value:e.querySelector('dd').firstChild.textContent,tone:e.querySelector('dd').className}]));
           return {metrics,stats,title:card.querySelector('h2').textContent,description:card.querySelector('.card-head p').textContent,asOf:card.querySelector('time')?.dateTime||null,time:card.querySelector('time')?.textContent||null,
             columns:getComputedStyle(card.querySelector('.financial-overview')).gridTemplateColumns.split(' ').length,
             heroSize:parseFloat(getComputedStyle(card.querySelector('.financial-hero>strong')).fontSize),operatingSize:parseFloat(getComputedStyle(card.querySelector('.financial-operating .metric>strong')).fontSize),
@@ -1101,6 +1101,9 @@ test(
         assert.equal(rendered.operatingCount,3);
         assert.equal(rendered.resultColumns,width>700?3:1,'result panels responsive columns '+width);
         assert.equal(rendered.resultPanels.length,3,'one contained panel per result metric');
+        assert.ok(await evaluate(`(()=>{const panels=[...document.querySelectorAll('.financial-results>div')];return document.querySelectorAll('.financial-result-note').length===0&&panels.every(panel=>panel.children.length===2&&panel.querySelector('dd').children.length===0&&!panel.textContent.includes('Realizado + flotante')&&!panel.textContent.includes('Desde 00:00 UTC'));})()`),'result panels contain only their unchanged titles and values '+width);
+        assert.ok(await evaluate(`(()=>{const sub=document.querySelector('.financial-hero>small');return sub?.textContent==='Resultado realizado + flotante actual'&&getComputedStyle(sub).textOverflow!=='ellipsis'&&sub.scrollWidth<=sub.clientWidth+1;})()`),'equity explanation remains fully visible '+width);
+        assert.ok(await evaluate('(()=>{const labels=[...document.querySelectorAll(".financial-card dt,.financial-operating .metric>span")].filter(e=>["Flotante actual","Resultado realizado","Resultado total","Resultado de hoy · UTC"].includes(e.textContent));return labels.length===4&&labels.every(e=>getComputedStyle(e).textOverflow!=="ellipsis"&&e.scrollWidth<=e.clientWidth+1);})()'),'all four renamed labels remain fully visible '+width);
         for(const panel of rendered.resultPanels){
           assert.ok(Math.abs(panel.height-rendered.resultPanels[0].height)<1,'result panels equal height '+width);
           assert.ok(panel.padding>=18,'result panels have internal breathing room');
@@ -1134,10 +1137,10 @@ test(
           assert.equal(rendered.metrics[label].value,money(value,asset));
           assert.ok(!/positive|negative/.test(rendered.metrics[label].tone),'neutral capital '+label);
         }
-        assert.equal(rendered.metrics['PnL no realizado'].value,signedMoney(c.unrealizedPnl,asset));
+        assert.equal(rendered.metrics['Flotante actual'].value,signedMoney(c.unrealizedPnl,asset));
         const floatingTone=pnlTone(c.unrealizedPnl);
-        assert.equal(/positive|negative/.exec(rendered.metrics['PnL no realizado'].tone)?.[0]||'',floatingTone);
-        for(const [label,value]of Object.entries({'PnL neto realizado':c.netPnl,'PnL acumulado':c.accumulatedPnl,'Neto hoy · UTC':c.closedNetPnlToday})) {
+        assert.equal(/positive|negative/.exec(rendered.metrics['Flotante actual'].tone)?.[0]||'',floatingTone);
+        for(const [label,value]of Object.entries({'Resultado realizado':c.netPnl,'Resultado total':c.accumulatedPnl,'Resultado de hoy · UTC':c.closedNetPnlToday})) {
           assert.equal(rendered.stats[label].value,signedMoney(value,asset));
           assert.equal(rendered.stats[label].tone,pnlTone(value),'semantic PnL color '+label);
         }

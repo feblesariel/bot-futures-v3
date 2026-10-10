@@ -2236,6 +2236,7 @@ td:first-child {
 .financial-card dt{color:var(--muted);font-size:12px;line-height:1.5}
 .financial-card dd{margin:6px 0 0;line-height:1.4;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .financial-card .financial-results dd{margin:0;font-size:26px;letter-spacing:-.5px}
+.financial-results .financial-result-note{display:block;margin-top:4px;font-size:11px;line-height:1.4;font-weight:400;letter-spacing:normal;color:var(--muted)}
 .financial-footer{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px;margin-top:20px;padding-top:16px;border-top:1px solid var(--border)}
 .financial-secondary{display:flex;flex-direction:column;gap:10px;min-width:0;margin:0}
 .financial-secondary>div{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px;min-width:0}

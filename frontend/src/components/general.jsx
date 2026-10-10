@@ -34,21 +34,21 @@ function CapitalAndPerformance({ data }) {
       <div className="financial-overview">
         <MetricCard className={"financial-hero" + (equity.length > 20 ? " financial-hero-long" : "")} label="Patrimonio del bot"
           value={unitAt < 0 ? equity : <>{equity.slice(0, unitAt)}{" "}<span className="financial-unit">{equity.slice(unitAt + 1)}</span></>}
-          sub="Neto realizado y flotante incluidos" help="Capital inicial más PnL neto realizado y PnL no realizado." />
+          sub="Resultado realizado + flotante actual" help="Capital inicial más resultado realizado y flotante actual." />
         <div className="financial-operating">
           <div className="financial-operating-stats">
             <MetricCard label="Capital disponible" value={money(c.cashFreeCapital, asset)} help="Capital realizado autorizado menos margen reservado. No incluye ganancias flotantes." />
             <MetricCard label="Margen reservado" value={money(c.reservedMargin, asset)} help="Reserva de las posiciones propias abiertas. No es un costo ni una pérdida." />
-            <MetricCard tone={pnlTone(c.unrealizedPnl)} label="PnL no realizado" value={signedMoney(c.unrealizedPnl, asset)} help="Resultado flotante de la exposición propia restante." />
+            <MetricCard tone={pnlTone(c.unrealizedPnl)} label="Flotante actual" value={signedMoney(c.unrealizedPnl, asset)} help="Resultado flotante de la exposición propia restante." />
           </div>
         </div>
       </div>
       <section className="financial-result" aria-labelledby="financial-result-title">
         <h3 id="financial-result-title">Resultado</h3>
         <dl className="financial-results">
-          <div><dt title="Neto de la medición actual: bruto menos comisiones más funding. Incluye parciales y costos de posiciones abiertas.">PnL neto realizado</dt><dd className={pnlTone(c.netPnl)}>{signedMoney(c.netPnl, asset)}</dd></div>
-          <div><dt title="Neto realizado más PnL flotante del mismo corte financiero.">PnL acumulado</dt><dd className={pnlTone(c.accumulatedPnl)}>{signedMoney(c.accumulatedPnl, asset)}</dd></div>
-          <div><dt title="PnL neto de operaciones de la medición actual cerradas hoy UTC. Incluye sus comisiones y funding; excluye posiciones abiertas y mediciones anteriores.">Neto hoy · UTC</dt><dd className={pnlTone(dayPnl)}>{signedMoney(dayPnl, asset)}</dd></div>
+          <div><dt title="Neto de la medición actual: bruto menos comisiones más funding. Incluye parciales y costos de posiciones abiertas.">Resultado realizado</dt><dd className={pnlTone(c.netPnl)}>{signedMoney(c.netPnl, asset)}</dd></div>
+          <div><dt title="Resultado realizado más flotante del mismo corte financiero.">Resultado total</dt><dd className={pnlTone(c.accumulatedPnl)}>{signedMoney(c.accumulatedPnl, asset)}</dd></div>
+          <div><dt title="PnL neto de operaciones de la medición actual cerradas hoy UTC. Incluye sus comisiones y funding; excluye posiciones abiertas y mediciones anteriores.">Resultado de hoy · UTC</dt><dd className={pnlTone(dayPnl)}>{signedMoney(dayPnl, asset)}</dd></div>
         </dl>
       </section>
       <footer className="financial-footer">
@@ -58,7 +58,7 @@ function CapitalAndPerformance({ data }) {
         </dl>
         <dl className="financial-secondary financial-costs" aria-label="Costos acumulados">
         <div><dt title="Todas las comisiones de entrada, parciales y cierre de posiciones propias abiertas y cerradas del período indicado.">Comisiones acumuladas</dt><dd>{c.accountingStatus === 'PARTIALLY_VALUED' ? "Valoración pendiente" : money(c.feesAccumulated, asset)}</dd></div>
-        <div><dt title="Pagos y cobros de funding registrados con su signo. Ya están incluidos en el PnL neto realizado.">Funding acumulado</dt><dd>{signedMoney(c.fundingAccumulated, asset)}</dd></div>
+        <div><dt title="Pagos y cobros de funding registrados con su signo. Ya están incluidos en el resultado realizado.">Funding acumulado</dt><dd>{signedMoney(c.fundingAccumulated, asset)}</dd></div>
         </dl>
       </footer>
     </Card>

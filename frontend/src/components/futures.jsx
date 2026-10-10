@@ -106,7 +106,7 @@ export function Positions({ positions = [] }) {
               <div className="financial-cell">
                 <div className="position-pnl-line">
                   <span>{signedMoney(p.unrealizedPnl, p.settlementAsset)}</span>
-                  <span className="position-roi" title="PnL no realizado sobre el margen de la posición">· ROI {signedNumber(p.pnlPct, "%")}</span>
+                  <span className="position-roi" title="Flotante actual sobre el margen de la posición">· ROI {signedNumber(p.pnlPct, "%")}</span>
                 </div>
                 <small>{signedNumber(p.currentR, "R")} · Riesgo restante {money(p.riskEvolution?.currentRiskUsd ?? p.currentRiskUsd ?? p.plannedRiskUsd, p.settlementAsset)}</small>
               </div>

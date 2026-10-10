@@ -379,8 +379,8 @@ export default function PositionDetail({ position, close, onReview }) {
             closed
               ? "Resultado final"
               : accumulated != null
-                ? "PnL acumulado"
-                : "PnL no realizado"
+                ? "Resultado total"
+                : "Flotante actual"
           }
           value={
             resultPending
