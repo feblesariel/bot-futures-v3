@@ -16,7 +16,7 @@ import {
 const require = createRequire(import.meta.url),
   WebSocket = require("../../backend/node_modules/ws");
 const formatSource = await readFile(new URL('../src/format.js', import.meta.url), 'utf8');
-const { money, signedMoney, dataTimestamp, pnlTone, date } = await import(`data:text/javascript;base64,${Buffer.from(formatSource).toString('base64')}`);
+const { money, signedMoney, signedNumber, measurementReturnPct, dataTimestamp, pnlTone, date } = await import(`data:text/javascript;base64,${Buffer.from(formatSource).toString('base64')}`);
 const errorsSource = await readFile(new URL('../src/errors.js', import.meta.url), 'utf8');
 const { presentStartError } = await import(`data:text/javascript;base64,${Buffer.from(errorsSource).toString('base64')}`);
 test(
@@ -1012,6 +1012,11 @@ test(
       liveMaximum=previousMaximum;
       const financialCases = [
         {name:'zero-paper',mode:'PAPER',today:0,capital:{initialEquity:1000,realizedCapital:1000,botEquity:1000,cashFreeCapital:1000,reservedMargin:0,netPnl:0,unrealizedPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0}},
+        {name:'positive-paper',mode:'PAPER',today:21.27,capital:{initialEquity:2885,netPnl:19.95085042,accumulatedPnl:28.221234,botEquity:2913.221234,dailyStartBotEquity:2890}},
+        {name:'negative-live',mode:'LIVE',today:-12.4,capital:{initialEquity:2885,netPnl:-12.4,accumulatedPnl:-20.2,botEquity:2864.8,dailyStartBotEquity:2900}},
+        {name:'missing-base',mode:'PAPER',today:21.27,capital:{initialEquity:undefined,netPnl:19.95,accumulatedPnl:28.22}},
+        {name:'zero-base',mode:'PAPER',today:0,capital:{initialEquity:0,netPnl:19.95,accumulatedPnl:28.22}},
+        {name:'invalid-base',mode:'PAPER',today:0,capital:{initialEquity:'invalid',netPnl:19.95,accumulatedPnl:28.22}},
         {name:'large-live',mode:'LIVE',today:-12345.67,capital:{initialEquity:123456789000,realizedCapital:123469134678.9,botEquity:123469134580.14,cashFreeCapital:123468134678.9,reservedMargin:1000000,netPnl:12345678.9,unrealizedPnl:-98.76,accumulatedPnl:12345580.14,feesAccumulated:9876.54,fundingAccumulated:-12.34}},
         {name:'pending-paper',mode:'PAPER',today:undefined,capital:{accountingStatus:'PARTIALLY_VALUED',netPnl:-12345.67,unrealizedPnl:0,accumulatedPnl:-12345.67,feesAccumulated:null,fundingAccumulated:0}},
         {name:'missing-timestamp',mode:'PAPER',today:0,asOf:null,capital:{}},
@@ -1101,7 +1106,18 @@ test(
         assert.equal(rendered.operatingCount,3);
         assert.equal(rendered.resultColumns,width>700?3:1,'result panels responsive columns '+width);
         assert.equal(rendered.resultPanels.length,3,'one contained panel per result metric');
-        assert.ok(await evaluate(`(()=>{const panels=[...document.querySelectorAll('.financial-results>div')];return document.querySelectorAll('.financial-result-note').length===0&&panels.every(panel=>panel.children.length===2&&panel.querySelector('dd').children.length===0&&!panel.textContent.includes('Realizado + flotante')&&!panel.textContent.includes('Desde 00:00 UTC'));})()`),'result panels contain only their unchanged titles and values '+width);
+        assert.ok(await evaluate(`(()=>{const panels=[...document.querySelectorAll('.financial-results>div')];return document.querySelectorAll('.financial-result-note').length===0&&panels.every(panel=>panel.children.length===2&&panel.querySelector('dd').children.length<=1&&!panel.textContent.includes('Realizado + flotante')&&!panel.textContent.includes('Desde 00:00 UTC'));})()`),'result panels retain their titles and amounts with only an optional secondary percentage '+width);
+        const returns=await evaluate(`(()=>{const panels=[...document.querySelectorAll('.financial-results>div')];return panels.map(panel=>{const value=panel.querySelector('dd'),pct=value.querySelector('.financial-result-percent');return pct?{text:pct.textContent,smaller:parseFloat(getComputedStyle(pct).fontSize)<parseFloat(getComputedStyle(value).fontSize),sameColor:getComputedStyle(pct).color===getComputedStyle(value).color,below:pct.getBoundingClientRect().top>value.getBoundingClientRect().top,fontVariant:getComputedStyle(pct).fontVariantNumeric}:null;});})()`);
+        for(const [index,result] of [c.netPnl,c.accumulatedPnl].entries()){
+          const pct=measurementReturnPct(result,c.initialEquity);
+          if(pct===null)assert.equal(returns[index],null,'missing canonical base/result hides return '+width);
+          else{
+            assert.equal(returns[index].text,signedNumber(pct,'%'));
+            assert.ok(returns[index].smaller&&returns[index].sameColor&&returns[index].below,'percentage is secondary, signed and below USDT '+width);
+            assert.ok(returns[index].fontVariant.includes('tabular-nums'));
+          }
+        }
+        assert.equal(returns[2],null,'daily closed-trade PnL has no verified midnight measurement baseline, even with Risk dailyStartBotEquity '+width);
         assert.ok(await evaluate(`(()=>{const sub=document.querySelector('.financial-hero>small');return sub?.textContent==='Resultado realizado + flotante actual'&&getComputedStyle(sub).textOverflow!=='ellipsis'&&sub.scrollWidth<=sub.clientWidth+1;})()`),'equity explanation remains fully visible '+width);
         assert.ok(await evaluate('(()=>{const labels=[...document.querySelectorAll(".financial-card dt,.financial-operating .metric>span")].filter(e=>["Flotante actual","Resultado realizado","Resultado total","Resultado de hoy · UTC"].includes(e.textContent));return labels.length===4&&labels.every(e=>getComputedStyle(e).textOverflow!=="ellipsis"&&e.scrollWidth<=e.clientWidth+1);})()'),'all four renamed labels remain fully visible '+width);
         for(const panel of rendered.resultPanels){

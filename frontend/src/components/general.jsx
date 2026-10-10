@@ -1,7 +1,7 @@
 import React from "react";
 import { useTrading, useApiResource } from "../trading-context";
 import { systemStatusRows, systemPresentation } from "../system-status.mjs";
-import { pnlTone, money, signedMoney, percent, num, status, formatRunningTime } from "../format";
+import { pnlTone, money, signedMoney, signedNumber, measurementReturnPct, percent, num, status, formatRunningTime } from "../format";
 import {
   PageHeader,
   Card,
@@ -20,6 +20,11 @@ import {
 } from "./ui";
 import { EngineControls } from "./engine-controls";
 import { Positions, CloseOwnedPositions } from "./futures";
+function ResultAmount({ value, asset, percentage = null }) {
+  return <dd className={pnlTone(value)}>{signedMoney(value, asset)}
+    {percentage !== null && <small className="financial-result-percent">{signedNumber(percentage, "%")}</small>}
+  </dd>;
+}
 function CapitalAndPerformance({ data }) {
   const c = data.capital || {}, asset = data.settlementAsset;
   const dayPnl = c.closedNetPnlToday;
@@ -46,9 +51,11 @@ function CapitalAndPerformance({ data }) {
       <section className="financial-result" aria-labelledby="financial-result-title">
         <h3 id="financial-result-title">Resultado</h3>
         <dl className="financial-results">
-          <div><dt title="Neto de la medición actual: bruto menos comisiones más funding. Incluye parciales y costos de posiciones abiertas.">Resultado realizado</dt><dd className={pnlTone(c.netPnl)}>{signedMoney(c.netPnl, asset)}</dd></div>
-          <div><dt title="Resultado realizado más flotante del mismo corte financiero.">Resultado total</dt><dd className={pnlTone(c.accumulatedPnl)}>{signedMoney(c.accumulatedPnl, asset)}</dd></div>
-          <div><dt title="PnL neto de operaciones de la medición actual cerradas hoy UTC. Incluye sus comisiones y funding; excluye posiciones abiertas y mediciones anteriores.">Resultado de hoy · UTC</dt><dd className={pnlTone(dayPnl)}>{signedMoney(dayPnl, asset)}</dd></div>
+          <div><dt title="Neto de la medición actual: bruto menos comisiones más funding. Incluye parciales y costos de posiciones abiertas.">Resultado realizado</dt><ResultAmount value={c.netPnl} asset={asset} percentage={measurementReturnPct(c.netPnl, c.initialEquity)} /></div>
+          <div><dt title="Resultado realizado más flotante del mismo corte financiero.">Resultado total</dt><ResultAmount value={c.accumulatedPnl} asset={asset} percentage={measurementReturnPct(c.accumulatedPnl, c.initialEquity)} /></div>
+          {/* The daily Risk baseline is last observed equity, not a verified
+              midnight baseline for this measurement's closed-trade result. */}
+          <div><dt title="PnL neto de operaciones de la medición actual cerradas hoy UTC. Incluye sus comisiones y funding; excluye posiciones abiertas y mediciones anteriores.">Resultado de hoy · UTC</dt><ResultAmount value={dayPnl} asset={asset} /></div>
         </dl>
       </section>
       <footer className="financial-footer">

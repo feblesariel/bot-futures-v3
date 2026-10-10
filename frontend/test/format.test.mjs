@@ -9,6 +9,19 @@ import { positionTimelineEvents } from '../src/position-timeline.mjs';
 import { systemStatusRows, systemPresentation } from '../src/system-status.mjs';
 import { createRequire } from 'node:module';
 
+test('measurement returns use full canonical amounts and positive initial capital, with signed locale formatting',async()=>{
+  const source=await readFile(new URL('../src/format.js',import.meta.url),'utf8');
+  const {measurementReturnPct,signedNumber}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  for(const [amount,base,formatted] of [[19.95,2885,'+0,69%'],[28.22,2885,'+0,98%'],[-12.4,2885,'−0,43%'],[0,2885,'0,00%']]){
+    const pct=measurementReturnPct(amount,base);assert.equal(pct,amount/base*100);assert.equal(signedNumber(pct,'%'),formatted);
+  }
+  assert.equal(measurementReturnPct('19.9549999','2885.0049'),19.9549999/2885.0049*100,'no rounding before division');
+  for(const base of [null,undefined,'',' ',0,'0',-1,NaN,Infinity,'invalid',false,[],{}])
+    assert.equal(measurementReturnPct(19.95,base),null,'missing/invalid initial capital is not a fallback');
+  for(const amount of [null,undefined,'',' ',NaN,Infinity,'invalid',false,[],{}])assert.equal(measurementReturnPct(amount,2885),null);
+  assert.equal(measurementReturnPct(Number.MAX_VALUE,Number.MIN_VALUE),null,'overflow is never shown');
+});
+
 test('position ROI uses canonical committed margin for PAPER/LIVE, independently of current R',async()=>{
   const require=createRequire(import.meta.url);
   const {service}=require('../../backend/test/helpers');

@@ -19,6 +19,14 @@ export const signedNumber = (value, suffix = "") =>
   !missing(value) && Number.isFinite(Number(value))
     ? `${Number(value) > 0 ? "+" : Number(value) < 0 ? "−" : ""}${num(Math.abs(Number(value)), 2, 2)}${suffix}`
     : "—";
+// Presentation return on the measurement's canonical initial capital. Missing
+// amounts/bases are not zero; never derive this from formatted money strings.
+export const measurementReturnPct = (result, initialEquity) => {
+  const numeric = value => (typeof value === "number" || typeof value === "string" && value.trim() !== "") && Number.isFinite(Number(value));
+  if (!numeric(result) || !numeric(initialEquity) || Number(initialEquity) <= 0) return null;
+  const value = Number(result) / Number(initialEquity) * 100;
+  return Number.isFinite(value) ? value : null;
+};
 export const money = (value, asset = settlementAsset) =>
   !missing(value) && Number.isFinite(Number(value))
     ? `${num(value, 2, 2)} ${asset}`
