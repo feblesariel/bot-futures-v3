@@ -1,5 +1,5 @@
 const db = require('../models');
-const {literal,Op,where:sqlWhere}=require('sequelize');
+const {literal,fn,col,Op,where:sqlWhere}=require('sequelize');
 // Same presentation classification as ExitManager.stopCloseReason; only used
 // for read filters so a displayed BE/trailing close can be found by its label.
 const lastStopReason="JSON_UNQUOTE(JSON_EXTRACT(`exitState`, '$.stopUpdates[last].reason'))";
@@ -38,7 +38,16 @@ async function historyPageRead(bot, query, transaction) {
   const requestedPage = Math.max(1, parseInt(query.page, 10) || 1);
   const pageSize = Math.min(100, Math.max(1, parseInt(query.pageSize, 10) || 20));
   const {base,filtered:where}=historyWhere(bot,query,new Date(asOf).getTime());
-  const total = await db.Position.count({ where, transaction });
+  // Same filtered universe and snapshot as the page, without loading its rows.
+  // netPnl is DECIMAL: classify its exact economic sign, never the close reason.
+  const [counts] = await db.Position.findAll({ attributes: [[fn('COUNT',col('id')),'total'],
+    ...[['> 0','wins'],['< 0','losses'],['= 0','breakeven'],['IS NULL','unclassified']]
+      .map(([condition,key])=>[fn('SUM',literal(`CASE WHEN \`netPnl\` ${condition} THEN 1 ELSE 0 END`)),key])],
+    where, raw:true, transaction });
+  const summary=Object.fromEntries(['total','wins','losses','breakeven','unclassified'].map(key=>[key,Number(counts?.[key] || 0)]));
+  const decisive=summary.wins+summary.losses;
+  summary.winRate=decisive ? summary.wins/decisive*100 : null;
+  const total = summary.total;
   const pages=Math.max(1,Math.ceil(total/pageSize)),page=Math.min(requestedPage,pages);
   const ids = await db.Position.findAll({ attributes: ['id'], where, order: [['closedAt', 'DESC'], ['id', 'DESC']], offset: (page - 1) * pageSize, limit: pageSize, raw: true, transaction });
   const found = ids.length ? await db.Position.findAll({ where: { ...where, id: ids.map(p => p.id) }, attributes: { exclude: ['thesis', 'policySnapshot', 'exchangeSnapshot', 'fundingState'], include: [...['margin','notional','quantity'].map(field=>[literal("JSON_UNQUOTE(JSON_EXTRACT(`thesis`, '$.initialExecution."+field+"'))"),'initial'+field[0].toUpperCase()+field.slice(1)])] }, transaction }) : [];
@@ -49,6 +58,6 @@ async function historyPageRead(bot, query, transaction) {
     const reasons=await db.Position.findAll({attributes:[[literal(closeReasonSql),'reason']],where:base,group:[literal(closeReasonSql)],raw:true,transaction});
     filterOptions={strategies:strategies.map(p=>p.strategy).filter(Boolean),closeReasons:reasons.map(p=>p.reason).filter(Boolean).sort()};
   }
-  return { rows: ids.map(p => byId.get(p.id)).filter(Boolean), total, page, pageSize, pages, asOf, ...(filterOptions?{filterOptions}:{}) };
+  return { rows: ids.map(p => byId.get(p.id)).filter(Boolean), total, summary, page, pageSize, pages, asOf, ...(filterOptions?{filterOptions}:{}) };
 }
 module.exports = { historyPage,historyWhere };

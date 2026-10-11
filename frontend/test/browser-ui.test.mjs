@@ -193,7 +193,9 @@ test(
                   for(const [key,field]of [['symbol','symbol'],['strategy','strategy'],['direction','side'],['closeReason','closeReason']])if(query[key])rows=rows.filter(p=>key==='symbol'?p.symbol.includes(query[key]):p[field]===query[key]);
                   if(query.from)rows=rows.filter(p=>p.closedAt.slice(0,10)>=query.from);if(query.to)rows=rows.filter(p=>p.closedAt.slice(0,10)<=query.to);
                   const total=rows.length,page=Number(query.page||1),pageSize=Number(query.pageSize||20);
-                  value={rows:rows.slice((page-1)*pageSize,page*pageSize),total,page,pageSize,pages:Math.max(1,Math.ceil(total/pageSize)),asOf:f.asOf,filterOptions:{strategies:['TREND_PULLBACK'],closeReasons:['TAKE_PROFIT']}};
+                  const summary={total,wins:rows.filter(p=>p.netPnl!=null&&Number(p.netPnl)>0).length,losses:rows.filter(p=>p.netPnl!=null&&Number(p.netPnl)<0).length,breakeven:rows.filter(p=>p.netPnl!=null&&Number(p.netPnl)===0).length,unclassified:rows.filter(p=>p.netPnl==null).length};
+                  summary.winRate=summary.wins+summary.losses?summary.wins/(summary.wins+summary.losses)*100:null;
+                  value={rows:rows.slice((page-1)*pageSize,page*pageSize),total,summary,page,pageSize,pages:Math.max(1,Math.ceil(total/pageSize)),asOf:f.asOf,filterOptions:{strategies:['TREND_PULLBACK'],closeReasons:['TAKE_PROFIT']}};
                 }
                 if(u.pathname === '/api/portfolio') value={costs:{fees:99,funding:7,pending:0},statistics:[{key:'strategy:TREND_PULLBACK',count:8,eligibleForAdjustment:false,netPnl:2.7},{key:'strategy:BREAKOUT',count:100,eligibleForAdjustment:true,netPnl:8,winRate:52,profitFactor:1.2,expectancyR:.08,averageWinner:4,averageLoser:-3}]};
                 if (u.pathname === "/api/session") value = {ok:true};
@@ -665,7 +667,10 @@ test(
             assert.equal(await evaluate('!!document.querySelector("[aria-label=Medición]")'),false,'single measurement has no selector');
             assert.equal(historyRequests.at(-1).measurement,'current','hidden selector still queries current measurement');
             await checkHistoryFilters(width,5);
-            assert.equal(await evaluate('document.querySelector(".history-overview,.history-count,.history-scope")===null'),true,'history summary removed');
+            assert.equal(await evaluate('document.querySelector(".history-overview,.history-count,.history-scope")===null'),true,'legacy technical blocks absent');
+            assert.equal(await evaluate('document.querySelector(".history-filters").nextElementSibling.classList.contains("history-summary")'),true,'compact summary between filters and table');
+            assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-summary dd")].map(e=>e.textContent)'),['21','21','0','0','100,0%'],'summary includes all results beyond the visible page');
+            assert.equal(await evaluate('document.querySelector(".history-summary").scrollWidth<=document.querySelector(".history-summary").clientWidth'),true,'summary wraps without overflow');
             assert.equal(await evaluate('document.querySelector(".history-card").innerText.includes("Generación PAPER")||document.querySelector(".history-card").innerText.includes("Resultado neto por operación")||document.querySelector(".history-card").innerText.includes("20 filas por página")'),false,'no replacement technical summary');
             assert.equal(await evaluate('document.querySelector(".history-card .card-head").nextElementSibling.classList.contains("history-filters")'),true,'filters immediately follow card header');
             assert.equal(await evaluate('new Set([...document.querySelectorAll(".history-filters input,.history-filters select")].map(e=>e.getBoundingClientRect().height)).size'),1,'history control heights match');

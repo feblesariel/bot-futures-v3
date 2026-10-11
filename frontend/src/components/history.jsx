@@ -19,7 +19,7 @@ export default function HistoryPage(){
   const url='/history?'+query.toString();
   return <>
     <PageHeader title="Historial" description="Operaciones cerradas y resultado de ejecución."/>
-    <HistoryResults url={url} data={data} filtered={active} setPage={setPage} setOptions={setOptions}>
+    <HistoryResults key={data.mode+':'+data.settlementAsset+':'+(data.mode==='PAPER'?data.paperGeneration:data.capital?.accountingGeneration)} url={url} data={data} filtered={active} setPage={setPage} setOptions={setOptions}>
       <form className={'history-filters'+(showMeasurement?' has-measurements':'')} aria-label="Filtros de historial" onSubmit={event=>event.preventDefault()}>
         {showMeasurement&&<label><span>Medición</span><select aria-label="Medición" value={measurement} onChange={event=>update('measurement',event.target.value)}><option value="current">Medición actual</option><option value="all">Todo el historial</option></select></label>}
         <label className="history-search"><span>Contrato</span><input aria-label="Buscar contrato" type="search" placeholder="Buscar contrato" maxLength={32} value={symbol} onChange={event=>setSymbol(event.target.value)}/></label>
@@ -38,6 +38,7 @@ function HistoryResults({url,data,filtered,setPage,setOptions,children}){
   useEffect(()=>{if(history?.filterOptions)setOptions(history.filterOptions);},[history?.filterOptions,setOptions]);
   return <Card className="history-card" title="Operaciones cerradas" extra={<DataMetadata><Badge tone={data.mode==='LIVE'?'live':'paper'}>{data.mode}</Badge><DataTimestamp timestamp={history?.asOf}/></DataMetadata>}>
     {children}
+    <HistorySummary summary={history?.summary}/>
     <DataTable headers={['Cierre','Contrato','Estrategia','Dirección','Entrada / Salida','Resultado neto','Motivo de cierre','']}
       loading={!history&&resource.loading} error={resource.error}
       empty={filtered?'No se encontraron operaciones con los filtros seleccionados.':'No hay operaciones cerradas.'}
@@ -54,4 +55,15 @@ function HistoryResults({url,data,filtered,setPage,setOptions,children}){
     <Pagination page={history?.page||1} pages={history?.pages||1} setPage={setPage}/>
     {selected&&<PositionView id={selected} close={()=>setSelected(null)}/>}
   </Card>;
+}
+
+function HistorySummary({summary}){
+  const pending=summary?.unclassified;
+  return <dl className="history-summary" aria-label="Resumen de operaciones filtradas" aria-live="polite">
+    <div><dt title={pending?`${pending} operaciones sin resultado neto confirmado.`:undefined}>Operaciones</dt><dd>{num(summary?.total)}</dd></div>
+    <div><dt>Ganadas</dt><dd className="positive">{num(summary?.wins)}</dd></div>
+    <div><dt>Perdidas</dt><dd className="negative">{num(summary?.losses)}</dd></div>
+    <div><dt title="Resultado neto exactamente cero, independientemente del motivo de cierre.">BE</dt><dd>{num(summary?.breakeven)}</dd></div>
+    <div><dt title="Ganadas / (ganadas + perdidas). Excluye BE y resultados netos sin confirmar.">Win rate</dt><dd>{summary?.winRate==null?'—':num(summary.winRate,1,1)+'%'}</dd></div>
+  </dl>;
 }

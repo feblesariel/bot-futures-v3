@@ -1104,8 +1104,11 @@ require('./helpers').runIsolatedSuites({
     test('history reads a bounded page in one snapshot and offers context scoped filter options',async()=>{
       const calls=[],transaction={readOnly:true},records=[row({id:21,symbol:'BNBUSDT'}),row({id:22,symbol:'BTCUSDT'})];
       resetModels({sequelize:{transaction:async(options,work)=>{assert.equal(options.readOnly,true);assert.equal(options.isolationLevel,'REPEATABLE READ');return work(transaction);}},Position:{
-        count:async options=>{assert.equal(options.where.symbol[Op.like],'%BNB%');return 45;},
         findAll:async options=>{calls.push(options);assert.equal(options.transaction,transaction);
+          if(options.attributes?.[0]?.[1]==='total'){
+            assert.equal(options.where.symbol[Op.like],'%BNB%');assert.equal(options.limit,undefined);
+            return[{total:'45',wins:'25',losses:'15',breakeven:'5',unclassified:'0'}];
+          }
           if(options.attributes?.[0]==='id')return[{id:22},{id:21}];
           if(options.group)return options.attributes[0]==='strategy'?[{strategy:'TREND_PULLBACK'}]:[{reason:'BREAK_EVEN'}];
           return records;
@@ -1113,14 +1116,90 @@ require('./helpers').runIsolatedSuites({
       }});
       const result=await historyPage(bot,{page:'2',pageSize:'20',symbol:'BNB',includeFilters:'1'});
       assert.deepEqual(result.rows.map(p=>p.id),[22,21]);assert.equal(result.total,45);assert.equal(result.pages,3);assert.equal(result.page,2);
-      assert.equal(calls[0].limit,20);assert.equal(calls[0].offset,20);assert.deepEqual(calls[0].order,[['closedAt','DESC'],['id','DESC']]);
-      assert.ok(calls[1].attributes.exclude.includes('policySnapshot'));assert.equal(calls[2].where.symbol,undefined);assert.deepEqual(result.filterOptions,{strategies:['TREND_PULLBACK'],closeReasons:['BREAK_EVEN']});assert.ok(result.asOf);
+      assert.deepEqual(result.summary,{total:45,wins:25,losses:15,breakeven:5,unclassified:0,winRate:62.5});
+      assert.equal(calls[0].where,calls[1].where,'aggregate and page share the exact builder output');
+      assert.equal(calls[1].limit,20);assert.equal(calls[1].offset,20);assert.deepEqual(calls[1].order,[['closedAt','DESC'],['id','DESC']]);
+      assert.ok(calls[2].attributes.exclude.includes('policySnapshot'));assert.equal(calls[3].where.symbol,undefined);assert.deepEqual(result.filterOptions,{strategies:['TREND_PULLBACK'],closeReasons:['BREAK_EVEN']});assert.ok(result.asOf);
     });
     test('history handles empty results and clamps an obsolete page after closures or filters change',async()=>{
       let count=0,calls=[];
-      resetModels({sequelize:{transaction:async(options,work)=>work({})},Position:{count:async()=>count,findAll:async options=>{calls.push(options);return[];}}});
+      resetModels({sequelize:{transaction:async(options,work)=>work({})},Position:{findAll:async options=>{calls.push(options);return options.attributes?.[0]?.[1]==='total'?[{total:count,wins:count,losses:null,breakeven:null,unclassified:null}]:[];}}});
       let result=await historyPage(bot,{page:'99',pageSize:'20'});assert.equal(result.total,0);assert.equal(result.page,1);assert.equal(result.pages,1);assert.deepEqual(result.rows,[]);
-      count=21;calls=[];result=await historyPage(bot,{page:'99',pageSize:'20'});assert.equal(result.page,2);assert.equal(calls[0].offset,20);
+      assert.deepEqual(result.summary,{total:0,wins:0,losses:0,breakeven:0,unclassified:0,winRate:null});
+      count=21;calls=[];result=await historyPage(bot,{page:'99',pageSize:'20'});assert.equal(result.page,2);assert.equal(calls[1].offset,20);
+    });
+
+    function summaryFixture(){
+      const transaction={},calls=[];
+      const trade=(id,values)=>row({id,mode:'PAPER',settlementAsset:'USDT',paperGeneration:7,managedByBot:true,status:'CLOSED',
+        symbol:'BTCUSDT',strategy:'TREND_PULLBACK',side:'LONG',closeReason:'TAKE_PROFIT',closedAt:new Date('2026-10-10T12:00:00Z'),
+        currentStop:90,stopPrice:90,exitState:{},thesis:{},...values});
+      const records=[trade(1,{netPnl:'10.000000000000'}),
+        trade(2,{strategy:'BREAKOUT',symbol:'ETHUSDT',side:'SHORT',closeReason:'BREAK_EVEN',netPnl:'-0.100000000000'}),
+        trade(3,{strategy:'BREAKOUT',closeReason:'MANUAL',netPnl:'0.000000000000'}),
+        trade(4,{symbol:'SOLUSDT',side:'SHORT',closeReason:'BREAK_EVEN',netPnl:'0.020000000000',closedAt:new Date('2026-10-09T23:59:59Z')}),
+        trade(5,{closeReason:'STOP_LOSS',currentStop:100,exitState:{stopUpdates:[{reason:'BREAK_EVEN'}]},netPnl:'-0.000000000001'}),
+        trade(6,{netPnl:'0.000000000001',closedAt:new Date('2026-10-11T00:00:00Z')}),
+        trade(7,{netPnl:null}),trade(8,{mode:'LIVE',netPnl:'3',thesis:{accountingPeriod:{generation:2}}}),
+        trade(9,{mode:'LIVE',netPnl:'-3',thesis:{accountingPeriod:{generation:1}}}),
+        trade(10,{paperGeneration:6,netPnl:'-2'}),trade(11,{settlementAsset:'USDC',netPnl:'4'}),
+        trade(12,{managedByBot:false,netPnl:'5'}),trade(13,{status:'OPEN_PROTECTED',netPnl:'6'})];
+      const reason=p=>p.closeReason==='STOP_LOSS'&&p.exitState.stopUpdates?.at(-1)?.reason==='BREAK_EVEN'?'BREAK_EVEN':p.closeReason;
+      const matches=(p,w)=>p.mode===w.mode&&p.settlementAsset===w.settlementAsset&&p.managedByBot===w.managedByBot&&p.status===w.status&&
+        (w.paperGeneration===undefined||p.paperGeneration===w.paperGeneration)&&(!w.symbol||p.symbol.includes(w.symbol[Op.like].replaceAll('%','')))&&
+        (!w.strategy||p.strategy===w.strategy)&&(!w.side||p.side===w.side)&&(!w.closedAt||
+          ((!w.closedAt[Op.gte]||p.closedAt>=w.closedAt[Op.gte])&&(!w.closedAt[Op.lt]||p.closedAt<w.closedAt[Op.lt])))&&
+        (!w[Op.and]||w[Op.and].every(clause=>clause.attribute.val?reason(p)===clause.logic:
+          (p.thesis.accountingPeriod?.generation||1)===clause.logic))&&(!w.id||w.id.includes(p.id));
+      resetModels({sequelize:{transaction:async(options,work)=>{assert.equal(options.readOnly,true);return work(transaction);}},Position:{findAll:async options=>{
+        calls.push(options);assert.equal(options.transaction,transaction);
+        const selected=records.filter(p=>matches(p,options.where));
+        if(options.attributes?.[0]?.[1]==='total'){
+          assert.equal(options.limit,undefined);assert.equal(options.offset,undefined);assert.equal(options.raw,true);
+          assert.equal(options.attributes[0][0].fn,'COUNT');
+          assert.deepEqual(options.attributes.slice(1).map(([value])=>value.args[0].val),[
+            'CASE WHEN `netPnl` > 0 THEN 1 ELSE 0 END','CASE WHEN `netPnl` < 0 THEN 1 ELSE 0 END',
+            'CASE WHEN `netPnl` = 0 THEN 1 ELSE 0 END','CASE WHEN `netPnl` IS NULL THEN 1 ELSE 0 END']);
+          return[{total:selected.length,wins:selected.filter(p=>p.netPnl!=null&&Number(p.netPnl)>0).length,
+            losses:selected.filter(p=>p.netPnl!=null&&Number(p.netPnl)<0).length,
+            breakeven:selected.filter(p=>p.netPnl!=null&&Number(p.netPnl)===0).length,unclassified:selected.filter(p=>p.netPnl==null).length}];
+        }
+        if(options.attributes?.[0]==='id')return selected.sort((a,b)=>b.closedAt-a.closedAt||b.id-a.id)
+          .slice(options.offset,options.offset+options.limit).map(p=>({id:p.id}));
+        return selected;
+      }}});
+      return {records,calls};
+    }
+    for(const [name,query,ids,wins,losses,breakeven,unclassified] of [
+      ['unfiltered',{},[1,2,3,4,5,6,7],3,2,1,1],
+      ['strategy',{strategy:'BREAKOUT'},[2,3],0,1,1,0],
+      ['direction',{direction:'SHORT'},[2,4],1,1,0,0],
+      ['symbol',{symbol:'btc'},[1,3,5,6,7],2,1,1,1],
+      ['displayed BE close reason',{closeReason:'BREAK_EVEN'},[2,4,5],1,2,0,0],
+      ['UTC date boundary',{period:'custom',from:'2026-10-10',to:'2026-10-10'},[1,2,3,5,7],1,2,1,1],
+      ['combined',{symbol:'ETH',strategy:'BREAKOUT',direction:'SHORT',closeReason:'BREAK_EVEN',period:'custom',from:'2026-10-10',to:'2026-10-10'},[2],0,1,0,0],
+      ['economic BE despite another reason',{closeReason:'MANUAL'},[3],0,0,1,0],
+      ['empty',{symbol:'ZZZ'},[],0,0,0,0],
+    ])test(`history summary: ${name}`,async()=>{
+      const f=summaryFixture(),result=await historyPage(bot,{pageSize:'100',...query});
+      assert.deepEqual(result.rows.map(p=>p.id).sort((a,b)=>a-b),ids);
+      assert.deepEqual(result.summary,{total:ids.length,wins,losses,breakeven,unclassified,winRate:wins+losses?wins/(wins+losses)*100:null});
+      assert.equal(result.total,result.summary.total);assert.equal(f.calls[0].where,f.calls[1].where);
+    });
+    test('history summary covers every matching row across pages, including more than eighty trades',async()=>{
+      const f=summaryFixture();for(let i=0;i<83;i++)f.records.push(row({...f.records[0],id:100+i}));
+      const first=await historyPage(bot,{page:'1'}),second=await historyPage(bot,{page:'2'});
+      assert.equal(first.rows.length,20);assert.equal(second.rows.length,20);assert.equal(first.summary.total,90);
+      assert.deepEqual(second.summary,first.summary);assert.equal(first.pages,5);
+      assert.equal(f.calls.length,6,'one aggregate and two bounded page reads per request; no N+1');
+    });
+    test('history summary isolates LIVE measurement, PAPER generation and settlement asset, including all-history selection',async()=>{
+      summaryFixture();const live={...bot,mode:'LIVE',accountingPeriod:{generation:2}};
+      assert.deepEqual((await historyPage(live)).summary,{total:1,wins:1,losses:0,breakeven:0,unclassified:0,winRate:100});
+      assert.deepEqual((await historyPage(live,{measurement:'all'})).summary,{total:2,wins:1,losses:1,breakeven:0,unclassified:0,winRate:50});
+      assert.equal((await historyPage({...bot,paperGeneration:6})).summary.losses,1);
+      assert.equal((await historyPage(bot,{measurement:'all'})).summary.total,8);
+      assert.equal((await historyPage({...bot,settlementAsset:'USDC'})).summary.total,1);
     });
 
   },
