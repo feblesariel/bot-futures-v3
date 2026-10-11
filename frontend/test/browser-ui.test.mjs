@@ -473,6 +473,7 @@ test(
           assert.equal(borders.scroll,'auto',context+' body still scrolls');
       }
       async function checkHistoryFilters(width,count) {
+        assert.equal(await evaluate('document.querySelector(".history-filters button")===null'),true,'filters have no clear button or replacement');
         const layout=await evaluate(`(()=>{const form=document.querySelector('.history-filters'),controls=[...form.querySelectorAll(':scope>label')].map(e=>e.querySelector('input,select')),rects=controls.map(e=>e.getBoundingClientRect());return {count:controls.length,rows:new Set(rects.map(r=>Math.round(r.top))).size,columns:new Set(rects.map(r=>Math.round(r.left))).size,heights:new Set(rects.map(r=>r.height)).size,minimumWidth:Math.min(...rects.map(r=>r.width)),fits:form.scrollWidth<=form.clientWidth+2};})()`);
         assert.equal(layout.count,count);assert.equal(layout.fits,true,'filters fit without horizontal overflow '+width);assert.equal(layout.heights,1);
         if(width>=1440){assert.equal(layout.rows,1,'all filters share one desktop row');assert.ok(layout.minimumWidth>=130,'comfortable desktop input width');}
@@ -794,10 +795,10 @@ test(
           await until('!!document.querySelector(".history-card tbody")');
           await pause(300);assert.equal(historyRequests.at(-1).strategy,'TREND_PULLBACK');assert.equal(historyRequests.at(-1).direction,'LONG');assert.equal(historyRequests.at(-1).closeReason,'TAKE_PROFIT');assert.equal(historyRequests.at(-1).period,'7d');
           await change('Período','custom');await until('!!document.querySelector("[aria-label=Desde]")');await change('Desde','2027-01-01');await until('document.body.innerText.includes("No se encontraron operaciones con los filtros seleccionados.")');
-          await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Limpiar filtros").click()');await until('document.querySelectorAll(".history-card tbody tr").length===20');
+          await change('Estrategia','');await change('Dirección','');await change('Motivo de cierre','');await change('Período','all');await until('document.querySelectorAll(".history-card tbody tr").length===20');
           await evaluate('(()=>{const e=document.querySelector("[aria-label=\\"Buscar contrato\\"]");e.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"ZZZ");e.dispatchEvent(new Event("input",{bubbles:true}));})()');
           await until('document.body.innerText.includes("No se encontraron operaciones con los filtros seleccionados.")');assert.equal(historyRequests.at(-1).symbol,'ZZZ');assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'),'Buscar contrato','search retains focus after debounce');
-          historyEmpty=true;await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Limpiar filtros").click()');await until('document.body.innerText.includes("No hay operaciones cerradas.")');historyEmpty=false;
+          historyEmpty=true;await change('Buscar contrato','');await until('document.body.innerText.includes("No hay operaciones cerradas.")');historyEmpty=false;
         }
         if (route === "/markets")
           assert.equal(

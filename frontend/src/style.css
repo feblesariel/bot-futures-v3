@@ -2155,7 +2155,6 @@ td:first-child {
 .history-filters label>span{font-size:11px;color:var(--muted)}
 .history-filters input,.history-filters select{height:38px;font-size:12px;padding:8px 10px}
 .history-date-range{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3);grid-column:1/-1}
-.history-clear{justify-self:start;align-self:end;grid-column:1/-1}
 .history-summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-5);margin:0 0 var(--space-4);padding:var(--space-3) 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);font-size:12px}
 .history-summary>div{display:flex;align-items:baseline;gap:var(--space-2);white-space:nowrap}
 .history-summary dt{color:var(--muted);font-weight:400}

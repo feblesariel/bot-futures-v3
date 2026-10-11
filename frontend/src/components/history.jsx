@@ -12,7 +12,6 @@ export default function HistoryPage(){
   const measurement=showMeasurement?filters.measurement:'current';
   useEffect(()=>{const timer=setTimeout(()=>{setFilters(previous=>({...previous,symbol:symbol.trim().toUpperCase()}));setPage(1);},250);return()=>clearTimeout(timer);},[symbol]);
   function update(key,value){setFilters(previous=>({...previous,[key]:value,...(key==='period'&&value!=='custom'?{from:'',to:''}:{})}));setPage(1);}
-  function clear(){setSymbol('');setFilters({...emptyFilters});setPage(1);}
   const active=Boolean(symbol.trim()||filters.strategy||filters.direction||filters.closeReason||measurement!=='current'||filters.period!=='all'||filters.from||filters.to);
   const query=new URLSearchParams({page:String(page),pageSize:'20',includeFilters:'1'});
   for(const [key,value]of Object.entries({...filters,measurement}))if(value)query.set(key,value);
@@ -28,7 +27,6 @@ export default function HistoryPage(){
         <label><span>Motivo de cierre</span><select aria-label="Motivo de cierre" value={filters.closeReason} onChange={event=>update('closeReason',event.target.value)}><option value="">Todos los motivos</option>{options.closeReasons.map(value=><option key={value} value={value}>{status(value)}</option>)}</select></label>
         <label><span>Período · UTC</span><select aria-label="Período" value={filters.period} onChange={event=>update('period',event.target.value)}><option value="all">Todo el historial</option><option value="today">Hoy · UTC</option><option value="7d">Últimos 7 días · UTC</option><option value="30d">Últimos 30 días · UTC</option><option value="custom">Fechas personalizadas</option></select></label>
         {filters.period==='custom'&&<div className="history-date-range"><label><span>Desde · UTC</span><input aria-label="Desde" type="date" value={filters.from} onChange={event=>update('from',event.target.value)}/></label><label><span>Hasta · UTC</span><input aria-label="Hasta" type="date" min={filters.from||undefined} value={filters.to} onChange={event=>update('to',event.target.value)}/></label></div>}
-        {active&&<Button type="button" variant="ghost small history-clear" onClick={clear}>Limpiar filtros</Button>}
       </form>
     </HistoryResults>
   </>;

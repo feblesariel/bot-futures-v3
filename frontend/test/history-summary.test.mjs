@@ -73,8 +73,34 @@ test('history summary follows every filter, full pages and accounting contexts',
     const metrics='[...document.querySelectorAll(".history-summary dd")].map(e=>e.textContent)';
     const expect=async values=>{await until('JSON.stringify('+metrics+')==='+JSON.stringify(JSON.stringify(values)));assert.deepEqual(await evaluate(metrics),values);};
     const change=async(label,value)=>{await evaluate(`(()=>{const e=document.querySelector('[aria-label=${JSON.stringify(label)}]');Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);};
-    const clear=async()=>{await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Limpiar filtros")?.click()');await expect(['30','25','2','2','92,6%']);};
+    const clear=async()=>{
+      for(const [label,value]of [['Buscar contrato',''],['Estrategia',''],['Dirección',''],['Motivo de cierre',''],['Período','all'],['Medición','current']])await change(label,value);
+      await expect(['30','25','2','2','92,6%']);
+      assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-filters input,.history-filters select")].map(e=>e.value)'),['current','','','','','all']);
+    };
     await expect(['30','25','2','2','92,6%']);
+    // Changing a regular filter must not add a grid row or move summary/table.
+    // Custom dates deliberately retain their existing extra input row.
+    const geometry='[document.querySelector(".history-summary"),document.querySelector(".table-wrap")].map(e=>e.getBoundingClientRect().top+scrollY)';
+    for(const width of [1440,1024,390,320]){
+      await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});await pause(70);
+      const baseline=await evaluate(geometry);
+      assert.equal(await evaluate('document.querySelector(".history-filters button")===null'),true,'no button or reserved element');
+      for(const [label,value,expected]of [
+        ['Buscar contrato','ETH',['2','0','1','1','0,0%']],
+        ['Estrategia','BREAKOUT',['2','0','1','1','0,0%']],
+        ['Dirección','SHORT',['2','1','1','0','50,0%']],
+        ['Motivo de cierre','BREAK_EVEN',['3','1','2','0','33,3%']],
+        ['Período','7d',['30','25','2','2','92,6%']],
+      ]){
+        const before=requests.length;await change(label,value);
+        await until(()=>requests.length>before);await expect(expected);
+        assert.deepEqual(await evaluate(geometry),baseline,label+' active has stable vertical layout at '+width);
+        assert.equal(await evaluate('document.querySelector(".history-filters button")===null'),true,'active filters have no replacement button');
+        await clear();assert.deepEqual(await evaluate(geometry),baseline,label+' restored has stable vertical layout at '+width);
+      }
+    }
+    await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
     assert.equal(await evaluate('document.querySelectorAll("tbody tr").length'),20,'summary covers all 30 despite 20 visible');
     assert.equal(await evaluate('document.querySelector(".history-filters").nextElementSibling.className'),'history-summary');
     assert.equal(await evaluate('document.querySelector(".history-summary .positive").textContent'),'25');
