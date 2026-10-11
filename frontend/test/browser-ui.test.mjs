@@ -670,7 +670,8 @@ test(
             await checkHistoryFilters(width,5);
             assert.equal(await evaluate('document.querySelector(".history-overview,.history-count,.history-scope")===null'),true,'legacy technical blocks absent');
             assert.equal(await evaluate('document.querySelector(".history-filters").nextElementSibling.classList.contains("history-summary")'),true,'compact summary between filters and table');
-            assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-summary dd")].map(e=>e.textContent)'),['21','21','0','0','100,0%'],'summary includes all results beyond the visible page');
+            assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-summary dt")].map(e=>e.textContent)'),['Operaciones','Ganadas','Perdidas','Win rate'],'only the four economic summary metrics render');
+            assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-summary dd")].map(e=>e.textContent)'),['21','21','0','100,0%'],'summary includes all results beyond the visible page');
             assert.equal(await evaluate('document.querySelector(".history-summary").scrollWidth<=document.querySelector(".history-summary").clientWidth'),true,'summary wraps without overflow');
             assert.equal(await evaluate('document.querySelector(".history-card").innerText.includes("Generación PAPER")||document.querySelector(".history-card").innerText.includes("Resultado neto por operación")||document.querySelector(".history-card").innerText.includes("20 filas por página")'),false,'no replacement technical summary');
             assert.equal(await evaluate('document.querySelector(".history-card .card-head").nextElementSibling.classList.contains("history-filters")'),true,'filters immediately follow card header');

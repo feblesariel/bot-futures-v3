@@ -75,10 +75,11 @@ test('history summary follows every filter, full pages and accounting contexts',
     const change=async(label,value)=>{await evaluate(`(()=>{const e=document.querySelector('[aria-label=${JSON.stringify(label)}]');Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);};
     const clear=async()=>{
       for(const [label,value]of [['Buscar contrato',''],['Estrategia',''],['Dirección',''],['Motivo de cierre',''],['Período','all'],['Medición','current']])await change(label,value);
-      await expect(['30','25','2','2','92,6%']);
+      await expect(['30','25','2','92,6%']);
       assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-filters input,.history-filters select")].map(e=>e.value)'),['current','','','','','all']);
     };
-    await expect(['30','25','2','2','92,6%']);
+    await expect(['30','25','2','92,6%']);
+    assert.deepEqual(await evaluate('[...document.querySelectorAll(".history-summary dt")].map(e=>e.textContent)'),['Operaciones','Ganadas','Perdidas','Win rate'],'BE remains in the API but is absent from the visual summary');
     // Changing a regular filter must not add a grid row or move summary/table.
     // Custom dates deliberately retain their existing extra input row.
     const geometry='[document.querySelector(".history-summary"),document.querySelector(".table-wrap")].map(e=>e.getBoundingClientRect().top+scrollY)';
@@ -87,11 +88,11 @@ test('history summary follows every filter, full pages and accounting contexts',
       const baseline=await evaluate(geometry);
       assert.equal(await evaluate('document.querySelector(".history-filters button")===null'),true,'no button or reserved element');
       for(const [label,value,expected]of [
-        ['Buscar contrato','ETH',['2','0','1','1','0,0%']],
-        ['Estrategia','BREAKOUT',['2','0','1','1','0,0%']],
-        ['Dirección','SHORT',['2','1','1','0','50,0%']],
-        ['Motivo de cierre','BREAK_EVEN',['3','1','2','0','33,3%']],
-        ['Período','7d',['30','25','2','2','92,6%']],
+        ['Buscar contrato','ETH',['2','0','1','0,0%']],
+        ['Estrategia','BREAKOUT',['2','0','1','0,0%']],
+        ['Dirección','SHORT',['2','1','1','50,0%']],
+        ['Motivo de cierre','BREAK_EVEN',['3','1','2','33,3%']],
+        ['Período','7d',['30','25','2','92,6%']],
       ]){
         const before=requests.length;await change(label,value);
         await until(()=>requests.length>before);await expect(expected);
@@ -107,26 +108,26 @@ test('history summary follows every filter, full pages and accounting contexts',
     assert.equal(await evaluate('document.querySelector(".history-summary .negative").textContent'),'2');
     assert.match(await evaluate('document.querySelector(".history-summary dt").title'),/sin resultado neto confirmado/);
     await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Siguiente").click()');
-    await until('document.querySelectorAll("tbody tr").length===10');await expect(['30','25','2','2','92,6%']);assert.equal(requests.at(-1).page,'2');
-    await change('Estrategia','TREND_PULLBACK');await expect(['28','25','1','1','96,2%']);assert.equal(requests.at(-1).page,'1');await clear();
-    await change('Dirección','SHORT');await expect(['2','1','1','0','50,0%']);await clear();
-    await change('Buscar contrato','eth');await expect(['2','0','1','1','0,0%']);assert.equal(requests.at(-1).symbol,'ETH');await clear();
-    await change('Motivo de cierre','BREAK_EVEN');await expect(['3','1','2','0','33,3%']);await clear();
-    await change('Motivo de cierre','MANUAL');await expect(['1','0','0','1','—']);await clear();
-    await change('Período','custom');await change('Desde','2026-10-10');await change('Hasta','2026-10-10');await expect(['28','23','2','2','92,0%']);
-    await change('Estrategia','BREAKOUT');await change('Dirección','SHORT');await change('Motivo de cierre','BREAK_EVEN');await change('Buscar contrato','eth');await expect(['1','0','1','0','0,0%']);
+    await until('document.querySelectorAll("tbody tr").length===10');await expect(['30','25','2','92,6%']);assert.equal(requests.at(-1).page,'2');
+    await change('Estrategia','TREND_PULLBACK');await expect(['28','25','1','96,2%']);assert.equal(requests.at(-1).page,'1');await clear();
+    await change('Dirección','SHORT');await expect(['2','1','1','50,0%']);await clear();
+    await change('Buscar contrato','eth');await expect(['2','0','1','0,0%']);assert.equal(requests.at(-1).symbol,'ETH');await clear();
+    await change('Motivo de cierre','BREAK_EVEN');await expect(['3','1','2','33,3%']);await clear();
+    await change('Motivo de cierre','MANUAL');await expect(['1','0','0','—']);await clear();
+    await change('Período','custom');await change('Desde','2026-10-10');await change('Hasta','2026-10-10');await expect(['28','23','2','92,0%']);
+    await change('Estrategia','BREAKOUT');await change('Dirección','SHORT');await change('Motivo de cierre','BREAK_EVEN');await change('Buscar contrato','eth');await expect(['1','0','1','0,0%']);
     assert.equal(requests.at(-1).from,'2026-10-10');assert.equal(requests.at(-1).to,'2026-10-10');await clear();
-    await change('Buscar contrato','ZZZ');await expect(['0','0','0','0','—']);assert.equal(await evaluate('document.body.innerText.includes("No se encontraron operaciones con los filtros seleccionados.")'),true);await clear();
+    await change('Buscar contrato','ZZZ');await expect(['0','0','0','—']);assert.equal(await evaluate('document.body.innerText.includes("No se encontraron operaciones con los filtros seleccionados.")'),true);await clear();
     // While a different filter loads, never show the previous universe's counts.
     holdNext=true;await change('Estrategia','BREAKOUT');await until(metrics+'.every(value=>value==="—")');
-    await until(()=>Boolean(held));held();held=null;await expect(['2','0','1','1','0,0%']);await clear();
-    await change('Medición','all');await expect(['31','25','3','2','89,3%']);await clear();
-    overview.mode='LIVE';overview.asOf='2026-10-11T12:00:01Z';await evaluate('window.refreshTrading()');await expect(['1','1','0','0','100,0%']);assert.equal(requests.at(-1).mode,'LIVE');
-    await change('Medición','all');await expect(['2','1','1','0','50,0%']);
-    overview.mode='PAPER';overview.paperGeneration=1;overview.asOf='2026-10-11T12:00:02Z';await evaluate('window.refreshTrading()');await expect(['1','0','1','0','0,0%']);assert.equal(requests.at(-1).measurement,'current');
+    await until(()=>Boolean(held));held();held=null;await expect(['2','0','1','0,0%']);await clear();
+    await change('Medición','all');await expect(['31','25','3','89,3%']);await clear();
+    overview.mode='LIVE';overview.asOf='2026-10-11T12:00:01Z';await evaluate('window.refreshTrading()');await expect(['1','1','0','100,0%']);assert.equal(requests.at(-1).mode,'LIVE');
+    await change('Medición','all');await expect(['2','1','1','50,0%']);
+    overview.mode='PAPER';overview.paperGeneration=1;overview.asOf='2026-10-11T12:00:02Z';await evaluate('window.refreshTrading()');await expect(['1','0','1','0,0%']);assert.equal(requests.at(-1).measurement,'current');
     overview.paperGeneration=2;overview.settlementAsset='USDC';overview.asOf='2026-10-11T12:00:03Z';await evaluate('window.refreshTrading()');
     // Parent preserves all-history selection when a measurement selector reappears.
-    await expect(['1','0','0','1','—']);
+    await expect(['1','0','0','—']);
     for(const width of [1440,768,390,320]){
       await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});await pause(70);
       assert.equal(await evaluate('document.querySelector(".history-summary").scrollWidth<=document.querySelector(".history-summary").clientWidth'),true,'summary has no overflow at '+width);

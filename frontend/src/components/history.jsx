@@ -61,7 +61,6 @@ function HistorySummary({summary}){
     <div><dt title={pending?`${pending} operaciones sin resultado neto confirmado.`:undefined}>Operaciones</dt><dd>{num(summary?.total)}</dd></div>
     <div><dt>Ganadas</dt><dd className="positive">{num(summary?.wins)}</dd></div>
     <div><dt>Perdidas</dt><dd className="negative">{num(summary?.losses)}</dd></div>
-    <div><dt title="Resultado neto exactamente cero, independientemente del motivo de cierre.">BE</dt><dd>{num(summary?.breakeven)}</dd></div>
     <div><dt title="Ganadas / (ganadas + perdidas). Excluye BE y resultados netos sin confirmar.">Win rate</dt><dd>{summary?.winRate==null?'—':num(summary.winRate,1,1)+'%'}</dd></div>
   </dl>;
 }
