@@ -12,6 +12,7 @@ require('./helpers').runIsolatedSuites({
     test("startup initializes one engine, holds ownership and exposes current status", async () => {
       const calls = { initialize: 0, shutdown: 0, notifications: 0 };
       let credentialsPhase = false;
+      let settingsReadPhase = false;
       let capitalBasePhase=false;
       let modeSwitchPhase=false;
       let pendingOrders=[],resetRisk={state:'NORMAL'};
@@ -49,6 +50,7 @@ require('./helpers').runIsolatedSuites({
         // Configuration must not mutate existing financial rows or query them to
         // forbid a profile-only change. Any such access fails the integration test.
         Position: new Proxy({}, { get(target, property) { if(capitalBasePhase && property==='findAll')return async()=>capitalHistory;
+          if(settingsReadPhase && property==='count')return async()=>0;
           if(modeSwitchPhase && property==='count')return async({where})=>capitalHistory.filter(p=>p.mode===where.mode&&p.managedByBot!==false&&where.status.includes(p.status)).length;
           if ((capitalBasePhase || credentialsPhase) && property === 'count') return async () => capitalBasePhase ? capitalHistory.filter(p=>p.status!=='CLOSED').length : 0; throw Error('Profile save touched positions'); } }),
         RiskState:{findOne:async()=>resetRisk},
@@ -211,6 +213,25 @@ require('./helpers').runIsolatedSuites({
         }
         for(const key of ['allocatedCapital','riskProfile','maxRiskPerTradePct','maxLeverage','maxOpenPositions','maxTotalOpenRiskPct','maxDailyLossPct','maxWeeklyLossPct','maxDrawdownPct','minimumSampleSize','learningWindowTrades','learningHalfLifeDays'])assert.equal(savedPolicy[key],beforePolicy[key],key);
         assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,61);assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,10);assert.equal(futures.paperBalance,1000);
+        // Exercise the UI mapping through the real config route; persistence is synthetic.
+        const settingsSource=fs.readFileSync(path.resolve(__dirname,'../../frontend/src/settings-schema.js'),'utf8');
+        const {policyPatch}=await import(`data:text/javascript;base64,${Buffer.from(settingsSource).toString('base64')}`);
+        const uiDraft=structuredClone(savedPolicy);
+        uiDraft.maxFundingAbs=.00123456789;uiDraft.dynamicScoreEnabled=false;uiDraft.reinvestmentMode='OFF';
+        uiDraft.strategyPolicies.BREAKOUT.enabled=false;uiDraft.strategyPolicies.TREND_PULLBACK.partialFraction=.34;
+        const uiPayload=policyPatch(uiDraft,savedPolicy);
+        const uiSaved=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:uiPayload})});
+        assert.equal(uiSaved.status,200,JSON.stringify(await uiSaved.clone().json()));
+        settingsReadPhase=true;
+        const uiRead=await fetch(url+'/api/config',{headers});settingsReadPhase=false;
+        assert.equal(uiRead.status,200,JSON.stringify(calls.lastError));
+        const uiReloaded=(await uiRead.json()).policy;
+        for(const key of Object.keys(uiPayload))assert.deepEqual(uiReloaded[key],uiDraft[key],key+' UI → HTTP → effective policy → reload');
+        assert.equal(typeof uiReloaded.dynamicScoreEnabled,'boolean');assert.equal(typeof uiReloaded.maxFundingAbs,'number');
+        assert.equal(uiReloaded.policyFingerprint,policyFingerprint(uiReloaded));assert.notEqual(uiReloaded.policyFingerprint,savedPolicy.policyFingerprint);
+        const restoreDraft=mergePolicy({...savedPolicy,reinvestmentMode:savedPolicy.reinvestmentMode||(savedPolicy.autoCompound===false?'OFF':'AUTOMATIC')});
+        const uiRestored=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:policyPatch(restoreDraft,uiReloaded)})});
+        assert.equal(uiRestored.status,200);assert.deepEqual((await uiRestored.json()).policy,restoreDraft);
         const invalid=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:{strategyPolicies:{...savedPolicy.strategyPolicies,TREND_PULLBACK:{...savedPolicy.strategyPolicies.TREND_PULLBACK,recoveryFreshnessMinutes:0}}}})});assert.equal(invalid.status,400);
         // Real HTTP configuration flow, with only synthetic account reads and
         // in-memory financial persistence. Ordinary saves never create a stage.

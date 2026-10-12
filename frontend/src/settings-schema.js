@@ -5,6 +5,8 @@ const field = (label, description, unit, range, effect, scale = 1) => ({
   range,
   effect,
   scale,
+  type: unit === "activado / desactivado" ? "boolean" : "number",
+  explicit: true,
 });
 const limitEffect =
   "Aumentarlo permite más exposición; reducirlo limita las operaciones admitidas. No garantiza un mejor resultado.";
@@ -18,7 +20,7 @@ export const futuresFields = {
   ),
   maxRiskPerTradePct: field(
     "Riesgo máximo por operación",
-    "Porcentaje máximo del capital operativo que puede perderse si el precio alcanza el Stop Loss.",
+    "Porcentaje máximo de la base de riesgo autorizada que puede perderse si el precio alcanza el Stop Loss.",
     "%",
     "Mayor que 0 y hasta el riesgo total",
     limitEffect,
@@ -116,7 +118,7 @@ export const futuresFields = {
   ),
   minQuoteVolume: field(
     "Volumen diario mínimo",
-    "Piso de volumen cotizado 24 h para observar un contrato: 5.000.000 por defecto. Spread, funding, datos y filtros siguen siendo obligatorios; LIVE valida además la profundidad para la orden.",
+    "Piso de volumen cotizado 24 h para observar un contrato: 5.000.000 por defecto. No sustituye spread, funding ni la validación de profundidad de la orden en PAPER y LIVE.",
     "moneda / 24 h",
     "Desde 5.000.000",
     "Aumentarlo exige más liquidez y reduce el universo.",
@@ -130,7 +132,7 @@ export const futuresFields = {
   ),
   maxFundingAbs: field(
     "Funding máximo absoluto",
-    "Máximo costo de funding admitido al evaluar entradas.",
+    "Máxima magnitud de la tasa de funding por período, tanto positiva como negativa, admitida por el scanner.",
     "%",
     "Mayor o igual que 0",
     "Reducirlo excluye contratos con funding más alto.",
@@ -145,7 +147,7 @@ export const futuresFields = {
   ),
   scanMinutes: field(
     "Intervalo de escaneo",
-    "Tiempo entre actualizaciones del universo de contratos.",
+    "Tiempo entre actualizaciones del universo de contratos. El runtime aplica un piso de un minuto, aunque se guarde un intervalo menor.",
     "min",
     "Mayor que 0 y hasta 1.440",
     "Un intervalo mayor reduce consultas; uno menor actualiza más seguido.",
@@ -159,35 +161,35 @@ export const futuresFields = {
   ),
   opportunityTtlMinutes: field(
     "Vigencia de una señal",
-    "Tiempo máximo de una oportunidad antes de volver a exigir evidencia nueva.",
+    "Vigencia desde la detección original, sin renovación por revalidar. Un valor cero usa la referencia de cinco minutos del runtime.",
     "min",
     "Mayor que 0",
     "Una vigencia mayor conserva señales más tiempo, siempre con revalidación.",
   ),
   paperFeePct: field(
     "Comisión simulada",
-    "Costo de comisión aplicado a cada ejecución PAPER.",
+    "Tasa aplicada a cada fill PAPER. El admission puede usar una tasa conservadora mayor; accounting registra la comisión simulada del fill.",
     "%",
     "Mayor o igual que 0",
     "Aumentarlo eleva el costo de la simulación; no modifica las comisiones LIVE.",
   ),
   paperSlippagePct: field(
-    "Deslizamiento simulado",
-    "Cambio adverso de precio aplicado a las ejecuciones PAPER.",
+    "Deslizamiento base PAPER",
+    "Componente base del cambio adverso de precio PAPER, al que se suma el componente adaptativo de mercado.",
     "%",
     "Mayor o igual que 0",
     "Aumentarlo vuelve la simulación más exigente.",
   ),
   paperAdaptiveSlippageMaxPct: field(
     "Deslizamiento adaptativo máximo",
-    "Límite de deslizamiento simulado según condiciones del mercado.",
+    "Techo del componente adaptativo PAPER calculado con spread, volumen y volatilidad. Se suma al deslizamiento base; no limita el deslizamiento total.",
     "%",
     "Mayor o igual que 0",
     "Un techo mayor admite más costo adverso en PAPER.",
   ),
   liveFeeEstimatePct: field(
     "Reserva estimada para comisiones",
-    "Estimación preventiva del tamaño LIVE; la contabilidad utiliza comisiones reales confirmadas.",
+    "Tasa conservadora por ejecución usada en economics y reservas LIVE. El admission respeta además el piso canónico; accounting usa fees confirmadas.",
     "%",
     "Mayor que 0 y hasta 1",
     "Aumentarlo reserva más capital antes de conocer las ejecuciones.",
@@ -256,14 +258,14 @@ export const futuresFields = {
   ),
   dynamicScoreEnabled: field(
     "Evaluación adaptativa",
-    "Utiliza la evaluación productiva de calidad de señal según su contexto.",
+    "Calcula calidad contextual de setup, estructura, momentum, volumen y volatilidad. Desactivado usa referencias neutras; no omite triggers ni Risk.",
     "activado / desactivado",
     "Dos opciones",
     "Activarlo permite la evaluación contextual existente.",
   ),
   useRelativeAtr: field(
     "Volatilidad relativa",
-    "Compara la volatilidad con el comportamiento reciente del contrato.",
+    "Selecciona ATR relativo o absoluto para el contexto de volatilidad y Score. Puede cambiar la clasificación HIGH_VOL; sus umbrales se conservan.",
     "activado / desactivado",
     "Dos opciones",
     "Activarlo utiliza la comparación contextual de volatilidad.",
@@ -276,129 +278,99 @@ export const futuresFields = {
     "Activarlo mantiene los controles de confianza de la lógica productiva.",
   ),
 };
-const strategyLabels = {
-  minScore: "Score mínimo de la estrategia",
-  recoveryFreshnessMinutes: "Vigencia máxima de recuperación",
-  enabled: "Estrategia habilitada",
-  overbought: "RSI de sobrecompra",
-  oversold: "RSI de sobreventa",
-  dynamicEnabled: "Umbrales adaptativos",
-  fixedTrail: "Confirmación RSI fija",
-  shortMediumThreshold: "Umbral RSI intermedio SHORT",
-  shortExtremeThreshold: "Umbral RSI extremo SHORT",
-  longMediumThreshold: "Umbral RSI intermedio LONG",
-  longExtremeThreshold: "Umbral RSI extremo LONG",
-  trailMin: "Confirmación RSI mínima",
-  trailMed: "Confirmación RSI intermedia",
-  trailMax: "Confirmación RSI máxima",
-  extremeValidityMinutes: "Vigencia del extremo RSI",
-  cooldownMinutes: "Espera entre señales",
-  stopAtrBuffer: "Margen del Stop Loss",
-  targetR: "Objetivo de beneficio",
-  partialAtR: "Nivel de cierre parcial",
-  partialFraction: "Porción del cierre parcial",
-  breakEvenAtR: "Nivel para proteger la entrada",
-  trailingMode: "Tipo de Stop dinámico",
-  trailingAtR: "Nivel para activar Stop dinámico",
-  trailingAtr: "Distancia del Stop dinámico",
-  timeStopHours: "Tiempo máximo de operación",
-  confirmationMode: "Confirmación de la señal",
-  confirmationSeconds: "Tiempo de confirmación",
-  minVolumePaceElapsedSeconds: "Observación mínima del volumen",
-  exitMode: "Gestión de salida",
-  safetyTargetR: "Objetivo de seguridad",
-  pullbackAtr: "Distancia máxima del retroceso",
-  recoveryRsiLong: "Referencia RSI LONG",
-  recoveryRsiShort: "Referencia RSI SHORT",
-  minParticipationRatio: "Participación mínima",
-  minVolumeRatio: "Referencia de calidad de volumen",
-  requireStructuralSwing: "Exigir estructura del precio",
-  allowEma50StructureFallback: "Permitir estructura alternativa EMA 50",
-  minPullbackDepthAtr: "Profundidad mínima del retroceso",
-  minPullbackDurationSeconds: "Duración mínima del retroceso",
-  maxCompression: "Compresión máxima del rango",
-  maxExtensionAtr: "Extensión máxima de ruptura",
-  minExtensionAtr: "Extensión mínima de ruptura",
-  viabilityCloseLocation: "Cierre mínimo viable de ruptura",
-  maxRangePositionLong: "Posición máxima en rango LONG",
-  minRangePositionShort: "Posición mínima en rango SHORT",
-  minAtrExpansionRatio: "Referencia de expansión ATR",
-  minBodyToRange: "Referencia de cuerpo de vela",
-  minCloseLocation: "Referencia de ubicación de cierre",
+// Explicit metadata; input bounds remain supplied by /api/config.
+const strategyMetadata = {
+  enabled: ["Estrategia habilitada", "Permite nuevas oportunidades; no altera la gestión de posiciones abiertas.", "boolean", "activado / desactivado"],
+  minScore: ["Score mínimo de la estrategia", "Calidad mínima revalidada antes de ejecutar. No sustituye el trigger estructural, economics ni Risk.", "number", "puntos / 100"],
+  recoveryFreshnessMinutes: ["Vigencia máxima de recuperación", "Edad máxima del recovery real del pullback, también durante la espera de micro continuación. Al vencer exige una tesis nueva.", "number", "min"],
+  pullbackAtr: ["Distancia máxima del retroceso", "Máxima separación respecto de EMA20 en 15m, normalizada por ATR15m. Se revalida con el precio ejecutable actual.", "number", "ATR15m"],
+  recoveryRsiLong: ["Referencia RSI LONG", "Referencia RSI 5m para puntuar el recovery LONG; no es un umbral obligatorio de entrada.", "number", "RSI"],
+  recoveryRsiShort: ["Referencia RSI SHORT", "Referencia RSI 5m para puntuar el recovery SHORT; no es un umbral obligatorio de entrada.", "number", "RSI"],
+  minVolumeRatio: ["Referencia de calidad de volumen", "Referencia del volumen para Score. El piso obligatorio de participación se configura por separado.", "number", "veces"],
+  minParticipationRatio: ["Participación mínima", "Piso obligatorio del volume pace respecto del volumen medio 5m; usa la última vela cerrada si la actual aún no es fiable.", "number", "veces"],
+  minVolumePaceElapsedSeconds: ["Observación mínima del volumen", "Tiempo de la vela 5m necesario para usar su volume pace; antes se utiliza evidencia de la última vela cerrada.", "number", "s"],
+  requireStructuralSwing: ["Exigir HL/LH confirmado", "Exige Higher Low para LONG o Lower High para SHORT. Desactivarlo no habilita por sí solo el fallback EMA50 ni elimina la estructura exclusiva obligatoria.", "boolean", "activado / desactivado"],
+  requireLocalMomentumAlignment: ["Exigir pendiente EMA20 15m alineada", "LONG exige pendiente EMA20 15m positiva; SHORT, negativa. Obligatorio en la policy actual; la pendiente 5m sólo es telemetría.", "boolean", "activado / desactivado"],
+  requireUnambiguousStructure: ["Exigir estructura HL/LH exclusiva", "LONG exige Higher Low sin Lower High simultáneo; SHORT exige Lower High sin Higher Low. Obligatorio en la policy actual.", "boolean", "activado / desactivado"],
+  allowEma50StructureFallback: ["Permitir estructura alternativa EMA50", "Autoriza el fallback direccional EMA50 cuando falta el swing exigido. No omite los demás requisitos estructurales; desactivado por defecto.", "boolean", "activado / desactivado"],
+  minPullbackDepthAtr: ["Profundidad mínima del retroceso", "Corrección mínima observada antes del recovery, normalizada por ATR15m.", "number", "ATR15m"],
+  minPullbackDurationSeconds: ["Duración mínima del retroceso", "Tiempo mínimo observado entre el inicio del pullback y su recovery posterior.", "number", "s"],
+  confirmationMode: ["Fuente de evaluación de señal", "Selecciona evaluación continua o vela 5m cerrada para el setup. La opción estructural también usa evaluación continua. La confirmación 1m canónica sigue siendo obligatoria.", "enum", "opción"],
+  confirmationSeconds: ["Persistencia mínima del setup", "Debounce de condiciones válidas, en paralelo con la evidencia 1m. El tiempo transcurrido por sí solo nunca autoriza la entrada.", "number", "s"],
+  maxCompression: ["Compresión máxima del rango", "Máximo cociente entre la amplitud media de las últimas 5 velas y las 15 anteriores del rango previo 20×15m.", "number", "coeficiente"],
+  minExtensionAtr: ["Extensión mínima de ruptura", "Distancia mínima más allá del nivel roto en ATR5m. También delimita la zona de retest; se revalida antes de entrar.", "number", "ATR5m"],
+  maxExtensionAtr: ["Extensión máxima de ruptura", "Máxima distancia desde el nivel roto en ATR5m. Distinta de la amplitud de la vela: >2 ATR exige retest/reclaim, no rechazo absoluto.", "number", "ATR5m"],
+  viabilityCloseLocation: ["Cierre mínimo viable de ruptura", "Piso obligatorio de ubicación favorable en la vela 5m: hacia el máximo en LONG y hacia el mínimo en SHORT.", "number", "coeficiente"],
+  minCloseLocation: ["Referencia de ubicación de cierre", "Referencia de calidad para Score de la ubicación favorable en la vela 5m; no sustituye el piso de viabilidad.", "number", "coeficiente"],
+  minBodyToRange: ["Referencia de cuerpo de vela", "Referencia para Score: cuerpo absoluto dividido por amplitud de vela 5m. No añade un gate de cuerpo en acceptance 1m.", "number", "coeficiente"],
+  minAtrExpansionRatio: ["Referencia de expansión ATR", "Referencia para Score del ATR5m respecto de su media reciente; no mide la amplitud conocida de la vela actual.", "number", "veces"],
+  oversold: ["RSI de sobreventa", "RSI 5m igual o inferior arma un extremo LONG en RANGE. La entrada exige reversión de precio 1m y ruptura de su high.", "number", "RSI"],
+  overbought: ["RSI de sobrecompra", "RSI 5m igual o superior arma un extremo SHORT en RANGE. La entrada exige reversión de precio 1m y ruptura de su low.", "number", "RSI"],
+  dynamicEnabled: ["Referencia RSI adaptativa", "Adapta la recuperación RSI descriptiva a la profundidad del extremo. No cambia sobrecompra/sobreventa ni convierte RSI recovery en trigger.", "boolean", "activado / desactivado"],
+  fixedTrail: ["Recuperación RSI descriptiva fija", "Referencia en puntos RSI cuando la referencia adaptativa está desactivada; no es un gate de entrada.", "number", "puntos RSI"],
+  shortMediumThreshold: ["Umbral RSI intermedio SHORT", "Extremo RSI desde el cual se registra la referencia descriptiva intermedia SHORT.", "number", "RSI"],
+  shortExtremeThreshold: ["Umbral RSI extremo SHORT", "Extremo RSI desde el cual se registra la referencia descriptiva máxima SHORT.", "number", "RSI"],
+  longMediumThreshold: ["Umbral RSI intermedio LONG", "Extremo RSI por debajo del cual se registra la referencia descriptiva intermedia LONG.", "number", "RSI"],
+  longExtremeThreshold: ["Umbral RSI extremo LONG", "Extremo RSI por debajo del cual se registra la referencia descriptiva máxima LONG.", "number", "RSI"],
+  trailMin: ["Recuperación RSI descriptiva mínima", "Referencia en puntos RSI para un extremo normal; la reversión de precio sigue siendo el trigger.", "number", "puntos RSI"],
+  trailMed: ["Recuperación RSI descriptiva intermedia", "Referencia en puntos RSI para un extremo intermedio; no exige recuperar esta cantidad para entrar.", "number", "puntos RSI"],
+  trailMax: ["Recuperación RSI descriptiva máxima", "Referencia en puntos RSI para un extremo profundo; no exige recuperar esta cantidad para entrar.", "number", "puntos RSI"],
+  extremeValidityMinutes: ["Vigencia del extremo RSI", "Edad máxima desde el arming original. Un extremo más profundo renueva la evidencia micro, sin renovar esta vigencia.", "number", "min"],
+  cooldownMinutes: ["Espera RSI tras cierre", "Espera del estado RSI tras cerrar una posición del contrato, de cualquier estrategia, antes de armar otro extremo MR. Cero usa la espera global.", "number", "min"],
+  maxRangePositionLong: ["Posición máxima en rango LONG", "Máxima fracción (precio − mínimo) / amplitud para LONG. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
+  minRangePositionShort: ["Posición mínima en rango SHORT", "Mínima fracción (precio − mínimo) / amplitud para SHORT. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
+  stopAtrBuffer: ["Margen del Stop Loss", "Buffer ATR15m añadido al swing TP/MR o nivel roto BO. MR conserva además su distancia mínima canónica.", "number", "ATR15m"],
+  targetR: ["Objetivo de beneficio", "Target fijo como múltiplo del riesgo inicial al Stop. MR utiliza el midpoint del rango, no este parámetro.", "number", "R"],
+  exitMode: ["Gestión de salida", "Objetivo fijo o target protector distante para PARTIAL_RUNNER. No cambia los niveles de parcial, BE o trailing.", "enum", "opción"],
+  safetyTargetR: ["Objetivo de seguridad", "Target protector usado sólo en PARTIAL_RUNNER de TP/BO; no está activo con objetivo fijo.", "number", "R"],
+  partialAtR: ["Nivel de cierre parcial", "Movimiento favorable en R de precio requerido para habilitar el cierre parcial.", "number", "R"],
+  partialFraction: ["Porción del cierre parcial", "Porcentaje de cantidad cerrado al alcanzar el nivel parcial, sujeto a filtros de ejecución.", "number", "%"],
+  breakEvenAtR: ["Nivel para proteger la entrada", "Movimiento favorable en R de precio que habilita llevar el Stop a entrada segura, respetando la secuencia de gestión.", "number", "R"],
+  trailingMode: ["Tipo de Stop dinámico", "SWING usa estructura 15m con buffer canónico; ATR usa el múltiplo configurado; R_BASED bloquea ganancias por escalones de R.", "enum", "opción"],
+  trailingAtR: ["Nivel para activar Stop dinámico", "Movimiento favorable en R de precio necesario para evaluar mejoras del Stop dinámico.", "number", "R"],
+  trailingAtr: ["Distancia del Stop dinámico ATR", "Múltiplo ATR15m del trailing en modo ATR. No se usa en SWING ni R_BASED.", "number", "ATR15m"],
+  timeStopHours: ["Plazo de evaluación temporal", "Pasado este tiempo se cierra sólo si el R actual de precio es menor que 0,25; no es una duración máxima absoluta.", "number", "h"],
 };
-const strategyHelp = {
-  minScore: "Calidad mínima para admitir esta estrategia. Se revalida antes de ejecutar; los límites de riesgo y ejecución siguen siendo obligatorios.",
-  recoveryFreshnessMinutes: "Edad máxima desde el evento real de recuperación del pullback. Vencerlo descarta esa tesis y exige una corrección y recuperación nuevas; no modifica posiciones abiertas.",
-  minPullbackDurationSeconds: "Tiempo mínimo entre el inicio observado de la corrección y su recuperación posterior.",
-  targetR:
-    "Beneficio objetivo como múltiplo de la pérdida planificada al Stop.",
-  partialFraction:
-    "Porción de la posición que se cierra al alcanzar el nivel parcial.",
-  stopAtrBuffer: "Distancia adicional del Stop medida en volatilidad ATR.",
-  exitMode:
-    "Objetivo fijo o cierre parcial seguido de gestión de la parte restante.",
-  confirmationMode: "Evidencia necesaria antes de admitir una entrada.",
-  safetyTargetR:
-    "Objetivo protector de la parte restante cuando se utiliza gestión parcial.",
-  minParticipationRatio: "Piso de participación: por debajo no existe un trigger utilizable. No busca exigir volumen excepcional.",
-  minVolumeRatio: "Por encima del mínimo de participación, el volumen modifica el score sin invalidar por sí solo el setup.",
-  requireStructuralSwing:
-    "Requiere una estructura de precio compatible con la entrada.",
-  minCloseLocation:
-    "Referencia de calidad del cierre favorable dentro de la vela; por encima del piso viable, modifica Score.",
-  viabilityCloseLocation: "Piso de cierre favorable: LONG cerca de la parte superior, SHORT cerca de la inferior. No añade una penalización de Score.",
-  minExtensionAtr: "Distancia mínima más allá del nivel roto, medida en ATR5m. Se verifica nuevamente con datos actuales antes de ejecutar.",
-  maxRangePositionLong: "LONG debe originarse en la parte inferior del rango 15m vigente: (precio − mínimo) / amplitud. El centro no es un setup viable.",
-  minRangePositionShort: "SHORT debe originarse en la parte superior del rango 15m vigente. Se recalcula con el precio y rango actuales antes de ejecutar.",
+const managementKeys = new Set(["stopAtrBuffer", "targetR", "partialAtR", "partialFraction", "breakEvenAtR", "trailingMode", "trailingAtR", "trailingAtr", "timeStopHours", "exitMode", "safetyTargetR"]);
+export const strategySections = [
+  ["Entrada y setup", key => !managementKeys.has(key) && !key.startsWith("confirmation")],
+  ["Confirmación", key => key.startsWith("confirmation")],
+  ["Stop y target", key => ["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR"].includes(key)],
+  ["Gestión de posición", key => managementKeys.has(key) && !["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR"].includes(key)],
+];
+export const strategyFlowHelp = {
+  TREND_PULLBACK: "Recovery válido → vela 1m cerrada direccional → ruptura de su high/low → revalidación. La pendiente EMA20 5m sólo es telemetría.",
+  BREAKOUT: "Ruptura → acceptance 1m o retest/reclaim → revalidación. Si la vela 5m conocida supera 2 ATR, se exige retest/reclaim. El debounce no confirma por sí solo.",
+  MEAN_REVERSION: "RSI arma el extremo en RANGE; una vela 1m cerrada y la ruptura de su high/low confirman la reversión de precio. RSI recovery es descriptiva. Target: midpoint del rango congelado.",
 };
-export function strategyField(key, value) {
-  const unit =
-    key === "minScore" ? "puntos / 100" : /Ratio|Compression|Location|BodyToRange/.test(key) ? "coeficiente" : key === "partialFraction"
-      ? "%"
-      : key.endsWith("Seconds")
-        ? "s"
-        : key.endsWith("Minutes")
-          ? "min"
-          : key.endsWith("Hours")
-            ? "h"
-            : /AtR|TargetR|targetR/.test(key)
-              ? "R"
-              : /Atr|atr/i.test(key)
-                ? "ATR"
-                : typeof value === "boolean"
-                  ? "activado / desactivado"
-                  : /Rsi|Threshold|Trail|overbought|oversold/i.test(key)
-                    ? "RSI"
-                    : typeof value === "number"
-                      ? "coeficiente"
-                      : "opción";
-  return field(
-    strategyLabels[key] || "Control de estrategia",
-    strategyHelp[key] ||
-      `Define ${String(strategyLabels[key] || "este control").toLowerCase()} dentro de la estrategia.`,
-    unit,
-    unit === "%"
-      ? "Mayor que 0 y menor que 100"
-      : typeof value === "boolean"
-        ? "Dos opciones"
-        : typeof value === "string"
-          ? "Opciones disponibles"
-          : {
-              confirmationSeconds: "1 a 300 s",
-              minVolumePaceElapsedSeconds: "30 a 300 s",
-              minPullbackDepthAtr: "0,1 a 5 ATR",
-              minPullbackDurationSeconds: "1 a 3.600 s",
-              minScore: "1 a 100 puntos",
-              recoveryFreshnessMinutes: "1 a 60 min",
-              minAtrExpansionRatio: "0,1 a 5",
-              minBodyToRange: "0,1 a 1",
-              minCloseLocation: "0,5 a 1",
-              safetyTargetR: "Desde el objetivo hasta 20 R",
-            }[key] ||
-            "Valor numérico; se valida su coherencia con la gestión de salida",
-    typeof value === "number"
-      ? "Aumentarlo eleva este umbral o distancia; reducirlo lo disminuye. Se conservan los demás controles de entrada y riesgo."
-      : "La selección modifica únicamente este comportamiento de la estrategia.",
-    key === "partialFraction" ? 100 : 1,
-  );
+export function strategyEntries(name, policy, include = () => true) {
+  return Object.entries(policy)
+    .filter(([key]) => !(name === "MEAN_REVERSION" && ["targetR", "safetyTargetR", "weakTrendAllowed"].includes(key)) && include(key))
+    .sort(([ka, a], [kb, b]) => ka === "enabled" ? -1 : kb === "enabled" ? 1 : Number(typeof b === "boolean") - Number(typeof a === "boolean"));
+}
+export function strategyField(key, value, name) {
+  const definition = strategyMetadata[key];
+  if (!definition) return {label: `Parámetro no reconocido (${key})`, description: "Campo inesperado sin metadata verificada. No se puede editar desde esta pantalla.", unit: "—", type: typeof value, explicit: false, readOnly: true};
+  const [label, description, type, unit] = definition;
+  return {...field(label, description, unit, "", "", key === "partialFraction" ? 100 : 1), type,
+    readOnly: ["requireLocalMomentumAlignment", "requireUnambiguousStructure"].includes(key)};
+}
+export const rootSections = {
+  risk: ["maxRiskPerTradePct", "maxTotalOpenRiskPct", "maxOpenPositions", "maxLeverage"],
+  riskAdvanced: ["maxDailyLossPct", "maxWeeklyLossPct", "maxDrawdownPct", "maxDirectionalRiskPct", "maxStrategyRiskPct", "maxCorrelatedRiskPct", "maxSymbolRiskPct", "minimumEffectiveRiskFraction", "correlationThreshold", "liquidationSafetyMultiple"],
+  scanner: ["topN", "watchN", "minQuoteVolume", "maxSpreadPct", "maxFundingAbs", "scanMinutes", "watchMinResidenceMinutes", "symbolCooldownMinutes", "opportunityTtlMinutes"],
+  learning: ["minScore", "minimumSampleSize", "learningWindowTrades", "learningHalfLifeDays", "regimeMinSeparationAtr", "regimeMinEfficiency", "regimeMinTimeframeEfficiency", "dynamicScoreEnabled", "useRelativeAtr", "learningConfidenceAware"],
+  paper: ["paperFeePct", "paperSlippagePct", "paperAdaptiveSlippageMaxPct"],
+  live: ["liveFeeEstimatePct"],
+};
+export const generalFields = {
+  reinvestmentMode: {label: "Reinversión de beneficios", description: "Determina si los beneficios netos realizados amplían el capital operativo autorizado.", type: "enum", unit: "opción", explicit: true},
+  riskProfile: {label: "Perfil de riesgo", description: "Aplica límites a nuevas entradas y exposición, conservando la policy de las posiciones existentes.", type: "enum", unit: "perfil", explicit: true},
+  whitelist: {label: "Contratos permitidos", description: "Vacío permite todos los contratos que cumplan los filtros.", type: "list", unit: "símbolos separados por coma", explicit: true},
+  blacklist: {label: "Contratos excluidos", description: "Contratos que nunca deben admitirse.", type: "list", unit: "símbolos separados por coma", explicit: true},
+  settlementAsset: {label: "Moneda de liquidación", description: "Moneda del capital y resultados de Futuros. Cambiarla requiere no tener posiciones propias abiertas.", type: "enum", unit: "moneda", explicit: true},
+};
+export function policyPatch(draft, current) {
+  const paths = ["allocatedCapital", "reinvestmentMode", "riskProfile", "whitelist", "blacklist", ...Object.values(rootSections).flat(), "strategyPolicies"];
+  return Object.fromEntries(paths.filter(key => JSON.stringify(draft[key]) !== JSON.stringify(current[key])).map(key => [key, draft[key]]));
 }

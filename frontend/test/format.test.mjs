@@ -103,6 +103,79 @@ test('scanner inputs share backend maxima and enforce Watch within Top without c
   assert.equal(schema.futuresFields.topN.range,'1 a 100');assert.equal(schema.futuresFields.watchN.range,'1 a 25; no mayor al universo');
 });
 
+test('every rendered canonical setting has explicit metadata, correct type, and one full policy path',async()=>{
+  const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
+  const schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const require=createRequire(import.meta.url),p=require('../../backend/src/services/policy').factoryPolicy();
+  for(const mode of ['PAPER','LIVE']){
+    const root=['allocatedCapital',...Object.entries(schema.rootSections).filter(([section])=>section!==(mode==='PAPER'?'live':'paper')).flatMap(([,keys])=>keys)];
+    const fields=root.map(key=>({path:key,value:p[key],meta:schema.futuresFields[key]}));
+    fields.push(...Object.entries(schema.generalFields).map(([key,meta])=>({path:key,value:key==='settlementAsset'?'USDT':p[key],meta})));
+    for(const [name,policy] of Object.entries(p.strategyPolicies)){
+      for(const [,include] of schema.strategySections){
+        fields.push(...schema.strategyEntries(name,policy,include).map(([key,value])=>({path:`strategyPolicies.${name}.${key}`,value,meta:schema.strategyField(key,value,name)})));
+      }
+    }
+    assert.equal(new Set(fields.map(f=>f.path)).size,fields.length,mode+' duplicate binding / React key / form name');
+    for(const {path,value,meta} of fields){
+      assert.ok(meta?.explicit,path+' missing metadata');
+      assert.ok(meta.label.length>3,path);assert.ok(meta.description.length>20,path);assert.ok(meta.unit,path);
+      assert.doesNotMatch(meta.label,/Control de estrategia/);assert.doesNotMatch(meta.description,/^Define |dentro de la estrategia\./);
+      assert.equal(meta.type,typeof value==='string'?'enum':Array.isArray(value)?'list':typeof value,path+' type');
+    }
+    for(const [name,policy] of Object.entries(p.strategyPolicies))assert.equal(schema.strategyEntries(name,policy)[0][0],'enabled');
+  }
+  const a=schema.strategyField('requireLocalMomentumAlignment',true,'TREND_PULLBACK'),b=schema.strategyField('requireUnambiguousStructure',true,'TREND_PULLBACK');
+  assert.equal(a.label,'Exigir pendiente EMA20 15m alineada');assert.match(a.description,/15m positiva/);assert.match(a.description,/5m sólo es telemetría/);
+  assert.equal(b.label,'Exigir estructura HL/LH exclusiva');assert.match(b.description,/sin Lower High/);assert.ok(a.readOnly&&b.readOnly);
+  assert.equal(schema.strategyField('unexpected',true).explicit,false);assert.equal(schema.strategyField('unexpected',true).readOnly,true);
+});
+
+test('configuration copy and units describe the current algorithms without exposing algorithm knobs',async()=>{
+  const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
+  const s=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const require=createRequire(import.meta.url),p=require('../../backend/src/services/policy').factoryPolicy();
+  assert.match(s.strategyFlowHelp.BREAKOUT,/acceptance 1m o retest\/reclaim/);assert.match(s.strategyFlowHelp.BREAKOUT,/supera 2 ATR, se exige retest/);
+  assert.match(s.strategyField('confirmationSeconds',10).description,/por sí solo nunca autoriza/);
+  assert.match(s.strategyFlowHelp.TREND_PULLBACK,/ruptura de su high\/low/);assert.match(s.strategyFlowHelp.MEAN_REVERSION,/RSI arma/);
+  assert.match(s.strategyField('dynamicEnabled',true).description,/No cambia sobrecompra\/sobreventa/);
+  assert.match(s.strategyField('trailMax',9).description,/no exige/);
+  assert.equal(s.strategyEntries('MEAN_REVERSION',{...p.strategyPolicies.MEAN_REVERSION,targetR:1.6}).some(([key])=>['targetR','safetyTargetR'].includes(key)),false);
+  for(const key of ['stopAtrBuffer','pullbackAtr','minPullbackDepthAtr','trailingAtr'])assert.equal(s.strategyField(key,1).unit,'ATR15m',key);
+  for(const key of ['minExtensionAtr','maxExtensionAtr'])assert.equal(s.strategyField(key,1).unit,'ATR5m',key);
+  for(const key of ['partialAtR','breakEvenAtR','trailingAtR','targetR','safetyTargetR'])assert.equal(s.strategyField(key,1).unit,'R',key);
+  assert.equal(s.strategyField('minRangePositionShort',.65).unit,'fracción del rango');assert.equal(s.strategyField('trailMax',9).unit,'puntos RSI');
+  assert.equal(s.strategyField('partialFraction',.33).scale,100);assert.equal(s.futuresFields.maxFundingAbs.scale,100);
+  assert.match(s.futuresFields.paperAdaptiveSlippageMaxPct.description,/no limita el deslizamiento total/);
+  assert.match(s.futuresFields.minQuoteVolume.description,/PAPER y LIVE/);
+  assert.match(s.futuresFields.useRelativeAtr.description,/Puede cambiar la clasificación HIGH_VOL/);
+  assert.match(s.strategyField('cooldownMinutes',20).description,/de cualquier estrategia/);
+  const limits=require('../../backend/src/services/policy-validation');
+  assert.deepEqual(inputLimits(limits.strategyLimits.partialFraction,{},100),{min:0,max:100,minExclusive:true,maxExclusive:true,integer:undefined});
+  assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).max,28);
+  assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).maxExclusive,true);
+  assert.equal(Object.keys(s.generalFields).some(key=>key in p.algorithmContract||/shadow/i.test(key)),false);
+});
+
+test('settings payload preserves numbers, booleans and aliases without sending runtime/copy metadata',async()=>{
+  const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
+  const s=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const require=createRequire(import.meta.url),{factoryPolicy,mergePolicy,policyFingerprint}=require('../../backend/src/services/policy');
+  const p=factoryPolicy(),before=structuredClone(p),draft=structuredClone(p);
+  draft.maxFundingAbs=.00123456789;draft.dynamicScoreEnabled=false;draft.reinvestmentMode='OFF';draft.whitelist=['BTCUSDT'];
+  draft.strategyPolicies.TREND_PULLBACK.minScore=61;draft.strategyPolicies.BREAKOUT.enabled=false;draft.strategyPolicies.TREND_PULLBACK.partialFraction=.34;
+  const patch=JSON.parse(JSON.stringify(s.policyPatch(draft,p)));
+  require('../../backend/src/services/policy-context').validatePolicyPayload({policy:patch},p,'PAPER');
+  const reloaded=mergePolicy({...p,...patch});require('../../backend/src/services/policy-validation').validateRiskPolicy(reloaded);
+  for(const key of Object.keys(patch))assert.deepEqual(reloaded[key],draft[key],key);
+  assert.equal(typeof reloaded.dynamicScoreEnabled,'boolean');assert.equal(typeof reloaded.maxFundingAbs,'number');assert.equal(typeof reloaded.strategyPolicies.TREND_PULLBACK.partialFraction,'number');
+  assert.equal('exitRules' in patch,false);assert.equal('algorithmContract' in patch,false);assert.equal('policyFingerprint' in patch,false);
+  assert.deepEqual(s.policyPatch(reloaded,reloaded),{});assert.notEqual(reloaded.policyFingerprint,p.policyFingerprint);
+  const fingerprint=policyFingerprint(p),originalLabel=s.futuresFields.maxFundingAbs.label;
+  s.futuresFields.maxFundingAbs.label='Cambio de copy de prueba';assert.equal(policyFingerprint(p),fingerprint);s.futuresFields.maxFundingAbs.label=originalLabel;
+  assert.deepEqual(factoryPolicy(),before,'UI metadata never changes defaults');assert.deepEqual(p,before);
+});
+
 // data-freshness
 {
 test('last known state becomes stale on failure or 15 seconds without a response, and clears on success', () => {

@@ -2,7 +2,7 @@ import {inputLimits,limitsText} from '../input-limits.mjs';
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useApiResource, useTrading } from "../trading-context";
-import { futuresFields, strategyField } from "../settings-schema";
+import { futuresFields, strategyField, strategyEntries, strategySections, strategyFlowHelp, rootSections, generalFields, policyPatch } from "../settings-schema";
 import { num, bps, elapsed, money } from "../format";
 import {
   PageHeader,
@@ -17,33 +17,19 @@ import {
   NumericInput,
 } from "./ui";
 const optionLabels = {
-  PERSISTENCE: "Persistencia de señal",
-  CANDLE_CLOSE: "Cierre de vela",
-  STRUCTURAL: "Estructura del precio",
+  PERSISTENCE: "Evaluación continua",
+  CANDLE_CLOSE: "Evaluación con vela 5m cerrada",
+  STRUCTURAL: "Evaluación estructural del setup",
   HARD_TARGET: "Objetivo fijo",
   PARTIAL_RUNNER: "Parcial y gestión del remanente",
   SWING: "Estructura del precio",
   ATR: "Volatilidad ATR",
   R_BASED: "Múltiplos del riesgo",
   OFF: "Desactivado",
-  MANUAL: "Reinversión manual",
   AUTOMATIC: "Reinversión automática",
   ISOLATED: "Aislado",
   CROSSED: "Cruzado",
 };
-const managementKeys = new Set([
-  "stopAtrBuffer",
-  "targetR",
-  "partialAtR",
-  "partialFraction",
-  "breakEvenAtR",
-  "trailingMode",
-  "trailingAtR",
-  "trailingAtr",
-  "timeStopHours",
-  "exitMode",
-  "safetyTargetR",
-]);
 const strategyNames = {
   MEAN_REVERSION: "Reversión a la media",
   TREND_PULLBACK: "Retroceso en tendencia",
@@ -70,7 +56,7 @@ export function PolicyField({
   if (!meta) return null;
   const scale = meta.scale || 1,
     current =
-      typeof value === "number" ? Number((value * scale).toFixed(4)) : value,
+      typeof value === "number" ? value * scale : value,
     def = typeof defaults === "number" ? defaults * scale : defaults;
   const bounds=inputLimits(limits,values,scale),range=limitsText(bounds,meta.unit);
   return (
@@ -85,6 +71,7 @@ export function PolicyField({
       {typeof value === "boolean" ? (
         <label className="switch-field">
           <input
+            name={name}
             type="checkbox"
             checked={value}
             disabled={disabled}
@@ -95,6 +82,7 @@ export function PolicyField({
         </label>
       ) : options ? (
         <select
+          name={name}
           aria-label={meta.label}
           value={value}
           disabled={disabled}
@@ -109,6 +97,7 @@ export function PolicyField({
       ) : (
         <div className="input-unit">
           <NumericInput
+            name={name}
             aria-label={meta.label}
             value={current ?? ""}
             disabled={disabled}
@@ -117,6 +106,7 @@ export function PolicyField({
             minExclusive={bounds.minExclusive}
             maxExclusive={bounds.maxExclusive}
             integer={bounds.integer}
+            precision={10}
             onValueChange={(next) => set(next === "" ? "" : next / scale)}
           />
           <span>{meta.unit}</span>
@@ -246,11 +236,7 @@ export function FuturesSettings({ connections }) {
     setBusy(true);
     setError(null);
     try {
-      const patch = Object.fromEntries(
-        Object.entries(draft).filter(
-          ([k, v]) => JSON.stringify(v) !== JSON.stringify(c.policy[k]),
-        ),
-      );
+      const patch = policyPatch(draft, c.policy);
       await api.put("/config", {
         revision: c.revision,
         settlementAsset: asset,
@@ -321,10 +307,12 @@ export function FuturesSettings({ connections }) {
         />
         <div className="form-grid">
           <FormField
-            label="Moneda de liquidación"
-            description="Moneda del capital y resultados de Futuros. El cambio requiere no tener posiciones propias abiertas."
+            label={generalFields.settlementAsset.label}
+            description={generalFields.settlementAsset.description}
           >
             <select
+              name="settlementAsset"
+              aria-label={generalFields.settlementAsset.label}
               disabled={
                 disabled || c.configurationAccess?.canChangeSettlement === false
               }
@@ -336,18 +324,20 @@ export function FuturesSettings({ connections }) {
             </select>
           </FormField>
           <FormField
-            label="Reinversión de beneficios"
-            description="Determina si los beneficios realizados amplían el capital operativo autorizado."
+            label={generalFields.reinvestmentMode.label}
+            description={generalFields.reinvestmentMode.description}
             unit="opción"
-            defaultValue="Automática"
+            defaultValue={optionLabels[strategicDefaults.reinvestmentMode]}
             effect="La reinversión automática amplía el capital operativo con beneficios realizados."
           >
             <select
+              name="reinvestmentMode"
+              aria-label={generalFields.reinvestmentMode.label}
               value={draft.reinvestmentMode || (draft.autoCompound===false ? 'OFF' : 'AUTOMATIC')}
               disabled={disabled}
               onChange={(e) => set("reinvestmentMode", e.target.value)}
             >
-              {["OFF", "MANUAL", "AUTOMATIC"].map((o) => (
+              {["OFF", "AUTOMATIC"].map((o) => (
                 <option key={o} value={o}>
                   {optionLabels[o]}
                 </option>
@@ -389,18 +379,14 @@ export function FuturesSettings({ connections }) {
           label="Perfil de riesgo"
           description="Para guardar el perfil, usá STOP y esperá a que el motor esté Detenido; PAUSE no alcanza. Las posiciones abiertas conservan su policy de entrada: no se recalculan tamaño, leverage, SL/TP ni reglas de salida. El perfil nuevo se aplica a nuevas entradas y a los límites de exposición, contando las posiciones existentes."
           unit="perfil"
-          defaultValue="Moderado"
+          defaultValue={c.riskProfileLabels?.[strategicDefaults.riskProfile]}
         >
           <select
+            name="riskProfile"
             disabled={disabled}
             aria-label="Perfil de riesgo"
-            value={
-              Object.entries(c.riskProfiles || {}).find(([key, values]) =>
-                Object.entries(values).every(
-                  ([k, v]) => Number(draft[k]) === v,
-                ),
-              )?.[0] || "CUSTOM"
-            }
+            value={Object.entries(c.riskProfiles || {}).find(([, values]) =>
+              Object.entries(values).every(([k, v]) => Number(draft[k]) === v))?.[0] || "CUSTOM"}
             onChange={(e) => {
               if (c.riskProfiles[e.target.value])
                 setDraft({
@@ -420,30 +406,14 @@ export function FuturesSettings({ connections }) {
           </select>
         </FormField>
         <div className="form-grid risk-fields">
-          {[
-            "maxRiskPerTradePct",
-            "maxTotalOpenRiskPct",
-            "maxOpenPositions",
-            "maxLeverage",
-          ].map(field)}
+          {rootSections.risk.map(field)}
         </div>
         <AdvancedSection
           title="Límites adicionales"
           description="Pérdidas, concentración y correlación"
         >
           <div className="form-grid">
-            {[
-              "maxDailyLossPct",
-              "maxWeeklyLossPct",
-              "maxDrawdownPct",
-              "maxDirectionalRiskPct",
-              "maxStrategyRiskPct",
-              "maxCorrelatedRiskPct",
-              "maxSymbolRiskPct",
-              "minimumEffectiveRiskFraction",
-              "correlationThreshold",
-              "liquidationSafetyMultiple",
-            ].map(field)}
+            {rootSections.riskAdvanced.map(field)}
           </div>
         </AdvancedSection>
       </Card>
@@ -452,41 +422,21 @@ export function FuturesSettings({ connections }) {
         description="Universo de mercados y frecuencia de observación"
       >
         <div className="form-grid">
-          {[
-            "topN",
-            "watchN",
-            "minQuoteVolume",
-            "maxSpreadPct",
-            "maxFundingAbs",
-            "scanMinutes",
-            "watchMinResidenceMinutes",
-            "symbolCooldownMinutes",
-            "opportunityTtlMinutes",
-          ].map(field)}
+          {rootSections.scanner.map(field)}
         </div>
         <div className="form-grid">
-          {[
-            [
-              "whitelist",
-              "Contratos permitidos",
-              "Vacío permite todos los contratos que cumplan los filtros.",
-            ],
-            [
-              "blacklist",
-              "Contratos excluidos",
-              "Contratos que nunca deben admitirse.",
-            ],
-          ].map(([key, label, help]) => (
+          {["whitelist", "blacklist"].map(key => (
             <FormField
               key={key}
-              label={label}
-              description={help}
+              label={generalFields[key].label}
+              description={generalFields[key].description}
               unit="símbolos separados por coma"
               defaultValue="Vacío"
               effect="La lista limita el universo; no genera nuevas operaciones."
             >
               <input
-                aria-label={label}
+                name={key}
+                aria-label={generalFields[key].label}
                 disabled={disabled}
                 value={(draft[key] || []).join(", ")}
                 placeholder="BTCUSDT, ETHUSDT"
@@ -515,19 +465,12 @@ export function FuturesSettings({ connections }) {
               description={policy.enabled ? "Habilitada" : "Desactivada"}
               key={name}
             >
-              {[
-                ["Entrada y setup", key => !managementKeys.has(key) && !key.startsWith("confirmation")],
-                ["Confirmación", key => key.startsWith("confirmation")],
-                ["Stop y target", key => ["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR"].includes(key)],
-                ["Gestión de posición", key => managementKeys.has(key) && !["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR"].includes(key)],
-              ].map(([section, include]) => <section key={section}><h3>{section}</h3>{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Target: punto medio del rango. Se exige R:R bruto y neto mínimo de 1,5.</p>}<div className="form-grid">
-                {Object.entries(policy)
-                  .filter(([key]) => include(key))
-                  .sort(([, a], [, b]) => Number(typeof b === "boolean") - Number(typeof a === "boolean"))
+              {strategySections.map(([section, include]) => <section key={section}><h3>{section}</h3>{section === "Confirmación" && <p className="muted">{strategyFlowHelp[name]}</p>}{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Target: punto medio del rango. Se exige R:R bruto y neto mínimo de 1,5.</p>}<div className="form-grid">
+                {strategyEntries(name, policy, include)
                   .map(([key, value]) => (
                     <PolicyField
-                      key={key}
-                      name={key}
+                      key={`strategyPolicies.${name}.${key}`}
+                      name={`strategyPolicies.${name}.${key}`}
                       value={value}
                       set={(v) =>
                         set("strategyPolicies", {
@@ -536,10 +479,10 @@ export function FuturesSettings({ connections }) {
                         })
                       }
                       defaults={strategicDefaults.strategyPolicies[name][key]}
-                      meta={strategyField(key, value)}
+                      meta={strategyField(key, value, name)}
                       limits={{...c.strategyLimits?.[key],...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),...(policy.exitMode==="PARTIAL_RUNNER"?c.strategyRunnerLimits?.[key]:{})}}
                       values={policy}
-                      disabled={disabled}
+                      disabled={disabled || strategyField(key, value, name).readOnly || key === "trailingAtr" && policy.trailingMode !== "ATR" || key === "safetyTargetR" && policy.exitMode !== "PARTIAL_RUNNER"}
                       options={
                         typeof value === "string"
                           ? key === "confirmationMode"
@@ -565,18 +508,7 @@ export function FuturesSettings({ connections }) {
         description="Calidad mínima y evidencia histórica"
       >
         <div className="form-grid">
-          {[
-            "minScore",
-            "minimumSampleSize",
-            "learningWindowTrades",
-            "learningHalfLifeDays",
-            "regimeMinSeparationAtr",
-            "regimeMinEfficiency",
-            'regimeMinTimeframeEfficiency',
-            "dynamicScoreEnabled",
-            "useRelativeAtr",
-            "learningConfidenceAware",
-          ].map(field)}
+          {rootSections.learning.map(field)}
         </div>
         {c.factoryPolicy.scoreWeights && <p>Pesos de calidad: {Object.entries(c.factoryPolicy.scoreWeights).map(([name,weight]) => `${name} ${weight}`).join(" · ")}. Total 100.</p>}
       </AdvancedSection>
@@ -590,18 +522,14 @@ export function FuturesSettings({ connections }) {
       >
         {c.mode === "PAPER" ? (
           <div className="form-grid">
-            {[
-              "paperFeePct",
-              "paperSlippagePct",
-              "paperAdaptiveSlippageMaxPct",
-            ].map(field)}
+            {rootSections.paper.map(field)}
           </div>
         ) : (
           <>
             <p>
               La conexión Binance se utiliza para Futures LIVE. No se necesitan permisos de retiro.
             </p>
-            <div className="form-grid">{field("liveFeeEstimatePct")}</div>
+            <div className="form-grid">{rootSections.live.map(field)}</div>
             <Button variant="ghost" onClick={connections}>
               Ver conexiones
             </Button>
@@ -636,10 +564,10 @@ export function FuturesSettings({ connections }) {
       </ConfirmModal>}
       <AdvancedSection
         title="Restaurar referencias"
-        description="Restablece parametros sin borrar capital ni historia"
+        description="Restablece parámetros sin borrar capital ni historia"
       >
         <p>
-          Se conservaran fondos, credenciales, historial y la configuracion del
+          Se conservarán fondos, credenciales, historial y la configuración del
           otro entorno.
         </p>
         <Button
@@ -652,10 +580,10 @@ export function FuturesSettings({ connections }) {
       </AdvancedSection>
       {restore && (
         <ConfirmModal
-          title="Restaurar configuracion Futuros"
+          title="Restaurar configuración Futuros"
           close={() => setRestore(false)}
           loading={busy}
-          confirmLabel="Restaurar parametros"
+          confirmLabel="Restaurar parámetros"
           onConfirm={async () => {
             setBusy(true);
             try {
@@ -675,7 +603,7 @@ export function FuturesSettings({ connections }) {
           }}
         >
           <p>
-            Los valores volveran a sus referencias operativas. El capital
+            Los valores volverán a sus referencias operativas. El capital
             autorizado y los datos financieros se conservan.
           </p>
           {error && <ErrorState error={error} />}

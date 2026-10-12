@@ -4,6 +4,8 @@ Sistema exclusivo de Binance USD-M Futures: contexto válido, setup real, trigge
 
 El producto tiene una sola policy estratégica actual. `npm run setup` / `npm run db:init` crean directamente los defaults documentados aquí; no hay versiones estratégicas seleccionables ni pasos de migración. En Configuración → Estrategias se editan los parámetros de Retroceso en tendencia, Reversión a la media y Ruptura de rango mediante **Guardar cambios**. Cada posición conserva su `policySnapshot` efectivo y su fingerprint: modificar la configuración no altera retroactivamente las posiciones abiertas. Historial y Learning conservan sus contextos de medición, estrategia, régimen, dirección y PAPER/LIVE.
 
+Configuración muestra metadata explícita y unidades para cada campo visible; los nombres de formulario identifican su path completo en la policy. Los requisitos TP `requireLocalMomentumAlignment` (pendiente EMA20 **15m** alineada) y `requireUnambiguousStructure` (HL/LH exclusivo) son obligatorios y se muestran en sólo lectura. La confirmación temporal es debounce: BO requiere acceptance o retest/reclaim, TP micro continuación y MR reversión de precio; los controles de recuperación RSI MR son referencias descriptivas. MR no ofrece `targetR` ni un objetivo de seguridad sin uso: su target es el midpoint congelado. Reinversión ofrece únicamente automática o desactivada, conforme a la validación vigente. Los modelos del algorithm contract y Shadow no tienen controles estratégicos. Cambiar labels/descripciones no cambia el fingerprint ni los defaults.
+
 ## Inicio rápido
 
 Ejecutá los comandos desde la raíz del proyecto. Necesitás **Node.js 20 o superior**, npm y MySQL instalado y en ejecución.

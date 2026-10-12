@@ -19,6 +19,8 @@ const formatSource = await readFile(new URL('../src/format.js', import.meta.url)
 const { money, signedMoney, signedNumber, measurementReturnPct, drawdownDisplayValue, dataTimestamp, pnlTone, date } = await import(`data:text/javascript;base64,${Buffer.from(formatSource).toString('base64')}`);
 const errorsSource = await readFile(new URL('../src/errors.js', import.meta.url), 'utf8');
 const { presentStartError } = await import(`data:text/javascript;base64,${Buffer.from(errorsSource).toString('base64')}`);
+const settingsSource = await readFile(new URL('../src/settings-schema.js', import.meta.url), 'utf8');
+const settingsSchema = await import(`data:text/javascript;base64,${Buffer.from(settingsSource).toString('base64')}`);
 test(
   "navigation, market presentation, controls and responsive layouts",
   { timeout: 240000 },
@@ -214,9 +216,11 @@ test(
                   if(patch.resetInitialBalance===true)Object.assign(f.capital,{accountingGeneration:2,initialEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,netPnl:0,accumulatedPnl:0,feesAccumulated:0,fundingAccumulated:0,closedNetPnlToday:0,peakBotEquity:patch.policy?.allocatedCapital ?? f.policy.allocatedCapital,currentDrawdownUsd:0,currentDrawdownPct:0});
                   if(patch.policy?.strategyPolicies){
                     strategyConfigWrites.push(patch);
+                  }
+                  if(patch.policy){
+                    require('../../backend/src/services/policy-context').validatePolicyPayload(patch,f.policy,f.mode);
                     f.policy=require('../../backend/src/services/policy').mergePolicy({...f.policy,...patch.policy});
                   }
-                  if(patch.policy?.allocatedCapital!=null)f.policy={...f.policy,allocatedCapital:patch.policy.allocatedCapital};
                 }
                 if (u.pathname === "/api/config")
                   value = {
@@ -224,6 +228,8 @@ test(
                     telegram:connectionsConfigured?{credentialsConfigured:true,enabled:true,chatIdMasked:'••••1234',lastVerifiedAt:at}:{credentialsConfigured:false},
                     policyLimits:require("../../backend/src/services/policy-validation").policyLimits,
                     strategyLimits:require("../../backend/src/services/policy-validation").strategyLimits,
+                    strategyRsiLimits:require("../../backend/src/services/policy-validation").rsiBounds,
+                    strategyRunnerLimits:require("../../backend/src/services/policy-validation").runnerLimits,
                     mode: f.mode,
                     state: f.state,
                     configurationAccess: { editable: f.state === 'STOPPED', reason: f.state === 'STOPPED' ? null : 'Usá STOP para editar; PAUSE no alcanza.' },
@@ -607,6 +613,11 @@ test(
           assert.equal(await evaluate('[...document.querySelectorAll("select")].some(e=>[...e.options].some(o=>o.value==="3.2"||o.value==="3.3"))'),false,'configuration has no version selector');
           assert.equal(await evaluate('[...document.querySelectorAll("button")].some(e=>e.textContent.includes("Cargar estrategia"))'),false);
           assert.equal(strategyConfigWrites.length,0,'opening settings never writes configuration');
+          assert.equal(await evaluate('document.body.innerText.includes("Control de estrategia")'),false);
+          assert.equal(await evaluate('document.body.innerText.includes("Define este control")'),false);
+          assert.equal(await evaluate('[...document.querySelectorAll(".content input[name],.content select[name]")].map(e=>e.name).length===new Set([...document.querySelectorAll(".content input[name],.content select[name]")].map(e=>e.name)).size'),true,'every form name and policy path is unique');
+          assert.equal(await evaluate('document.querySelector("[name=\\"strategyPolicies.MEAN_REVERSION.targetR\\"]")===null'),true);
+          assert.equal(await evaluate('document.querySelector("[name=reinvestmentMode] option[value=MANUAL]")===null'),true);
         }
         await until('document.querySelectorAll(".sidebar nav a").length===6');
         for (const width of [1920, 1440, 1280, 1024, 768, 390]) {
@@ -1097,6 +1108,41 @@ test(
         assert.equal(await evaluate('document.body.innerText.includes("PAUSE no alcanza")'), true);
         assert.equal(await evaluate('document.body.innerText.includes("Policy efectiva guardada")'), false);
       }
+      // Real React controls and reload against the synthetic API only. No bot/DB writes.
+      const settingsContext={mode:f.mode,policy:f.policy,state:f.state,asOf:f.asOf};
+      f.mode='PAPER';f.state='STOPPED';f.policy=structuredClone(p);f.asOf=new Date().toISOString();
+      await call('Page.navigate',{url:origin+'/configuration'});await until('!!document.querySelector("[name=allocatedCapital]")');
+      await evaluate('document.querySelectorAll("details").forEach(e=>e.open=true)');
+      const expectedSettings=[...['allocatedCapital',...Object.entries(settingsSchema.rootSections).filter(([key])=>key!=='live').flatMap(([,keys])=>keys)].map(key=>({path:key,value:p[key],meta:settingsSchema.futuresFields[key]}))];
+      for(const [name,policy] of Object.entries(p.strategyPolicies))expectedSettings.push(...settingsSchema.strategyEntries(name,policy).map(([key,value])=>({path:`strategyPolicies.${name}.${key}`,value,meta:settingsSchema.strategyField(key,value,name)})));
+      const actualSettings=await evaluate('[...document.querySelectorAll("input[name],select[name]")].map(e=>({name:e.name,value:e.type==="checkbox"?e.checked:e.value,disabled:e.disabled}))');
+      for(const {path,value,meta} of expectedSettings){
+        const actual=actualSettings.filter(e=>e.name===path);assert.equal(actual.length,1,path+' rendered once');
+        assert.equal(typeof value==='number'?Number(actual[0].value.replace(',','.')):actual[0].value,typeof value==='number'?value*(meta.scale||1):value,path+' binding and displayed unit');
+        if(meta.readOnly)assert.equal(actual[0].disabled,true,path+' mandatory policy flag cannot be disabled');
+      }
+      for(const [width,mobile] of [[1440,false],[390,true]]){
+        await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile});
+        assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),true,'expanded settings responsive '+width);
+      }
+      async function changeSetting(name,value){
+        await evaluate(`(()=>{const e=[...document.querySelectorAll('[name]')].find(e=>e.name===${JSON.stringify(name)});if(e.type==='checkbox'){if(e.checked!==${JSON.stringify(value)})e.click();}else{Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));}})()`);
+      }
+      const beforeFingerprint=f.policy.policyFingerprint;
+      for(const [name,value] of [['strategyPolicies.BREAKOUT.enabled',false],['strategyPolicies.TREND_PULLBACK.minScore','61'],['strategyPolicies.TREND_PULLBACK.partialFraction','34'],['maxFundingAbs','0,123456789'],['dynamicScoreEnabled',false],['reinvestmentMode','OFF']])await changeSetting(name,value);
+      await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent.trim()==="Guardar cambios").click()');
+      await until('document.body.innerText.includes("Configuración Futuros guardada.")');
+      const uiSave=capitalBaseWrites.at(-1);assert.equal(uiSave.revision,1);
+      assert.equal(uiSave.policy.strategyPolicies.BREAKOUT.enabled,false);assert.equal(uiSave.policy.strategyPolicies.TREND_PULLBACK.minScore,61);assert.equal(uiSave.policy.strategyPolicies.TREND_PULLBACK.partialFraction,.34);
+      assert.equal(uiSave.policy.maxFundingAbs,.00123456789);assert.equal(uiSave.policy.dynamicScoreEnabled,false);assert.equal(uiSave.policy.reinvestmentMode,'OFF');
+      assert.equal('exitRules' in uiSave.policy,false);assert.equal('algorithmContract' in uiSave.policy,false);assert.equal('policyFingerprint' in uiSave.policy,false);
+      assert.notEqual(f.policy.policyFingerprint,beforeFingerprint);
+      await call('Page.navigate',{url:origin+'/configuration'});await until('!!document.querySelector("[name=allocatedCapital]")');
+      for(const [name,value] of [['strategyPolicies.BREAKOUT.enabled',false],['strategyPolicies.TREND_PULLBACK.minScore','61'],['strategyPolicies.TREND_PULLBACK.partialFraction','34'],['maxFundingAbs','0,123456789'],['dynamicScoreEnabled',false],['reinvestmentMode','OFF']]){
+        assert.equal(await evaluate(`(()=>{const e=[...document.querySelectorAll('[name]')].find(e=>e.name===${JSON.stringify(name)});return e.type==='checkbox'?e.checked:e.value;})()`),value,name+' round-trip');
+      }
+      Object.assign(f,settingsContext);
+      await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
       async function checkFinancialCard(width) {
         const rendered = await evaluate(`(() => {
           const card=document.querySelector('.financial-card');
