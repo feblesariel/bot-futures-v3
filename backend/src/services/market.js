@@ -125,7 +125,7 @@ class MarketService {
         this.streams.set(symbol,this.subscribe(symbol,this.generation));this.started.set(symbol,Date.now());this.recoverySymbols.delete(symbol);
       }
       for(const symbol of this.desiredSymbols)this.micro.watch(symbol);
-      this.shadow.watch([...this.desiredSymbols]);
+      try{this.shadow.watch([...this.desiredSymbols]);}catch{this.shadow.failures=(this.shadow.failures||0)+1;}
     }finally{this.lock=false;this.observe();}
   }
   subscribe(symbol,generation) {
@@ -213,7 +213,7 @@ class MarketService {
     }
   }
   stop() {
-    this.micro.stop();this.shadow.stop();
+    this.micro.stop();try{this.shadow.stop();}catch{this.shadow.failures=(this.shadow.failures||0)+1;}
     this.active=false;this.connected=false;this.generation++;this.stopToken++;this.subscriptions.clear();
     for(const close of this.streams.values())close();
     for(const name of ['streams','last','accepted','started','books','frameUpdated','eventTimes','transportErrors','dataErrors','incidents','lastIncidents','retries','hydrations','featureErrors'])this[name].clear();

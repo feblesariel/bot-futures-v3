@@ -5,14 +5,14 @@ const streamSymbol=symbol=>encodeURIComponent(symbol.replace(/[A-Z]/g,char=>char
 
 // MarketService owns reconnect/backoff. Keep the raw socket's error listener
 // attached through close/terminate, including failed or timed-out handshakes.
-function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = WebSocket, url, parseMessage } = {}) {
+function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = WebSocket, url, parseMessage, onOpen } = {}) {
   const socket = new WebSocketClass(url || `wss://fstream.binance.com/market/ws/${streamSymbol(symbol)}@kline_${encodeURIComponent(interval)}`, { handshakeTimeout: 4000 });
   let closed = false, failed = false, openedAt = null, lastMessageAt = null,
     lastHeartbeatAt = null, lastPingAt = null, lastPongAt = null, probeAt = null;
   const report = error => {
     if (!closed && !failed) { if(error.code !== 'WS_INVALID_PAYLOAD') failed = true; onError(error); }
   };
-  socket.on('open', () => { openedAt = Date.now(); lastHeartbeatAt = openedAt; });
+  socket.on('open', () => { openedAt = Date.now(); lastHeartbeatAt = openedAt; onOpen?.(openedAt); });
   socket.on('ping', () => { lastPingAt = Date.now(); lastHeartbeatAt = lastPingAt; probeAt = null; });
   socket.on('pong', () => { lastPongAt = Date.now(); lastHeartbeatAt = lastPongAt; probeAt = null; });
   socket.on('close', (code) => report(Object.assign(Error(`WebSocket closed (${code})`), { code: 'WS_CLOSED' })));

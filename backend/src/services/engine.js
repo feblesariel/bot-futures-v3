@@ -69,7 +69,8 @@ class AutonomousEngine {
       this.positionClosed(position, closedAt), {readCandles:args=>this.binance.candles(args),readMarkCandles:args=>this.binance.markCandles(args),
         watchMark:(symbol,callback,onError)=>this.binance.markPriceWs(symbol,callback,onError),
         contractPrice:symbol=>this.market.fresh(symbol)?this.market.books.get(symbol)?.['5m']?.at(-1)?.close:null});
-    this.execution.onEntryFilled=position=>{this.exits.trackPosition(position);if(Object.hasOwn(db,'TelemetrySnapshot')){try{this.telemetry.milestone(position.thesis.opportunity,'ENTRY_FILL',{position,evidence:{fill:Number(position.entryPrice),economics:position.thesis.economicViability}});}catch{}}};
+    this.execution.onEntryFilled=position=>this.exits.trackPosition(position);
+    this.execution.onEntryProtected=position=>{if(Object.hasOwn(db,'TelemetrySnapshot'))this.telemetry.milestone(position.thesis.opportunity,'ENTRY_FILL',{position,evidence:{fill:Number(position.entryPrice),economics:position.thesis.economicViability}});};
     this.learning = new LearningEngine();
     this.market = new MarketService(
       binance,
@@ -77,7 +78,8 @@ class AutonomousEngine {
       (state, reason, error, details) => this.onMarketStatus(state, reason, error, details),
     );
     this.telemetry=new (require('./prospective-telemetry'))(db,this.market.shadow);
-    this.firstMinutes=new (require('./first-minutes').FirstMinutes)(db,(p,seconds)=>({shadowFlow:[60,300].includes(seconds)?this.market.shadow.snapshot(p.symbol):undefined,contract:this.market.fresh(p.symbol)?{price:Number(this.market.books.get(p.symbol)?.['5m']?.at(-1)?.close),eventTime:this.market.eventTimes.get(p.symbol),receivedAt:this.market.accepted.get(p.symbol)}:null,mark:this.exits.markObservation(p.symbol)}));
+    this.firstMinutes=new (require('./first-minutes').FirstMinutes)(db,(p,seconds)=>{let shadowFlow;try{if([60,300].includes(seconds))shadowFlow=this.market.shadow.snapshot(p.symbol);}catch{this.telemetry.failures++;}return {shadowFlow,contract:this.market.fresh(p.symbol)?{price:Number(this.market.books.get(p.symbol)?.['5m']?.at(-1)?.close),eventTime:this.market.eventTimes.get(p.symbol),receivedAt:this.market.accepted.get(p.symbol)}:null,mark:this.exits.markObservation(p.symbol)};});
+    this.firstMinutes.context=async()=>this.measurementContext(await this.config());
     if(Object.hasOwn(db,'TelemetrySnapshot'))this.execution.firstMinutes=this.firstMinutes;
     this.features = new Map();
     this.regimes = new Map();
@@ -218,7 +220,7 @@ class AutonomousEngine {
       ...new Set([...paper.map((x) => x.symbol)]),
     ];
     this.exits.restorePaper(paper);
-    if(Object.hasOwn(db,'TelemetrySnapshot')){await this.firstMinutes.ensurePositions(paper).catch(()=>{this.firstMinutes.failures=(this.firstMinutes.failures||0)+1;});this.firstMinutes.start();}
+    if(Object.hasOwn(db,'TelemetrySnapshot')){for(const p of paper)this.firstMinutes.enqueue(p);this.firstMinutes.start();}
     if (watched.length) {
       try {
         // Metadata is an explicit recovery dependency, not an error to swallow
@@ -1594,6 +1596,14 @@ class AutonomousEngine {
       // A batch can retain a confirmed proposal after intervening ticks reset
       // its persistence. Verify its current certificate without advancing it.
       const current=this.strategies.alphaPending?.get(`${op.symbol}:${op.strategy}`)?.raw;
+      // A tick can switch the same episode to retest while an older acceptance
+      // proposal is awaiting final admission. Preserve that path change before
+      // the generic lost-confirmation wrapper can hide its transient reason.
+      if(current?.id===op.id&&op.strategy==='BREAKOUT'&&current.microEntry?.retestRequired&&
+          (current.signalStage!=='CONFIRMED'||current.confirmation?.conditionValidSince!==op.confirmation?.conditionValidSince)){
+        op.microEntry=current.microEntry;op.featuresSnapshot={...op.featuresSnapshot,microEntry:current.microEntry};
+        return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'};
+      }
       if(!current||current.id!==op.id||current.signalStage!=='CONFIRMED'||current.confirmation?.conditionValidSince!==op.confirmation?.conditionValidSince)
         return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'La confirmación vigente desapareció o se reinició.'};
       const checked=this.strategies.revalidateOpportunity(op,regime,features,policy);
@@ -1613,6 +1623,7 @@ class AutonomousEngine {
       op.expectedRR = target ? Math.abs(target - price) / Math.abs(price - n(op.invalidationPrice)) : op.expectedRR;
     }
     op.spreadPct = n(market.spreadPct);
+    op.spreadObservedAt=market.observedAt??null;op.liquidityObservedAt=market.observedAt??null;op.volatilityObservedAt=features?.['5m']?.observedAt??null;
     op.funding = n(market.funding);
     op.nextFundingTime = market.nextFundingTime;
     op.liquidity = n(market.liquidityProxy);
@@ -1734,7 +1745,7 @@ class AutonomousEngine {
       const valid = this.validateOpportunity(op, policy, mode);
       if (!valid.valid) {
         position.thesis={...position.thesis,entryAdmissionEvidence:op.featuresSnapshot?.viabilityEvidence,economicViability:op.featuresSnapshot?.economicViability};
-        reject(['PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED','PULLBACK_STRUCTURE_AMBIGUOUS'].find(code=>valid.reason?.includes(code))||valid.status);
+        reject(valid.reason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'?valid.reason:['PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED','PULLBACK_STRUCTURE_AMBIGUOUS'].find(code=>valid.reason?.includes(code))||valid.status);
       }
       if (mode==='LIVE'&&(this.liveReconciliationPromise || this.lastReconciliation !== reconciliation || this.liveAccount !== account ||
           Date.now() - proofAt > cfg.staleMs || Date.now() < proofAt || this.liveRecoveryBlocker(positions, true) ||
@@ -1752,8 +1763,8 @@ class AutonomousEngine {
           correlation:this.portfolio.exposure(op,policy,portfolio,positions,this.features).maxCorrelation,historicalAdjustment:historical.points}));
         if(op.score<strategyMinScore(policy,op.strategy))reject('REJECTED_LOW_SCORE');
       }
-      let plan = this.portfolio.plan(op, policy, portfolio, positions, this.features, exchange);
-      if(plan.accepted&&this.portfolio.prepareAdmissionPlan)plan=this.portfolio.prepareAdmissionPlan(op,plan,policy,portfolio,positions,this.features,exchange);
+      let plan = this.portfolio.plan(op, policy, portfolio, positions, this.features, {...exchange,mode});
+      if(plan.accepted&&this.portfolio.prepareAdmissionPlan)plan=this.portfolio.prepareAdmissionPlan(op,plan,policy,portfolio,positions,this.features,{...exchange,mode});
       if (!plan.accepted) reject(plan.reason || 'RISK_ADMISSION_CHANGED');
       if(Number(plan.leverage)!==Number(position.leverage))reject('RISK_ADMISSION_CHANGED');
       const authorized=lotQuantity(plan.quantity,stepSize),current=lotQuantity(params.quantity,stepSize);
@@ -1761,14 +1772,16 @@ class AutonomousEngine {
       position.thesis={...position.thesis,finalQuantity:{...position.thesis.finalQuantity,
         finalCandidateQuantity:final.quantity,finalCandidateQuantitySteps:final.steps.toString(),quantityDifference:final.quantity-prepared.quantity}};
       if(final.steps>prepared.steps)reject('RISK_ADMISSION_CHANGED');
-      const finalPlan={...plan,quantity:final.quantity,notional:final.quantity*Number(op.entryReference),
-        margin:final.quantity*Number(op.entryReference)/Number(plan.leverage),riskUsd:final.quantity*Math.abs(Number(op.entryReference)-Number(op.stopPrice))};
+      const sizingPrice=mode==='PAPER'?require('./paper-costs').projectedPaperFill(op,policy).entry:Number(op.entryReference);
+      const finalPlan={...plan,quantity:final.quantity,notional:final.quantity*sizingPrice,
+        margin:final.quantity*sizingPrice/Number(plan.leverage),riskUsd:final.quantity*Math.abs(sizingPrice-Number(op.stopPrice))};
       finalPlan.riskPct=finalPlan.riskUsd/Number(portfolio.riskBasis)*100;
       if(plan.sizing)finalPlan.sizing={...plan.sizing,quantity:final.quantity,authorizedNotional:finalPlan.notional,margin:finalPlan.margin,
         authorizedRiskUsd:finalPlan.riskUsd,effectiveRiskPct:finalPlan.riskPct,effectiveRiskFraction:finalPlan.riskUsd/plan.sizing.requestedRiskUsd};
       // Recheck the capped quantity too: keeping a smaller previous authorization
       // must still satisfy meaningful sizing, filters, budgets and available margin.
-      const risk=this.portfolio.validatePostFill({op,fillPrice:op.entryReference,quantity:final.quantity,leverage:plan.leverage,
+      const knownEntryFee=mode==='PAPER'?sizingPrice*final.quantity*Number(require('./live-fees').economicViability(op,policy,{mode,quantity:final.quantity}).evidence.feeRatePct)/100:0;
+      const risk=this.portfolio.validatePostFill({op,fillPrice:sizingPrice,entryCommission:knownEntryFee,quantity:final.quantity,leverage:plan.leverage,
         policy,portfolio,positions,featureMap:this.features,exchange,plan:finalPlan});
       if(!risk.accepted)reject(risk.violations?.[0]||risk.reason);
       const liquidity = op.executionLiquidity, price = Number(op.entryReference);
@@ -1992,6 +2005,7 @@ class AutonomousEngine {
           const protection=require('./live-orders').entryProtection(op,exchange);
           op.stopPrice=protection.stopPrice;op.targetCandidates[0]=protection.targetPrice;op.referenceTarget=protection.targetPrice;
         }catch(error){await this.rejectOpportunity(op,error.code,error.message);continue;}
+        exchange={...exchange,mode:bot.mode};
         let plan = this.portfolio.plan(
           op,
           policy,
@@ -2101,6 +2115,10 @@ class AutonomousEngine {
             positions,
           );
         } catch (error) {
+          if(error.postNotSent&&error.admissionReason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'){
+            await this.rejectOpportunity(op,'REJECTED_SETUP_NO_LONGER_VALID',error.admissionReason,{portfolio,plan});
+            continue;
+          }
           const status = String(error.code || '').startsWith('REJECTED_') ? error.code : "REJECTED_EXECUTION";
           await this.rejectOpportunity(op, status, error.message, {
             portfolio, plan, risk: error.risk,
@@ -2264,7 +2282,7 @@ class AutonomousEngine {
     }
     if (opportunityLifecycle.isActiveOpportunity(record) && (observation.transient || status === 'REJECTED_SETUP_NO_LONGER_VALID' && opportunityLifecycle.transientRejection(reason, op))) {
       await this.updateOpportunityRecord(record, current => opportunityLifecycle.isActiveOpportunity(current) && current.decisionHistory?.activeInstance === op.id ? {
-        ...(this.opportunityHandoffs?.has(op.id) ? {} : { status: 'DETECTED' }),...(op.featuresSnapshot?.viabilityEvidence?{features:{...current.features,viabilityEvidence:op.featuresSnapshot.viabilityEvidence}}:{}), decisionHistory: { ...(observation.origin === 'DETECTION_RESET' ? current.decisionHistory : opportunityLifecycle.appendLifecycle(current.decisionHistory, [{ key: `confirmation-lost:${op.id}:${reason}`, instance: op.id, type: 'CONFIRMATION_RESET', at, code: status, reason }])), lastEvaluation: null },
+        ...(reason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'||!this.opportunityHandoffs?.has(op.id)?{status:'DETECTED'}:{}),features:{...current.features,...(op.featuresSnapshot?.viabilityEvidence?{viabilityEvidence:op.featuresSnapshot.viabilityEvidence}:{}),...(op.microEntry?{microEntry:op.microEntry}:{})}, decisionHistory: { ...(observation.origin === 'DETECTION_RESET' ? current.decisionHistory : opportunityLifecycle.appendLifecycle(current.decisionHistory, [{ key: `confirmation-lost:${op.id}:${reason}`, instance: op.id, type: 'CONFIRMATION_RESET', at, code: status, reason }])), lastEvaluation: null },
       } : null);
       this.opportunities?.delete(op.id);
       return record;
@@ -2298,6 +2316,14 @@ class AutonomousEngine {
     return record;
   }
   async rejectOpportunity(op, status, reason, portfolio = {}) {
+    if(op.strategy==='BREAKOUT'&&reason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'){
+      if(op.validUntil<=Date.now()){status='EXPIRED';reason='Señal vencida';}
+      else{
+        status='REJECTED_SETUP_NO_LONGER_VALID';
+        const pending=this.strategies.alphaPending?.get(`${op.symbol}:${op.strategy}`);
+        if(pending?.raw.id===op.id){pending.raw.microEntry=op.microEntry;pending.raw.featuresSnapshot={...pending.raw.featuresSnapshot,microEntry:op.microEntry};pending.raw.signalStage='DETECTED';pending.raw.confirmation={...pending.raw.confirmation,confirmationAt:null};}
+      }
+    }
     if (status === 'REJECTED_LOW_SCORE') {
       const current = this.strategies.alphaPending?.get(`${op.symbol}:${op.strategy}`)?.raw;
       if (current?.id === op.id && current.validUntil > Date.now()) {
@@ -2367,7 +2393,7 @@ class AutonomousEngine {
       const pendingKey=symbol+':'+raw.strategy;if(this.strategies.alphaPending.has(pendingKey))continue;
       this.strategies.alphaPending.set(pendingKey,{since:Date.now(),raw});
       if(raw.setupTrace)this.strategies.pullbackTrace.states.set(symbol,{...raw.setupTrace,samples:[],alphaRecoveryEvent:{at:raw.setupTrace.recoveryEventAt}});
-      if(raw.meanReversionEvidence){const state=this.strategies.context(symbol),e=raw.meanReversionEvidence;state.status='EXTREME_ARMED';state.candidate={candidateId:e.candidateId,direction:raw.direction,enteredAt:e.at,extremeValue:e.extremeRsi,extremePrice:e.extremePrice,rangeLow:e.rangeLow,rangeHigh:e.rangeHigh,rangeMid:e.rangeMid,currentRequiredTrail:e.trail};}
+      if(raw.meanReversionEvidence){const state=this.strategies.context(symbol),e=raw.meanReversionEvidence;state.status='EXTREME_ARMED';state.candidate={candidateId:e.candidateId,direction:raw.direction,enteredAt:e.at,extremeValue:e.extremeRsi,extremePrice:e.extremePrice,rangeLow:e.rangeLow,rangeHigh:e.rangeHigh,rangeMid:e.rangeMid,rangeObservedAt:e.rangeObservedAt,rangeSource:e.rangeSource,rangeFeatureObservedAt:e.rangeFeatureObservedAt,currentRequiredTrail:e.trail};}
     }
     this.restoredEpisodeSymbols.add(key);
   }
@@ -3304,7 +3330,7 @@ class AutonomousEngine {
       watched = [
         ...new Set([...open.map((x) => x.symbol)]),
       ];
-    if(Object.hasOwn(db,'TelemetrySnapshot'))await this.firstMinutes?.ensurePositions(open).catch(()=>{this.firstMinutes.failures=(this.firstMinutes.failures||0)+1;});
+    if(Object.hasOwn(db,'TelemetrySnapshot'))for(const p of open)this.firstMinutes?.enqueue(p);
     if (watched.length && !this.market.active && !this.stopping && !this.contextBusy) await this.market.watch(watched);
     // Revalue managed PAPER positions from a fresh current price after DB
     // recovery. Never process a stale mark or synthesize missed tick fills.
@@ -3532,7 +3558,7 @@ class AutonomousEngine {
       ),
       positions: frozen.positionViews,
       costs,
-      prospectiveTelemetry:{shadow:{enabled:this.market.shadow?.enabled??false,symbols:this.market.shadow?.symbols.size??0,sockets:this.market.shadow?.sockets.size??0,requests:this.market.shadow?.requests??0,cooldownUntil:this.market.shadow?.cooldownUntil??null},queue:{pending:this.telemetry?.queue.length??0,dropped:this.telemetry?.dropped??0,failures:this.telemetry?.failures??0},firstMinutes:{failures:this.firstMinutes?.failures??0}},
+      prospectiveTelemetry:{shadow:{enabled:this.market.shadow?.enabled??false,symbols:this.market.shadow?.symbols.size??0,sockets:this.market.shadow?.sockets.size??0,requests:this.market.shadow?.requests??0,cooldownUntil:this.market.shadow?.cooldownUntil??null},queue:{pending:this.telemetry?.queue.length??0,dropped:this.telemetry?.dropped??0,failures:this.telemetry?.failures??0,persisted:this.telemetry?.persisted??0},firstMinutes:{failures:this.firstMinutes?.failures??0,pending:this.firstMinutes?.queue.size??0,dropped:this.firstMinutes?.dropped??0}},
       history: { rows:historyRows,total:closed.length,page:1,pageSize:20,pages:Math.max(1,Math.ceil(closed.length/20)),asOf:frozen.now.toISOString() },
       performance,
       finances,

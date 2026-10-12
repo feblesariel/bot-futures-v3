@@ -326,7 +326,6 @@ class ExecutionService {
         },
         { transaction },
       );
-      if(this.firstMinutes)await this.firstMinutes.schedule(position,transaction);
       await bot.update(
         { paperBalance: n(bot.paperBalance) - fee },
         { transaction },
@@ -374,6 +373,13 @@ class ExecutionService {
       );
     });
     this.onEntryFilled?.(position);
+    this.entryTelemetry(position);
+  }
+  entryTelemetry(position){
+    // Financial commit / LIVE SL+TP confirmation have already succeeded.
+    // Observer failures never escape into the execution error handler.
+    try{this.firstMinutes?.enqueue(position);}catch{if(this.firstMinutes)this.firstMinutes.failures=(this.firstMinutes.failures||0)+1;}
+    try{this.onEntryProtected?.(position);}catch{this.telemetryFailures=(this.telemetryFailures||0)+1;}
   }
   async recoverPaperPending() {
     const pending=await db.Position.findAll({where:{mode:'PAPER',managedByBot:true,status:'PENDING_ENTRY'}});
@@ -557,7 +563,7 @@ class ExecutionService {
     });
     const stopRow=await this.confirmProtections(position,['SL','TP']);
     await position.update({status:'OPEN_PROTECTED',thesis:{...position.thesis,executionState:{orderStatus:'FILLED',fillConfirmed:true,exposure:'PROTECTED',protectionsConfirmed:true,entryOrderId:String(entry.orderId),clientOrderId:orderClientId(position,'ENTRY')}}});
-    if(this.firstMinutes)await this.firstMinutes.schedule(position).catch(()=>{});
+    this.entryTelemetry(position);
     await this.recordPostFillEconomics(position,op);
     // Do not delay the hard stop for accounting. Once protected, confirm actual
     // entry commissions and recheck the net budget before authorizing entries.

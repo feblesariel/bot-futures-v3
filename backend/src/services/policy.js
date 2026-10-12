@@ -140,13 +140,13 @@ const defaults={
 };
 defaults.strategyPolicies=strategyDefaults;defaults.exitRules=strategyDefaults;defaults.scoreWeights=SCORE_WEIGHTS;
 const strategyMinScore=(policy,strategy)=>Number(policy.strategyPolicies?.[strategy]?.minScore??policy.minScore);
-function policyFingerprint(policy){const {policyFingerprint:ignored,...values}=policy;return require('./score-snapshot').fingerprint(values);}
+function policyFingerprint(policy,algorithmContract=require('./algorithm-contract')){const {policyFingerprint:ignored,algorithmContract:ignoredContract,shadowFlow:ignoredShadow,...values}=policy;return require('./score-snapshot').fingerprint({policy:values,algorithmContract});}
 function mergePolicy(policy={}){
   const merged={...defaults,...policy,scoreWeights:SCORE_WEIGHTS,strategyPolicies:{}};
   for(const [name,value] of Object.entries(strategyDefaults))merged.strategyPolicies[name]={...value,...(policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{})};
   delete merged.strategyPolicies.MEAN_REVERSION.targetR;
   delete merged.strategyPolicies.MEAN_REVERSION.weakTrendAllowed;delete merged.correlationScorePenalty;
-  merged.exitRules=merged.strategyPolicies;merged.policyFingerprint=policyFingerprint(merged);return merged;
+  merged.exitRules=merged.strategyPolicies;merged.algorithmContract=require('./algorithm-contract');merged.policyFingerprint=policyFingerprint(merged);return merged;
 }
 function factoryPolicy(){return mergePolicy({...structuredClone(defaults),...require('./risk-profiles').presets[defaults.riskProfile],reinvestmentMode:defaults.autoCompound?'AUTOMATIC':'OFF'});}
 module.exports={defaults,strategyDefaults,mergePolicy,factoryPolicy,SCORE_WEIGHTS,strategyMinScore,policyFingerprint};

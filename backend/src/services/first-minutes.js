@@ -14,13 +14,34 @@ function observe(position,schedule,{now=Date.now(),contract,mark,restartedAt,sha
     contractExchangeEventTime:missingReason?null:contract.eventTime,markExchangeEventTime:missingReason||!valid(mark)?null:mark.eventTime,remainingQty:Number(position.remainingQuantity),currentSL:Number(position.currentStop),currentTP:Number(position.targetPrice),partialApplied:position.partialTaken===true,breakEvenApplied:Boolean(position.exitState?.breakEvenApplied||position.exitState?.breakEven?.appliedAt||position.exitState?.stopUpdates?.some(r=>r.reason==='BREAK_EVEN')),trailingApplied:Boolean(position.exitState?.stopUpdates?.some(r=>String(r.reason).includes('TRAILING')))}};
 }
 class FirstMinutes {
-  constructor(db,read,{now=Date.now}={}){Object.assign(this,{db,read,now});this.restartedAt=now();this.busy=false;this.scheduled=new Set();}
-  async schedule(position,transaction){const rows=schedules(position);if(rows.length){await this.db.TelemetrySnapshot.bulkCreate(rows,{ignoreDuplicates:true,transaction});this.nextProbeAt=Math.min(this.nextProbeAt??Infinity,rows[0].scheduledAt.getTime());}}
+  constructor(db,read,{now=Date.now,context}={}){Object.assign(this,{db,read,now,context});this.restartedAt=now();this.busy=false;this.scheduled=new Set();this.queue=new Map();this.failures=0;this.dropped=0;this.reconcileCursor=0;}
+  // Producer does no DB/network work. Reconciliation covers a crash before
+  // this notification or a full queue. Never attach a financial transaction.
+  enqueue(position){try{if(this.scheduled.has(position.id)||this.queue.has(position.id))return;if(this.queue.size>=256){this.dropped++;return;}this.queue.set(position.id,schedules(position));}catch{this.failures++;}}
+  async persistSchedules(rows){const now=this.now();const recovered=rows.map(row=>now>Date.parse(row.scheduledAt)+3000?{...row,status:'MISSING',observedAt:new Date(now),evidence:{...row.evidence,missingReason:'SCHEDULE_RECOVERED_TOO_LATE',contractPrice:null,markPrice:null,grossPriceR:null}}:row);
+    if(recovered.length){await this.db.TelemetrySnapshot.bulkCreate(recovered,{ignoreDuplicates:true});this.nextProbeAt=Math.min(this.nextProbeAt??Infinity,now,...recovered.filter(r=>r.status==='PENDING').map(r=>Date.parse(r.scheduledAt)));}}
+  async schedule(position){await this.persistSchedules(schedules(position));}
   async ensurePositions(positions){const pending=positions.filter(p=>p.thesis?.strategyEntryEvidence&&!this.scheduled.has(p.id)),rows=pending.flatMap(schedules);if(!rows.length)return;
-    await this.db.TelemetrySnapshot.bulkCreate(rows,{ignoreDuplicates:true});for(const p of pending)this.scheduled.add(p.id);if(this.scheduled.size>256)this.scheduled.delete(this.scheduled.values().next().value);this.nextProbeAt=Math.min(this.nextProbeAt??Infinity,...rows.map(r=>r.scheduledAt.getTime()));}
+    await this.persistSchedules(rows);for(const p of pending)this.scheduled.add(p.id);while(this.scheduled.size>4096)this.scheduled.delete(this.scheduled.values().next().value);}
+  async reconcile(){
+    const now=this.now();if(now<(this.nextReconcileAt||0))return;
+    const {Op}=require('sequelize');
+    // Bounded keyset scan includes closed trades and repeats to cover a pending
+    // entry becoming filled after a prior scan. No financial rows are written.
+    const scope=this.context?require('./measurement').measurementWhere(await this.context(),'Position'):{};
+    const positions=await this.db.Position.findAll({where:{...scope,managedByBot:true,id:{[Op.gt]:this.reconcileCursor},status:['OPEN_PROTECTED','OPEN_UNPROTECTED','CLOSED']},order:[['id','ASC']],limit:100});
+    await this.ensurePositions(positions);
+    if(positions.length===100)this.reconcileCursor=Number(positions.at(-1).id);
+    else{this.reconcileCursor=0;this.nextReconcileAt=now+30000;}
+  }
   start(){if(!this.timer){this.timer=setInterval(()=>{if(!this.busy)this.tickJob=this.tick().catch(()=>{this.failures=(this.failures||0)+1;});},1000);this.timer.unref?.();}}
-  async tick(){if(this.busy||this.now()<(this.nextProbeAt||0))return;this.busy=true;
-    try{const now=this.now(),rows=await this.db.TelemetrySnapshot.findAll({where:{kind:'FIRST_MINUTES',status:'PENDING'},order:[['scheduledAt','ASC']],limit:100}),pending=rows.filter(r=>Date.parse(r.scheduledAt)<=now);
+  async tick(){if(this.busy)return;this.busy=true;
+    try{
+      for(const [id,rows] of [...this.queue].slice(0,32)){try{await this.persistSchedules(rows);this.queue.delete(id);this.scheduled.add(id);}catch{this.failures++;}}
+      while(this.scheduled.size>4096)this.scheduled.delete(this.scheduled.values().next().value);
+      try{await this.reconcile();}catch{this.failures++;}
+      if(this.now()<(this.nextProbeAt||0))return;
+      const now=this.now(),rows=await this.db.TelemetrySnapshot.findAll({where:{kind:'FIRST_MINUTES',status:'PENDING'},order:[['scheduledAt','ASC']],limit:100}),pending=rows.filter(r=>Date.parse(r.scheduledAt)<=now);
       this.nextProbeAt=rows.find(r=>Date.parse(r.scheduledAt)>now)?.scheduledAt?.getTime?.()||now+15000;
       if(!pending.length)return;const positions=await this.db.Position.findAll({where:{id:[...new Set(pending.map(r=>r.positionId))]}}),map=new Map(positions.map(p=>[p.id,p]));
       for(const row of pending){const position=map.get(row.positionId),values=position?observe(position,row,{...this.read(position,Number(row.stage)),now:this.now(),restartedAt:this.restartedAt}):{status:'MISSING',observedAt:new Date(now),evidence:{missingReason:'POSITION_UNAVAILABLE'}};

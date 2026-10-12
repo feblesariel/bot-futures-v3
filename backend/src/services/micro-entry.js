@@ -1,6 +1,15 @@
 // Structural certificates are part of one persisted Opportunity episode.
 // Only exchange-confirmed closed candles observed by the shared stream qualify.
 const MINUTE = 60000;
+const {breakoutOverexpansionAtr}=require('./algorithm-contract');
+const certificateAfter=state=>Math.max(state.startedAt,state.retestAt||0,state.rearmAt||0);
+function requireRetest(state,range,now){
+  state.knownCurrent5mRangeAtr=range;state.retestRequired=true;state.ready=false;
+  state.reason='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED';
+  delete state.candle;delete state.triggerLevel;delete state.triggerCrossAt;
+  if(state.stage!=='WAITING_RETEST'){state.stage='WAITING_RETEST';(state.events||=[]).push({stage:state.stage,at:now});}
+  return state;
+}
 const signOf = op => op.direction === 'LONG' ? 1 : -1;
 function knownRange(f) {
   const m = f?.['5m'];
@@ -18,14 +27,14 @@ function advance(op, f, policy, now) {
   if(!op.microEntry)state.events.push({stage:state.stage,at:now});
   const event=(stage,evidence={})=>{if(state.stage!==stage){state.stage=stage;state.events.push({stage,at:now,...evidence});}};
   // Re-select a newly observed close after an expired certificate, in this episode.
-  if(state.candle&&!closedCandles({microCandles:[state.candle]},state.retestAt||state.startedAt,now).length){delete state.candle;delete state.triggerLevel;delete state.triggerCrossAt;state.ready=false;}
+  if(state.candle&&!closedCandles({microCandles:[state.candle]},certificateAfter(state),now).length){delete state.candle;delete state.triggerLevel;delete state.triggerCrossAt;state.ready=false;}
   state.knownCurrent5mRangeAtr=range;
   if(op.strategy==='BREAKOUT') {
     const level=op.breakoutEvidence.level,extension=(price-level)*sign/f['5m'].atr;
     if(range===null){state.ready=false;state.reason='KNOWN_CURRENT_5M_RANGE_UNAVAILABLE';return state;}
-    if(range>2&&!state.retestAt){state.retestRequired=true;state.reason='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED';event('WAITING_RETEST');}
+    if(range>breakoutOverexpansionAtr&&!state.retestAt)requireRetest(state,range,now);
     if(extension<=c.minExtensionAtr&&!state.retestAt){state.retestAt=now;state.retestPrice=price;state.retestExtensionAtr=extension;delete state.candle;delete state.triggerLevel;delete state.triggerCrossAt;event('WAITING_RECLAIM',{price,extension});}
-    const after=state.retestAt||state.startedAt;
+    const after=certificateAfter(state);
     for(const candle of closedCandles(f,after,now)) {
       if((candle.close-candle.open)*sign<=0 || (candle.close-level)*sign<=0)continue;
       if(state.candle)break;
@@ -37,7 +46,7 @@ function advance(op, f, policy, now) {
     state.ready=Boolean(state.candle && (!state.retestRequired||state.retestAt) && (state.retestAt?(price-state.triggerLevel)*sign>0:(price-level)*sign>0));
     if(state.ready&&state.retestAt)state.triggerCrossAt ||= now;
   } else {
-    for(const candle of closedCandles(f,state.startedAt,now)) {
+    for(const candle of closedCandles(f,certificateAfter(state),now)) {
       if(!state.candle&&(candle.close-candle.open)*sign>0){state.candle={...candle};state.triggerLevel=sign>0?candle.high:candle.low;event(op.strategy==='TREND_PULLBACK'?'MICRO_CONTINUATION_SELECTED':'PRICE_REJECTION_CONFIRMED');break;}
     }
     state.ready=Boolean(state.candle&&(price-state.triggerLevel)*sign>0);
@@ -52,11 +61,13 @@ function advance(op, f, policy, now) {
 function validate(op,f,policy,now) {
   if(!op.microEntry)return {valid:false,reason:'MICRO_CONFIRMATION_MISSING'};
   const state=structuredClone(op.microEntry),candle=state.candle,sign=signOf(op),price=f['5m'].close;
-  if(!candle||!closedCandles({microCandles:[candle]},state.retestAt||state.startedAt,now).length||f.microQuality?.fresh===false)return {valid:false,reason:'MICRO_CANDLE_STALE_OR_MISSING',state};
-  if((candle.close-candle.open)*sign<=0)return {valid:false,reason:'MICRO_CANDLE_DIRECTION_INVALID',state};
+  state.observedAt=now;state.freshnessMs=candle?now-candle.receivedAt:null;
   const range=knownRange(f);state.knownCurrent5mRangeAtr=range;
+  if(op.strategy==='BREAKOUT'&&range>breakoutOverexpansionAtr&&!state.retestAt){requireRetest(state,range,now);op.microEntry=state;if(op.featuresSnapshot)op.featuresSnapshot.microEntry=state;return {valid:false,reason:state.reason,state};}
+  if(!candle||!closedCandles({microCandles:[candle]},certificateAfter(state),now).length||f.microQuality?.fresh===false)return {valid:false,reason:'MICRO_CANDLE_STALE_OR_MISSING',state};
+  if((candle.close-candle.open)*sign<=0)return {valid:false,reason:'MICRO_CANDLE_DIRECTION_INVALID',state};
   if(op.strategy==='BREAKOUT'&&range===null)return {valid:false,reason:'KNOWN_CURRENT_5M_RANGE_UNAVAILABLE',state};
-  if(op.strategy==='BREAKOUT'&&range>2&&!state.retestAt)return {valid:false,reason:'BREAKOUT_OVEREXPANDED_RETEST_REQUIRED',state};
+  if(op.strategy==='BREAKOUT'&&state.retestRequired&&!state.retestAt)return {valid:false,reason:'BREAKOUT_OVEREXPANDED_RETEST_REQUIRED',state};
   if(op.strategy==='BREAKOUT'&&(candle.close-op.breakoutEvidence.level)*sign<=0)return {valid:false,reason:'MICRO_ACCEPTANCE_INVALID',state};
   if(!(op.strategy==='BREAKOUT'&&!state.retestAt)&&state.triggerLevel!==(sign>0?candle.high:candle.low))return {valid:false,reason:'MICRO_TRIGGER_INVALID',state};
   const crossed=op.strategy==='BREAKOUT'&&!state.retestAt?(price-op.breakoutEvidence.level)*sign>0:(price-state.triggerLevel)*sign>0;
@@ -65,8 +76,13 @@ function validate(op,f,policy,now) {
 function restore(record, now=Date.now()) {
   const f=record.features||{},micro=f.microEntry;
   if(!micro||micro.version!==1||!Number.isFinite(micro.startedAt)||micro.startedAt>now||!record.decisionHistory?.activeInstance||!Number.isFinite(new Date(record.validUntil).getTime())||new Date(record.validUntil).getTime()<=now)return null;
-  // Keep the observed certificate, never infer crosses/candles from downtime.
-  const state=structuredClone(micro);state.ready=false;state.restoredAt=now;delete state.triggerCrossAt;
+  // Preserve the structural thesis, discard its transient micro certificate.
+  // A new closed candle must OPEN after recovery; no downtime cross is inferred.
+  const state=structuredClone(micro);state.ready=false;state.restoredAt=now;state.rearmAt=now;
+  delete state.candle;delete state.triggerLevel;delete state.triggerCrossAt;
+  state.stage=record.strategy==='BREAKOUT'?(state.retestAt?'WAITING_RECLAIM':state.retestRequired?'WAITING_RETEST':'WAITING_ACCEPTANCE'):record.strategy==='TREND_PULLBACK'?'WAITING_MICRO_CONTINUATION':'WAITING_REVERSAL';
+  state.reason='POST_RESTART_NEW_MICRO_CERTIFICATE_REQUIRED';
+  (state.events||=[]).push({stage:state.stage,at:now,reason:state.reason});
   return {id:record.decisionHistory.activeInstance,dbId:record.id,symbol:record.symbol,settlementAsset:record.settlementAsset,strategy:record.strategy,direction:record.direction,regime:record.regime,regimeConfidence:record.regimeConfidence,
     createdAt:new Date(record.detectedAt).toISOString(),timestamp:new Date(record.detectedAt).getTime(),validUntil:new Date(record.validUntil).getTime(),entryReference:Number(record.entryReference),stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),targetCandidates:[Number(record.targetPrice)],referenceTarget:Number(record.targetPrice),
     featuresSnapshot:f,setupTrace:f.setupTrace,breakoutEvidence:f.breakoutEvidence,meanReversionEvidence:f.meanReversionEvidence,exitPolicy:f.exitPolicy,microEntry:state,signalStage:'DETECTED',confirmation:{...f.signalConfirmation,confirmationAt:null},reasons:record.reasons?.items||[],risks:record.risks?.items||[],warnings:record.warnings?.items||[]};
@@ -74,7 +90,7 @@ function restore(record, now=Date.now()) {
 function fillEvidence(op,at){
   const state=op.microEntry,candle=state?.candle;if(!state)return null;
   const common={stage:state.stage,knownCurrent5mRangeAtr:knownRange(op.featuresSnapshot),observedAt:state.observedAt,freshnessMs:state.freshnessMs,triggerCrossAt:state.triggerCrossAt??null,candle:candle??null};
-  if(op.strategy==='TREND_PULLBACK')return {...common,recoveryAt:state.startedAt,microTriggerLevel:state.triggerLevel,recoveryToMicroSeconds:candle?(candle.closeTime-state.startedAt)/1000:null,recoveryToFillSeconds:(at-state.startedAt)/1000,...op.featuresSnapshot?.strategyTelemetry};
+  if(op.strategy==='TREND_PULLBACK')return {...op.featuresSnapshot?.strategyTelemetry,...common,recoveryAt:state.startedAt,microTriggerLevel:state.triggerLevel,recoveryToMicroSeconds:candle?(candle.closeTime-state.startedAt)/1000:null,recoveryToFillSeconds:(at-state.startedAt)/1000,telemetryStages:op.featuresSnapshot?.telemetryStages};
   if(op.strategy==='BREAKOUT')return {...common,brokenLevel:op.breakoutEvidence.level,acceptanceCandle:state.retestAt?null:candle,retestAt:state.retestAt??null,retestPrice:state.retestPrice??null,retestExtensionAtr:state.retestExtensionAtr??null,reclaimCandle:state.retestAt?candle:null,reclaimTriggerLevel:state.triggerLevel??null,closeDistanceFromLevel:state.closeDistanceFromLevel,closeDistanceAtr5m:state.closeDistanceAtr5m,retestRequired:state.retestRequired===true};
   return {...common,...op.meanReversionEvidence,reversalTrigger:state.triggerLevel};
 }

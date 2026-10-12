@@ -517,7 +517,7 @@ require('./helpers').runIsolatedSuites({
      const check=position=>{const f=structuredClone(x.f);f['5m'].close=90+position*20;return x.engine.revalidateOpportunity(x.op,x.regime,f,x.p,start+120001);};
      const boundary=side==='LONG'?.35:.65;
      assert.equal(check(boundary).valid,true);assert.equal(check(side==='LONG'?.351:.649).valid,false);assert.equal(check(.5).valid,false);
-     const next=check(boundary).opportunity;assert.ok(Math.abs(next.meanReversionEvidence.rangePosition-boundary)<1e-12);assert.equal(next.meanReversionEvidence.rangeObservedAt,start+120001);assert.equal(next.featuresSnapshot.viabilityEvidence.setup.rangeLow,90);
+     const next=check(boundary).opportunity;assert.ok(Math.abs(next.meanReversionEvidence.rangePosition-boundary)<1e-12);assert.equal(next.meanReversionEvidence.rangeObservedAt,x.op.meanReversionEvidence.rangeObservedAt);assert.equal(next.meanReversionEvidence.currentRangeObservedAt,start+120001);assert.equal(next.featuresSnapshot.viabilityEvidence.setup.rangeLow,90);
      for(const range of [{rangeLow:100,rangeHigh:100},{rangeLow:NaN,rangeHigh:110},{rangeLow:110,rangeHigh:90}]){const f=structuredClone(x.f);Object.assign(f['15m'],range);assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,f,x.p,start+120001).valid,false);}
      const reversed=structuredClone(x.f);reversed['5m'].close=side==='LONG'?96:104;assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,reversed,x.p,start+120001).valid,false);
      const outside=structuredClone(x.f);outside['5m'].rsi=side==='LONG'?26:74;assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,outside,x.p,start+120001).valid,true);
@@ -1048,8 +1048,8 @@ require('./helpers').runIsolatedSuites({
         Object.assign(f.bot.policy, { maxDirectionalRiskPct: 3, maxStrategyRiskPct: 3, maxCorrelatedRiskPct: 3, [field]: .9 });
         const before = f.positions.map(financialSnapshot), rejected = await f.plan();
         assert.equal(rejected.accepted, false); assert.equal(rejected.sizing.bindingConstraint, expected);
-        const other = await f.plan({ ...op, direction: 'SHORT', strategy: 'BREAKOUT', stopPrice: 102, invalidationPrice: 102, targetCandidates: [95.6] });
-        assert.equal(other.accepted, true); assert.deepEqual(f.positions.map(financialSnapshot), before);
+        const other = await f.plan({ ...op, direction: 'SHORT', strategy: 'BREAKOUT', stopPrice: 102, invalidationPrice: 102, targetCandidates: [95.6], referenceTarget:95.6 });
+        assert.equal(other.accepted, true,JSON.stringify(other)); assert.deepEqual(f.positions.map(financialSnapshot), before);
       }
     });
 

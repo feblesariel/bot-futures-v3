@@ -6,20 +6,23 @@ class ShadowFlow {
   constructor({enabled=true,read,connect,now=Date.now}={}){
     Object.assign(this,{enabled,now});this.symbols=new Map();this.sockets=new Map();this.nextRequestAt=0;this.cooldownUntil=0;this.busy=false;this.requests=0;
     this.read=read|| (async path=>(await axios.get('https://fapi.binance.com'+path,{timeout:4000})).data);
-    this.connect=connect||((symbol,callback,onError)=>stream(symbol,null,callback,onError,{url:`wss://fstream.binance.com/market/stream?streams=${stream.streamSymbol(symbol)}@aggTrade/${stream.streamSymbol(symbol)}@depth20@500ms/${stream.streamSymbol(symbol)}@forceOrder`,parseMessage:m=>m.data}));
+    this.connect=connect||((symbol,callback,onError,onOpen)=>stream(symbol,null,callback,onError,{onOpen,url:`wss://fstream.binance.com/market/stream?streams=${stream.streamSymbol(symbol)}@aggTrade/${stream.streamSymbol(symbol)}@depth20@500ms/${stream.streamSymbol(symbol)}@forceOrder`,parseMessage:m=>m.data}));
   }
+  continuity(state,reason,connected=state.connected){state.continuityEpoch=(state.continuityEpoch||0)+1;state.coverageStart=this.now();state.coverageLostAt=this.now();state.connected=Boolean(connected);state.continuityReason=reason;if(state.book){state.book.persistenceMs=0;state.book.sideSince=this.now();}}
+  closeSocket(symbol){const state=this.symbols.get(symbol);if(state)state.subscription=null;try{this.sockets.get(symbol)?.();}catch{this.failures=(this.failures||0)+1;}finally{this.sockets.delete(symbol);}}
   watch(symbols){if(!this.enabled)return;const wanted=new Set(symbols);
-    for(const symbol of this.symbols.keys())if(!wanted.has(symbol)){this.sockets.get(symbol)?.();this.sockets.delete(symbol);this.symbols.delete(symbol);}
+    for(const symbol of this.symbols.keys())if(!wanted.has(symbol)){this.closeSocket(symbol);this.symbols.delete(symbol);}
     for(const symbol of wanted){let state=this.symbols.get(symbol);if(!state){state={trades:[],liquidations:[],startedAt:this.now(),retryAt:0};this.symbols.set(symbol,state);}
-      if(!this.sockets.has(symbol)&&this.now()>=state.retryAt){try{this.sockets.set(symbol,this.connect(symbol,m=>{try{this.accept(symbol,m);}catch{state.error="SHADOW_PAYLOAD_INVALID";}},error=>{this.sockets.get(symbol)?.();this.sockets.delete(symbol);state.retryAt=this.now()+30000;state.error=error.code||error.message;state.coverageLostAt=this.now();}));}catch(error){state.retryAt=this.now()+30000;state.error=error.message;}}
+      if(!this.sockets.has(symbol)&&this.now()>=state.retryAt){this.continuity(state,'CONNECTING',false);const token={};state.subscription=token;try{this.sockets.set(symbol,this.connect(symbol,m=>{if(state.subscription!==token)return;try{this.accept(symbol,m);}catch{state.error='SHADOW_PAYLOAD_INVALID';this.continuity(state,state.error);}},error=>{if(state.subscription!==token)return;this.closeSocket(symbol);state.retryAt=this.now()+30000;state.error=error?.code||error?.message||'SHADOW_TRANSPORT_ERROR';this.continuity(state,'SOCKET_GAP',false);},()=>{if(state.subscription!==token)return;this.continuity(state,'SOCKET_OPEN',true);state.error=null;delete state.lastTradeId;}));}catch(error){state.subscription=null;state.retryAt=this.now()+30000;state.error=error.message;this.continuity(state,'CONNECT_FAILED',false);}}
     }
     if(!this.timer)this.timer=setInterval(()=>{void this.poll().catch(()=>{});},2000);
     this.timer.unref?.();
   }
-  accept(symbol,m){const state=this.symbols.get(symbol),now=this.now(),at=Number(m?.T??m?.E),eventAt=Number(m?.E??at);if(!state||!Number.isFinite(at)||!Number.isFinite(eventAt)||at>now||eventAt>now||now-at>60000)return false;
+  accept(symbol,m){const state=this.symbols.get(symbol),now=this.now(),at=Number(m?.T??m?.E),eventAt=Number(m?.E??at);if(!state)return false;if(!Number.isFinite(at)||!Number.isFinite(eventAt)||at>now||eventAt>now||now-at>60000){this.continuity(state,'INVALID_OR_STALE_EVENT');return false;}
+    if(!state.connected)this.continuity(state,'FIRST_OBSERVED_STREAM_EVENT',true);
     if(m.e==='aggTrade'){
       if(!Number.isFinite(Number(m.a))||Number(m.a)<=Number(state.lastTradeId??-1)||typeof m.m!=='boolean')return false;
-      if(state.lastTradeId!=null&&Number(m.a)!==state.lastTradeId+1)state.coverageLostAt=now;
+      if(state.lastTradeId!=null&&Number(m.a)!==state.lastTradeId+1)this.continuity(state,'AGGTRADE_SEQUENCE_GAP');
       const notional=Number(m.p)*Number(m.q);if(!Number.isFinite(notional)||!(notional>0))return false;
       state.lastTradeId=Number(m.a);state.trades.push({at,eventTime:eventAt,receivedAt:now,notional,buy:!m.m});state.price=Number(m.p);state.priceAt=at;
     }else if(m.e==='forceOrder'){
@@ -33,34 +36,38 @@ class ShadowFlow {
       const bidNotional=bids.reduce((v,r)=>v+Number(r[0])*Number(r[1]),0),askNotional=asks.reduce((v,r)=>v+Number(r[0])*Number(r[1]),0),imbalance=(bidNotional-askNotional)/(bidNotional+askNotional);
       if(!Number.isFinite(imbalance))return false;
       const continuous=!state.book||Number(m.pu)===state.book.lastUpdateId;
+      if(!continuous)this.continuity(state,'DEPTH_SEQUENCE_GAP');
       const sameSide=continuous&&Math.sign(imbalance)===Math.sign(state.book?.imbalance);
       state.book={bidNotional,askNotional,imbalance,topN:20,lastUpdateId:Number(m.u),sequenceStatus:continuous?'CONTINUOUS_PARTIAL_SNAPSHOT':'GAP_PARTIAL_SNAPSHOT',persistenceMs:sameSide?now-state.book.sideSince:0,sideSince:sameSide?state.book.sideSince:now,exchangeEventTime:at,receivedAt:now};
     }else return false;
     // Drop a chunk on saturation, avoiding a 10k-element shift on every tick.
-    for(const key of ['trades','liquidations']){if(now-(state.lastPrunedAt||0)>=1000)state[key]=state[key].filter(r=>r.at>=now-300000);if(state[key].length>MAX_EVENTS){state[key].splice(0,state[key].length-MAX_EVENTS+1000);state.coverageLostAt=now;}}
+    for(const key of ['trades','liquidations']){if(now-(state.lastPrunedAt||0)>=1000)state[key]=state[key].filter(r=>r.at>=now-300000);if(state[key].length>MAX_EVENTS){state[key].splice(0,state[key].length-MAX_EVENTS+1000);this.continuity(state,'BUFFER_SATURATION');}}
     if(now-(state.lastPrunedAt||0)>=1000)state.lastPrunedAt=now;
     state.lastEventAt=eventAt;state.receivedAt=now;return true;
   }
   async poll(){if(this.enabled&&this.symbols.size)this.watch([...this.symbols.keys()]);const now=this.now();for(const close of this.sockets.values())close.probe?.(now,60000);if(!this.enabled||this.busy||now<this.nextRequestAt||now<this.cooldownUntil)return;
-    const pair=[...this.symbols].find(([,s])=>now-(s.oiAttemptAt??-Infinity)>=120000)||[...this.symbols].find(([,s])=>now-(s.topAttemptAt??-Infinity)>=300000);if(!pair)return;
-    const [symbol,state]=pair,oi=now-(state.oiAttemptAt??-Infinity)>=120000;
-    state[oi?'oiAttemptAt':'topAttemptAt']=now;this.nextRequestAt=now+2000;this.busy=true;this.requests++;
-    try{const raw=await this.read(oi?`/fapi/v1/openInterest?symbol=${encodeURIComponent(symbol)}`:`/futures/data/topLongShortPositionRatio?symbol=${encodeURIComponent(symbol)}&period=5m&limit=1`),receivedAt=this.now();
-      const value=oi?Number(raw.openInterest):Number(raw?.[0]?.longShortRatio),at=Number(oi?raw.time:raw?.[0]?.timestamp);
+    // Position-ratio requires an API key. No private credentials or automatic
+    // polling are used for this optional observer; OI remains anonymous.
+    const pair=[...this.symbols].find(([,s])=>now-(s.oiAttemptAt??-Infinity)>=120000);if(!pair)return;
+    const [symbol,state]=pair;
+    state.oiAttemptAt=now;this.nextRequestAt=now+2000;this.busy=true;this.requests++;
+    try{const raw=await this.read(`/fapi/v1/openInterest?symbol=${encodeURIComponent(symbol)}`),receivedAt=this.now();
+      const value=Number(raw.openInterest),at=Number(raw.time);
       if(!Number.isFinite(value)||value<0||!Number.isFinite(at)||at>receivedAt)throw Error('INVALID_SHADOW_REST_DATA');
-      if(oi){const prior=state.oi,price=state.priceAt<=receivedAt&&receivedAt-state.priceAt<=3000?state.price:null;state.oi={value,previous:prior?.value??null,previousExchangeEventTime:prior?.exchangeEventTime??null,delta:prior?value-prior.value:null,deltaPct:prior?.value>0?(value-prior.value)/prior.value*100:null,price,priceExchangeEventTime:price==null?null:state.priceAt,priceDelta:prior?.price&&price?price-prior.price:null,exchangeEventTime:at,receivedAt,source:'PUBLIC_OPEN_INTEREST'};const d=state.oi;d.relationship=d.delta&&d.priceDelta?`PRICE_${d.priceDelta>0?'UP':'DOWN'}_OI_${d.delta>0?'UP':'DOWN'}`:null;}
-      else state.top={value,exchangeEventTime:at,receivedAt,source:'PUBLIC_TOP_TRADER_POSITION_RATIO_5M'};
-    }catch(error){state[oi?'oiError':'topError']=error.code||error.message;if([418,429].includes(error.response?.status))this.cooldownUntil=this.now()+300000;}
+      const prior=state.oi,price=state.priceAt<=receivedAt&&receivedAt-state.priceAt<=3000?state.price:null;state.oi={value,previous:prior?.value??null,previousExchangeEventTime:prior?.exchangeEventTime??null,delta:prior?value-prior.value:null,deltaPct:prior?.value>0?(value-prior.value)/prior.value*100:null,price,priceExchangeEventTime:price==null?null:state.priceAt,priceDelta:prior?.price&&price?price-prior.price:null,exchangeEventTime:at,receivedAt,source:'PUBLIC_OPEN_INTEREST'};const d=state.oi;d.relationship=d.delta&&d.priceDelta?`PRICE_${d.priceDelta>0?'UP':'DOWN'}_OI_${d.delta>0?'UP':'DOWN'}`:null;
+    }catch(error){state.oiError=error.code||error.message;if([418,429].includes(error.response?.status))this.cooldownUntil=this.now()+300000;}
     finally{this.busy=false;}
   }
   snapshot(symbol,now=this.now()){
     const s=this.symbols.get(symbol);if(!this.enabled||!s)return {coverage:'UNAVAILABLE',missingFields:['aggressiveFlow','openInterest','book','liquidations','topTrader'],dataQuality:'SHADOW_UNAVAILABLE'};
     const sample=s.trades.filter(r=>r.at<=now&&r.receivedAt<=now&&r.at>=now-300000),sorted=sample.map(r=>r.notional).sort((a,b)=>a-b),threshold=sample.length>=MIN_P99_SAMPLE?sorted[Math.ceil(sorted.length*.99)-1]:null;
-    const windows=Object.fromEntries(WINDOWS.map(ms=>{const rows=sample.filter(r=>r.at>=now-ms),buy=rows.filter(r=>r.buy),sell=rows.filter(r=>!r.buy),bn=sum(buy,'notional'),sn=sum(sell,'notional'),liq=s.liquidations.filter(r=>r.at<=now&&r.receivedAt<=now&&r.at>=now-ms);return [ms/1000,{buyNotional:bn,sellNotional:sn,netAggressiveNotional:bn-sn,buySellRatio:sn?bn/sn:null,tradeCount:rows.length,largestAggressiveBuy:buy.length?Math.max(...buy.map(r=>r.notional)):null,largestAggressiveSell:sell.length?Math.max(...sell.map(r=>r.notional)):null,thresholdMethod:'P99_RECENT_5M_AGGREGATE_NOTIONAL_MIN_1000',thresholdValue:threshold,sampleSize:sample.length,largeBuyCount:threshold==null?null:buy.filter(r=>r.notional>=threshold).length,largeSellCount:threshold==null?null:sell.filter(r=>r.notional>=threshold).length,largeBuyNotional:threshold==null?null:sum(buy.filter(r=>r.notional>=threshold),'notional'),largeSellNotional:threshold==null?null:sum(sell.filter(r=>r.notional>=threshold),'notional'),longLiquidationNotional:sum(liq.filter(r=>r.long),'notional'),shortLiquidationNotional:sum(liq.filter(r=>!r.long),'notional'),liquidationCount:liq.length,largestLiquidation:liq.length?Math.max(...liq.map(r=>r.notional)):null,coverage:now-s.startedAt>=ms&&(!s.coverageLostAt||now-s.coverageLostAt>=ms)?'OBSERVED_STREAM':'PARTIAL'}];}));
+    const windows=Object.fromEntries(WINDOWS.map(ms=>{const rows=sample.filter(r=>r.at>=now-ms),buy=rows.filter(r=>r.buy),sell=rows.filter(r=>!r.buy),bn=sum(buy,'notional'),sn=sum(sell,'notional'),liq=s.liquidations.filter(r=>r.at<=now&&r.receivedAt<=now&&r.at>=now-ms);
+      const windowCoverageMs=s.connected?Math.min(ms,Math.max(0,now-s.coverageStart)):0,coverage=s.connected?(windowCoverageMs===ms?'OBSERVED_STREAM':'PARTIAL'):'UNAVAILABLE';
+      return [ms/1000,{coverageStart:s.coverageStart,windowCoverageMs,continuityEpoch:s.continuityEpoch,continuityReason:s.continuityReason,componentCoverage:{aggressiveFlow:coverage,largeTrades:threshold==null?'UNAVAILABLE_INSUFFICIENT_SAMPLE':coverage,liquidations:coverage},buyNotional:bn,sellNotional:sn,netAggressiveNotional:bn-sn,buySellRatio:sn?bn/sn:null,tradeCount:rows.length,largestAggressiveBuy:buy.length?Math.max(...buy.map(r=>r.notional)):null,largestAggressiveSell:sell.length?Math.max(...sell.map(r=>r.notional)):null,thresholdMethod:'P99_RECENT_5M_AGGREGATE_NOTIONAL_MIN_1000',thresholdValue:threshold,sampleSize:sample.length,largeBuyCount:threshold==null?null:buy.filter(r=>r.notional>=threshold).length,largeSellCount:threshold==null?null:sell.filter(r=>r.notional>=threshold).length,largeBuyNotional:threshold==null?null:sum(buy.filter(r=>r.notional>=threshold),'notional'),largeSellNotional:threshold==null?null:sum(sell.filter(r=>r.notional>=threshold),'notional'),longLiquidationNotional:sum(liq.filter(r=>r.long),'notional'),shortLiquidationNotional:sum(liq.filter(r=>!r.long),'notional'),liquidationCount:liq.length,largestLiquidation:liq.length?Math.max(...liq.map(r=>r.notional)):null,coverage}];}));
     const fresh=(data,ms)=>data&&data.exchangeEventTime<=now&&data.receivedAt<=now&&now-data.exchangeEventTime<=ms&&now-data.receivedAt<=ms?{...data,freshnessMs:now-data.exchangeEventTime}:null;
-    const openInterest=fresh(s.oi,180000),book=fresh(s.book,3000),topTrader=fresh(s.top,600000),missingFields=[...(!openInterest?['openInterest']:[]),...(!book?['book']:[]),...(!topTrader?['topTrader']:[])];
-    return {windows,openInterest,book,topTrader,exchangeEventTime:s.lastEventAt<=now?s.lastEventAt:null,receivedAt:s.receivedAt<=now?s.receivedAt:null,freshnessMs:s.receivedAt==null||s.receivedAt>now?null:now-s.receivedAt,coverage:'PUBLIC_SAMPLED_STREAMS',missingFields,missingReasons:{openInterest:openInterest?null:s.oiError||'UNAVAILABLE_OR_STALE',book:book?null:'UNAVAILABLE_OR_STALE',topTrader:topTrader?null:s.topError||'UNAVAILABLE_OR_STALE',stream:s.error??null},dataQuality:missingFields.length?'PARTIAL':'AVAILABLE',limitations:['AGGREGATED_TRADES_NOT_INDIVIDUAL_TRADERS','LIQUIDATIONS_LATEST_SNAPSHOT_PER_1000MS','PARTIAL_BOOK_NOT_FULL_BOOK','NO_STRATEGY_DEPENDENCY']};
+    const openInterest=fresh(s.oi,180000),book=s.connected?fresh(s.book,3000):null,topTrader=null,missingFields=[...(!openInterest?['openInterest']:[]),...(!book?['book']:[]),'topTrader',...(!Object.values(windows).every(w=>w.coverage==='OBSERVED_STREAM')?['aggressiveFlowCoverage','liquidationCoverage']:[]),...(threshold==null?['largeTrades']:[])];
+    return {windows,openInterest,book,topTrader,componentCoverage:{openInterest:openInterest?'OBSERVED':'UNAVAILABLE',book:book?'OBSERVED':'UNAVAILABLE',topTrader:'UNAVAILABLE_REQUIRES_API_KEY'},exchangeEventTime:s.lastEventAt<=now?s.lastEventAt:null,receivedAt:s.receivedAt<=now?s.receivedAt:null,freshnessMs:s.receivedAt==null||s.receivedAt>now?null:now-s.receivedAt,coverage:'PUBLIC_SAMPLED_STREAMS',missingFields,missingReasons:{openInterest:openInterest?null:s.oiError||'UNAVAILABLE_OR_STALE',book:book?null:'UNAVAILABLE_OR_STALE',topTrader:'UNAVAILABLE_REQUIRES_API_KEY',stream:s.error??null},dataQuality:missingFields.length?'PARTIAL':'AVAILABLE',limitations:['AGGREGATED_TRADES_NOT_INDIVIDUAL_TRADERS','LIQUIDATIONS_LATEST_SNAPSHOT_PER_1000MS','PARTIAL_BOOK_NOT_FULL_BOOK','NO_STRATEGY_DEPENDENCY']};
   }
-  stop(){clearInterval(this.timer);this.timer=null;for(const close of this.sockets.values())close();this.sockets.clear();this.symbols.clear();}
+  stop(){clearInterval(this.timer);this.timer=null;for(const symbol of this.sockets.keys())this.closeSocket(symbol);this.symbols.clear();}
 }
 module.exports={ShadowFlow,MAX_EVENTS,MIN_P99_SAMPLE};

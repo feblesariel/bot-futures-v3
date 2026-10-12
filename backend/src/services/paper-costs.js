@@ -27,8 +27,10 @@ function projectedPaperFill(op,policy){
 function exitSlippageReserve(op,policy,quantity,now){
   const target=Number(op.referenceTarget??op.targetCandidates?.[0]);
   const cost=paperExecutionPrice(target,op.direction,policy,op,'EXIT');
-  return {method:'CURRENT_ADVERSE_PROXY_RESERVE_V1',value:Math.abs(target-cost.price)*quantity,
+  const inputObservedAt={spreadObservedAt:op.spreadObservedAt??null,liquidityObservedAt:op.liquidityObservedAt??null,volatilityObservedAt:op.volatilityObservedAt??op.featuresSnapshot?.['5m']?.observedAt??null,depthObservedAt:op.executionLiquidity?.at??null};
+  const inputFreshnessMs=Object.fromEntries(Object.entries(inputObservedAt).map(([key,at])=>[key,Number.isFinite(at)&&at<=now?now-at:null]));
+  return {method:require('./algorithm-contract').economicsReserveModel,value:Math.abs(target-cost.price)*quantity,
     ratePct:cost.slippagePct,inputs:{spreadPct:cost.spreadPct,quoteVolume:cost.quoteVolume,volatility:cost.volatility,basePct:cost.basePct,adaptivePct:cost.adaptivePct,costMultiplier:cost.costMultiplier},
-    observedAt:now,freshnessMs:op.executionLiquidity?.at==null?null:now-op.executionLiquidity.at,reason:'FUTURE_EXIT_BOOK_UNKNOWN_RESERVE_FROM_CURRENT_PROXY'};
+    observedAt:now,...inputObservedAt,inputFreshnessMs,freshnessMs:null,reason:'FUTURE_EXIT_BOOK_UNKNOWN_RESERVE_FROM_CURRENT_PROXY'};
 }
 module.exports = { paperExecutionPrice,projectedPaperFill,exitSlippageReserve };

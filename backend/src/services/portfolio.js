@@ -112,6 +112,7 @@ class PortfolioRiskEngine {
     }
     return {
       ...financial,
+      mode,
       capital,
       riskBasis,
       equity: accountEquity,
@@ -174,6 +175,12 @@ class PortfolioRiskEngine {
   }
 
   plan(opportunity, policy, portfolio, positions, featureMap, exchange = {}, now = Date.now()) {
+    if((exchange.mode??portfolio.mode)==='PAPER'){
+      const entry=require('./paper-costs').projectedPaperFill(opportunity,policy).entry;
+      const stop=n(opportunity.stopPrice||opportunity.invalidationPrice),target=n(opportunity.referenceTarget??opportunity.targetCandidates?.[0]);
+      const rr=(target-entry)*(opportunity.direction==='LONG'?1:-1)/Math.abs(entry-stop);
+      opportunity={...opportunity,entryReference:entry,invalidationPrice:stop,expectedRR:rr,scoreExpectedRR:rr};
+    }
     const reject = (reason, detail, extra = {}) => ({ accepted: false, reason, detail, ...extra });
     if (positions.some(p => p.symbol === opportunity.symbol && isExternal(p))) return reject('REJECTED_EXTERNAL_POSITION_CONFLICT', 'Existe una posición externa en este contrato. V3 no combinará su entrada con ella.', { riskLockReason: 'EXTERNAL_POSITION_CONFLICT' });
     if (portfolio.state === 'RISK_LOCKED') return reject('RISK_LOCKED', portfolio.reason, { riskLockReason: portfolio.riskLockReason });
@@ -280,7 +287,8 @@ class PortfolioRiskEngine {
 
   prepareAdmissionPlan(op, plan, policy, portfolio, positions, featureMap, exchange = {}) {
     if (!plan.accepted) return plan;
-    const economic = require('./live-fees').economicViability(op, policy, {quantity:plan.quantity,liquidity:op.executionLiquidity,feeEstimate:exchange.accountCapabilities?.feeEstimate});
+    const mode=exchange.mode??portfolio.mode??'LIVE';
+    const economic = require('./live-fees').economicViability(op, policy, {mode,quantity:plan.quantity,liquidity:op.executionLiquidity,feeEstimate:exchange.accountCapabilities?.feeEstimate});
     if(!economic.accepted)return {...plan,accepted:false,reason:economic.reason,economicViability:economic.evidence};
     const cost = {price:economic.evidence.expectedEntryPrice,model:'CANONICAL_ADMISSION',feeRatePct:economic.evidence.feeRatePct};
     const fill = cost.price, stop = n(op.stopPrice || op.invalidationPrice), unit = Math.abs(fill - stop);
@@ -299,6 +307,7 @@ class PortfolioRiskEngine {
     // Solving for q reserves entry commission + adverse mark without relaxing
     // the cap. Both adapters reserve the same public VWAP and conservative admission fee.
     const bounds = caps.map(([key,pct,used]) => [key, Math.max(0,budgetBase*pct/100-used)/(unit+debitPerQty*pct/100)]);
+    if(mode==='PAPER')bounds.push(['AUTHORIZED_RISK',plan.riskUsd/unit]);
     const limits = exchangeLimits(exchange, plan.notional);
     const step = n(limits.lot?.stepSize || 0.001);
     let qty = plan.quantity, constraint = plan.sizing.bindingConstraint;
@@ -306,15 +315,16 @@ class PortfolioRiskEngine {
     const capitalQty = Math.max(0,Math.min(n(portfolio.freeCapital),n(portfolio.capital)-n(portfolio.usedMargin))) / (fill/plan.leverage+debitPerQty);
     if(capitalQty<qty){qty=capitalQty;constraint='AVAILABLE_CAPITAL';}
     qty = exchangeQuantity(qty,limits.lot?.stepSize||exchange.step);
-    const authorizedRiskUsd = Math.abs(op.entryReference-stop)*qty;
+    const authorizedRiskUsd = (mode==='PAPER'?unit:Math.abs(op.entryReference-stop))*qty;
     const sizing = {...plan.sizing,bindingConstraint:constraint,authorizedRiskUsd,effectiveRiskPct:authorizedRiskUsd/portfolio.riskBasis*100,effectiveRiskFraction:authorizedRiskUsd/plan.sizing.requestedRiskUsd,
-      quantity:qty,authorizedNotional:qty*op.entryReference,estimatedEntryCost:cost,estimatedPostFillRiskUsd:qty*unit,estimatedEquityDebit:qty*debitPerQty,estimatedPostFillBudgetByConstraint:Object.fromEntries(bounds.map(([key,value])=>[key,value*unit])),
+      quantity:qty,authorizedNotional:qty*(mode==='PAPER'?fill:op.entryReference),estimatedEntryCost:cost,estimatedPostFillRiskUsd:qty*unit,estimatedEquityDebit:qty*debitPerQty,estimatedPostFillBudgetByConstraint:Object.fromEntries(bounds.map(([key,value])=>[key,value*unit])),
       executionCostRiskReductionUsd:plan.riskUsd-authorizedRiskUsd};
     sizing.bindingConstraints = [...new Set([...sizing.bindingConstraints,constraint])];
     if(sizing.effectiveRiskFraction+1e-10<sizing.minimumEffectiveRiskFraction) return {accepted:false,reason:'REJECTED_INSUFFICIENT_MEANINGFUL_RISK',riskLockReason:'INSUFFICIENT_MEANINGFUL_RISK',detail:'El riesgo restante después de reservar costos de admisión no conserva la fracción mínima solicitada.',exposure,sizing};
     const leverage=plan.leverage;
-    Object.assign(sizing,{leverage,margin:qty*op.entryReference/leverage});
-    const result={...plan,quantity:qty,notional:qty*op.entryReference,margin:sizing.margin,leverage,riskUsd:authorizedRiskUsd,riskPct:sizing.effectiveRiskPct,sizing};
+    const sizingPrice=mode==='PAPER'?fill:op.entryReference;
+    Object.assign(sizing,{leverage,margin:qty*sizingPrice/leverage});
+    const result={...plan,quantity:qty,notional:qty*sizingPrice,margin:sizing.margin,leverage,riskUsd:authorizedRiskUsd,riskPct:sizing.effectiveRiskPct,sizing};
     const checked=this.validatePostFill({op,plan:result,fillPrice:fill,quantity:qty,leverage,entryCommission:fill*qty*cost.feeRatePct/100,policy,portfolio,positions,featureMap,exchange});
     if(!checked.accepted)return {...result,accepted:false,reason:checked.reason,detail:`Admisión estimada insegura: ${checked.violations.join(', ')}.`,estimatedPostFill:checked};
     return {...result,estimatedPostFill:checked,reason:`Riesgo solicitado ${sizing.requestedRiskUsd.toFixed(4)}, autorizado ${authorizedRiskUsd.toFixed(4)} (${constraint}); costos de admisión reservados; leverage mínimo ${leverage}x.`};

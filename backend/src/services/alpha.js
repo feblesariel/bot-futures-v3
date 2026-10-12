@@ -2,6 +2,13 @@ const {mergePolicy}=require('./policy');
 const {opportunity}=require('./strategies');
 const clamp=x=>Math.max(0,Math.min(100,Number(x)||0));
 const saturation=x=>clamp(100*Math.max(0,x)/(1+Math.max(0,x)));
+function strategyTelemetry(op,f,volume,now){
+ const m=f['5m'],s=f['15m'];
+ return {observedAt:now,sourceTimeframe:'5m/15m',featureObservedAt:m.observedAt??null,structureObservedAt:s.observedAt??null,
+  freshnessMs:Number.isFinite(m.observedAt)?now-m.observedAt:null,EMA20Slope5m:m.ema20Slope??null,
+  distanceEMA20_5m:m.atr>0?(m.close-m.ema20)/m.atr:null,volumePace:volume.pace,
+  knownCurrent5mRangeAtr:require('./micro-entry').knownRange(f),hlLhMarginAtr15m:(op.direction==='LONG'?s.higherLowMarginAtr:s.lowerHighMarginAtr)??null};
+}
 function volumeEvidence(m,c,now){
  const fraction=Math.max(0,Math.min(1,(now-m.openTime)/300000)),raw=Number(m.volumeRatioRaw??m.volumeRatio);
  const reliable=fraction>=1||(now-m.openTime)/1000>=Number(c.minVolumePaceElapsedSeconds??60);
@@ -172,14 +179,15 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   }
   const same=previous&&now<previous.raw.validUntil&&previous.raw.direction===op.direction&&previous.raw.breakoutEvidence?.level===op.breakoutEvidence?.level;
   const since=same&&previous.since!=null?previous.since:now,raw={...op,dbId:same?previous.raw.dbId:undefined,id:same?previous.raw.id:op.id,createdAt:same?previous.raw.createdAt:op.createdAt,validUntil:same?previous.raw.validUntil:op.validUntil};
-  if(valid.viabilityEvidence&&raw.meanReversionEvidence)raw.meanReversionEvidence={...raw.meanReversionEvidence,...snapshotRange(valid),rangeObservedAt:now};
+  if(valid.viabilityEvidence&&raw.meanReversionEvidence)raw.meanReversionEvidence={...raw.meanReversionEvidence,rangePosition:valid.viabilityEvidence.setup.rangePosition,currentRangeObservedAt:now};
   raw.microEntry=require('./micro-entry').advance(raw,signalFeatures,policy,now);
   const confirmed=raw.microEntry.ready===true&&now-since>=c.confirmationSeconds*1000;
   raw.policyFingerprint=policy.policyFingerprint;raw.signalStage=confirmed?'CONFIRMED':'DETECTED';
   raw.confirmation={mode:'CLOSED_1M_STRUCTURE',conditionValidSince:since,confirmationAt:confirmed?(same&&previous.raw.confirmation?.confirmationAt||now):null,requiredMs:c.confirmationSeconds*1000,candleClosedAt:raw.microEntry.candle?.closeTime??null};
   if(!confirmed)detected.push(raw);
   if(raw.setupTrace){raw.setupTrace.stage='RECOVERY_CONFIRMED';raw.setupTrace.confirmationAt=raw.confirmation.confirmationAt;}
-  raw.featuresSnapshot={...signalFeatures,microEntry:raw.microEntry,strategyTelemetry:{EMA20Slope5m:signalFeatures["5m"].ema20Slope,distanceEMA20_5m:(signalFeatures["5m"].close-signalFeatures["5m"].ema20)/signalFeatures["5m"].atr,volumePace:valid.volume.pace,knownCurrent5mRangeAtr:require("./micro-entry").knownRange(signalFeatures),hlLhMarginAtr15m:raw.direction==="LONG"?signalFeatures["15m"].higherLowMarginAtr:signalFeatures["15m"].lowerHighMarginAtr},exchangeFilters:market.filters||[],'5m':{...signalFeatures['5m'],volumePaceNormalized:valid.volume.pace,volumePaceReliable:valid.volume.reliable,volumePaceSource:valid.volume.source},policyFingerprint:policy.policyFingerprint,setupTrace:raw.setupTrace,signalConfirmation:{...raw.confirmation,stage:raw.signalStage},breakoutEvidence:raw.breakoutEvidence,meanReversionEvidence:raw.meanReversionEvidence,exitPolicy:raw.exitPolicy,...(valid.viabilityEvidence?{viabilityEvidence:valid.viabilityEvidence}: {})};
+  const telemetry=strategyTelemetry(raw,signalFeatures,valid.volume,now),oldStages=raw.featuresSnapshot?.telemetryStages||{};
+  raw.featuresSnapshot={...signalFeatures,microEntry:raw.microEntry,strategyTelemetry:telemetry,telemetryStages:{detection:oldStages.detection||telemetry,...(confirmed?{confirmation:telemetry}:oldStages.confirmation?{confirmation:oldStages.confirmation}:{})},exchangeFilters:market.filters||[],'5m':{...signalFeatures['5m'],volumePaceNormalized:valid.volume.pace,volumePaceReliable:valid.volume.reliable,volumePaceSource:valid.volume.source},policyFingerprint:policy.policyFingerprint,setupTrace:raw.setupTrace,signalConfirmation:{...raw.confirmation,stage:raw.signalStage},breakoutEvidence:raw.breakoutEvidence,meanReversionEvidence:raw.meanReversionEvidence,exitPolicy:raw.exitPolicy,...(valid.viabilityEvidence?{viabilityEvidence:valid.viabilityEvidence}: {})};
   Object.assign(raw,policy.dynamicScoreEnabled===false?{setupQuality:70,structureQuality:70,momentumQuality:70,volumeQuality:70,volatilitySuitability:70}:qualities(raw,signalFeatures,regime,{...c,useRelativeAtr:policy.useRelativeAtr},now));
   raw.reasons=entryReasons(raw,signalFeatures,valid.volume);
   raw.regimeTransition={...engine.regimeHistory.get(symbol),minutesSinceChange:(now-engine.regimeHistory.get(symbol).at)/60000};
@@ -204,10 +212,11 @@ function revalidate(op,regime,f,policy,now=Date.now()){
  if(!op.confirmation?.confirmationAt||op.signalStage==='DETECTED')result.reasons.push('Señal aún no confirmada');
  if(now>=op.validUntil)result.reasons.push('Señal vencida');
  if(result.reasons.length)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:result.reasons.join('; '),viabilityEvidence:result.viabilityEvidence};
- const copy={...op,entryReference:f['5m'].close,regimeConfidence:regime.regimeQuality??regime.confidence,volatility:f['5m'].atrPct,stopDistancePct:Math.abs(f['5m'].close-op.stopPrice)/f['5m'].close*100,expectedRR:(op.targetCandidates[0]-f['5m'].close)*(op.direction==='LONG'?1:-1)/Math.abs(f['5m'].close-op.stopPrice),scoreExpectedRR:result.rr,signalStage:'EXECUTABLE',featuresSnapshot:{...f,microEntry:micro.state,strategyTelemetry:op.featuresSnapshot?.strategyTelemetry,exchangeFilters:op.featuresSnapshot?.exchangeFilters||[],policyFingerprint:op.policyFingerprint,setupTrace:op.setupTrace,signalConfirmation:{...op.confirmation,stage:'EXECUTABLE'},breakoutEvidence:op.breakoutEvidence,meanReversionEvidence:op.meanReversionEvidence,exitPolicy:op.exitPolicy},revalidation:{at:now,volume:result.volume,rr:result.rr}};
+ const telemetry=strategyTelemetry(op,f,result.volume,now);
+ const copy={...op,microEntry:micro.state,entryReference:f['5m'].close,regimeConfidence:regime.regimeQuality??regime.confidence,volatility:f['5m'].atrPct,stopDistancePct:Math.abs(f['5m'].close-op.stopPrice)/f['5m'].close*100,expectedRR:(op.targetCandidates[0]-f['5m'].close)*(op.direction==='LONG'?1:-1)/Math.abs(f['5m'].close-op.stopPrice),scoreExpectedRR:result.rr,signalStage:'EXECUTABLE',featuresSnapshot:{...f,microEntry:micro.state,strategyTelemetry:telemetry,telemetryStages:{...op.featuresSnapshot?.telemetryStages,final:telemetry},exchangeFilters:op.featuresSnapshot?.exchangeFilters||[],policyFingerprint:op.policyFingerprint,setupTrace:op.setupTrace,signalConfirmation:{...op.confirmation,stage:'EXECUTABLE'},breakoutEvidence:op.breakoutEvidence,meanReversionEvidence:op.meanReversionEvidence,exitPolicy:op.exitPolicy},revalidation:{at:now,volume:result.volume,rr:result.rr}};
  if(result.viabilityEvidence){
   copy.featuresSnapshot.viabilityEvidence=result.viabilityEvidence;copy.revalidation.viabilityEvidence=result.viabilityEvidence;
-  if(copy.meanReversionEvidence){copy.meanReversionEvidence={...copy.meanReversionEvidence,...snapshotRange(result),rangeObservedAt:now};copy.featuresSnapshot.meanReversionEvidence=copy.meanReversionEvidence;}
+  if(copy.meanReversionEvidence){copy.meanReversionEvidence={...copy.meanReversionEvidence,rangePosition:result.viabilityEvidence.setup.rangePosition,currentRangeObservedAt:now};copy.featuresSnapshot.meanReversionEvidence=copy.meanReversionEvidence;}
  }
  Object.assign(copy,policy.dynamicScoreEnabled===false?{setupQuality:70,structureQuality:70,momentumQuality:70,volumeQuality:70,volatilitySuitability:70}:qualities(copy,f,regime,{...mergePolicy(policy).strategyPolicies[op.strategy],useRelativeAtr:policy.useRelativeAtr},now));
  const reasonFeatures=mergePolicy(policy).strategyPolicies[op.strategy].confirmationMode==='CANDLE_CLOSE'?{...f,'5m':f['5mClosed']||f['5m']}:f;

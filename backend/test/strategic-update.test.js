@@ -24,10 +24,10 @@ for(const side of ['LONG','SHORT']){
 for(const patch of ['CURRENT','FUTURE','STALE','WRONG_DIRECTION'])test(`closed 1m certificate rejects ${patch}`,()=>{const x=bo();closed(x.f,start,start+60000);const candle=x.f.microCandles[0];if(patch==='CURRENT')candle.closed=false;if(patch==='FUTURE'){candle.openTime+=60000;candle.closeTime+=60000;candle.eventTime+=60000;}if(patch==='STALE')candle.receivedAt=start-120001;if(patch==='WRONG_DIRECTION')[candle.open,candle.close]=[candle.close,candle.open];assert.equal(tick(x,start+60000).opportunities.length,0);});
 test('final range expansion blocks previously accepted BO certificate; no TP/MR effect',()=>{const x=bo();closed(x.f,start,start+60000);const op=tick(x,start+60000).opportunities[0];x.f['5m'].high=105;assert.equal(x.e.revalidateOpportunity(op,x.r,x.f,x.p,start+60001).valid,false);});
 test('BO final extension limits and TTL remain hard gates',()=>{const x=bo();closed(x.f,start,start+60000);const op=tick(x,start+60000).opportunities[0];for(const price of [101.29,104.61]){const f=structuredClone(x.f);f['5m'].close=price;assert.equal(x.e.revalidateOpportunity({...op,referenceTarget:130},x.r,f,x.p,start+60001).valid,false);}assert.equal(x.e.revalidateOpportunity(op,x.r,x.f,x.p,op.validUntil).valid,false);});
-for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: persisted trigger survives restart; downtime is not a cross`,()=>{
+for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: restart preserves thesis but discards the micro certificate`,()=>{
   const f=frames(101.4),op={strategy,direction:side,timestamp:start,setupTrace:{recoveryEventAt:start},meanReversionEvidence:{at:start},breakoutEvidence:{level:101},microEntry:null};closed(f,start,start+60000,side,side==='LONG'?101.3:101.5);op.microEntry=micro.advance(op,f,policy,start+60000);
   const record={id:1,symbol:'TESTUSDT',strategy,direction:side,regime:'TREND_UP',detectedAt:new Date(start),validUntil:new Date(start+300000),entryReference:101.4,stopPrice:99,targetPrice:106,features:{microEntry:op.microEntry,setupTrace:op.setupTrace,meanReversionEvidence:op.meanReversionEvidence,breakoutEvidence:op.breakoutEvidence},decisionHistory:{activeInstance:'same-id'}};
-  const restored=micro.restore(record,start+60001);assert.ok(restored);assert.equal(restored.id,'same-id');assert.equal(restored.microEntry.ready,false);assert.equal(restored.microEntry.triggerCrossAt,undefined);assert.deepEqual(restored.microEntry.candle,op.microEntry.candle);
+  const restored=micro.restore(record,start+60001);assert.ok(restored);assert.equal(restored.id,'same-id');assert.equal(restored.microEntry.ready,false);assert.equal(restored.microEntry.triggerCrossAt,undefined);assert.equal(restored.microEntry.candle,undefined);assert.equal(restored.microEntry.rearmAt,start+60001);
   assert.equal(micro.validate(restored,f,policy,start+240001).valid,false,'old certificate cannot authorize after downtime');
 });
 for(const side of ['LONG','SHORT'])test(`TP ${side}: directional closed micro + break; adverse slope5 is telemetry only`,()=>{const sign=side==='LONG'?1:-1,f=frames(100),op={strategy:'TREND_PULLBACK',direction:side,setupTrace:{recoveryEventAt:start},timestamp:start};f['5m'].ema20Slope=-sign;assert.equal(micro.advance(op,f,policy,start+15000).ready,false);closed(f,start,start+60000,side,100+sign*.1);op.microEntry=micro.advance(op,f,policy,start+60000);assert.equal(op.microEntry.ready,false);f['5m'].close=100+sign*.2;assert.equal(micro.advance(op,f,policy,start+60001).ready,true);});
@@ -75,14 +75,14 @@ test('first-minutes retry restores schedules once, including restart and SQL ide
   const worker=new FirstMinutes({TelemetrySnapshot:{bulkCreate:async(rows,options)=>{if(fail){fail=false;throw Error('DB_UNAVAILABLE');}calls.push({rows,options});}}},()=>({}),{now:()=>start+60000});
   await assert.rejects(worker.ensurePositions([p]));await worker.ensurePositions([p]);await worker.ensurePositions([p]);assert.equal(calls.length,1);assert.equal(calls[0].rows.length,6);assert.equal(calls[0].options.ignoreDuplicates,true);assert.equal(observe(p,calls[0].rows[0],{now:start+60000,restartedAt:worker.restartedAt}).evidence.missingReason,'OFFLINE_AT_SCHEDULE');
 });
-test('first-minutes scheduling is atomic with PAPER fill transaction; missing and future ticks are explicit',async()=>{
+test('first-minutes scheduling never borrows PAPER financial transaction; missing and future ticks are explicit',async()=>{
   const transaction={},p={id:1,side:'LONG',thesis:{entryFilledAt:new Date(start).toISOString()}},calls=[];
-  const worker=new FirstMinutes({TelemetrySnapshot:{bulkCreate:async(rows,options)=>calls.push(options)}},()=>({}));await worker.schedule(p,transaction);assert.equal(calls[0].transaction,transaction);
+  const worker=new FirstMinutes({TelemetrySnapshot:{bulkCreate:async(rows,options)=>calls.push(options)}},()=>({}));await worker.schedule(p,transaction);assert.equal(calls[0].transaction,undefined);
   const row=schedules(p)[0];assert.equal(observe(p,row,{now:start+14999}).evidence.missingReason,'OBSERVATION_NOT_DUE');assert.equal(observe(p,row,{now:start+15000,contract:{price:100,eventTime:start+15001,receivedAt:start+15000}}).evidence.missingReason,'CONTRACT_TICK_MISSING_OR_STALE');
 });
 test('shadow OI price freshness, stale/null context and 429 cooldown',async()=>{
-  let now=start,requestCount=0;const flow=new ShadowFlow({now:()=>now,connect:()=>()=>{},read:async path=>{requestCount++;if(path.includes('openInterest'))return{openInterest:'100',time:now};throw Object.assign(Error('RATE_LIMIT'),{response:{status:429}});}});flow.watch(['TESTUSDT']);try{
-    flow.accept('TESTUSDT',{e:'aggTrade',T:now,a:1,p:'100',q:'1',m:false});await flow.poll();assert.equal(flow.snapshot('TESTUSDT').openInterest.price,100);now+=2000;await flow.poll();assert.equal(flow.cooldownUntil,now+300000);now+=2000;await flow.poll();assert.equal(requestCount,2);now+=180000;assert.equal(flow.snapshot('TESTUSDT').openInterest,null);assert.equal(flow.snapshot('TESTUSDT').topTrader,null);
+  let now=start,requestCount=0;const flow=new ShadowFlow({now:()=>now,connect:()=>()=>{},read:async path=>{assert.ok(path.includes('openInterest'));requestCount++;if(requestCount===1)return{openInterest:'100',time:now};throw Object.assign(Error('RATE_LIMIT'),{response:{status:429}});}});flow.watch(['TESTUSDT']);try{
+    flow.accept('TESTUSDT',{e:'aggTrade',T:now,a:1,p:'100',q:'1',m:false});await flow.poll();assert.equal(flow.snapshot('TESTUSDT').openInterest.price,100);now+=120000;await flow.poll();assert.equal(flow.cooldownUntil,now+300000);now+=2000;await flow.poll();assert.equal(requestCount,2);now+=180000;assert.equal(flow.snapshot('TESTUSDT').openInterest,null);assert.equal(flow.snapshot('TESTUSDT').topTrader,null);assert.equal(flow.snapshot('TESTUSDT').missingReasons.topTrader,'UNAVAILABLE_REQUIRES_API_KEY');
   }finally{flow.stop();}
 });
 test('shadow snapshot queue bounds, batches, deduplicates and tolerates unavailable storage',async()=>{
@@ -115,4 +115,138 @@ test('late BO expansion requires retest without terminating or renewing its pers
   const x=bo();closed(x.f,start,start+60000);const op=tick(x,start+60000).opportunities[0],expiry=op.validUntil;
   x.f['5m'].high=105;const result=x.e.revalidateOpportunity(op,x.r,x.f,x.p,start+60001);assert.equal(result.valid,false);assert.ok(result.reason.includes('BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'));assert.equal(service('opportunity-lifecycle').transientRejection(result.reason,op),true);
   tick(x,start+60002);const pending=x.e.alphaPending.get('TESTUSDT:BREAKOUT').raw;assert.equal(pending.id,op.id);assert.equal(pending.validUntil,expiry);assert.equal(pending.microEntry.stage,'WAITING_RETEST');assert.equal(pending.microEntry.ready,false);
+});
+
+for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: short downtime crossing needs a new post-restart candle`,()=>{
+  const sign=side==='LONG'?1:-1,f=frames(100),op={strategy,direction:side,timestamp:start,setupTrace:{recoveryEventAt:start},meanReversionEvidence:{at:start},breakoutEvidence:{level:100-sign*.5}};
+  if(strategy==='BREAKOUT')op.microEntry={version:1,startedAt:start,retestAt:start+1000,retestRequired:true,stage:'WAITING_RECLAIM',events:[]};
+  closed(f,start+1000,start+120000,side,100+sign*.1);op.microEntry=micro.advance(op,f,policy,start+120000);assert.ok(op.microEntry.candle);
+  const record={id:1,symbol:'TESTUSDT',strategy,direction:side,regime:'TREND_UP',detectedAt:new Date(start),validUntil:new Date(start+300000),entryReference:100,stopPrice:100-sign*2,targetPrice:100+sign*4,features:{microEntry:op.microEntry,setupTrace:op.setupTrace,meanReversionEvidence:op.meanReversionEvidence,breakoutEvidence:op.breakoutEvidence},decisionHistory:{activeInstance:'same-id'}};
+  const restored=micro.restore(record,start+125000);f['5m'].close=100+sign*.2;
+  // The old certificate is still fresh. The first new price is beyond its
+  // trigger, but that says nothing about a crossing after this restart.
+  restored.microEntry=micro.advance(restored,f,policy,start+125001);assert.equal(restored.microEntry.ready,false);assert.equal(restored.microEntry.candle,undefined);assert.equal(restored.microEntry.triggerCrossAt,undefined);
+  closed(f,start+125000,start+240000,side,100+sign*.3);restored.microEntry=micro.advance(restored,f,policy,start+240000);assert.equal(restored.microEntry.ready,false);
+  f['5m'].close=100+sign*.4;restored.microEntry=micro.advance(restored,f,policy,start+240001);assert.equal(restored.microEntry.ready,true);assert.equal(restored.microEntry.triggerCrossAt,start+240001);assert.equal(restored.timestamp,start);assert.equal(restored.validUntil,start+300000);
+});
+
+test('PAPER committed fill/accounting survive telemetry INSERT and snapshot faults',async t=>{
+  const x=bo();closed(x.f,start,start+60000);const op=tick(x,start+60000).opportunities[0];t.mock.method(Date,'now',()=>start+60000);
+  const p=row({id:1,mode:'PAPER',symbol:'TESTUSDT',strategy:'BREAKOUT',side:'LONG',managedByBot:true,status:'PENDING_ENTRY',settlementAsset:'USDT',leverage:1,stopPrice:op.stopPrice,targetPrice:op.targetCandidates[0],thesis:{opportunity:op}}),bot=row({mode:'PAPER',state:'RUNNING',paperBalance:1000}),orders=[],fills=[];let committed=false,rollbacks=0,telemetryAttempts=0;
+  const models={Configuration:{findOne:async()=>bot},Position:{findByPk:async()=>p,findAll:async()=>[p]},Order:{findOne:async()=>orders[0],create:async values=>{const o=row({id:orders.length+1,...values});orders.push(o);return o;}},Fill:{create:async values=>fills.push(values)},TelemetrySnapshot:{bulkCreate:async()=>{telemetryAttempts++;throw Error('TELEMETRY_DB_FAILURE');},findAll:async()=>[]}};
+  resetModels(models);const worker=new FirstMinutes(models,()=>({}),{now:()=>start+60000}),e=new Execution(noNetwork,{add:async()=>{}},noNetwork);
+  e.firstMinutes=worker;e.onEntryProtected=()=>{throw Error('SHADOW_FAILURE');};e.paperTransaction=async work=>{try{await work({LOCK:{UPDATE:'UPDATE'}});committed=true;}catch(error){rollbacks++;throw error;}};
+  e.entryAdmission=async()=>()=>{};
+  await e.openPaper(p,op,{quantity:2,leverage:1},policy);
+  assert.equal(committed,true);assert.equal(rollbacks,0);assert.equal(telemetryAttempts,0,'no telemetry DB work in entry');assert.equal(p.status,'OPEN_PROTECTED');assert.equal(orders[0].status,'FILLED');assert.equal(fills.length,1);assert.ok(orders.filter(o=>['SL','TP'].includes(o.kind)).every(o=>o.status==='ACTIVE'));assert.equal(bot.paperBalance,1000-p.entryFee);
+  const financialBefore=JSON.stringify([p.toJSON(),orders.map(o=>o.toJSON()),fills,bot.paperBalance]);await worker.tick();assert.ok(worker.failures>0);assert.equal(e.telemetryFailures,1);assert.equal(JSON.stringify([p.toJSON(),orders.map(o=>o.toJSON()),fills,bot.paperBalance]),financialBefore);assert.equal(rollbacks,0);
+});
+
+test('crash after commit: reconciliation repairs all six schedules, never fabricates missed prices',async()=>{
+  let now=start+90000;const rows=new Map(),p={id:8,managedByBot:true,status:'CLOSED',mode:'PAPER',side:'LONG',thesis:{entryFilledAt:new Date(start).toISOString(),strategyEntryEvidence:{stage:'ACCEPTANCE_CONFIRMED'}}};let inserts=0;
+  const db={Position:{findAll:async()=>[p]},TelemetrySnapshot:{bulkCreate:async(values,options)=>{assert.equal(options.transaction,undefined);assert.equal(options.ignoreDuplicates,true);inserts++;for(const value of values)if(!rows.has(value.snapshotKey))rows.set(value.snapshotKey,value);}}};
+  const worker=new FirstMinutes(db,()=>assert.fail('no historical price reconstruction'),{now:()=>now});await worker.reconcile();assert.equal(rows.size,6);
+  for(const seconds of [15,30,60]){const r=rows.get(`FIRST_MINUTES:8:${seconds}`);assert.equal(r.status,'MISSING');assert.equal(r.evidence.missingReason,'SCHEDULE_RECOVERED_TOO_LATE');assert.equal(r.evidence.contractPrice,null);assert.equal(r.evidence.grossPriceR,null);}
+  for(const seconds of [120,180,300])assert.equal(rows.get(`FIRST_MINUTES:8:${seconds}`).status,'PENDING');
+  await worker.reconcile();assert.equal(inserts,1);const restarted=new FirstMinutes(db,()=>({}),{now:()=>now});await restarted.reconcile();assert.equal(rows.size,6);assert.equal(inserts,2,'DB unique keys absorb duplicate recovery');assert.equal(rows.get('FIRST_MINUTES:8:120').status,'PENDING');
+});
+
+test('LIVE observer fault cannot delay SL/TP installation or escape protection path',async()=>{
+  const stages=[],p=row({id:9,mode:'LIVE',symbol:'TESTUSDT',side:'LONG',settlementAsset:'USDT',openedAt:new Date(start),policySnapshot:policy,thesis:{}});
+  const b={assertTrading:async()=>{},positions:async()=>[],account:async()=>({assets:[{asset:'USDT',availableBalance:1000}]}),positionMode:async()=>({dualSidePosition:false}),configure:async()=>{},qQty:async(_,q)=>String(q),validate:async()=>{},commissionRate:async()=>({takerCommissionRate:'.0006'}),trades:async()=>{throw Error('SIMULATED_TRADES_UNAVAILABLE');}};
+  const e=new Execution(b,{add:async()=>{}},noNetwork,{validatePostFill:()=>({accepted:true})});e.order=async(_,kind)=>{stages.push(kind);return {remote:{status:'FILLED',avgPrice:100,executedQty:2,orderId:'1'},local:{id:1}};};e.confirmProtections=async(_,kinds)=>{stages.push(kinds.join('+'));return {markPrice:100};};
+  e.firstMinutes={enqueue:()=>{assert.equal(p.status,'OPEN_PROTECTED');assert.ok(stages.includes('SL+TP'));throw Error('TELEMETRY_FAILURE');}};
+  e.onEntryProtected=()=>{assert.ok(stages.includes('SL+TP'));throw Error('SHADOW_FAILURE');};
+  await e.openLive(p,{direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[106]}, {quantity:2,leverage:1,margin:200}, {}, {});
+  assert.equal(p.status,'OPEN_PROTECTED');assert.equal(e.firstMinutes.failures,1);assert.equal(e.telemetryFailures,1);assert.deepEqual(stages.slice(0,5),['ENTRY','SL','SL','TP','SL+TP']);
+});
+
+test('shadow snapshot generation is deferred; failure cannot enter the producer stack',async()=>{
+  let snapshots=0;const queue=new ProspectiveTelemetry({TelemetrySnapshot:{bulkCreate:async()=>assert.fail('no row when capture fails')}},{snapshot:()=>{snapshots++;throw Error('FLOW_FAILURE');}});
+  queue.milestone({id:'x',symbol:'TESTUSDT'},'FINAL_ADMISSION');assert.equal(snapshots,0);await queue.flushing;assert.equal(snapshots,1);assert.equal(queue.failures,1);assert.equal(queue.persisted,0);
+});
+
+test('shadow persisted counter, actual capture time and bounded nonblocking queue',async()=>{
+  let now=start;const rows=[],queue=new ProspectiveTelemetry({TelemetrySnapshot:{bulkCreate:async values=>rows.push(...values)}},{snapshot:()=>({coverage:'PARTIAL'})},{limit:1,now:()=>now});
+  queue.milestone({id:'a',symbol:'TESTUSDT'},'ENTRY_FILL',{at:start});queue.milestone({id:'b',symbol:'TESTUSDT'},'ENTRY_FILL');assert.equal(queue.dropped,1);now+=5;await queue.flushing;assert.equal(queue.persisted,1);assert.equal(rows[0].observedAt.getTime(),start+5);assert.equal(rows[0].evidence.captureLagMs,5);
+});
+
+test('TP final evidence refreshes scalar telemetry rather than spreading detection values over it',()=>{
+  const f=frames(),op={id:'tp',strategy:'TREND_PULLBACK',direction:'LONG',timestamp:start,validUntil:start+300000,regime:'TREND_UP',entryReference:101.4,stopPrice:98,targetCandidates:[108],setupTrace:{pullbackStartedAt:start-60000,maxPullbackDepth:1,pullbackDurationMs:60000,recoveryEventAt:start},signalStage:'CONFIRMED',confirmation:{conditionValidSince:start,confirmationAt:start+60000,requiredMs:15000},featuresSnapshot:{strategyTelemetry:{EMA20Slope5m:-9,volumePace:.1,knownCurrent5mRangeAtr:99},telemetryStages:{detection:{EMA20Slope5m:-9,observedAt:start}}}};
+  closed(f,start,start+60000,'LONG',101.3);op.microEntry=micro.advance(op,f,policy,start+60000);f['5m'].ema20Slope=-.4;f['15m'].higherLowMarginAtr=.27;
+  const result=new StrategyEngine().revalidateOpportunity(op,trend,f,policy,start+60001);assert.equal(result.valid,true,result.reason);
+  const evidence=micro.fillEvidence(result.opportunity,start+60001);assert.equal(evidence.EMA20Slope5m,-.4);assert.equal(evidence.hlLhMarginAtr15m,.27);assert.equal(evidence.knownCurrent5mRangeAtr,1.5);assert.equal(evidence.observedAt,start+60001);assert.equal(evidence.telemetryStages.detection.EMA20Slope5m,-9);assert.equal(evidence.telemetryStages.final.EMA20Slope5m,-.4);assert.notEqual(evidence.volumePace,.1);
+});
+
+test('MR candidate without an Opportunity retains original extreme range; incompatible range requires reset',()=>{
+  const e=new StrategyEngine(),f=frames(95),r={name:'RANGE',confidence:70};Object.assign(f['15m'],{rangeLow:90,rangeHigh:110,recentLow:90,recentHigh:110});f['5m'].rsi=50;e.meanReversion('TESTUSDT',{},r,f,market,policy,start);f['5m'].rsi=28;
+  const armed=e.meanReversion('TESTUSDT',{},r,f,market,policy,start+1000);assert.equal(armed.opportunity,null);const candidate=e.context('TESTUSDT').candidate;assert.equal(candidate.rangeMid,100);assert.equal(candidate.rangeObservedAt,start+1000);assert.equal(candidate.rangeSource,'PRIOR_20_CLOSED_15M');
+  f['15m'].rangeHigh=112;const changed=e.meanReversion('TESTUSDT',{},r,f,market,policy,start+2000);assert.equal(changed.reason,'MR_RANGE_CHANGED');assert.equal(changed.opportunity,undefined);assert.equal(candidate.rangeMid,100);assert.equal(e.context('TESTUSDT').candidate,null);
+});
+
+test('effective fingerprint includes algorithm rules but excludes shadow-only configuration',()=>{
+  const {policyFingerprint}=service('policy'),contract=service('algorithm-contract');assert.notEqual(policyFingerprint(policy),policyFingerprint(policy,{...contract,breakoutOverexpansionAtr:3}));
+  assert.equal(policyFingerprint({...policy,shadowFlow:{enabled:true}}),policyFingerprint({...policy,shadowFlow:{enabled:false}}));assert.deepEqual(mergePolicy({algorithmContract:{breakoutOverexpansionAtr:99}}).algorithmContract,contract);assert.equal(policy.scoreWeights.momentum,30);assert.equal(policy.maxRiskPerTradePct,.5);
+});
+
+for(const side of ['LONG','SHORT'])for(const depth of [false,true])test(`PAPER ${side}: projected sizing and final risk agree, depth=${depth}`,()=>{
+  const sign=side==='LONG'?1:-1,Portfolio=service('portfolio').PortfolioRiskEngine,risk=new Portfolio(),p=mergePolicy({paperSlippagePct:.04}),state={mode:'PAPER',state:'NORMAL',capital:1000,botEquity:1000,accountEquity:1000,riskBasis:1000,freeCapital:1000,availableRisk:3,openRisk:12,longRisk:0,shortRisk:0,strategyRisk:{},usedMargin:0,multiplier:1};
+  const op={symbol:'TESTUSDT',strategy:'BREAKOUT',direction:side,score:90,entryReference:100,invalidationPrice:100-sign*2,stopPrice:100-sign*2,targetCandidates:[100+sign*4],expectedRR:2,spreadPct:.02,quoteVolume:1e9,volatility:1,validUntil:Date.now()+300000};
+  const exchange={step:'.001'},plan=risk.plan(op,p,state,[],new Map(),exchange);assert.equal(plan.accepted,true,plan.reason);
+  const initialProjection=service('paper-costs').projectedPaperFill(op,p).entry;assert.ok(Math.abs(plan.riskUsd-Math.abs(initialProjection-op.stopPrice)*plan.quantity)<1e-10);
+  if(depth)op.executionLiquidity={accepted:true,at:Date.now(),expectedPrice:100+sign*.18,quantity:plan.quantity};
+  const prepared=risk.prepareAdmissionPlan(op,plan,p,state,[],new Map(),exchange);assert.equal(prepared.accepted,true,prepared.detail||prepared.reason);assert.ok(prepared.quantity<=plan.quantity);assert.ok(prepared.riskUsd<=plan.riskUsd+1e-10);
+  const projected=new Execution(noNetwork,{},noNetwork).paperFill(op,p).entry,economic=economics(op,p,{mode:'PAPER',quantity:prepared.quantity});assert.equal(economic.accepted,true);assert.equal(economic.evidence.projectedFill,projected);assert.equal(prepared.sizing.estimatedEntryCost.price,projected);
+  const actual=risk.validatePostFill({op,plan:prepared,fillPrice:projected,quantity:prepared.quantity,leverage:prepared.leverage,entryCommission:projected*prepared.quantity*p.paperFeePct/100,policy:p,portfolio:state,positions:[],featureMap:new Map(),exchange});assert.equal(actual.accepted,true,actual.violations?.join(','));assert.ok(Math.abs(prepared.riskUsd-actual.actualRisk)<1e-10);
+  // Regression: sizing with a favorable LIVE/reference price does breach the
+  // same unchanged portfolio caps when the known PAPER adverse price is used.
+  if(!depth){const naiveState={...state,mode:'LIVE'},naive=risk.prepareAdmissionPlan(op,risk.plan(op,p,naiveState,[],new Map(),exchange),p,naiveState,[],new Map(),exchange);assert.equal(naive.accepted,true);
+    const mismatch=risk.validatePostFill({op,plan:naive,fillPrice:projected,quantity:naive.quantity,leverage:naive.leverage,entryCommission:projected*naive.quantity*p.paperFeePct/100,policy:p,portfolio:state,positions:[],featureMap:new Map(),exchange});assert.equal(mismatch.accepted,false);assert.ok(mismatch.violations.includes('MAX_TOTAL_OPEN_RISK'));}
+});
+
+test('market subscription/shutdown continue when the optional shadow service throws',async()=>{
+  const Market=service('market'),statuses=[],m=new Market({candlesWs:()=>()=>{}},()=>{},(...args)=>statuses.push(args));m.desiredSymbols=new Set();m.shadow={watch:()=>{throw Error('SHADOW_TRANSPORT');},stop:()=>{throw Error('SHADOW_STOP');}};
+  await m.watch([]);assert.equal(m.lock,false);assert.equal(m.shadow.failures,1);m.stop();assert.equal(m.active,false);assert.equal(m.shadow.failures,2);assert.equal(statuses.some(s=>s[0]==='ERROR'),false);
+});
+
+test('reserve persists separate input timestamps without altering its monetary formula',()=>{
+  const op={direction:'LONG',entryReference:100,targetCandidates:[106],spreadPct:.01,quoteVolume:1e9,volatility:1,spreadObservedAt:start-100,liquidityObservedAt:start-200,volatilityObservedAt:start-300,executionLiquidity:{at:start-400}};
+  const {exitSlippageReserve,paperExecutionPrice}=service('paper-costs'),reserve=exitSlippageReserve(op,policy,2,start);assert.equal(reserve.value,Math.abs(106-paperExecutionPrice(106,'LONG',policy,op,'EXIT').price)*2);assert.equal(reserve.inputFreshnessMs.spreadObservedAt,100);assert.equal(reserve.inputFreshnessMs.liquidityObservedAt,200);assert.equal(reserve.inputFreshnessMs.volatilityObservedAt,300);assert.equal(reserve.inputFreshnessMs.depthObservedAt,400);assert.equal(reserve.freshnessMs,null);
+});
+
+test('shadow continuous coverage: cold/empty windows, reconnect, gap, persistence and restart',()=>{
+  let now=start,callbacks;const connect=(_,message,error,open)=>{callbacks={message,error,open};return()=>{};},flow=new ShadowFlow({now:()=>now,connect});flow.watch(['TESTUSDT']);
+  try{
+    assert.equal(flow.snapshot('TESTUSDT').windows[10].coverage,'UNAVAILABLE');callbacks.open();now+=5000;let d=flow.snapshot('TESTUSDT');for(const ms of [10,30,60]){assert.equal(d.windows[ms].coverage,'PARTIAL');assert.equal(d.windows[ms].tradeCount,0);assert.equal(d.windows[ms].windowCoverageMs,5000);}
+    now=start+12000;d=flow.snapshot('TESTUSDT');assert.equal(d.windows[10].coverage,'OBSERVED_STREAM');assert.equal(d.windows[30].coverage,'PARTIAL');now=start+65000;d=flow.snapshot('TESTUSDT');for(const ms of [10,30,60])assert.equal(d.windows[ms].coverage,'OBSERVED_STREAM');const epoch=d.windows[60].continuityEpoch;
+    callbacks.error(Error('RECONNECT'));now+=65000;assert.equal(flow.snapshot('TESTUSDT').windows[10].coverage,'UNAVAILABLE');flow.watch(['TESTUSDT']);callbacks.open();now+=5000;assert.equal(flow.snapshot('TESTUSDT').windows[10].coverage,'PARTIAL');assert.ok(flow.snapshot('TESTUSDT').windows[10].continuityEpoch>epoch);
+    callbacks.message({e:'aggTrade',a:1,p:'100',q:'1',m:false,T:now});now+=65000;callbacks.message({e:'aggTrade',a:3,p:'100',q:'1',m:false,T:now});assert.equal(flow.snapshot('TESTUSDT').windows[60].windowCoverageMs,0);
+    callbacks.message({e:'depthUpdate',E:now,u:1,pu:0,b:[['99','2']],a:[['101','1']]});now+=1000;callbacks.message({e:'depthUpdate',E:now,u:2,pu:1,b:[['99','2']],a:[['101','1']]});assert.equal(flow.snapshot('TESTUSDT').book.persistenceMs,1000);
+    callbacks.message({e:'depthUpdate',E:now,u:4,pu:3,b:[['99','2']],a:[['101','1']]});assert.equal(flow.snapshot('TESTUSDT').book.persistenceMs,0);assert.equal(flow.snapshot('TESTUSDT').windows[10].windowCoverageMs,0);
+    flow.stop();flow.watch(['TESTUSDT']);assert.equal(flow.snapshot('TESTUSDT').windows[60].coverage,'UNAVAILABLE');assert.equal(flow.snapshot('TESTUSDT').windows[60].thresholdValue,null);
+  }finally{flow.stop();}
+});
+
+test('top trader is explicitly unavailable and never polled or supplied credentials',async()=>{
+  let now=start;const paths=[],flow=new ShadowFlow({now:()=>now,connect:()=>()=>{},read:async path=>{paths.push(path);return {openInterest:'10',time:now};}});flow.watch(['TESTUSDT']);try{for(let i=0;i<40;i++){await flow.poll();now+=2000;}assert.equal(paths.length,1);assert.ok(paths.every(path=>path.startsWith('/fapi/v1/openInterest?')));const d=flow.snapshot('TESTUSDT');assert.equal(d.topTrader,null);assert.equal(d.missingReasons.topTrader,'UNAVAILABLE_REQUIRES_API_KEY');assert.ok(d.openInterest);}finally{flow.stop();}
+});
+
+test('overexpanded BO detection remains retest-only after its candle range normalizes',()=>{
+  const e=new StrategyEngine(),f=frames();f['5m'].high=105;const detected=e.detectDetailed('TESTUSDT',trend,f,market,policy,start).detected.find(op=>op.strategy==='BREAKOUT');assert.ok(detected);assert.equal(detected.microEntry.retestRequired,true);assert.equal(detected.microEntry.stage,'WAITING_RETEST');
+  f['5m'].high=102;closed(f,start,start+60000);const next=e.detectDetailed('TESTUSDT',trend,f,market,policy,start+60000);assert.equal(next.opportunities.filter(op=>op.strategy==='BREAKOUT').length,0);const pending=e.alphaPending.get('TESTUSDT:BREAKOUT').raw;assert.equal(pending.id,detected.id);assert.equal(pending.timestamp,start);assert.equal(pending.validUntil,detected.validUntil);assert.equal(pending.microEntry.retestRequired,true);
+});
+
+test('callbacks from a disconnected shadow socket cannot restore false coverage',()=>{
+  let now=start;const callbacks=[],flow=new ShadowFlow({now:()=>now,connect:(_,message,error,open)=>{callbacks.push({message,error,open});return()=>{};}});flow.watch(['TESTUSDT']);try{
+    const old=callbacks[0];old.open();now+=65000;assert.equal(flow.snapshot('TESTUSDT').windows[60].coverage,'OBSERVED_STREAM');old.error(Error('GAP'));now+=65000;
+    old.message({e:'aggTrade',a:1,T:now,p:'100',q:'1',m:false});old.open();assert.equal(flow.snapshot('TESTUSDT').windows[60].coverage,'UNAVAILABLE');assert.equal(flow.snapshot('TESTUSDT').windows[60].tradeCount,0);
+    flow.watch(['TESTUSDT']);callbacks[1].open();now+=5000;assert.equal(flow.snapshot('TESTUSDT').windows[10].coverage,'PARTIAL');old.error(Error('OLD_CONNECTION'));assert.equal(flow.sockets.size,1);
+  }finally{flow.stop();}
+});
+
+test('schedule INSERT failure retries in observer only and succeeds once storage recovers',async()=>{
+  let broken=true,now=start,attempts=0;const rows=new Map(),p={id:1,managedByBot:true,status:'OPEN_PROTECTED',thesis:{entryFilledAt:new Date(start).toISOString(),strategyEntryEvidence:{stage:'MICRO_CONTINUATION_CONFIRMED'}}};
+  const db={Position:{findAll:async()=>[p]},TelemetrySnapshot:{bulkCreate:async values=>{attempts++;if(broken)throw Error('TABLE_UNAVAILABLE');for(const v of values)if(!rows.has(v.snapshotKey))rows.set(v.snapshotKey,v);},findAll:async()=>[],update:async()=>assert.fail('none due')}};
+  const worker=new FirstMinutes(db,()=>({}),{now:()=>now});worker.enqueue(p);await worker.tick();assert.ok(worker.failures>0);assert.equal(rows.size,0);assert.equal(worker.queue.size,1);
+  broken=false;now+=1000;await worker.tick();assert.equal(rows.size,6);assert.equal(worker.queue.size,0);const before=attempts;await worker.tick();assert.equal(attempts,before);assert.ok([...rows.values()].every(r=>r.status==='PENDING'));
 });
