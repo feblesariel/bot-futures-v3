@@ -377,7 +377,7 @@ export function FuturesSettings({ connections }) {
       <Card title="Riesgo">
         <FormField
           label="Perfil de riesgo"
-          description="Para guardar el perfil, usá STOP y esperá a que el motor esté Detenido; PAUSE no alcanza. Las posiciones abiertas conservan su policy de entrada: no se recalculan tamaño, leverage, SL/TP ni reglas de salida. El perfil nuevo se aplica a nuevas entradas y a los límites de exposición, contando las posiciones existentes."
+          description="Para guardar el perfil, usá STOP y esperá a que el motor esté Detenido. Las posiciones abiertas conservan su policy de entrada: no se recalculan tamaño, leverage, SL/TP ni reglas de salida. El perfil nuevo se aplica a nuevas entradas y a los límites de exposición, contando las posiciones existentes."
           unit="perfil"
           defaultValue={c.riskProfileLabels?.[strategicDefaults.riskProfile]}
         >

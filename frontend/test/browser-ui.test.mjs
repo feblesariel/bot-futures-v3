@@ -232,7 +232,7 @@ test(
                     strategyRunnerLimits:require("../../backend/src/services/policy-validation").runnerLimits,
                     mode: f.mode,
                     state: f.state,
-                    configurationAccess: { editable: f.state === 'STOPPED', reason: f.state === 'STOPPED' ? null : 'Usá STOP para editar; PAUSE no alcanza.' },
+                    configurationAccess: { editable: f.state === 'STOPPED', reason: f.state === 'STOPPED' ? null : 'Usá STOP para editar.' },
                     resetInitialBalanceSupported:true,
                     capitalBaseAccess:{eligible:f.mode==='LIVE' && ['STOPPED','PAUSED'].includes(f.state) && !f.positions.length,
                       reason:f.positions.length?`Hay ${f.positions.length} posiciones propias abiertas. Cerrá las posiciones antes de resetear.`:f.state==='PAUSED'?'Las entradas están pausadas. Podés iniciar una nueva medición.':null},
@@ -1105,7 +1105,8 @@ test(
         await until('!!(' + profileSelect + ')');
         assert.equal(await evaluate('(' + profileSelect + ').disabled'), state !== 'STOPPED', 'profile edit requires STOPPED, including with open positions');
         assert.equal(await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Guardar cambios").matches(":disabled")'), state !== 'STOPPED');
-        assert.equal(await evaluate('document.body.innerText.includes("PAUSE no alcanza")'), true);
+        assert.equal(await evaluate('document.body.innerText.includes("Para guardar el perfil, usá STOP y esperá a que el motor esté Detenido.")'), true);
+        assert.equal(await evaluate('document.body.innerText.includes("PAUSE no alcanza")'), false);
         assert.equal(await evaluate('document.body.innerText.includes("Policy efectiva guardada")'), false);
       }
       // Real React controls and reload against the synthetic API only. No bot/DB writes.
