@@ -2,6 +2,9 @@ const path = require('node:path');
 const modelPath = require.resolve('../src/models');
 const configPath = require.resolve('../src/config');
 const models = {};
+// Integration fixtures that instantiate Binance must never open real shadow
+// sockets. Shadow domain tests enable the service with injected fake transports.
+process.env.TRADING_V3_SHADOW_FLOW='0';
 // Unit tests cannot load the real Sequelize models, .env, DB or account.
 // An unexpected persistence call fails immediately. Each case group runs isolated.
 const db = new Proxy(models, { get(target, key) {

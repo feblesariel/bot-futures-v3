@@ -134,11 +134,7 @@ class ExecutionService {
     return { remote, local };
   }
   paperFill(op, policy) {
-    const cost = paperExecutionPrice(op.entryReference, op.direction, policy, op, 'ENTRY');
-    // Never simulate a better entry than the public book used for admission.
-    const vwap=Number(op.executionLiquidity?.expectedPrice),sign=op.direction==='LONG'?1:-1;
-    if(vwap>0&&(vwap-cost.price)*sign>0){cost.price=vwap;cost.slippagePct=(vwap/op.entryReference-1)*sign*100;cost.referenceSource='PUBLIC_DEPTH_VWAP';}
-    return { entry: cost.price, slippagePct: cost.slippagePct, cost };
+    return require('./paper-costs').projectedPaperFill(op,policy);
   }
   async open(op, plan, policy, mode, exchange, riskContext = {}) {
     return this.exclusive(async () => {
@@ -159,6 +155,11 @@ class ExecutionService {
         });
       const protection=require('./live-orders').entryProtection(op,exchange);
       op.stopPrice=protection.stopPrice;op.targetCandidates[0]=protection.targetPrice;op.referenceTarget=protection.targetPrice;
+      if(mode==='PAPER'){
+        const economics=require('./live-fees').economicViability(op,policy,{mode,quantity:plan.quantity,liquidity:op.executionLiquidity});
+        op.featuresSnapshot={...op.featuresSnapshot,economicViability:economics.evidence};
+        if(!economics.accepted)throw Object.assign(Error(economics.reason),{code:economics.reason,postNotSent:true});
+      }
       const position = await db.Position.create({
         mode,
         paperGeneration: mode === 'PAPER' ? n((await db.Configuration.findOne({ where: { singletonKey: 1 } })).paperGeneration) : 0,
@@ -271,6 +272,18 @@ class ExecutionService {
       throw error;
     }
   }
+  async recordPostFillEconomics(position,op,commission){
+    const result=require('./live-fees').economicViability({...op,stopPrice:Number(position.stopPrice),referenceTarget:Number(position.targetPrice)},position.policySnapshot,
+      {mode:position.mode,quantity:Number(position.quantity),fillPrice:Number(position.entryPrice),entryCommission:commission,liquidity:op.executionLiquidity});
+    const previous=position.thesis?.economicViability?.expectedNetTargetR??null;
+    const evidence={...result.evidence,postFillExpectedNetTargetR:result.evidence.expectedNetTargetR,degradation:previous==null?null:previous-result.evidence.expectedNetTargetR,timestamp:new Date().toISOString()};
+    const degraded=Number.isFinite(evidence.postFillExpectedNetTargetR)&&evidence.postFillExpectedNetTargetR<Number(position.policySnapshot.minRiskReward??1.5);
+    const first=degraded&&!position.thesis?.postFillEconomicsDegraded;
+    await position.update({thesis:{...position.thesis,postFillEconomics:evidence,postFillExpectedNetTargetR:evidence.postFillExpectedNetTargetR,postFillEconomicsDegraded:degraded}});
+    if(first)await this.events.add('POST_FILL_ECONOMICS_DEGRADED',`${position.symbol}: net target post-fill bajo el contrato de admisión.`,'WARN',{positionId:position.id,...evidence});
+    // Filled exposure remains under the existing risk/protection contract.
+    // Economics degradation alone never requests a market close.
+  }
   async commitPaperFill(position,op,plan,policy,intent,params,check) {
     await this.paperTransaction(async transaction=>{
       const bot=await db.Configuration.findOne({where:{singletonKey:1},transaction,lock:transaction.LOCK.UPDATE});
@@ -282,6 +295,9 @@ class ExecutionService {
       // No await between the last common check and the first exposure write.
       check.verifyFinancialState?.(bot);check();
       const fill=this.paperFill(op,policy);
+      const economics=require('./live-fees').economicViability(op,policy,{mode:'PAPER',quantity:Number(params.quantity),liquidity:op.executionLiquidity});
+      if(!economics.accepted||economics.evidence.projectedFill!==fill.entry)throw Object.assign(Error(economics.reason||'PAPER_PROJECTION_CHANGED'),{code:'REJECTED_ENTRY_ADMISSION',postNotSent:true});
+      position.thesis={...position.thesis,economicViability:economics.evidence,postFillExpectedNetTargetR:economics.evidence.expectedNetTargetR};
     const entryFilledAt=new Date().toISOString();
     const entry = n(fill.entry),
       qty = n(params.quantity),
@@ -302,13 +318,15 @@ class ExecutionService {
           funding: 0,
           fundingState: {...position.fundingState,accountingStatus:'KNOWN',accountingSource:'CONFIRMED_PAPER_FILL'},
           netPnl: -fee,
+          realizedR: risk>0?-fee/risk:null,
           highestPrice: entry,
           lowestPrice: entry,
           status: "OPEN_PROTECTED",
-          thesis: { ...position.thesis, entryFilledAt,entryFilledAtSource:'CONFIRMED_PAPER_FILL', initialExecution, postFillRisk: fill.risk },
+          thesis: { ...position.thesis,strategyEntryEvidence:require('./micro-entry').fillEvidence(op,Date.parse(entryFilledAt)), entryFilledAt,entryFilledAtSource:'CONFIRMED_PAPER_FILL', initialExecution, postFillRisk: fill.risk },
         },
         { transaction },
       );
+      if(this.firstMinutes)await this.firstMinutes.schedule(position,transaction);
       await bot.update(
         { paperBalance: n(bot.paperBalance) - fee },
         { transaction },
@@ -375,7 +393,7 @@ class ExecutionService {
           const price=confirmed.reduce((sum,f)=>sum+n(f.price)*n(f.quantity),0)/qty;
           const fee=confirmed.reduce((sum,f)=>sum+n(f.commission),0),risk=Math.abs(price-n(p.stopPrice))*qty;
           await p.update({status:'OPEN_PROTECTED',entryPrice:price,quantity:qty,remainingQuantity:qty,
-            notional:price*qty,margin:price*qty/n(p.leverage),initialRiskUsd:risk,plannedRiskUsd:risk,entryFee:fee,fees:fee,netPnl:-fee,
+            notional:price*qty,margin:price*qty/n(p.leverage),initialRiskUsd:risk,plannedRiskUsd:risk,entryFee:fee,fees:fee,netPnl:-fee,realizedR:risk>0?-fee/risk:null,
             thesis:{...p.thesis,entryFilledAt:new Date(Math.max(...confirmed.map(f=>new Date(f.executedAt).getTime()))).toISOString(),
               entryFilledAtSource:'DURABLE_PAPER_FILL',pendingEntryRecovery:{status:'CONFIRMED_FILL_RESTORED',at:new Date().toISOString()}}},{transaction});
         }else if(!fills.length&&!orders.some(o=>n(o.filledQuantity)>0)){
@@ -500,7 +518,7 @@ class ExecutionService {
       quantity: qty,
       remainingQuantity: qty,
       status: "OPEN_UNPROTECTED",
-      thesis: { ...position.thesis, entryFilledAt:new Date(validExchangeFillAt?exchangeFillAt:fillConfirmedAt).toISOString(),entryFilledAtSource:validExchangeFillAt?'FILLED_ORDER_UPDATE_TIME':'CONFIRMATION_TIME_BOUND', postFillRisk: checked },
+      thesis: { ...position.thesis,strategyEntryEvidence:require('./micro-entry').fillEvidence(op,validExchangeFillAt?exchangeFillAt:fillConfirmedAt), entryFilledAt:new Date(validExchangeFillAt?exchangeFillAt:fillConfirmedAt).toISOString(),entryFilledAtSource:validExchangeFillAt?'FILLED_ORDER_UPDATE_TIME':'CONFIRMATION_TIME_BOUND', postFillRisk: checked },
     });
     if (checked && !checked.accepted) {
       await this.flattenUnprotected(position);
@@ -539,6 +557,8 @@ class ExecutionService {
     });
     const stopRow=await this.confirmProtections(position,['SL','TP']);
     await position.update({status:'OPEN_PROTECTED',thesis:{...position.thesis,executionState:{orderStatus:'FILLED',fillConfirmed:true,exposure:'PROTECTED',protectionsConfirmed:true,entryOrderId:String(entry.orderId),clientOrderId:orderClientId(position,'ENTRY')}}});
+    if(this.firstMinutes)await this.firstMinutes.schedule(position).catch(()=>{});
+    await this.recordPostFillEconomics(position,op);
     // Do not delay the hard stop for accounting. Once protected, confirm actual
     // entry commissions and recheck the net budget before authorizing entries.
     let fills=[];
@@ -558,7 +578,8 @@ class ExecutionService {
     }
     const commission = commissionAccounting.convertedTotal;
     const netChecked = this.portfolio.validatePostFill({ ...riskContext, op: { ...op, stopPrice: stop, targetCandidates: [target], entryReference: n(stopRow.markPrice) || op.entryReference }, fillPrice: actual, quantity: qty, leverage: plan.leverage, policy: position.policySnapshot, exchange, entryCommission: commission, plan });
-    await position.update({ entryFee: commission, fees: commission, netPnl: -commission, thesis: { ...position.thesis, postFillRisk: netChecked, initialExecution: { entryPrice: actual, quantity: qty, notional: actual * qty, margin: actual * qty / n(plan.leverage), leverage: plan.leverage, riskUsd: risk, source: 'CONFIRMED_BINANCE_FILL' } } });
+    await position.update({ entryFee: commission, fees: commission, netPnl: -commission,realizedR:risk>0?-commission/risk:null, thesis: { ...position.thesis, postFillRisk: netChecked, initialExecution: { entryPrice: actual, quantity: qty, notional: actual * qty, margin: actual * qty / n(plan.leverage), leverage: plan.leverage, riskUsd: risk, source: 'CONFIRMED_BINANCE_FILL' } } });
+    await this.recordPostFillEconomics(position,op,commission);
     if (!netChecked.accepted) throw Object.assign(Error('Riesgo neto LIVE post-comisión fuera de límites.'), { code: 'REJECTED_POST_FILL_RISK', risk: netChecked });
     await position.update({ status: "OPEN_PROTECTED" });
   }

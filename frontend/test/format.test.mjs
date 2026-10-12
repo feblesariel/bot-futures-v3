@@ -9,6 +9,12 @@ import { positionTimelineEvents } from '../src/position-timeline.mjs';
 import { systemStatusRows, systemPresentation } from '../src/system-status.mjs';
 import { createRequire } from 'node:module';
 
+test('strategy timeline exposes structural confirmations without treating debounce as the trigger',()=>{
+  const types=['WAITING_ACCEPTANCE','WAITING_RETEST','WAITING_RECLAIM','ACCEPTANCE_CONFIRMED','RECLAIM_CONFIRMED','MICRO_CONTINUATION_SELECTED','MICRO_CONTINUATION_CONFIRMED','PRICE_REJECTION_CONFIRMED','REVERSAL_CONFIRMED'];
+  const result=opportunityPresentation({strategy:'BREAKOUT',active:true,timeline:types.map((type,i)=>({type,at:new Date(1000+i).toISOString()}))});
+  assert.equal(result.timeline.length,types.length);assert.deepEqual(result.timeline.map(r=>r.type),types);assert.ok(result.timeline.every(r=>r.title!==r.type));
+});
+
 test('measurement returns use full canonical amounts and positive initial capital, with signed locale formatting',async()=>{
   const source=await readFile(new URL('../src/format.js',import.meta.url),'utf8');
   const {measurementReturnPct,signedNumber}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);

@@ -47,7 +47,6 @@ const strategyDefaults={
     "extremeValidityMinutes": 15,
     "cooldownMinutes": 20,
     "stopAtrBuffer": 0.35,
-    "targetR": 1.6,
     "partialAtR": 0.8,
     "partialFraction": 0.5,
     "breakEvenAtR": 0.8,
@@ -145,6 +144,7 @@ function policyFingerprint(policy){const {policyFingerprint:ignored,...values}=p
 function mergePolicy(policy={}){
   const merged={...defaults,...policy,scoreWeights:SCORE_WEIGHTS,strategyPolicies:{}};
   for(const [name,value] of Object.entries(strategyDefaults))merged.strategyPolicies[name]={...value,...(policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{})};
+  delete merged.strategyPolicies.MEAN_REVERSION.targetR;
   delete merged.strategyPolicies.MEAN_REVERSION.weakTrendAllowed;delete merged.correlationScorePenalty;
   merged.exitRules=merged.strategyPolicies;merged.policyFingerprint=policyFingerprint(merged);return merged;
 }

@@ -234,6 +234,16 @@ const Fill = sequelize.define("Fill", {
   executedAt: DataTypes.DATE,
 });
 Position.hasMany(Order, { foreignKey: "positionId" });
+const TelemetrySnapshot=sequelize.define('TelemetrySnapshot',{
+  snapshotKey:{type:DataTypes.STRING,allowNull:false,unique:true},
+  mode:{type:DataTypes.STRING,allowNull:false},settlementAsset:DataTypes.STRING,
+  paperGeneration:DataTypes.INTEGER,measurementStartedAt:DataTypes.DATE,
+  symbol:DataTypes.STRING,strategy:DataTypes.STRING,direction:DataTypes.STRING,
+  opportunityId:DataTypes.INTEGER,positionId:DataTypes.INTEGER,
+  kind:DataTypes.STRING,stage:DataTypes.STRING,
+  status:{type:DataTypes.STRING,allowNull:false,defaultValue:'RECORDED'},
+  scheduledAt:DataTypes.DATE,observedAt:DataTypes.DATE,evidence:json(),
+},{indexes:[{name:'idx_telemetry_pending',fields:['status','scheduledAt']},{name:'idx_telemetry_position',fields:['positionId','kind','stage']}]});
 Order.belongsTo(Position, { foreignKey: "positionId" });
 Position.hasMany(Fill, { foreignKey: "positionId" });
 Fill.belongsTo(Position, { foreignKey: "positionId" });
@@ -254,4 +264,5 @@ module.exports = {
   FinancialAccount,
   Event,
   Fill,
+  TelemetrySnapshot,
 };

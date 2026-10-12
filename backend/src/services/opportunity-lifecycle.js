@@ -55,6 +55,8 @@ function episodeKey(context, op, predecessor = null) {
 }
 const transientCodes = new Set(['MOMENTUM_LOST', 'VOLUME_CONDITION_LOST', 'PRICE_RECOVERY_LOST', 'RSI_RECOVERY_LOST', 'CONDITION_VALID_SINCE_RESET', 'FEATURES_INCOMPLETE', 'FEATURES_INVALID', 'VOLUME_INVALID', 'BREAKOUT_FEATURES_INCOMPLETE', 'BREAKOUT_RETURNED_INSIDE_RANGE', 'BREAKOUT_EXTENSION_INVALID']);
 transientCodes.add('PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED');transientCodes.add('PULLBACK_STRUCTURE_AMBIGUOUS');
+transientCodes.add('BREAKOUT_CLOSE_QUALITY_LOST');
+for(const code of ['BREAKOUT_OVEREXPANDED_RETEST_REQUIRED','KNOWN_CURRENT_5M_RANGE_UNAVAILABLE','MICRO_TRIGGER_NOT_CROSSED','MICRO_CANDLE_STALE_OR_MISSING'])transientCodes.add(code);
 function transientReset(event) {
   return (event.evidence?.failures || [{ code: event.code }]).every(item => transientCodes.has(item.code));
 }
@@ -73,18 +75,14 @@ function episodeResetReason(record, strategies, result, features, now = Date.now
   const outcome = result.outcomes.find(item => item.strategy === record.strategy);
   if (outcome?.eligible === false || outcome?.status === 'DISABLED') return 'REGIME_NO_LONGER_ELIGIBLE';
   if (outcome?.direction && outcome.direction !== record.direction) return 'CONTEXT_DIRECTION_LOST';
-  const sign = record.direction === 'LONG' ? 1 : -1;
   if (outcome?.reason?.includes('Invalidación atravesada')) return 'STRUCTURE_INVALIDATED';
   if (record.strategy === 'TREND_PULLBACK') {
     if(outcome?.reason?.includes('Recovery de pullback vencida o timestamp inválido'))return 'PULLBACK_RECOVERY_EXPIRED';
     const trace = strategies.pullbackTrace?.states.get(record.symbol), stored = record.decisionHistory?.episode?.structure || episodeStructure(record);
     if (!trace || trace.direction !== record.direction || trace.trendDetectedAt !== stored.trend || trace.pullbackStartedAt !== stored.pullback) return 'STRATEGY_EPISODE_RESET';
   } else if (record.strategy === 'BREAKOUT') {
-    const stored = canonicalStructure(record), s = features?.['15m'];
+    const s = features?.['15m'];
     if (s && !sameEpisodeStructure(record, { strategy: record.strategy, regime: record.regime, breakoutEvidence: { level: record.direction === 'LONG' ? s.rangeHigh : s.rangeLow, rangeHigh: s.rangeHigh, rangeLow: s.rangeLow }, featuresSnapshot: record.features })) return 'BREAKOUT_LEVEL_CHANGED';
-    const closed = features?.['5mClosed'], closedAt = Number(closed?.openTime) + 300000;
-    if (Number.isFinite(closed?.close) && Number.isFinite(closedAt) && closedAt <= now && closedAt > new Date(record.detectedAt).getTime() &&
-        (closed.close - Number(stored.level)) * sign <= 0) return 'BREAKOUT_CLOSED_INSIDE_RANGE';
   } else if (record.strategy === 'MEAN_REVERSION') {
     const state = strategies.contexts?.get(record.symbol), stored = record.decisionHistory?.episode?.structure || episodeStructure(record);
     if (!state || ['WAITING_RESET', 'IDLE', 'EXTREME_EXPIRED_WAITING_RESET', 'COOLDOWN', 'POSITION_OPEN'].includes(state.status) || state.candidate && state.candidate.candidateId !== stored.candidate) return 'RSI_CANDIDATE_RESET';

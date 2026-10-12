@@ -69,13 +69,16 @@ class AutonomousEngine {
       this.positionClosed(position, closedAt), {readCandles:args=>this.binance.candles(args),readMarkCandles:args=>this.binance.markCandles(args),
         watchMark:(symbol,callback,onError)=>this.binance.markPriceWs(symbol,callback,onError),
         contractPrice:symbol=>this.market.fresh(symbol)?this.market.books.get(symbol)?.['5m']?.at(-1)?.close:null});
-    this.execution.onEntryFilled=position=>this.exits.trackPosition(position);
+    this.execution.onEntryFilled=position=>{this.exits.trackPosition(position);if(Object.hasOwn(db,'TelemetrySnapshot')){try{this.telemetry.milestone(position.thesis.opportunity,'ENTRY_FILL',{position,evidence:{fill:Number(position.entryPrice),economics:position.thesis.economicViability}});}catch{}}};
     this.learning = new LearningEngine();
     this.market = new MarketService(
       binance,
       (symbol, candle) => this.onTick(symbol, candle),
       (state, reason, error, details) => this.onMarketStatus(state, reason, error, details),
     );
+    this.telemetry=new (require('./prospective-telemetry'))(db,this.market.shadow);
+    this.firstMinutes=new (require('./first-minutes').FirstMinutes)(db,(p,seconds)=>({shadowFlow:[60,300].includes(seconds)?this.market.shadow.snapshot(p.symbol):undefined,contract:this.market.fresh(p.symbol)?{price:Number(this.market.books.get(p.symbol)?.['5m']?.at(-1)?.close),eventTime:this.market.eventTimes.get(p.symbol),receivedAt:this.market.accepted.get(p.symbol)}:null,mark:this.exits.markObservation(p.symbol)}));
+    if(Object.hasOwn(db,'TelemetrySnapshot'))this.execution.firstMinutes=this.firstMinutes;
     this.features = new Map();
     this.regimes = new Map();
     this.watchRows = [];
@@ -152,6 +155,8 @@ class AutonomousEngine {
     this.market.stop(); this.pendingTicks.clear();
     await Promise.allSettled([this.scanPromise, this.decidePromise, this.maintenancePromise, this.marketDegradePromise]);
     while (this.decisionBusy || this.tickBusy.size || this.manualPositionActions || this.execution.lock || this.execution.closing.size) await wait(25);
+    await this.firstMinutesShutdownJob;
+    await this.telemetry?.flushing;
     await this.execution.paperAccountingQueue;
     await this.exits.flushAll();
     this.observePendingReset('ENGINE_CONTEXT_RESET', 'El contexto del motor se reinició.');
@@ -161,7 +166,7 @@ class AutonomousEngine {
     this.market.books.clear(); this.market.frameUpdated.clear(); this.market.initialized = false;
     this.universe.clear(); this.watchRows = []; this.watchResidence.clear();
     this.features.clear(); this.regimes.clear(); this.opportunities.clear();
-    this.strategies.reset();
+    this.strategies.reset();this.restoredEpisodeSymbols?.clear();
     this.exits.checkpoints?.clear(); this.exits.observedPositions?.clear(); this.cachedLearning = null; this.lastScan = null;
     this.diagnosticSlots.clear(); this.journalSlots.clear();
     this.cycleId = null; this.lastError = null; this.marketRecoveryPending = false;
@@ -213,6 +218,7 @@ class AutonomousEngine {
       ...new Set([...paper.map((x) => x.symbol)]),
     ];
     this.exits.restorePaper(paper);
+    if(Object.hasOwn(db,'TelemetrySnapshot')){await this.firstMinutes.ensurePositions(paper).catch(()=>{this.firstMinutes.failures=(this.firstMinutes.failures||0)+1;});this.firstMinutes.start();}
     if (watched.length) {
       try {
         // Metadata is an explicit recovery dependency, not an error to swallow
@@ -776,6 +782,10 @@ class AutonomousEngine {
   }
   onMarketStatus(state, reason, error, details = {}) {
     if (this.shuttingDown) return;
+    if(state.startsWith('MICRO_')||state.startsWith('DATA_')){
+      this.marketDiagnosticSlots ||= new Map();const key=state+':'+reason,now=Date.now();
+      if(now-(this.marketDiagnosticSlots.get(key)||0)>60000){this.marketDiagnosticSlots.set(key,now);if(this.marketDiagnosticSlots.size>256)this.marketDiagnosticSlots.delete(this.marketDiagnosticSlots.keys().next().value);void this.trackShutdownJob(this.events.add(state,reason+': '+(details.reason||state),'DEBUG',{symbol:reason,...details}).catch(()=>{}));}return;
+    }
     if(state==='CONNECTED'&&details.recoveredAt)void this.trackShutdownJob(this.events.add('MARKET_GLOBAL_RECOVERED',reason,'INFO',details).catch(()=>{}));
     if (['SYMBOL_STALE','SYMBOL_RECOVERED','SYMBOL_RECONNECTING','CONTEXT_REFRESHING','SYMBOL_RECOVERY_FAILED'].includes(state)) {
       if (state === 'SYMBOL_STALE') {
@@ -880,7 +890,7 @@ class AutonomousEngine {
     const bounds = require("./policy-validation").strategyExitLimits;
     for (const [name, rules] of Object.entries(policy.strategyPolicies || {})) {
       if (
-        !(n(rules.targetR) > bounds.targetR.exclusiveMinimum) ||
+        (name!=='MEAN_REVERSION'&&!(n(rules.targetR) > bounds.targetR.exclusiveMinimum)) ||
         !(n(rules.stopAtrBuffer) > bounds.stopAtrBuffer.exclusiveMinimum) ||
         n(rules.partialFraction) <= bounds.partialFraction.exclusiveMinimum ||
         n(rules.partialFraction) >= bounds.partialFraction.exclusiveMaximum ||
@@ -918,8 +928,11 @@ class AutonomousEngine {
     this.startAttempt = { id: randomUUID(), startedAt: new Date().toISOString(), phase: 'PREFLIGHT',
       state: 'STARTING', initialState, waitDeadlineAt: null, finishedAt: null, lastError: null };
     try {
+      const traceContext={attemptId:this.startAttempt.id,at:this.startAttempt.startedAt,initialState},tracePolicy=this.policy(bot);
+      // Git inspection runs outside startup gates and the price/exit loop.
+      void this.trackShutdownJob(require('./runtime-build').metadata(tracePolicy,bot,Date.parse(traceContext.at)).then(metadata=>this.events.add('ENGINE_RUNTIME_TRACE','Software y policy del intento de inicio.','INFO',{...traceContext,...metadata})).catch(()=>{}));
       await this.events.add('ENGINE_START_REQUESTED', 'Inicio solicitado; validando condiciones de seguridad.', 'INFO',
-        { attemptId: this.startAttempt.id, at: this.startAttempt.startedAt, initialState });
+        {...traceContext,policyFingerprint:tracePolicy.policyFingerprint,mode:bot.mode,settlementAsset:bot.settlementAsset});
       const policy = this.policy(bot);
       if (!(Number(bot.policy.allocatedCapital)>0)) throw Object.assign(Error('Configure el capital de Futuros antes de iniciar.'), {code:'FUTURES_NOT_CONFIGURED',status:409});
       this.validatePolicy(policy);
@@ -1296,7 +1309,7 @@ class AutonomousEngine {
           try {
             await this.market.hydrate(item.symbol);
             const features = this.market.features(item.symbol);
-            if (!features) throw Error("Timeframes incompletos o stale.");
+            if (!features){const failure=this.market.featureErrors?.get(item.symbol);throw Object.assign(Error(failure?.message||'Timeframes incompletos o stale.'),{code:failure?.code||'MARKET_FEATURES_UNAVAILABLE'});}
             featuresReady=true;
             const regime = classify(features,policy),
               preview = this.strategies.preview(
@@ -1353,6 +1366,7 @@ class AutonomousEngine {
               regime,
             );
           } catch (error) {
+            await this.events.add('SCAN_ANALYSIS_FAILURE',item.symbol+': '+error.message,'WARN',{symbol:item.symbol,stage:featuresReady?'ANALYSIS':'FEATURES',reason:error.code||'UNCLASSIFIED_ANALYSIS_ERROR',message:error.message}).catch(()=>{});
             if(!featuresReady){item.eligible=false;item.reason='INSUFFICIENT_DATA';item.exclusionReasons=[...(item.exclusionReasons||[]),'INSUFFICIENT_DATA'];dataFailures.push(item.symbol);}
             await this.journal(item.symbol, null, "NO_SETUP", [
               `Datos insuficientes: ${error.message}`,
@@ -1459,6 +1473,7 @@ class AutonomousEngine {
           market = this.universe.get(symbol);
         if (!features || !market?.eligible) continue;
         this.analysisBusy?.add(symbol);
+        await this.restoreStrategyEpisodes(symbol,bot);
         const observationBefore = decisionObservation.capture(this.strategies, symbol);
         const regime = classify(features,policy),
           result = this.strategies.detectDetailed(
@@ -1776,6 +1791,7 @@ class AutonomousEngine {
         contractFilters:exchange.filters||[],accountCapabilities:exchange.accountCapabilities||null,brackets:exchange.brackets||[],
         depth:liquidity,economicViability:economic.evidence,viabilityEvidence:op.featuresSnapshot?.viabilityEvidence};
       position.thesis={...position.thesis,finalAdmission};
+      if(Object.hasOwn(db,'TelemetrySnapshot')){try{this.telemetry.milestone(op,'FINAL_ADMISSION',{position,evidence:{economics:economic.evidence}});}catch{}}
       return {final,plan:finalPlan,economic,risk};
     };
     // Persistence may yield to another price. Settle any further downsize before
@@ -2201,7 +2217,7 @@ class AutonomousEngine {
       reasons: { items: op.reasons },
       risks: { items: op.risks },
       warnings: { items: op.warnings },
-      features: { ...(op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot), policyFingerprint: op.policyFingerprint, regimeEvidence: { name: op.regime, quality: op.scoreSnapshot?.input.regimeConfidence ?? op.regimeConfidence, scale: '0_100_HEURISTIC' } },
+      features: { ...(op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot),microEntry:op.microEntry, policyFingerprint: op.policyFingerprint, regimeEvidence: { name: op.regime, quality: op.scoreSnapshot?.input.regimeConfidence ?? op.regimeConfidence, scale: '0_100_HEURISTIC' } },
       scoreBreakdown: op.scoreBreakdown,
       decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ accountingPeriod: bot.accountingPeriod, policySnapshot, activeInstance: op.id, episode: { structure: opportunityLifecycle.episodeStructure(op) } }, persistedStatus, at), decisionObservation.initialEvents(op, at)),
     };
@@ -2227,6 +2243,12 @@ class AutonomousEngine {
     op.timestamp = new Date(record.detectedAt).getTime();
     op.lifecycleTerminal = opportunityLifecycle.isTerminal(record);
     this.opportunityEpisodeRecords.set(thesisKey, record);
+    Object.assign(op,{mode,paperGeneration:bot.mode==='PAPER'?bot.paperGeneration:null,measurementStartedAt:bot.accountingPeriod.startedAt});
+    if(Object.hasOwn(db,'TelemetrySnapshot')&&!op.lifecycleTerminal){try{
+      this.telemetry.milestone(op,'OPPORTUNITY_DETECTED');
+      this.telemetry.milestone(op,'CONFIRMATION_STARTED',{evidence:{conditionValidSince:op.confirmation?.conditionValidSince??null}});
+      for(const item of op.microEntry?.events||[]){const stage=item.stage==='WAITING_RECLAIM'?'RETEST':item.stage==='ACCEPTANCE_CONFIRMED'?'ACCEPTANCE':item.stage==='RECLAIM_CONFIRMED'?'RECLAIM':item.stage==='MICRO_CONTINUATION_CONFIRMED'?'MICRO_CONTINUATION':item.stage;this.telemetry.milestone(op,stage,{evidence:{milestoneAt:item.at,microEntry:op.microEntry}});}
+    }catch{}}
     return record;
   }
   async finalizeOpportunity(op, status, portfolio = {}, positionId = null, reason = null, observation = {}) {
@@ -2336,6 +2358,18 @@ class AutonomousEngine {
       key: `reset:${raw.id}:${raw.confirmation?.conditionValidSince}`, type: 'CONFIRMATION_RESET', at, code, reason,
       evidence: { previousStage: raw.signalStage, conditionValidSince: raw.confirmation?.conditionValidSince },
     });
+  }
+  async restoreStrategyEpisodes(symbol,bot){
+    this.restoredEpisodeSymbols ||= new Set();const key=[bot.mode,bot.settlementAsset,bot.paperGeneration,symbol].join(':');if(this.restoredEpisodeSymbols.has(key))return;
+    const context=await this.measurementContext(bot),records=await db.Opportunity.findAll({where:{...require('./measurement').measurementWhere(context,'Opportunity'),symbol,settlementAsset:bot.settlementAsset,status:[...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES]}});
+    this.strategies.alphaPending ||= new Map();
+    for(const record of records){const raw=require('./micro-entry').restore(record);if(!raw)continue;
+      const pendingKey=symbol+':'+raw.strategy;if(this.strategies.alphaPending.has(pendingKey))continue;
+      this.strategies.alphaPending.set(pendingKey,{since:Date.now(),raw});
+      if(raw.setupTrace)this.strategies.pullbackTrace.states.set(symbol,{...raw.setupTrace,samples:[],alphaRecoveryEvent:{at:raw.setupTrace.recoveryEventAt}});
+      if(raw.meanReversionEvidence){const state=this.strategies.context(symbol),e=raw.meanReversionEvidence;state.status='EXTREME_ARMED';state.candidate={candidateId:e.candidateId,direction:raw.direction,enteredAt:e.at,extremeValue:e.extremeRsi,extremePrice:e.extremePrice,rangeLow:e.rangeLow,rangeHigh:e.rangeHigh,rangeMid:e.rangeMid,currentRequiredTrail:e.trail};}
+    }
+    this.restoredEpisodeSymbols.add(key);
   }
   async observeDetection(before, result, symbol, features, policy, now, context = {}) {
     context = await this.measurementContext(context);
@@ -3270,6 +3304,7 @@ class AutonomousEngine {
       watched = [
         ...new Set([...open.map((x) => x.symbol)]),
       ];
+    if(Object.hasOwn(db,'TelemetrySnapshot'))await this.firstMinutes?.ensurePositions(open).catch(()=>{this.firstMinutes.failures=(this.firstMinutes.failures||0)+1;});
     if (watched.length && !this.market.active && !this.stopping && !this.contextBusy) await this.market.watch(watched);
     // Revalue managed PAPER positions from a fresh current price after DB
     // recovery. Never process a stale mark or synthesize missed tick fills.
@@ -3497,6 +3532,7 @@ class AutonomousEngine {
       ),
       positions: frozen.positionViews,
       costs,
+      prospectiveTelemetry:{shadow:{enabled:this.market.shadow?.enabled??false,symbols:this.market.shadow?.symbols.size??0,sockets:this.market.shadow?.sockets.size??0,requests:this.market.shadow?.requests??0,cooldownUntil:this.market.shadow?.cooldownUntil??null},queue:{pending:this.telemetry?.queue.length??0,dropped:this.telemetry?.dropped??0,failures:this.telemetry?.failures??0},firstMinutes:{failures:this.firstMinutes?.failures??0}},
       history: { rows:historyRows,total:closed.length,page:1,pageSize:20,pages:Math.max(1,Math.ceil(closed.length/20)),asOf:frozen.now.toISOString() },
       performance,
       finances,
@@ -3521,6 +3557,7 @@ class AutonomousEngine {
     clearTimeout(this.liveReconciliationHealth?.timer);
     // An admitted request may still call watch after an await. Closing the
     // market lifecycle prevents it from restarting sockets or watchdogs.
+    this.firstMinutesShutdownJob=this.firstMinutes?.stop();
     this.market.shuttingDown = true;
     this.exits.stopMarkStreams?.();
     this.marketShutdownJobs = [...(this.market.jobs?.values() || [])];

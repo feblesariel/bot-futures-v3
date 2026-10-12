@@ -520,7 +520,7 @@ export function FuturesSettings({ connections }) {
                 ["Confirmación", key => key.startsWith("confirmation")],
                 ["Stop y target", key => ["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR"].includes(key)],
                 ["Gestión de posición", key => managementKeys.has(key) && !["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR"].includes(key)],
-              ].map(([section, include]) => <section key={section}><h3>{section}</h3><div className="form-grid">
+              ].map(([section, include]) => <section key={section}><h3>{section}</h3>{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Target: punto medio del rango. Se exige R:R bruto y neto mínimo de 1,5.</p>}<div className="form-grid">
                 {Object.entries(policy)
                   .filter(([key]) => include(key))
                   .sort(([, a], [, b]) => Number(typeof b === "boolean") - Number(typeof a === "boolean"))

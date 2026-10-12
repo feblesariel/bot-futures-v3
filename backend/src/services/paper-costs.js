@@ -16,4 +16,19 @@ function paperExecutionPrice(reference, direction, policy, context = {}, kind = 
     adaptivePct: adaptive * 100, costMultiplier, spreadPct: spread * 100, quoteVolume: liquidity, volatility,
     source: context.source || 'OPPORTUNITY_SNAPSHOT' };
 }
-module.exports = { paperExecutionPrice };
+function projectedPaperFill(op,policy){
+  const cost=paperExecutionPrice(op.entryReference,op.direction,policy,op,'ENTRY'),sign=op.direction==='LONG'?1:-1;
+  const vwap=Number(op.executionLiquidity?.expectedPrice);
+  if(vwap>0&&(vwap-cost.price)*sign>0){cost.price=vwap;cost.slippagePct=(vwap/op.entryReference-1)*sign*100;cost.referenceSource='PUBLIC_DEPTH_VWAP';}
+  return {entry:cost.price,slippagePct:cost.slippagePct,cost};
+}
+// Reserve the current adverse proxy at the target; this is a conservative
+// allowance, NOT a prediction of the future target order book.
+function exitSlippageReserve(op,policy,quantity,now){
+  const target=Number(op.referenceTarget??op.targetCandidates?.[0]);
+  const cost=paperExecutionPrice(target,op.direction,policy,op,'EXIT');
+  return {method:'CURRENT_ADVERSE_PROXY_RESERVE_V1',value:Math.abs(target-cost.price)*quantity,
+    ratePct:cost.slippagePct,inputs:{spreadPct:cost.spreadPct,quoteVolume:cost.quoteVolume,volatility:cost.volatility,basePct:cost.basePct,adaptivePct:cost.adaptivePct,costMultiplier:cost.costMultiplier},
+    observedAt:now,freshnessMs:op.executionLiquidity?.at==null?null:now-op.executionLiquidity.at,reason:'FUTURE_EXIT_BOOK_UNKNOWN_RESERVE_FROM_CURRENT_PROXY'};
+}
+module.exports = { paperExecutionPrice,projectedPaperFill,exitSlippageReserve };

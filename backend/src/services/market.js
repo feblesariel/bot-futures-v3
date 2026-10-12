@@ -8,7 +8,9 @@ const limits=()=>({'5m':cfg.staleMs,'15m':35*60000,'1h':130*60000,'4h':9*3600000
 class MarketService {
   constructor(binance,onTick,onStatus) {
     Object.assign(this,{binance,onTick,onStatus});
-    for(const name of ['books','frameUpdated','streams','subscriptions','last','accepted','eventTimes','started','transportErrors','dataErrors','incidents','lastIncidents','symbolRevision','retries','jobs','hydrations'])this[name]=new Map();
+    this.shadow=new (require('./shadow-flow').ShadowFlow)({enabled:binance.shadowPublicStreams===true});
+    this.micro=new (require('./micro-market'))(binance,(state,symbol,details)=>this.onStatus?.(state,symbol,null,details));
+    for(const name of ['books','frameUpdated','streams','subscriptions','last','accepted','eventTimes','started','transportErrors','dataErrors','incidents','lastIncidents','symbolRevision','retries','jobs','hydrations','featureErrors'])this[name]=new Map();
     this.recoverySymbols=new Set();this.desiredSymbols=new Set();
     this.reconnects=0;this.selectiveReconnects=0;this.globalReconnects=0;this.contextRefreshes=0;
     this.watchdog=null;this.recycle=null;this.generation=0;this.stopToken=0;
@@ -41,7 +43,7 @@ class MarketService {
     return intervals.filter(interval=>!Number.isFinite(meta[interval])||now-meta[interval]<0||now-meta[interval]>thresholds[interval]);
   }
   timeframeFresh(symbol){return this.frameUpdated.has(symbol)&&!this.expiredFrames(symbol).length;}
-  features(symbol){const frames=this.books.get(symbol);if(!frames||!this.timeframeFresh(symbol))return null;try{const meta=this.frameUpdated.get(symbol)||{},now=Date.now(),durations={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000};const result=Object.fromEntries(intervals.map(interval=>[interval,{...calculate(closedContextCandles(frames[interval],interval,now),{now,durationMs:durations[interval]}),lastUpdated:meta[interval]}]));const closed=frames['5m'].filter(c=>c.openTime+300000<=now);if(closed.length>=60)result['5mClosed']=calculate(closed,{now,durationMs:300000});return result;}catch{return null;}}
+  features(symbol){const frames=this.books.get(symbol);if(!frames||!this.timeframeFresh(symbol)){this.featureErrors.set(symbol,{code:'MARKET_CONTEXT_UNAVAILABLE_OR_STALE',message:'Context unavailable or stale'});return null;}try{this.featureErrors.delete(symbol);const meta=this.frameUpdated.get(symbol)||{},now=Date.now(),durations={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000};const result=Object.fromEntries(intervals.map(interval=>[interval,{...calculate(closedContextCandles(frames[interval],interval,now),{now,durationMs:durations[interval]}),lastUpdated:meta[interval]}]));const closed=frames['5m'].filter(c=>c.openTime+300000<=now);if(closed.length>=60)result['5mClosed']=calculate(closed,{now,durationMs:300000});return {...result,...this.micro.snapshot(symbol,now)};}catch(error){this.featureErrors.set(symbol,{code:error.code||'FEATURE_CALCULATION_ERROR',message:error.message});return null;}}
   transport(symbol) {
     return this.streams.get(symbol)?.diagnostics?.()||{state:this.streams.has(symbol)?'OPEN':'MISSING',lastMessageAt:null,lastHeartbeatAt:null};
   }
@@ -97,8 +99,9 @@ class MarketService {
   }
   bump(symbol){this.symbolRevision.set(symbol,(this.symbolRevision.get(symbol)||0)+1);}
   forget(symbol) {
+    this.micro.forget(symbol);
     this.subscriptions.delete(symbol);this.streams.get(symbol)?.();this.streams.delete(symbol);
-    for(const name of ['last','accepted','started','books','frameUpdated','eventTimes','transportErrors','dataErrors','incidents','lastIncidents','retries'])this[name].delete(symbol);
+    for(const name of ['last','accepted','started','books','frameUpdated','eventTimes','transportErrors','dataErrors','incidents','lastIncidents','retries','featureErrors'])this[name].delete(symbol);
     for(const f of intervals)this.hydrations.delete(symbol+':'+f);
     this.recoverySymbols.delete(symbol);this.bump(symbol);
   }
@@ -121,6 +124,8 @@ class MarketService {
         if(!this.desiredSymbols.has(symbol))continue;
         this.streams.set(symbol,this.subscribe(symbol,this.generation));this.started.set(symbol,Date.now());this.recoverySymbols.delete(symbol);
       }
+      for(const symbol of this.desiredSymbols)this.micro.watch(symbol);
+      this.shadow.watch([...this.desiredSymbols]);
     }finally{this.lock=false;this.observe();}
   }
   subscribe(symbol,generation) {
@@ -140,8 +145,8 @@ class MarketService {
     const now=Date.now(),row={openTime:Number(candle.startTime??candle.openTime),open:Number(candle.open),high:Number(candle.high),low:Number(candle.low),close:Number(candle.close),volume:Number(candle.volume)};
     if(!Object.values(row).every(Number.isFinite)||!row.openTime||row.close<=0)return;
     const eventTime=Number(candle.eventTime);
-    if(candle.eventTime!=null&&(!Number.isFinite(eventTime)||eventTime>now+1000||now-eventTime>cfg.staleMs)) {this.dataErrors.set(symbol,'INVALID_EVENT_TIME');this.observe();return;}
-    if(candle.eventTime!=null&&eventTime<=Number(this.eventTimes.get(symbol)||0))return;
+    if(candle.eventTime!=null&&(!Number.isFinite(eventTime)||eventTime>now+1000||now-eventTime>cfg.staleMs)) {this.dataErrors.set(symbol,'INVALID_EVENT_TIME');this.onStatus?.('DATA_INVALID_EVENT_TIME',symbol,null,{eventTime,receivedAt:now});this.observe();return;}
+    if(candle.eventTime!=null&&eventTime<=Number(this.eventTimes.get(symbol)||0)){this.onStatus?.('DATA_OUT_OF_ORDER_DISCARD',symbol,null,{eventTime,lastAcceptedEventTime:this.eventTimes.get(symbol)});return;}
     const rows=frames['5m'],last=rows.at(-1);
     if(last?.openTime===row.openTime)rows[rows.length-1]=row;else if(!last||row.openTime>last.openTime)rows.push(row);else return;
     if(candle.eventTime!=null)this.eventTimes.set(symbol,eventTime);
@@ -152,7 +157,9 @@ class MarketService {
   }
   async check() {
     if(!this.active||this.lock)return;
+    for(const symbol of this.desiredSymbols)this.micro.watch(symbol);
     const wall=Date.now(),mono=performance.now();
+    this.micro.check(wall);
     if(this.checkedWall!=null&&Math.abs((wall-this.checkedWall)-(mono-this.checkedMono))>1000) {this.clockHealthy=false;this.last.clear();}
     this.checkedWall=wall;this.checkedMono=mono;
     // Clock uncertainty clears only with new accepted events for EVERY stream.
@@ -177,6 +184,7 @@ class MarketService {
       this.onStatus?.(socket?'SYMBOL_RECONNECTING':'CONTEXT_REFRESHING',symbol,null,{symbol,cause,timeframes:socket?intervals:frames,scope:'SYMBOL',startedAt:new Date().toISOString()});
       if(socket){this.subscriptions.delete(symbol);this.streams.get(symbol)?.();this.streams.delete(symbol);this.last.delete(symbol);this.eventTimes.delete(symbol);this.bump(symbol);this.observe();}
       try {
+        this.onStatus?.('DATA_REST_FALLBACK',symbol,null,{cause,timeframes:frames});
         const hydrated=await this.hydrate(symbol,frames);
         if(hydrated===null)return;
         if(!this.active||stopToken!==this.stopToken||generation!==this.generation||!this.desiredSymbols.has(symbol))return;
@@ -205,9 +213,10 @@ class MarketService {
     }
   }
   stop() {
+    this.micro.stop();this.shadow.stop();
     this.active=false;this.connected=false;this.generation++;this.stopToken++;this.subscriptions.clear();
     for(const close of this.streams.values())close();
-    for(const name of ['streams','last','accepted','started','books','frameUpdated','eventTimes','transportErrors','dataErrors','incidents','lastIncidents','retries','hydrations'])this[name].clear();
+    for(const name of ['streams','last','accepted','started','books','frameUpdated','eventTimes','transportErrors','dataErrors','incidents','lastIncidents','retries','hydrations','featureErrors'])this[name].clear();
     this.recoverySymbols.clear();this.desiredSymbols.clear();this.jobs.clear();this.checkedWall=null;this.clockHealthy=true;
     clearInterval(this.watchdog);clearInterval(this.recycle);this.watchdog=null;this.recycle=null;this.nextRetryAt=0;this.failureCount=0;this.globalIncident=false;this.globalIncidentAt=null;this.onStatus?.('DISCONNECTED');
   }

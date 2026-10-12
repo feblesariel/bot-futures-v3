@@ -31,7 +31,7 @@ test('history summary follows every filter, full pages and accounting contexts',
     {settlementAsset:'USDC',netPnl:0},
   ].map((row,i)=>({...base,...row,id:i+1}));
   const requests=[],errors=[];let held=null,holdNext=false;
-  const server=await createServer({configFile:false,appType:'custom',
+  const server=await createServer({configFile:false,appType:'custom',cacheDir:path.join(dir,'vite-cache'),
     plugins:[{name:'history-summary-fixture',configureServer(s){s.middlewares.use(async(req,res,next)=>{
       const url=new URL(req.url,'http://fixture');
       if(url.pathname==='/__history-summary-test.html'&&!url.searchParams.has('html-proxy')){

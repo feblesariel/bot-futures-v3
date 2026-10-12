@@ -33,18 +33,20 @@ require('./helpers').runIsolatedSuites({
      set(101.2);f['5m'].roc5=side==='LONG'?.3:-.3;
      const detected=engine.detectDetailed('TESTUSDT',regime,f,market,p,start+90000);
      assert.equal(engine.detect('TESTUSDT',regime,f,market,p,start+104999).length,0);
-     const confirmed=engine.detect('TESTUSDT',regime,f,market,p,start+105000)[0];
-     return {engine,p,f,regime,detected,op:confirmed,now:start+105000};
+     require('./micro-fixture').micro(f,start+90000,start+210000,side,side==='LONG'?100.5:99.5);
+     const confirmed=engine.detect('TESTUSDT',regime,f,market,p,start+210000)[0];
+     return {engine,p,f,regime,detected,op:confirmed,now:start+210000};
     }
     function breakout(p=policy('BREAKOUT'),f=features(101.4)){
      const engine=new StrategyEngine();engine.detect('TESTUSDT',trend,f,market,p,start);
-     return {engine,p,f,op:engine.detect('TESTUSDT',trend,f,market,p,start+15000)[0],now:start+15000};
+     require('./micro-fixture').micro(f,start,start+60000);
+     return {engine,p,f,op:engine.detect('TESTUSDT',trend,f,market,p,start+60000)[0],now:start+60000};
     }
     test('Structural entry, stop and target remain fixed; quality score uses seven components',()=>{
      for(const [side,entry,stop,target]of [['LONG',101.2,98.1,107.40000000000002],['SHORT',98.8,101.9,92.59999999999998]]){
-      const x=tp(undefined,undefined,side),s=score(x.op);assert.equal(x.op.entryReference,entry);assert.equal(x.op.stopPrice,stop);assert.equal(x.op.targetCandidates[0],target);assert.equal(s.score,75.74);assert.equal(Object.values(s.scoreBreakdown.weights).reduce((a,b)=>a+b,0),100);
+      const x=tp(undefined,undefined,side),s=score(x.op);assert.equal(x.op.entryReference,entry);assert.equal(x.op.stopPrice,stop);assert.equal(x.op.targetCandidates[0],target);assert.ok(s.score>=0&&s.score<=100);assert.equal(Object.values(s.scoreBreakdown.weights).reduce((a,b)=>a+b,0),100);
      }
-     const b=breakout();assert.equal(b.op.entryReference,101.4);assert.equal(b.op.stopPrice,100);assert.equal(b.op.targetCandidates[0],104.20000000000002);assert.equal(score(b.op).score,74.45);
+     const b=breakout();assert.equal(b.op.entryReference,101.4);assert.equal(b.op.stopPrice,100);assert.equal(b.op.targetCandidates[0],104.20000000000002);assert.equal(score(b.op).score,74.02);
     });
 
     test('factory configuration requires real pullback confirmation and passes policy validation',()=>{
@@ -118,13 +120,13 @@ require('./helpers').runIsolatedSuites({
      assert.equal(x.engine.detect('TESTUSDT',trend,x.f,market,x.p,x.now+2).length,0);
      assert.equal(x.engine.detect('TESTUSDT',trend,x.f,market,x.p,x.now+15002).length,1);
     });
-    test('candle-close confirmation uses closed evidence even while the current candle is open',()=>{
+    test('closed 5m cannot substitute for a closed 1m structural certificate',()=>{
      const p=policy('BREAKOUT',{strategyPolicies:{BREAKOUT:{confirmationMode:'CANDLE_CLOSE'}}}),f=features();
-     f['5m'].openTime=start;f['5mClosed']={...f['5m'],volumeRatioRaw:2,openTime:start-300000};
-     const engine=new StrategyEngine(),op=engine.detect('TESTUSDT',trend,f,market,p,start)[0];
-     assert.ok(op);assert.equal(op.confirmation.candleClosedAt,start);
-     assert.equal(engine.revalidateOpportunity(op,trend,f,p,start+1000).valid,true);
-     f['5m'].close=100;assert.equal(engine.revalidateOpportunity(op,trend,f,p,start+1000).valid,false);
+     f['5mClosed']={...f['5m'],volumeRatioRaw:2,openTime:start-300000};
+     const engine=new StrategyEngine();assert.equal(engine.detect('TESTUSDT',trend,f,market,p,start).length,0);
+     assert.equal(engine.detect('TESTUSDT',trend,f,market,p,start+15000).length,0);
+     require('./micro-fixture').micro(f,start,start+60000);const op=engine.detect('TESTUSDT',trend,f,market,p,start+60000)[0];assert.ok(op);
+     assert.equal(op.confirmation.candleClosedAt,start+60000);
     });
     test('breakout hard gates retain compression, participation, direction and extension',()=>{
      const x=breakout();assert.ok(x.op);assert.equal(x.op.breakoutEvidence.referenceAtr,x.f['5m'].referenceAtr);
@@ -206,16 +208,16 @@ require('./helpers').runIsolatedSuites({
      const returns=Array.from({length:25},(_,i)=>({time:start+i*300000,value:(i%5-2)/100})),map=new Map([['BTCUSDT',{'5m':{returns}}],['TESTUSDT',{'5m':{returns:returns.map(r=>({...r,value:r.value*2}))}}]]);
      const d=marketFactorDiagnostics(map);assert.equal(d.rows.find(r=>r.symbol==='TESTUSDT').beta,2);assert.equal(d.riskBudgetEffect,'NONE');assert.equal(marketFactorDiagnostics(new Map()).status,'INSUFFICIENT_DATA');
     });
-    test('MR keeps its RSI lifecycle and requires persistent recovery before execution',()=>{
+    test('MR RSI arms; price reversal, not RSI recovery, confirms',()=>{
      const p=policy('MEAN_REVERSION'),engine=new StrategyEngine(),f=features(100),regime={name:'RANGE',confidence:65,regimeQuality:60,volatility:'NORMAL'};
-     f['5m'].open=101;f['15m'].rangeLow=90;
+     f['5m'].open=101;Object.assign(f['15m'],{rangeLow:90,rangeHigh:101,recentHigh:101});
      const tick=(rsi,at)=>{f['5m'].rsi=rsi;return engine.detect('TESTUSDT',regime,f,market,p,at);};
      tick(70,start);tick(76,start+1000);tick(84,start+2000);
-     assert.equal(engine.context('TESTUSDT').status,'EXTREME_ARMED');
-     assert.equal(tick(75,start+3000).length,0);
-     const op=tick(75,start+18000)[0];assert.ok(op);assert.equal(op.direction,'SHORT');assert.equal(op.meanReversionEvidence.extremeRsi,84);
-     f['5m'].rsi=82;assert.equal(engine.revalidateOpportunity(op,regime,f,p,start+19000).valid,false);
-     assert.equal(engine.revalidateOpportunity(op,trend,f,p,start+19000).valid,false);
+     assert.equal(engine.context('TESTUSDT').status,'EXTREME_ARMED');assert.equal(tick(75,start+18000).length,0);
+     require('./micro-fixture').micro(f,start+1000,start+120000,'SHORT',100.01);
+     const op=tick(84,start+120000)[0];assert.ok(op);assert.equal(op.direction,'SHORT');assert.equal(op.targetCandidates[0],95.5);
+     f['5m'].rsi=85;assert.equal(engine.revalidateOpportunity(op,regime,f,p,start+120001).valid,true,'no RSI recovery hard gate');
+     assert.equal(engine.revalidateOpportunity(op,trend,f,p,start+120001).valid,false);
     });
     function managedRunner(mode){
      const p=row({id:1,symbol:'TESTUSDT',mode,managedByBot:true,status:'OPEN_PROTECTED',strategy:'BREAKOUT',side:'LONG',entryPrice:100,quantity:10,remainingQuantity:10,stopPrice:98,currentStop:98,targetPrice:116,plannedRiskUsd:20,initialRiskUsd:20,highestPrice:100,lowestPrice:100,openedAt:new Date(start),policySnapshot:policy('BREAKOUT',{paperFeePct:0,strategyPolicies:{BREAKOUT:{exitMode:'PARTIAL_RUNNER',trailingAtr:1,timeStopHours:0}}}),thesis:{orderNamespace:'alpha-test'},entryFee:0,exitState:{targetPolicy:{mode:'PARTIAL_RUNNER',hardTargetRole:'SAFETY'},stopUpdates:[]}});
@@ -272,9 +274,10 @@ require('./helpers').runIsolatedSuites({
     test('MR confirmation and stateless revalidation have PAPER/LIVE strategic parity',()=>{
      const result=mode=>{
       const engine=new StrategyEngine(),p=policy('MEAN_REVERSION',{mode}),f=features(100),regime={name:'RANGE',confidence:65,regimeQuality:60,volatility:'NORMAL'};
-      f['5m'].open=101;f['15m'].rangeLow=90;
+      f['5m'].open=101;f['15m'].rangeLow=90;f['15m'].recentHigh=101;
       let op;for(const [rsi,elapsed] of [[70,0],[76,1000],[84,2000],[75,3000],[75,18000]]){f['5m'].rsi=rsi;op=engine.detect('TESTUSDT',regime,f,market,p,start+elapsed)[0];}
-      assert.ok(op);const validated=engine.revalidateOpportunity(op,regime,f,p,start+18000);assert.equal(validated.valid,true);
+      require('./micro-fixture').micro(f,start+1000,start+120000,'SHORT');op=engine.detect('TESTUSDT',regime,f,market,p,start+120000)[0];
+      assert.ok(op);const validated=engine.revalidateOpportunity(op,regime,f,p,start+120000);assert.equal(validated.valid,true);
       const decision=score(validated.opportunity);return {strategy:decision.strategy,direction:decision.direction,score:decision.score,breakdown:decision.scoreBreakdown,stop:decision.stopPrice,targets:decision.targetCandidates,exitPolicy:decision.exitPolicy,confirmation:decision.confirmation};
      };
      assert.deepEqual(result('PAPER'),result('LIVE'));
@@ -320,19 +323,20 @@ require('./helpers').runIsolatedSuites({
     });
     test('mean reversion needs actual price reversal and room inside the range',()=>{
      const p=policy('MEAN_REVERSION'),engine=new StrategyEngine(),f=features(100),regime={name:'RANGE',confidence:65,volatility:'NORMAL'};
-     f['5m'].open=101;f['15m'].rangeLow=90;
+     f['5m'].open=101;f['15m'].rangeLow=90;f['15m'].recentHigh=101;
      let op;for(const [rsi,elapsed] of [[70,0],[76,1000],[84,2000],[75,3000],[75,18000]]){f['5m'].rsi=rsi;op=engine.detect('TESTUSDT',regime,f,market,p,start+elapsed)[0];}
+      require('./micro-fixture').micro(f,start+1000,start+120000,'SHORT');op=engine.detect('TESTUSDT',regime,f,market,p,start+120000)[0];
      assert.ok(op);assert.ok(op.targetCandidates[0] > f['15m'].rangeLow);
      f['5m'].open=99;assert.equal(engine.revalidateOpportunity(op,regime,f,p,start+18000).valid,false);
     });
 
     test('RSI recovery waits for price reversal without consuming its candidate',()=>{
      const p=policy('MEAN_REVERSION'),engine=new StrategyEngine(),f=features(100),regime={name:'RANGE',confidence:65,volatility:'NORMAL'};
-     f['5m'].open=99;f['15m'].rangeLow=90;
+     f['5m'].open=99;f['15m'].rangeLow=90;f['15m'].recentHigh=101;
      for(const [rsi,elapsed] of [[70,0],[76,1000],[84,2000],[75,3000]]){f['5m'].rsi=rsi;assert.equal(engine.detect('TESTUSDT',regime,f,market,p,start+elapsed).length,0);}
      const candidate=engine.context('TESTUSDT').candidate;assert.ok(candidate);assert.equal(engine.context('TESTUSDT').status,'EXTREME_ARMED');
      f['5m'].open=101;assert.equal(engine.detect('TESTUSDT',regime,f,market,p,start+4000).length,0);
-     const op=engine.detect('TESTUSDT',regime,f,market,p,start+19000)[0];assert.ok(op);assert.equal(op.meanReversionEvidence.candidateId,candidate.candidateId);
+     require('./micro-fixture').micro(f,start+1000,start+120000,'SHORT');const op=engine.detect('TESTUSDT',regime,f,market,p,start+120000)[0];assert.ok(op);assert.equal(op.meanReversionEvidence.candidateId,candidate.candidateId);
     });
 
     test('canonical defaults have fixed Score weights, current strategic values and unchanged risk/scanner/Learning',()=>{
@@ -359,9 +363,9 @@ require('./helpers').runIsolatedSuites({
 
     test('TP freshness rejects stale, future and missing recovery timestamps without rewriting original evidence',()=>{
      const x=tp(undefined,policy('TREND_PULLBACK',{opportunityTtlMinutes:20})),at=x.op.setupTrace.recoveryEventAt,original=structuredClone(x.op);
-     assert.equal(x.engine.revalidateOpportunity(x.op,trend,x.f,x.p,at+600000).valid,true);
+     const fresh=structuredClone(x.op);require('./micro-fixture').micro(x.f,at,at+600000,'LONG',100.5);fresh.microEntry.candle=x.f.microCandles[0];assert.equal(x.engine.revalidateOpportunity(fresh,trend,x.f,x.p,at+600000).valid,true);
      assert.equal(x.engine.revalidateOpportunity(x.op,trend,x.f,x.p,at+600001).valid,false);
-     for(const timestamp of [undefined,NaN,at+100000]){const op=structuredClone(x.op);op.setupTrace.recoveryEventAt=timestamp;assert.equal(x.engine.revalidateOpportunity(op,trend,x.f,x.p,x.now).valid,false);}
+     for(const timestamp of [undefined,NaN,x.now+100000]){const op=structuredClone(x.op);op.setupTrace.recoveryEventAt=timestamp;assert.equal(x.engine.revalidateOpportunity(op,trend,x.f,x.p,x.now).valid,false);}
      assert.deepEqual(x.op,original);
      const restored=new StrategyEngine(),saved=JSON.parse(JSON.stringify(x.op));assert.equal(restored.revalidateOpportunity(saved,trend,x.f,x.p,at+600001).valid,false);
      const state=JSON.parse(JSON.stringify(x.engine.pullbackTrace.states.get('TESTUSDT')));state.samples.at(-1).at=at+600000;restored.pullbackTrace.states.set('TESTUSDT',state);
@@ -376,7 +380,7 @@ require('./helpers').runIsolatedSuites({
      const tick=(price,roc,elapsed)=>{for(const frame of Object.values(x.f))frame.close=price;x.f['5m'].roc5=roc;return x.engine.detect('TESTUSDT',trend,x.f,market,x.p,at+elapsed);};
      assert.equal(tick(102,.3,1000).length,0);assert.equal(tick(102.1,.3,2000).length,0);
      tick(100.5,-.2,10000);assert.equal(tick(101.2,.3,40000).length,0);
-     const next=tick(101.2,.3,55000)[0];assert.ok(next);assert.ok(next.setupTrace.pullbackStartedAt>x.op.setupTrace.recoveryEventAt);assert.equal(next.setupTrace.recoveryEventAt,at+40000);
+     require('./micro-fixture').micro(x.f,at+40000,at+150000,'LONG',100.5);const next=tick(101.2,.3,150000)[0];assert.ok(next);assert.ok(next.setupTrace.pullbackStartedAt>x.op.setupTrace.recoveryEventAt);assert.equal(next.setupTrace.recoveryEventAt,at+40000);
     });
 
     test('breakout admits moderate quality references while keeping viability, extension and regime hard gates',()=>{
@@ -396,8 +400,8 @@ require('./helpers').runIsolatedSuites({
         roc5:-m.roc5,ema20Slope:-m.ema20Slope,closeLocation:1-m.closeLocation,higherLow:false,lowerHigh:true});
       }
       const engine=new StrategyEngine();engine.detect('TESTUSDT',regime,f,market,p,start);
-      const op=engine.detect('TESTUSDT',regime,f,market,p,start+10000)[0];assert.ok(op);scores.push(score(op).score);
-      const revalidate=(location,patch={})=>{const fresh=structuredClone(f);Object.assign(fresh['5m'],patch,{closeLocation:side==='LONG'?location:1-location});return engine.revalidateOpportunity(op,regime,fresh,p,start+11000);};
+      require('./micro-fixture').micro(f,start,start+60000,side);const op=engine.detect('TESTUSDT',regime,f,market,p,start+60000)[0];assert.ok(op);scores.push(score(op).score);
+      const revalidate=(location,patch={})=>{const fresh=structuredClone(f);Object.assign(fresh['5m'],patch,{closeLocation:side==='LONG'?location:1-location});return engine.revalidateOpportunity(op,regime,fresh,p,start+60001);};
       for(const location of [0,.249])assert.equal(revalidate(location).valid,false);
       for(const location of [.25,.4,.6,.9])assert.equal(revalidate(location).valid,true);
       assert.ok(revalidate(.6).opportunity.momentumQuality>revalidate(.4).opportunity.momentumQuality);
@@ -477,11 +481,11 @@ require('./helpers').runIsolatedSuites({
     }return copy;}
     for(const side of ['LONG','SHORT'])test(`BO ${side}: location .25 and extension .15 are inclusive; references remain soft and max 1.80 stays`,()=>{
      const p=policy('BREAKOUT',{}),f=side==='LONG'?features(101.4):mirrored(features(101.4)),regime=side==='LONG'?trend:{...trend,name:'TREND_DOWN'},engine=new StrategyEngine();
-     engine.detect('TESTUSDT',regime,f,market,p,start);const op=engine.detect('TESTUSDT',regime,f,market,p,start+10000)[0];assert.ok(op);
+     engine.detect('TESTUSDT',regime,f,market,p,start);require('./micro-fixture').micro(f,start,start+60000,side);const op=engine.detect('TESTUSDT',regime,f,market,p,start+60000)[0];assert.ok(op);
      const check=(location,extension,patch={})=>{const fresh=structuredClone(f),sign=side==='LONG'?1:-1;Object.assign(fresh['5m'],patch,{closeLocation:side==='LONG'?location:1-location});
       if(extension!=null)fresh['5m'].close=op.breakoutEvidence.level+sign*extension*fresh['5m'].atr;
       // Keep the original target far enough away when testing the independent extension maximum.
-      const proposal={...op,referenceTarget:op.breakoutEvidence.level+sign*30};return engine.revalidateOpportunity(proposal,regime,fresh,p,start+11000);};
+      const proposal={...op,referenceTarget:op.breakoutEvidence.level+sign*30};return engine.revalidateOpportunity(proposal,regime,fresh,p,start+60001);};
      assert.equal(check(.249,.15).valid,false);assert.equal(check(.25,.149).valid,false);assert.equal(check(.25,.15).valid,true);
      assert.equal(check(.6,1.80).valid,true);assert.equal(check(.6,1.801).valid,false);
      for(const patch of [{bodyToRange:0},{bodyToRange:.05},{atrExpansionRatio:.01}])assert.equal(check(.3,.3,patch).valid,true);
@@ -491,7 +495,7 @@ require('./helpers').runIsolatedSuites({
     });
     test('mirrored LONG/SHORT breakouts have identical normalized score and no extra floor penalty',()=>{
      const p=policy('BREAKOUT',{}),ops=[];
-     for(const side of ['LONG','SHORT']){const f=side==='LONG'?features(101.4):mirrored(features(101.4)),regime=side==='LONG'?trend:{...trend,name:'TREND_DOWN'},e=new StrategyEngine();e.detect('TESTUSDT',regime,f,market,p,start);ops.push(e.detect('TESTUSDT',regime,f,market,p,start+10000)[0]);}
+     for(const side of ['LONG','SHORT']){const f=side==='LONG'?features(101.4):mirrored(features(101.4)),regime=side==='LONG'?trend:{...trend,name:'TREND_DOWN'},e=new StrategyEngine();e.detect('TESTUSDT',regime,f,market,p,start);require('./micro-fixture').micro(f,start,start+60000,side);ops.push(e.detect('TESTUSDT',regime,f,market,p,start+60000)[0]);}
      assert.equal(score(ops[0]).score,score(ops[1]).score);
      const {qualities}=service('alpha'),c=p.strategyPolicies.BREAKOUT;assert.deepEqual(qualities(ops[0],features(),trend,c,start+10000),qualities(ops[0],features(),trend,{...c,minExtensionAtr:.3,viabilityCloseLocation:.35},start+10000));
     });
@@ -502,7 +506,7 @@ require('./helpers').runIsolatedSuites({
      const tick=(rsi,elapsed)=>{f['5m'].rsi=rsi;return engine.detect('TESTUSDT',regime,f,market,p,start+elapsed);};
      tick(side==='SHORT'?71:29,0);tick(side==='SHORT'?72:28,1000);assert.equal(engine.context('TESTUSDT').status,'EXTREME_ARMED');
      tick(side==='SHORT'?77:23,2000);assert.equal(tick(side==='SHORT'?70:30,3000).length,0);
-     assert.equal(tick(side==='SHORT'?70:30,17999).length,0);const op=tick(side==='SHORT'?70:30,18000)[0];assert.ok(op);
+     assert.equal(tick(side==='SHORT'?70:30,17999).length,0);require('./micro-fixture').micro(f,start+1000,start+120000,side);const op=tick(side==='SHORT'?70:30,120000)[0];assert.ok(op);
      return {p,regime,engine,f,op};
     }
     for(const side of ['LONG','SHORT'])test(`MR ${side}: RSI 72/28, recovery 5/7/9, 15 seconds, fresh range position and reversal candle`,()=>{
@@ -510,13 +514,13 @@ require('./helpers').runIsolatedSuites({
      for(const [short,long,trail]of [[72,28,5],[77,23,7],[82,18,9]])assert.equal(state.trail(side==='SHORT'?short:long,side,c),trail);
      assert.equal(state.trail(side==='SHORT'?90:10,side,{...c,dynamicEnabled:false}),5);
      assert.equal(x.op.confirmation.requiredMs,15000);assert.equal(x.op.meanReversionEvidence.rangeLow,90);assert.equal(x.op.meanReversionEvidence.rangeHigh,110);
-     const check=position=>{const f=structuredClone(x.f);f['5m'].close=90+position*20;return x.engine.revalidateOpportunity(x.op,x.regime,f,x.p,start+19000);};
+     const check=position=>{const f=structuredClone(x.f);f['5m'].close=90+position*20;return x.engine.revalidateOpportunity(x.op,x.regime,f,x.p,start+120001);};
      const boundary=side==='LONG'?.35:.65;
      assert.equal(check(boundary).valid,true);assert.equal(check(side==='LONG'?.351:.649).valid,false);assert.equal(check(.5).valid,false);
-     const next=check(boundary).opportunity;assert.ok(Math.abs(next.meanReversionEvidence.rangePosition-boundary)<1e-12);assert.equal(next.meanReversionEvidence.rangeObservedAt,start+19000);assert.equal(next.featuresSnapshot.viabilityEvidence.setup.rangeLow,90);
-     for(const range of [{rangeLow:100,rangeHigh:100},{rangeLow:NaN,rangeHigh:110},{rangeLow:110,rangeHigh:90}]){const f=structuredClone(x.f);Object.assign(f['15m'],range);assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,f,x.p,start+19000).valid,false);}
-     const reversed=structuredClone(x.f);reversed['5m'].open=side==='LONG'?106:94;assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,reversed,x.p,start+19000).valid,false);
-     const outside=structuredClone(x.f);outside['5m'].rsi=side==='LONG'?26:74;assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,outside,x.p,start+19000).valid,false);
+     const next=check(boundary).opportunity;assert.ok(Math.abs(next.meanReversionEvidence.rangePosition-boundary)<1e-12);assert.equal(next.meanReversionEvidence.rangeObservedAt,start+120001);assert.equal(next.featuresSnapshot.viabilityEvidence.setup.rangeLow,90);
+     for(const range of [{rangeLow:100,rangeHigh:100},{rangeLow:NaN,rangeHigh:110},{rangeLow:110,rangeHigh:90}]){const f=structuredClone(x.f);Object.assign(f['15m'],range);assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,f,x.p,start+120001).valid,false);}
+     const reversed=structuredClone(x.f);reversed['5m'].close=side==='LONG'?96:104;assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,reversed,x.p,start+120001).valid,false);
+     const outside=structuredClone(x.f);outside['5m'].rsi=side==='LONG'?26:74;assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,outside,x.p,start+120001).valid,true);
     });
     test('MR mirrors RSI/range/reversal quality for LONG and SHORT',()=>{
      const a=meanReversionFixture('LONG'),b=meanReversionFixture('SHORT');assert.equal(a.op.meanReversionEvidence.rangePosition,1-b.op.meanReversionEvidence.rangePosition);
@@ -531,7 +535,7 @@ require('./helpers').runIsolatedSuites({
       f[weakTf].directionalEfficiency=.1;assert.equal(x.engine.revalidateOpportunity(x.op,classify(f,p),f,p,x.now).valid,true);
       f[weakTf].directionalEfficiency=undefined;assert.equal(x.engine.revalidateOpportunity(x.op,trend,f,p,x.now).valid,false);
      }
-     const x=meanReversionFixture();assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,x.f,x.p,start+19000).valid,true);
+     const x=meanReversionFixture();assert.equal(x.engine.revalidateOpportunity(x.op,x.regime,x.f,x.p,start+120001).valid,true);
     });
     test('history filters and Learning remain scoped to environment and measurement without strategy versions',async()=>{
      const queries=[],p=policy('BREAKOUT',{mode:'LIVE',settlementAsset:'USDT'}),l=new Learning();

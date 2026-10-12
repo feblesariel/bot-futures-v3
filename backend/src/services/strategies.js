@@ -22,10 +22,18 @@ class StrategyEngine{
   detect(...args){return this.detectDetailed(...args).opportunities;}
   revalidateOpportunity(op,regime,features,policy,now=Date.now()){return require('./alpha').revalidate(op,regime,features,mergePolicy(policy),now);}
   meanReversion(symbol,selected,regime,f,market,policy,now){
-    const c=policy.strategyPolicies.MEAN_REVERSION,state=this.context(symbol),signal=state.evaluate({symbol,rsi:f['5m'].rsi,triggerAllowed:Number.isFinite(f['5m'].open)&&(f['5m'].close-f['5m'].open)*(state.candidate?.direction==='LONG'?1:-1)>0},{overbought:c.overbought,oversold:c.oversold,shortMediumThreshold:c.shortMediumThreshold,shortExtremeThreshold:c.shortExtremeThreshold,longMediumThreshold:c.longMediumThreshold,longExtremeThreshold:c.longExtremeThreshold,dynamicEnabled:c.dynamicEnabled,fixedTrail:c.fixedTrail,trailMin:c.trailMin,trailMed:c.trailMed,trailMax:c.trailMax,maxExtremeTimeMs:n(c.extremeValidityMinutes)*60000,allowLong:true,allowShort:true},now);
-    if(signal.action==='NONE')return {reason:`RSI ${n(f['5m'].rsi).toFixed(1)} · estado ${state.status}.`,direction:state.candidate?.direction||state.waitingSide||null,transition:signal.transition,armed:signal.armed,expired:signal.expired,strategyState:state.snapshot(f['5m'].rsi,{...c,maxExtremeTimeMs:n(c.extremeValidityMinutes)*60000},now)};
-    const direction=signal.action,entry=f['5m'].close,atr=f['15m'].atr,buffer=atr*n(c.stopAtrBuffer),structure=direction==='LONG'?f['15m'].recentLow:f['15m'].recentHigh,stop=direction==='LONG'?Math.min(structure-buffer,entry-atr):Math.max(structure+buffer,entry+atr),target=direction==='LONG'?Math.min(entry+n(c.targetR)*Math.abs(entry-stop),f['15m'].rangeHigh-buffer):Math.max(entry-n(c.targetR)*Math.abs(entry-stop),f['15m'].rangeLow+buffer);
-    return {opportunity:opportunity({symbol,strategy:'MEAN_REVERSION',direction,regime,features:f,market,entry,stop,target,policy,now,reasons:[`RSI revirtió ${signal.metadata.actualPullback.toFixed(1)} puntos desde ${signal.metadata.extremeRsi.toFixed(1)}.`,`Candidato ${signal.metadata.candidateId}.`],risks:['La reversión puede fallar si el rango se transforma en tendencia.'],quality:{setup:82,structure:70,momentum:Math.min(100,60+signal.metadata.actualPullback*4)}})};
+    const c=policy.strategyPolicies.MEAN_REVERSION,state=this.context(symbol);
+    const span=f['15m'].rangeHigh-f['15m'].rangeLow,position=(f['5m'].close-f['15m'].rangeLow)/span;
+    const signal=state.evaluate({symbol,rsi:f['5m'].rsi,triggerAllowed:false},{...c,maxExtremeTimeMs:n(c.extremeValidityMinutes)*60000,allowLong:span>0&&position>0&&position<=c.maxRangePositionLong,allowShort:span>0&&position<1&&position>=c.minRangePositionShort},now);
+    const candidate=state.candidate;
+    if(!candidate)return {reason:'MR_WAITING_RSI_EXTREME',transition:signal.transition,armed:signal.armed,expired:signal.expired};
+    if(signal.armed){Object.assign(candidate,{extremePrice:f['5m'].close,rangeLow:f['15m'].rangeLow,rangeHigh:f['15m'].rangeHigh,rangeMid:(f['15m'].rangeLow+f['15m'].rangeHigh)/2,rangePosition:position});signal.armed={...candidate};}
+    const direction=candidate.direction,entry=f['5m'].close,atr=f['15m'].atr,buffer=atr*n(c.stopAtrBuffer),structure=direction==='LONG'?f['15m'].recentLow:f['15m'].recentHigh;
+    const stop=direction==='LONG'?Math.min(structure-buffer,entry-atr):Math.max(structure+buffer,entry+atr),target=(f['15m'].rangeHigh+f['15m'].rangeLow)/2;
+    if((target-entry)*(direction==='LONG'?1:-1)<=0)return {reason:'MR_MIDPOINT_BEHIND_ENTRY'};
+    const op=opportunity({symbol,strategy:'MEAN_REVERSION',direction,regime,features:f,market,entry,stop,target,policy,now});
+    if(op)op.meanReversionEvidence={at:candidate.enteredAt,extremeAt:candidate.enteredAt,extremePrice:candidate.extremePrice??entry,extremeRsi:candidate.extremeValue,trail:candidate.currentRequiredTrail,candidateId:candidate.candidateId,rangeLow:f['15m'].rangeLow,rangeHigh:f['15m'].rangeHigh,rangeMid:target,rangePosition:(entry-f['15m'].rangeLow)/(f['15m'].rangeHigh-f['15m'].rangeLow)};
+    return {opportunity:op,transition:signal.transition,armed:signal.armed};
   }
 
 }

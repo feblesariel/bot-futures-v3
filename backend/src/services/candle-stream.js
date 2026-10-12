@@ -27,7 +27,7 @@ function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = We
       if (message.e !== 'kline' || message.s !== symbol || k?.i !== interval || !Number.isFinite(Number(message.E)) || Number(message.E)<=0 ||
           !['t', 'o', 'h', 'l', 'c', 'v'].every(key => Number.isFinite(Number(k[key]))) ||
           Number(k.c) <= 0 || Number(k.t) <= 0) throw Object.assign(Error('Invalid kline payload'), { code: 'WS_INVALID_PAYLOAD' });
-      candle = { startTime: k.t, open: k.o, high: k.h, low: k.l, close: k.c, volume: k.v, eventTime: message.E };
+      candle = { startTime: k.t, closeTime: Number(k.T)+1, closed:k.x===true, open: k.o, high: k.h, low: k.l, close: k.c, volume: k.v, eventTime: message.E, receivedAt:Date.now() };
       }
     } catch (error) { error.code='WS_INVALID_PAYLOAD'; report(error); return; }
     // Unexpected application exceptions remain fatal; malformed transport data
@@ -52,6 +52,7 @@ function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = We
   return close;
 }
 module.exports = candleStream;
+module.exports.streamSymbol=streamSymbol;
 module.exports.markStream=(symbol,onMark,onError,options={})=>candleStream(symbol,null,onMark,onError,{...options,
   url:options.url||`wss://fstream.binance.com/market/ws/${streamSymbol(symbol)}@markPrice@1s`,
   parseMessage:message=>{

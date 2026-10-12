@@ -226,6 +226,7 @@ class ExitManager {
         {
           funding: n(current.funding) + payment,
           netPnl: n(current.netPnl) + payment,
+          realizedR: n(current.initialRiskUsd)>0?(n(current.netPnl)+payment)/n(current.initialRiskUsd):null,
           fundingState: {
             ...currentState,
             lastAppliedTime: currentNext,
@@ -331,6 +332,22 @@ class ExitManager {
     return long
       ? high - atr * n(rules.trailingAtr || 2)
       : low + atr * n(rules.trailingAtr || 2);
+  }
+  observeTrailingCandidate(position,rules,high,low,r,features,now){
+    let reason=null;
+    if(!this.runnerReady(position,rules))reason='NOT_RUNNER_READY';
+    else if(rules.trailingMode==='SWING'&&!features?.['15m'])reason='STRUCTURE_UNAVAILABLE';
+    const next=reason?null:this.trailingPrice(position,rules,high,low,r,features);
+    if(!reason&&!Number.isFinite(next))reason='STRUCTURE_UNAVAILABLE';
+    if(!reason&&improvedStop(position,next)===null)reason='NOT_IMPROVEMENT';
+    const mark=this.markObservation(position.symbol,now);
+    if(!reason&&!mark)reason='MARK_DATA_UNAVAILABLE';
+    if(!reason){const validation=require('./stop-improvement').validateStopImprovement(position,next,{markPrice:mark.price,tick:require('./stop-improvement').stopTick(position),filters:position.exchangeSnapshot?.filters||[]});if(!validation.accepted)reason=validation.crossed?'MARK_CROSSED':'FILTER_OR_MARK_VALIDATION_FAILED';}
+    if(!reason)return;
+    this.trailingDiagnosticSlots ||= new Map();const key=position.id+':'+reason;
+    if(now-(this.trailingDiagnosticSlots.get(key)||0)<300000)return;
+    this.trailingDiagnosticSlots.set(key,now);if(this.trailingDiagnosticSlots.size>256)this.trailingDiagnosticSlots.delete(this.trailingDiagnosticSlots.keys().next().value);
+    void this.events.add('TRAILING_CANDIDATE_REJECTED',`${position.symbol}: candidato trailing ${reason}.`,'DEBUG',{positionId:position.id,reason,candidate:next,currentStop:Number(position.currentStop),observedAt:new Date(now).toISOString()}).catch(()=>{});
   }
   async flush(position) {
     const point = this.checkpoints.get(position.id);
@@ -490,6 +507,7 @@ class ExitManager {
               next = long ? entry + buffer : entry - buffer;
             await this.updatePaperStop(position, next, "BREAK_EVEN");
           }
+          if(rules.trailingAtR&&acquiredR>=n(rules.trailingAtR))this.observeTrailingCandidate(position,rules,values.highestPrice,values.lowestPrice,r,currentFeatures,now);
           if (rules.trailingAtR && acquiredR >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
             const next = this.trailingPrice(position, rules, values.highestPrice, values.lowestPrice, r, currentFeatures);
             if (Number.isFinite(next))
@@ -545,6 +563,7 @@ class ExitManager {
             position=await db.Position.findByPk(position.id);
           }
           if (!position || position.status!=='OPEN_PROTECTED') continue;
+          if(rules.trailingAtR&&acquiredR>=n(rules.trailingAtR))this.observeTrailingCandidate(position,rules,values.highestPrice,values.lowestPrice,r,currentFeatures,now);
           if (rules.trailingAtR && acquiredR >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
             const next = this.trailingPrice(position, rules, values.highestPrice, values.lowestPrice, r, currentFeatures);
             const confirmedStop = n(position.currentStop);

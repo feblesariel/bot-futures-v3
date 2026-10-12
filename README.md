@@ -160,7 +160,8 @@ Se ordena por suma ponderada y desempata por símbolo. Durante la residencia con
 
 | Timeframe | Uso | ¿Debe estar cerrado? | Antigüedad máxima de actualización |
 | --- | --- | --- | --- |
-| 5m | Disparador, RSI, momentum, volumen y precio de gestión | No en PERSISTENCE; puede ser intrabar | 60 segundos por defecto |
+| 1m | Certificado de aceptación, reclaim, continuación o reversión | Sí; sólo cierres observados después del milestone | Stream actual ≤ 60s; certificado recibido ≤ 120s |
+| 5m | RSI, momentum, volumen, rango conocido y precio actual de gestión/entrada | No en PERSISTENCE; puede ser intrabar | 60 segundos por defecto |
 | 15m | Estructura, rango, ATR y stop | No; puede incluir vela abierta | 35 minutos |
 | 1h | Tendencia, calidad y correlaciones | Sí | 130 minutos |
 | 4h | Contexto direccional mayor | Sí | 9 horas |
@@ -225,7 +226,7 @@ Cada estrategia debe estar habilitada. HIGH_VOLATILITY bloquea Pullback/Breakout
 
 ## 7. Mean Reversion
 
-Busca recuperación de un extremo RSI dentro de un rango. No compra sólo porque RSI esté bajo: observa salida de zona y nueva entrada, arma un extremo y espera recuperación.
+RSI detecta el extremo y arma un episodio; el precio dispara la entrada. Flujo: RANGE → EXTREME_ARMED → WAITING_REVERSAL → rechazo direccional 1m cerrado → ruptura de su high (LONG) o low (SHORT) → revalidación final. HIGH_VOLATILITY bloquea nuevas entradas. La recuperación RSI es evidencia descriptiva, nunca confirmación suficiente ni requisito final.
 
 | Parámetro | Valor de fábrica |
 | --- | --- |
@@ -239,11 +240,11 @@ Busca recuperación de un extremo RSI dentro de un rango. No compra sólo porque
 | Vigencia del extremo | 15 minutos desde armado |
 | Cooldown tras cierre | 20 minutos |
 | Buffer de stop | 0,35 × ATR15m |
-| Target | 1,6R |
+| Target | Midpoint del rango válido: `(rangeLow + rangeHigh) / 2` |
 
-En LONG guarda RSI mínimo; en SHORT, máximo. Un extremo más profundo dentro de zona actualiza extremo y trail dinámico, sin renovar los 15 minutos. Un LONG con mínimo RSI 14 debe recuperar 9 puntos, hasta al menos 23.
+En LONG guarda RSI mínimo; en SHORT, máximo. Un extremo más profundo actualiza evidencia sin renovar la vigencia original. Los trails dinámicos 5/7/9 se conservan para descripción/calidad; no autorizan una operación.
 
-Después del disparador exige 15 segundos de persistencia: recuperación vigente, RANGE, precio dentro del extremo viable del rango 15m, stop intacto y R:R actual ≥ 1,5. La evidencia RSI debe seguir dentro de los 15 minutos originales; ese plazo es distinto del TTL de Opportunity.
+Después del extremo espera una vela 1m completamente cerrada cuya apertura sea posterior o igual al armado. Debe ser alcista LONG o bajista SHORT. Guarda su high/low; sólo un precio ejecutable actual que supere/perfore ese trigger puede avanzar. El debounce existente de 15 segundos se conserva, pero por sí solo no confirma. La vigencia RSI original es distinta del TTL de Opportunity.
 
 Mean Reversion exige además `rangePosition = (precio5m actual − rangeLow15m) / (rangeHigh15m − rangeLow15m)`. Rango y números deben ser válidos, con amplitud positiva. **LONG ≤ 0,35; SHORT ≥ 0,65**; el precio debe permanecer dentro del rango. Es un HARD viability gate, no otra penalización de Score. Se recalcula inmediatamente antes de ejecutar y guarda `rangeLow`, `rangeHigh`, `rangePosition` y timestamp en la evidencia final, conservando el timestamp original del candidato RSI.
 
@@ -253,21 +254,21 @@ Con extremos recientes de las cinco velas 15m anteriores a la última:
 
 `stop SHORT = max(máximo reciente + 0,35 × ATR15m, entrada + ATR15m)`
 
-`target teórico = entrada ± 1,6 × distancia al stop`
+`target = (rangeLow + rangeHigh) / 2`
 
-En Mean Reversion el target se limita al interior del rango, descontando el buffer ATR. Requiere R:R actual ≥ 1,5 y una vela 5m con movimiento de precio a favor de la reversión (cierre sobre apertura LONG, bajo apertura SHORT). RSI solo no habilita una entrada.
+El midpoint debe quedar del lado correcto de la entrada y pagar R:R bruto y neto ≥ 1,5. Si no, se rechaza: no aleja el target ni acerca el stop para fabricar RR. Un cambio de los límites del rango invalida el episodio. El antiguo control targetR de MR deja de formar parte de la policy canónica.
 
 | Estado del ciclo RSI | Significado |
 | --- | --- |
 | WAITING_RESET | Espera salir de zona; no arma un extremo ya existente al iniciar |
 | IDLE | Listo para un nuevo cruce hacia sobrecompra/sobreventa |
-| EXTREME_ARMED | Guarda el extremo y espera recuperación |
-| SIGNAL_TRIGGERED | Cumplió trail RSI; falta confirmar y superar filtros |
+| EXTREME_ARMED | Guarda el extremo y espera rechazo de precio |
+| WAITING_REVERSAL / REVERSAL_CONFIRMED | Subestado persistido del episodio: vela cerrada y cruce de trigger |
 | EXTREME_EXPIRED_WAITING_RESET | Venció; debe salir de su zona antes de rearmar |
 | POSITION_OPEN | Posición propia abierta; no reutiliza candidato |
 | COOLDOWN | Espera tras cierre; luego exige reset |
 
-Régimen incompatible, reinicio o pérdida de contexto invalidan el estado runtime. Perder recuperación resetea confirmación; la continuidad del episodio depende también de conservar el candidato. Consumirlo y volver a espera/reset termina ese episodio.
+Régimen incompatible, rango nuevo, invalidación estructural o expiración terminan el episodio. Un restart recupera la evidencia persistida, pero exige observación nueva y fresca para ejecutar; no infiere confirmaciones durante downtime. Una operación consume el candidato.
 
 ## 8. Trend Pullback
 
@@ -305,7 +306,9 @@ Mide corrección desde un extremo local observado y exige recuperación posterio
 
 `stop SHORT = max(máximo reciente + 0,45 × ATR15m, entrada + ATR15m)`
 
-Las condiciones deben persistir y se revalidan antes de ejecutar.
+Después de RECOVERY_VALID, Trend Pullback espera una vela 1m CLOSED direccional posterior a recovery y guarda high LONG / low SHORT. Sólo la ruptura con precio ejecutable actual confirma MICRO_CONTINUATION. Revalida régimen, eficiencia 1h/4h, separación EMA, slopes 1h/4h/15m, pullback, distancia EMA, HL/LH, ROC, Score, economics, liquidez y Risk. EMA20 slope5m es exclusivamente telemetría: no es hard gate.
+
+Persiste vela/trigger/cruce, recovery→micro/fill, slope5m, distancia EMA20_5m, volume pace, rango 5m conocido/ATR y margen HL/LH normalizado por ATR15m cuando hay estructura suficiente. Stop, target 2R y gestión TP se conservan.
 
 El recovery de Trend Pullback conserva el timestamp del evento observado, también al reconstruir evidencia. Después de 10 minutos se invalida la tesis con `PULLBACK_RECOVERY_EXPIRED`: una continuación del mismo episodio no crea otra Opportunity. Una corrección y recuperación nuevas permiten un episodio fresco; no se modifican posiciones abiertas.
 
@@ -327,7 +330,11 @@ Rompe un rango comprimido **a favor de tendencia 1h/4h**, con participación y m
 | Stop | Nivel roto ∓ 0,50 × ATR15m |
 | Target | 2,0R |
 
-El nivel roto debe seguir vigente durante confirmación/revalidación. Volver dentro del rango intrabar, perder participación/momentum o exceder la extensión permitida reinicia confirmación; no habilita una entrada mientras esas condiciones fallen y no termina por sí solo la tesis. Un rango/nivel nuevo, invalidación estructural o cierre 5m confirmado de regreso al rango después de la detección sí permiten terminar el episodio. Expansión ATR y fuerza de vela sólo modifican calidad si el trigger sigue vigente.
+El episodio espera ACCEPTANCE o RETEST_RECLAIM. Acceptance requiere una vela 1m completamente cerrada posterior a detección, direccional y con cierre más allá del nivel. Retest reutiliza la extensión mínima existente: regreso a ≤ 0,15 ATR5m o cruce breve del nivel; no crea una tesis nueva. Luego espera vela 1m de reclaim más allá del nivel y ruptura actual de su high LONG / low SHORT. Nunca ejecuta al close histórico de confirmación.
+
+Si el **high−low conocido de la vela 5m actual / ATR5m > 2**, bloquea acceptance directa con `BREAKOUT_OVEREXPANDED_RETEST_REQUIRED`. Sólo retest/reclaim puede entrar. Recalcula inmediatamente antes de admisión; no usa extremos finales futuros ni aplica esta regla a TP/MR. Los diez segundos quedan como debounce, nunca como confirmación suficiente. Conserva TTL, dedup, Score, Risk, stop, target 2R y todos los exits BO.
+
+Un nuevo rango/nivel, stop atravesado, contexto incompatible o TTL invalidan/expiran el episodio. Un regreso al nivel es parte posible del retest. Participation/ROC/close-location se vuelven a exigir antes de entry; una pérdida transitoria mientras espera no genera otro UUID del mismo episodio.
 
 ## 10. Opportunity / episodio
 
@@ -337,7 +344,7 @@ Su identidad distingue entorno, stablecoin, contrato, estrategia y dirección. S
 
 En el mismo episodio **no crea nuevas filas aunque cambien UUID de señal o cycleId**. Puede perder confirmación, rearmarse, cambiar score y revalidarse conservando la fila. Mantiene detección, ciclo y vencimiento originales: rearmar no concede otros cinco minutos.
 
-En Breakout la estructura canónica es **régimen + dirección + nivel roto + límites del rango 15m**, normalizados al tick del contrato. El timestamp de inicialización del régimen al reiniciar Node, UUID, cycleId y score no crean estructura nueva. Un cierre 5m de regreso al rango sólo prueba reset si su hora de cierre es posterior a la detección y ya ocurrió; una vela vieja o todavía abierta no sirve. La clave de episodio es determinista y usa el índice único existente, con serialización por tesis y por fila: reintentar un INSERT cuyo resultado fue incierto no genera otra Opportunity.
+En Breakout la estructura canónica es **régimen + dirección + nivel roto + límites del rango 15m**, normalizados al tick del contrato. El timestamp de inicialización al reiniciar Node, UUID, cycleId y Score no crean estructura nueva. Regresar al nivel puede formar parte del retest; no equivale por sí solo a reset. La clave determinista y el índice único conservan una sola Opportunity por episodio.
 
 **Una observación no es una Opportunity nueva.** Cooldown sigue siendo un control de admisión: puede dejar un único resultado terminal de una tesis real, pero siguientes observaciones del mismo episodio no generan filas ni rechazos repetidos. Una fila terminal nunca revive; un episodio estructuralmente nuevo crea otra fila y su propio TTL.
 
@@ -353,11 +360,11 @@ Una ejecución en vuelo conserva ownership del episodio; una observación tardí
 
 ## 11. Confirmación
 
-Pullback y Mean Reversion usan **PERSISTENCE de 15 segundos** y Breakout **10 segundos** por defecto. El reloj comienza cuando el setup completo es válido.
+El debounce existente es **15 segundos** para Pullback/MR y **10 segundos** para Breakout. Ningún reloj sustituye la confirmación estructural 1m CLOSED. Una vela debe estar cerrada por el exchange, ser posterior al milestone, recibida y no futura; un certificado con recepción de más de 120 segundos no autoriza entrada. Un stream 1m stale tampoco autoriza.
 
 | Estrategia | Qué debe mantenerse |
 | --- | --- |
-| Mean Reversion | RANGE, evidencia RSI vigente, recuperación, precio dentro del rango, stop válido y R:R ≥ 1,5 |
+| Mean Reversion | RANGE, extremo vigente, rechazo 1m cerrado y cruce de reversal trigger; midpoint viable |
 | Trend Pullback | Tendencia, corrección/recuperación demostradas, swing/distancia, momentum y volumen fiable |
 | Breakout | Nivel vigente, ruptura sin exceso de extensión, compresión, participación mínima y momentum direccional |
 
@@ -365,9 +372,9 @@ Todas requieren features numéricas válidas, régimen compatible, ausencia de H
 
 El piso de participación 0,08 es una salvaguarda operativa contra ausencia de actividad; no representa un umbral de rentabilidad validado. Su efecto se mide en la fase experimental LIVE, separado de las referencias de calidad de cada estrategia.
 
-Pérdidas transitorias del trigger, participación bajo el piso, recuperación RSI o features inválidas reinician el reloj. Una variación de calidad que permanece por encima del piso no reinicia confirmación. **Confirmación perdida no significa necesariamente episodio terminado.** Si sobrevive la estructura y la estrategia puede rearmarse dentro del TTL, vuelve a evaluar la misma fila. Reset del candidato RSI, nuevo nivel de ruptura o pérdida real de contexto/estructura pueden terminarla.
+**Confirmación perdida no significa necesariamente episodio terminado.** Conserva fila, timestamps y TTL; nunca renueva la medición. Trigger, certificado 1m, freshness y todo el contexto se revalidan en el camino común PAPER/LIVE. Score alto no puede suplir estructura inválida.
 
-Modos configurables: **CANDLE_CLOSE** usa 5m cerrada; **STRUCTURAL**, exclusivo de Pullback, exige estructura favorable y los segundos de persistencia configurados. Una propuesta retenida por batch pierde autorización si su confirmación desapareció o se reinició.
+Los modos previos pueden seleccionar evidencia 5m de contexto/calidad, pero ninguno omite el trigger 1m. El certificado canónico de entrada es `CLOSED_1M_STRUCTURE`. Una propuesta retenida por batch pierde autorización si su confirmación desapareció o se reinició.
 
 ## 12. Score
 
@@ -408,9 +415,9 @@ Antes de planificar y justo antes de ejecutar revalida frescura, elegibilidad, r
 
 Las tres estrategias requieren simultáneamente **R:R geométrico ≥ `minRiskReward` (1,5)** y **expected net target R ≥ el mismo mínimo**, con beneficio neto objetivo positivo. No se alteran targets ni fórmulas de stops. El mínimo antes expresado como literal se centraliza en la policy actual.
 
-`expectedNetTargetR = (grossTargetProfitUsd − expectedRoundTripCostsUsd) / initialRiskUsd`. El beneficio bruto usa la referencia de precio; el riesgo usa el precio de entrada estimado y el stop. El slippage adverso de entrada se descuenta una sola vez del beneficio, sin duplicarlo dentro de ese precio. Fees de entrada/salida usan sus notionals respectivos. LIVE reutiliza el floor conservador de fees y, en pre-POST, la mejor tasa ya obtenida por la ejecución existente; nunca presupone fee cero ni agrega consultas privadas. La estimación final reutiliza el VWAP del único depth request de admisión. PAPER usa exactamente la misma assumption de admisión, con piso positivo; paperFeePct y proxies de slippage sólo pertenecen al fill/accounting simulado, nunca debilitan el gate neto. No se estiman slippage futuro de salida ni funding sin evidencia fiable.
+`expectedNetTargetR = ((target − projectedFill) × direction × finalQuantity − entryFee − exitFee − exitSlippageReserve) / initialRiskUsd`. Riesgo y beneficio usan el mismo fill proyectado; el slippage de entrada ya está incluido en ese precio y no se vuelve a restar. Fees usan sus respectivos notionals y un piso conservador positivo. LIVE reutiliza el VWAP y las capacidades de fees disponibles, sin nuevas consultas privadas. PAPER reutiliza **projectedPaperFill**, exactamente la misma función que execution: máximo adverso entre proxy ADVERSE_PROXY_V1 y VWAP público. Antes de crear posición y en el fill atómico vuelve a exigir bruto/neto ≥ 1,5, con cantidad final.
 
-No existe un estimador canónico del book futuro al target ni de funding futuro fiable para ese horizonte: en ambos modos esos componentes quedan explícitamente `null` y listados como no estimados, sin fabricar valores. El net R estimado es condicionado a los componentes disponibles, no una garantía del resultado. `featuresSnapshot.economicViability` guarda cantidades, precios/timestamp, componentes y fuentes. Se recalcula antes del ENTRY POST LIVE o fill PAPER y tras las esperas del adaptador; `NET_RISK_REWARD_INSUFFICIENT` produce ZERO POST y conserva la semántica de intent no enviado, sin exposición ni retries ciegos.
+El book futuro al target es desconocido. `exitSlippageReserve` es una **reserva**, no una predicción: aplica el proxy adverso actual al target, sin ajustar parámetros retrospectivamente. Persiste método `CURRENT_ADVERSE_PROXY_RESERVE_V1`, importe, spread, volumen cotizado, volatilidad, base/adaptive, freshness y reason. Funding futuro permanece `null/UNKNOWN` con `FUTURE_FUNDING_NO_RELIABLE_ESTIMATOR`. El net R no garantiza el resultado. La evidencia conserva referencia, projected/final fill, cantidad, fees/reserva, bruto/neto, depth, ATR5m/15m, rango conocido y Score/breakdown. Después de un fill LIVE confirmado registra `POST_FILL_ECONOMICS_DEGRADED` si net target < 1,5, con magnitud y timestamp. No ordena un market-close por esa razón; Risk y protección continúan según su contrato existente.
 
 Moderado es el preset de fábrica. Modificar campos del preset produce una política Personalizada. Riesgos de posición se calculan sobre base operativa autorizada, no todo el wallet ni ganancias flotantes.
 
@@ -532,7 +539,7 @@ Cada posición conserva su policy de entrada; cambiar configuración no reescrib
 
 | Estrategia | Target final | Parcial | Break-even | Trailing | Time stop |
 | --- | --- | --- | --- | --- | --- |
-| Mean Reversion | 1,6R | A 0,8R, 50% | Desde 0,8R | Desde 1,25R; ATR15m × 1,5 | > 6 h y R actual < 0,25 |
+| Mean Reversion | Midpoint del rango | A 0,8R, 50% | Desde 0,8R | Desde 1,25R; ATR15m × 1,5 | > 6 h y R actual < 0,25 |
 | Trend Pullback | 2,0R | A 1,25R, 33% | Desde 1,25R | Desde 1,75R; swing 15m con buffer 0,25 ATR | > 24 h y R actual < 0,25 |
 | Breakout | 2,0R | A 0,8R, 33% | Desde 0,8R | Desde 1,25R; ATR15m × 1,75 | > 8 h y R actual < 0,25 |
 
@@ -552,7 +559,7 @@ Si el STOP anterior ya no está activo y el nuevo es rechazado o no puede confir
 
 Los estados persistentes son PREPARED → OLD_STOP_CANCEL_PENDING → OLD_STOP_CANCELLED → NEW_STOP_SUBMITTING → NEW_STOP_CONFIRMED; fallos pasan por EMERGENCY_CLOSE_REQUIRED → EMERGENCY_CLOSE_SUBMITTING → EMERGENCY_CLOSE_CONFIRMED o MANUAL_REVIEW_REQUIRED. Reconciliation y ejecución comparten un gate exclusivo. Un restart consulta las mismas identidades, nunca repite intents SUBMITTING; si encuentra exposición propia sin hard STOP confirmado prioriza el cierre. `OPEN_PROTECTED` requiere conciliación de posición, STOP, TP y accounting. Health expone `stopReplacements`, la ausencia temporal de STOP y los intents pendientes. Eventos/Actividad conservan ajustes; Telegram informa fallos importantes sin payloads sensibles.
 
-Modo de fábrica **HARD_TARGET**: TP final. PAPER lo comprueba antes de parcial/BE/trailing; Mean Reversion puede activar trailing desde 1,25R antes de su target 1,6R.
+Modo de fábrica **HARD_TARGET**: TP final. PAPER lo comprueba antes de parcial/BE/trailing; Mean Reversion conserva trailing desde 1,25R y su target es el midpoint natural del rango.
 
 Pullback/Breakout admiten **PARTIAL_RUNNER** configurable: TP duro de seguridad **8R** por defecto; target de referencia para R:R sigue siendo estratégico. Trailing requiere parcial realizada y stop al menos en entrada. Mean Reversion no admite runner. Llegar al TP puede cerrar sin recorrer todos los pasos.
 
@@ -676,7 +683,7 @@ Cada etapa utiliza un registro `FinancialAccounts` separado (`LIVE:<moneda>:STAG
 | Estado al reiniciar | Comportamiento actual |
 | --- | --- |
 | Opportunity activa | Fila/historial permanecen; confirmación runtime no vuelve como ejecutable. Mantenimiento aplica TTL; nuevas observaciones comprueban estructura/reset |
-| Candidato RSI / traza Pullback | Runtime: requiere nueva observación/reset/confirmación; no reconstruye retroceso válido sólo desde historial |
+| Episodios BO/TP/MR | Recupera microEntry, recovery/extremo/rango, retest y vela/trigger persistidos; requiere nueva observación fresca y debounce, sin inferir cruces durante downtime |
 | Posición propia abierta | Recupera y sigue símbolo; LIVE contrasta Binance, PAPER retoma con precio fresco |
 | SL/TP LIVE | Siguen en Binance; verifica identidad/protección; ausencia/ambigüedad bloquean entradas |
 | SL/TP PAPER | Conserva registros simulados; el primer precio fresco no genera fills. Sólo retoma automáticamente si la evidencia del intervalo descarta SL/TP, parcial, BE, trailing y time stop; de lo contrario requiere revisión |
@@ -770,6 +777,24 @@ package.json / package-lock.json
 Los grupos backend se ejecutan en procesos separados dentro de cinco archivos de dominio: reemplazan el cache CommonJS de modelos/config y necesitan aislamiento para impedir que los mocks financieros se mezclen. Frontend conserva core y navegador. Ampliar estos archivos; no crear un test/report/script por incidente. Research temporal debe usar TEMP fuera del checkout, con costos y ventanas OOS separadas; eliminar resultados al finalizar.
 
 ## Referencia técnica opcional
+
+### Telemetría prospectiva e instalación limpia
+
+La instalación sobre DB vacía crea `TelemetrySnapshots` mediante el esquema canónico (`models` + `schema.initialize`): clave única `snapshotKey`, kind/stage/status, scheduledAt/observedAt, contexto mode/settlement/paperGeneration/measurementStartedAt, Opportunity/Position y evidencia JSON. No hay migración ni backfill de mediciones anteriores. Los nuevos estados estratégicos se conservan en `Opportunity.features.microEntry` y su lifecycle; la evidencia final queda en `Position.thesis.strategyEntryEvidence`, economics y execution. Runtime registra packageVersion, build `MICRO_ENTRY_V1`, gitCommit/gitDirty o reason de indisponibilidad, fingerprint, modo, asset y startedAt.
+
+**Whale / Order Flow es SHADOW ONLY:** no participa en estrategias, Score, ranking, Risk, sizing ni exits. Un socket público combinado por símbolo Watch/posición observa `aggTrade`, `depth20@500ms` y `forceOrder`; no usa credenciales ni APIs privadas. Según Binance, buyer maker=true significa venta agresiva; false, compra agresiva. Agrega ventanas 10/30/60s de notionals, ratio, counts y máximos. P99 usa notionals de **aggregate trades**, mínimo 1000 observaciones (aproximadamente diez observaciones en la cola superior); menor muestra produce null. No identifica traders ni afirma observar cada trade individual.
+
+Depth20 mide notional/imbalance, persistencia del signo y estado de secuencia de snapshots parciales; no reconstruye un book completo ni atribuye intención a una orden. `forceOrder` SELL representa liquidación LONG y BUY SHORT; Binance publica sólo el último evento por símbolo en su ventana de 1000ms, por lo que los agregados son cobertura parcial, no liquidaciones exhaustivas. OI público se intenta cada 120s/símbolo; top trader position ratio 5m, cada 300s. Una cola secuencial global permite como máximo una consulta shadow cada 2s, timeout 4s y backoff 5min ante 418/429. Datos faltantes/stale quedan null con calidad/coverage explícitos. `TRADING_V3_SHADOW_FLOW=0` deshabilita captura shadow sin cambiar decisiones.
+
+Buffers: máximo 10000 eventos por buffer/símbolo y cinco minutos; corte/truncamiento invalida cobertura completa. Se persisten agregados por milestones, no ticks: detección, comienzo de confirmación, acceptance/retest/reclaim, continuación/reversión, admisión y fill. Cola DB de 256 snapshots, batches de hasta 32, dedup por clave única; drops/failures se cuentan. Coverage y timestamps distinguen exchange, recepción y frescura. Los snapshots de +60s/+300s incluyen contexto shadow disponible. `prospectiveTelemetry` en overview expone estado, requests y drops/failures. `ENGINE_RUNTIME_TRACE` vincula los metadatos de software al intento de START; la inspección Git es asíncrona y no bloquea los gates ni la gestión de precios.
+
+**First minutes:** seis observaciones programadas desde entryFilledAt: +15/+30/+60/+120/+180/+300s. Scheduler independiente de entradas, idempotente, recuperable por DB y sin N+1 de posiciones. PAPER persiste los schedules en la transacción del fill. Guarda precio de contrato/mark observado, R bruto de precio, remanente, SL/TP y parcial/BE/trailing. Una ventana de observación de tres segundos limita el retraso; offline, tick stale/ausente o posición ya cerrada registra MISSING y reason, nunca interpola ni utiliza una vela futura. El reloj local consulta sólo al vencer el próximo schedule; sin pendientes hace una consulta cada 15s.
+
+Los streams 1m son compartidos entre estrategias, sólo para Watch/posiciones, cache de diez velas cerradas y una actual, sin hidratación REST ni requests por Strategy×Symbol. Un restart con certificado incompleto/stale falla cerrado. Scanner Top100/Watch25/3m, Risk BALANCED, pesos/minScore y exits TP/BO se conservan. Trailing añade candidatos rechazados (motivo/candidato/stop) como diagnóstico limitado a un evento por posición/motivo cada cinco minutos, sin Telegram. Market data añade evidencia de REST fallback, event time inválido, out-of-order, reconexión/stale micro y scan-analysis failure con motivo real.
+
+Funding PAPER actualiza funding/netPnl/realizedR y cash en la misma transacción; con initialRiskUsd > 0, `realizedR = netPnl / initialRiskUsd`, también después de un parcial. No cambia la definición monetaria de netPnl.
+
+Fuentes públicas: [Binance WebSocket market streams](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/market), [Binance Futures market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data). Estos datos permiten estudiar asociaciones futuras; no constituyen evidencia de edge validado.
 
 | Tema | Fuentes productivas |
 | --- | --- |

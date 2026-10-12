@@ -534,6 +534,7 @@ require('./helpers').runIsolatedSuites({
       const calls=[],sockets=[],events=[];
       const b={candles:async args=>{calls.push(args);const ms={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[args.interval];return Array.from({length:120},(_,i)=>({openTime:Date.now()-(120-i)*ms,open:1,high:2,low:1,close:2,volume:10}));},
         candlesWs:(symbol,frame,callback,error)=>{
+          if(frame==='1m')return ()=>{}; // This fixture observes the primary 5m transport only.
           const s={symbol,frame,callback,error,closed:false,messages:Date.now(),heartbeat:Date.now()};
           const close=()=>{s.closed=true;};close.diagnostics=()=>({state:s.closed?'CLOSED':'OPEN',lastMessageAt:s.messages,lastHeartbeatAt:s.heartbeat});
           sockets.push(s);return close;
@@ -1125,8 +1126,9 @@ require('./helpers').runIsolatedSuites({
         await market.watch(['TESTUSDT']);
         const watchdog = market.watchdog;
         await market.watch(['TESTUSDT']);
-        assert.equal(sockets, 1);
+        assert.equal(sockets, 2);
         assert.equal(market.streams.size, 1);
+        assert.equal(market.micro.sockets.size,1);
         assert.equal(market.watchdog, watchdog);
       } finally { market.stop(); }
     });
@@ -1273,7 +1275,7 @@ require('./helpers').runIsolatedSuites({
       assert.equal(record.decisionHistory.lifecycle.some(e => e.type === 'OPPORTUNITY_REJECTED'), false);
     });
 
-    test('SHIB closed-level boundary is a genuine reset: new episode allowed only after the 5m candle has closed', async () => {
+    test('SHIB return to broken level retains the episode and TTL for retest/reclaim', async () => {
       const f = fixture(), a = f.signal('A', 61.99), record = await f.e.persistOpportunity(a, 'READY');
       const closedAt = f.now + 15000, features = { '5mClosed': { openTime: closedAt - 300000, close: .4121 } };
       await f.observe(a, .4121, features, undefined, closedAt - 1);
@@ -1281,14 +1283,13 @@ require('./helpers').runIsolatedSuites({
       const b = f.signal('B', 62); await f.e.persistOpportunity(b, 'DETECTED');
       assert.equal(b.dbId, a.dbId); assert.equal(f.records.length, 1);
       await f.observe(b, .4121, features, undefined, closedAt);
-      assert.equal(record.status, 'INVALIDATED');
-      assert.equal(record.decisionHistory.episode.resetCode, 'BREAKOUT_CLOSED_INSIDE_RANGE');
-      assert.equal(record.decisionHistory.episode.resetEvidence.closedAt, closedAt);
+      assert.equal(record.status, 'DETECTED');
+      assert.equal(record.decisionHistory.episode.resetComplete, undefined);
       const next = f.signal('C', 63, { timestamp: closedAt + 911, createdAt: new Date(closedAt + 911).toISOString(), validUntil: closedAt + 300000 });
       await f.e.persistOpportunity(next, 'DETECTED');
-      assert.notEqual(next.dbId, record.id); assert.equal(f.records.length, 2);
+      assert.equal(next.dbId, record.id); assert.equal(f.records.length, 1);
       assert.equal(record.validUntil.getTime(), f.now + 300000);
-      assert.equal(next.validUntil, closedAt + 300000);
+      assert.equal(next.validUntil, f.now + 300000);
     });
 
     test('lost certificate cannot revive an expired, structurally invalidated or executed episode', async () => {
@@ -1333,15 +1334,17 @@ require('./helpers').runIsolatedSuites({
         await Promise.all([...e.observationJobs || []]); return result;
       };
       const a = (await evaluate(f.now)).detected[0]; assert.ok(a);
-      await evaluate(f.now + 15000); assert.equal(f.records[0].status, 'WATCHING');
-      features['5m'].close = 101; await evaluate(f.now + 20000);
+      await evaluate(f.now + 15000); assert.equal(f.records[0].status, 'DETECTED');
+      const acceptedAt=Math.ceil(f.now/60000)*60000+60000;require('./micro-fixture').micro(features,f.now,acceptedAt);
+      await evaluate(acceptedAt);assert.equal(f.records[0].status,'WATCHING');
+      features['5m'].close = 101; await evaluate(acceptedAt + 5000);
       assert.equal(f.records[0].status, 'DETECTED');
-      features['5m'].close = 101.4; const b = (await evaluate(f.now + 25000)).detected[0];
-      assert.notEqual(b.id, a.id); assert.equal(b.dbId, a.dbId);
-      features['5m'].volumeRatioRaw = 1.1; await evaluate(f.now + 40000);
+      features['5m'].close = 101.4; const b = (await evaluate(acceptedAt + 10000)).detected[0];
+      assert.equal(b.id, a.id); assert.equal(b.dbId, a.dbId);
+      features['5m'].volumeRatioRaw = 1.1; require('./micro-fixture').micro(features,acceptedAt+5000,acceptedAt+75000,'LONG',101.39);await evaluate(acceptedAt + 75000);
       assert.equal(f.records.length, 1); assert.equal(b.validUntil, f.now + 300000);
       assert.equal(e.strategies.alphaPending.get('TESTUSDT:BREAKOUT').raw.validUntil, f.now + 300000);
-      assert.ok(f.records[0].decisionHistory.lifecycle.some(event => event.type === 'SIGNAL_REARMED'));
+      assert.ok(f.records[0].decisionHistory.lifecycle.some(event => event.type === 'WAITING_RECLAIM'));
     });
 
     test('E: cooldown is one terminal admission result; 100 new UUIDs do not create repeated Opportunities or Decisions', async () => {
@@ -1383,16 +1386,17 @@ require('./helpers').runIsolatedSuites({
       assert.equal(b.lifecycleTerminal, true); assert.equal(f.records.length, 1); assert.equal(record.status, 'EXPIRED');
     });
 
-    test('a 5m closed candle inside the range after detection proves a reset; an older candle cannot', async () => {
+    test('5m inside the range permits retest; a changed prior range invalidates the episode', async () => {
       const f = fixture(), a = f.signal('A'); const record = await f.e.persistOpportunity(a, 'DETECTED');
       const old = { '5mClosed': { openTime: f.now - 600000, close: .4122 } };
       await f.observe(null, .4122, old); assert.equal(record.status, 'DETECTED');
       await f.observe(null, .4122, { '5mClosed': { openTime: f.now - 200000, close: .4122 } });
       assert.equal(record.status, 'DETECTED'); // A future close is not evidence.
       await f.observe(null, .4122, { '5mClosed': { openTime: f.now - 200000, close: .4122 } }, undefined, f.now + 100001);
-      assert.equal(record.status, 'INVALIDATED'); assert.equal(record.decisionHistory.episode.resetCode, 'BREAKOUT_CLOSED_INSIDE_RANGE');
-      assert.ok(record.decisionHistory.episode.resetEvidence.closedAt > f.now);
-      await f.e.persistOpportunity(f.signal('B'), 'DETECTED'); assert.equal(f.records.length, 2);
+      assert.equal(record.status, 'DETECTED');assert.equal(record.decisionHistory.episode.resetComplete,undefined);
+      await f.observe(null,.4122,{'15m':{rangeLow:.41,rangeHigh:.4285}});
+      assert.equal(record.status,'INVALIDATED');assert.equal(record.decisionHistory.episode.resetCode,'BREAKOUT_LEVEL_CHANGED');
+      const b=f.signal('B',undefined,{breakoutEvidence:{level:.41,rangeLow:.41,rangeHigh:.4285}});await f.e.persistOpportunity(b,'DETECTED');assert.equal(f.records.length,2);
     });
 
     test('K: a fresh engine reuses the same persisted episode after restart despite a new regime initialization timestamp', async () => {

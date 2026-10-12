@@ -63,8 +63,10 @@ require('./helpers').runIsolatedSuites({
       const policy=service('policy').mergePolicy({}),strategies=new (service('strategies').StrategyEngine)();
       Object.assign(f.op,{strategy:'TREND_PULLBACK',direction,regime:direction==='LONG'?'TREND_UP':'TREND_DOWN',stopPrice:2-sign*.2,
         invalidationPrice:2-sign*.2,targetCandidates:[2+sign*.4],signalStage:'CONFIRMED',featuresSnapshot:structuredClone(features),
-        setupTrace:{pullbackStartedAt:now-110000,maxPullbackDepth:.06,pullbackDurationMs:65000,recoveryEventAt:now-45000},
+        setupTrace:{pullbackStartedAt:now-190000,maxPullbackDepth:.06,pullbackDurationMs:65000,recoveryEventAt:now-120000},
         confirmation:{conditionValidSince:now-30000,confirmationAt:now-15000,requiredMs:15000,mode:'PERSISTENCE'}});
+      require('./micro-fixture').micro(features,now-120000,now,direction,2-sign*.001);
+      f.op.microEntry=service('micro-entry').advance(f.op,features,policy,now);
       strategies.alphaPending=new Map([[`${f.op.symbol}:TREND_PULLBACK`,{raw:structuredClone(f.op)}]]);
       Object.assign(f.e,{strategies,universe:new Map([[f.op.symbol,{eligible:true,spreadPct:.01,funding:0,quoteVolume:1e9,liquidityProxy:1e9}]]),validateOpportunity:Engine.prototype.validateOpportunity});
       f.market.features=()=>features;f.e.entryAdmissions.get(f.op.id).policy=policy;f.plan.riskUsd=.4;
@@ -380,7 +382,7 @@ require('./helpers').runIsolatedSuites({
         // Exercise actual admission/serialization with an offline fill boundary.
         execution.openPaper=execution.openLive=async p=>{entries++;await p.update({status:'OPEN_PROTECTED'});};
         const op={id:'episode-signal-A',dbId:1,symbol:'1000SHIBUSDT',strategy:'BREAKOUT',settlementAsset:'USDT',direction:'SHORT',
-          entryReference:.005429,stopPrice:.00545,targetCandidates:[.005387],funding:0};
+          entryReference:.005429,stopPrice:.00545,targetCandidates:[.00537],funding:0,quoteVolume:1e9};
         const plan={quantity:1000,notional:5.429,margin:5.429,leverage:1,riskUsd:.021};
         const first=execution.open(op,plan,policy,mode,{tick:'0.00000001',step:'0.001'});
         await assert.rejects(execution.open({...op,id:'episode-signal-B'},plan,policy,mode,{}),{code:'EXECUTION_LOCKED'});

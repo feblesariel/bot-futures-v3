@@ -18,6 +18,8 @@ const reasonCodes = {
   'Faltan métricas de ruptura': 'BREAKOUT_FEATURES_INCOMPLETE', 'Ruptura perdida o extensión excesiva': 'BREAKOUT_EXTENSION_INVALID',
   'Rango o compresión inválida': 'RANGE_OR_COMPRESSION_LOST', 'Nivel de ruptura dejó de ser vigente': 'BREAKOUT_LEVEL_CHANGED',
   'Momentum de ruptura contrario': 'MOMENTUM_LOST', 'Volumen de ruptura insuficiente': 'VOLUME_CONDITION_LOST',
+  'Cierre de ruptura fuera del minimo viable':'BREAKOUT_CLOSE_QUALITY_LOST',
+  BREAKOUT_OVEREXPANDED_RETEST_REQUIRED:'BREAKOUT_OVEREXPANDED_RETEST_REQUIRED',KNOWN_CURRENT_5M_RANGE_UNAVAILABLE:'KNOWN_CURRENT_5M_RANGE_UNAVAILABLE',MICRO_TRIGGER_NOT_CROSSED:'MICRO_TRIGGER_NOT_CROSSED',MICRO_CANDLE_STALE_OR_MISSING:'MICRO_CANDLE_STALE_OR_MISSING',
   'Reversión del precio no demostrada': 'PRICE_RECOVERY_LOST', 'Participación prácticamente ausente': 'VOLUME_CONDITION_LOST', 'Candidato RSI no vigente': 'RSI_CANDIDATE_NOT_VALID',
   'Recovery RSI perdió su trail': 'RSI_RECOVERY_LOST', 'Extremo escapó del rango': 'PRICE_OUTSIDE_RANGE',
 };
@@ -58,6 +60,7 @@ function confirmationChanges(before, strategies, result, symbol, features, polic
 function initialEvents(op, at) {
   const instance = op.id;
   const events = [{ key: `created:${instance}`, type: 'OPPORTUNITY_CREATED', at: new Date(op.timestamp || at).toISOString(), evidence: { strategy: op.strategy, regime: op.regime, regimeConfidence: op.regimeConfidence, depthAtr: op.setupTrace?.depthAtr, durationMs: op.setupTrace?.pullbackDurationMs, meanReversion: op.meanReversionEvidence } }];
+  for(const item of op.microEntry?.events||[])events.push({key:'micro:'+item.stage+':'+item.at,type:item.stage,at:new Date(item.at).toISOString(),evidence:{...op.microEntry},instance});
   if (op.confirmation) {
     events.push({ key: `started:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_STARTED', at: new Date(op.confirmation.conditionValidSince).toISOString(), evidence: { mode: op.confirmation.mode, requiredMs: op.confirmation.requiredMs }, checks: ['regime', 'setup', 'recovery', ...(op.strategy === 'TREND_PULLBACK' ? ['momentum', 'volume', 'structure'] : op.strategy === 'BREAKOUT' ? ['volume', 'momentum'] : [])] });
     if (op.confirmation.confirmationAt) events.push({ key: `confirmed:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_CONFIRMED', at: new Date(op.confirmation.confirmationAt).toISOString(), evidence: op.confirmation, checks: ['confirmation'] });

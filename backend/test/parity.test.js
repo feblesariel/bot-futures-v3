@@ -27,27 +27,28 @@ function mirror(f){for(const c of Object.values(f)){
     recentHigh:200-old.recentLow,recentLow:200-old.recentHigh,rsi:100-old.rsi,roc5:-old.roc5,ema20Slope:-old.ema20Slope,
     higherLow:false,lowerHigh:true,closeLocation:1-old.closeLocation});}return f;}
 function signal(strategy='TREND_PULLBACK',side='LONG'){
-  const policy=mergePolicy(),strategies=new StrategyEngine();let f=features(),op,now;
+  const policy=mergePolicy({paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0}),strategies=new StrategyEngine();let f=features(),op,now;
   if(strategy==='TREND_PULLBACK'){
     const tick=(price,elapsed,roc)=>{f=features(price);if(side==='SHORT')f=mirror(f);f['5m'].roc5=(side==='LONG'?1:-1)*roc;
+      if(elapsed>=210000)require('./micro-fixture').micro(f,start+90000,start+elapsed,side);
       return strategies.detect(symbol,classify(f,policy),f,marketRow,policy,start+elapsed);};
-    tick(102,0,.3);tick(100.5,30000,-.2);tick(101.2,90000,.3);now=start+105000;op=tick(101.2,105000,.3)[0];
+    tick(102,0,.3);tick(100.5,30000,-.2);tick(101.2,90000,.3);now=start+210000;op=tick(101.2,210000,.3)[0];
   }else if(strategy==='BREAKOUT'){
     if(side==='SHORT')f=mirror(f);strategies.detect(symbol,classify(f,policy),f,marketRow,policy,start);
-    now=start+15000;op=strategies.detect(symbol,classify(f,policy),f,marketRow,policy,now)[0];
+    now=start+60000;require('./micro-fixture').micro(f,start,now,side);op=strategies.detect(symbol,classify(f,policy),f,marketRow,policy,now)[0];
   }else{
-    f=features(97);Object.assign(f['15m'],{rangeLow:90,rangeHigh:110,recentLow:96,recentHigh:104});f['5m'].open=96;
+    f=features(96.5);Object.assign(f['15m'],{rangeLow:90,rangeHigh:110,recentLow:96,recentHigh:104});f['5m'].open=96;
     if(side==='SHORT')f=mirror(f);
     for(const frame of ['1h','4h'])Object.assign(f[frame],{ema20Slope:0,ema20:100,ema50:100,directionalEfficiency:0});
     for(const [rsi,elapsed]of [[29,0],[28,1000],[23,2000],[30,3000],[30,18000]]){
       f['5m'].rsi=side==='LONG'?rsi:100-rsi;op=strategies.detect(symbol,classify(f,policy),f,marketRow,policy,start+elapsed)[0];}
-    now=start+18000;
+    now=start+120000;require('./micro-fixture').micro(f,start+1000,now,side);op=strategies.detect(symbol,classify(f,policy),f,marketRow,policy,now)[0];
   }
   assert.ok(op,`${strategy} ${side} fixture must really confirm`);
-  for(const c of Object.values(f)){c.lastUpdated=now;c.observedAt=now;}
+  for(const key of ["5m","15m","1h","4h"]){f[key].lastUpdated=now;f[key].observedAt=now;}
   return {op:structuredClone(op),f,policy,strategies,now};
 }
-function normalized(value){return JSON.parse(JSON.stringify(value,(key,v)=>['mode','id','candidateId','policyFingerprint','featureSnapshotId'].includes(key)||key==='at'&&typeof v==='string'?undefined:v));}
+function normalized(value){return JSON.parse(JSON.stringify(value,(key,v)=>['mode','id','candidateId','policyFingerprint','featureSnapshotId','projectedPaperCost','entrySlippageSource'].includes(key)||key==='at'&&typeof v==='string'?undefined:v));}
 async function authority(mode,x,patch=()=>{}){
   const policy=x.policy,op=x.op,positions=[],orders=[],financial=structuredClone(state),exchange=structuredClone(metadata);
   const portfolio=new PortfolioRiskEngine(),engine=Object.create(Engine.prototype);
@@ -143,7 +144,7 @@ test('quantity regression: a base plan of 25 has one cost reserve for both adapt
 });
 
 test('identical explicit account capabilities strengthen fees equally without a PAPER private request',()=>{
-  const op={direction:'LONG',entryReference:100,stopPrice:99,targetCandidates:[102]},p=mergePolicy(),capability={ratePct:.08,source:'EXPLICIT_NORMALIZED_CAPABILITY'};
+  const op={direction:'LONG',entryReference:100,stopPrice:99,targetCandidates:[102]},p=mergePolicy({paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0}),capability={ratePct:.08,source:'EXPLICIT_NORMALIZED_CAPABILITY'};
   const paper=economic(op,p,{mode:'PAPER',feeEstimate:capability,now:start}),live=economic(op,p,{mode:'LIVE',feeEstimate:capability,now:start});
   assert.deepEqual(normalized(paper),normalized(live));assert.equal(paper.evidence.feeRatePct,.08);
 });
@@ -340,8 +341,8 @@ for(const changed of ['VALID_DOWNSIZE','STALE','EXPIRED','EXPIRED_AT_FILL','DOWN
   };
   if(['VALID_DOWNSIZE','DOWNSIZE_AT_FILL'].includes(changed)){
     const opened=await engine.execution.open(op,plan,x.policy,'PAPER',metadata);
-    assert.equal(fills.length,1);assert.ok(fills[0].quantity<=.776);assert.equal(opened.status,'OPEN_PROTECTED');
-    if(changed==='DOWNSIZE_AT_FILL'){assert.equal(attempts,2);assert.ok(fills[0].quantity<.776);}else assert.equal(fills[0].quantity,.776);
+    assert.equal(fills.length,1);assert.ok(fills[0].quantity<=plan.quantity);assert.equal(opened.status,'OPEN_PROTECTED');
+    if(changed==='DOWNSIZE_AT_FILL'){assert.equal(attempts,2);assert.ok(fills[0].quantity<opened.thesis.finalQuantity.preparedQuantity);}else assert.equal(fills[0].quantity,opened.thesis.finalQuantity.finalAuthorizedQuantity);
     assert.equal(opened.thesis.finalQuantity.finalAuthorizedQuantitySteps,String(Math.round(fills[0].quantity/.001)));
     assert.equal(opened.thesis.finalQuantity.reasonCode,'FINAL_QUANTITY_DOWNSIZED');
     assert.ok(orders.filter(o=>['SL','TP'].includes(o.kind)).every(o=>o.workingType==='MARK_PRICE'));
