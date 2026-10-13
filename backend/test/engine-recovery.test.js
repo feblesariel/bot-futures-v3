@@ -1067,8 +1067,13 @@ require('./helpers').runIsolatedSuites({
         metadata:{code:'REJECTED_EXECUTION_LIQUIDITY',component:'EXECUTION',positionIds:[]}};
       const before=JSON.stringify({positions,opportunity}),reads=[];
       db.Position.findAll=async()=>positions;
-      // START does not need to rewrite/rearm a historical terminal Opportunity.
-      db.Opportunity={findAll:async()=>{throw Error('Historical Opportunities must not gate START');}};
+      // START may restore active subscription owners, but must never rewrite
+      // or rearm the historical terminal Opportunity.
+      db.Opportunity={findAll:async({where})=>{
+        assert.deepEqual(where.status,['DETECTED','WATCHING','READY']);
+        assert.equal(where.mode,'PAPER');assert.equal(where.settlementAsset,bot.settlementAsset);
+        return where.status.includes(opportunity.status)?[opportunity]:[];
+      }};
       engine.snapshot=async()=>({state:bot.state,...engine.incidentStatus(bot,'HEALTHY',[historical],positions,
         {lastError:null,executionState:'CONFIRMED',marketFresh:true,accountingWarnings:[]})});
       const load=engine.binance.publicClient.futuresExchangeInfo;
@@ -1724,8 +1729,10 @@ require('./helpers').runIsolatedSuites({
     test('maintenance actually schedules recovery for RECONCILING after the next verified pass', async () => {
       const f = fixture(); await requireReconciliation(f);
       const db = require('../src/models'); db.ExchangeCredential = { count: async () => 1 };
+      let subscriptions=0;
+      f.engine.market.watch=async symbols=>{assert.deepEqual(symbols,f.engine.watchRows.map(row=>row.symbol));subscriptions++;f.engine.market.active=true;};
       f.engine.expireOpportunities = async () => {}; f.engine.pruneDiagnostics = async () => {};
-      await f.engine.performMaintenance(); assert.equal(f.bot.state, 'RUNNING');
+      await f.engine.performMaintenance(); assert.equal(f.bot.state, 'RUNNING');assert.equal(subscriptions,1);
     });
 
     test('manual PLAY and automatic recovery accept the same reconciled financial evidence', async () => {

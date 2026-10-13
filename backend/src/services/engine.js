@@ -216,9 +216,7 @@ class AutonomousEngine {
       where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
     });
     await this.restoreCooldowns();
-    const watched = [
-      ...new Set([...paper.map((x) => x.symbol)]),
-    ];
+    const watched = await this.marketSubscriptionSymbols(bot, paper, []);
     this.exits.restorePaper(paper);
     if(Object.hasOwn(db,'TelemetrySnapshot')){for(const p of paper)this.firstMinutes.enqueue(p);this.firstMinutes.start();}
     if (watched.length) {
@@ -226,7 +224,7 @@ class AutonomousEngine {
         // Metadata is an explicit recovery dependency, not an error to swallow
         // and misreport as an unknown contract when opening recovered streams.
         if (typeof this.binance.ensureExchangeInfo === 'function') await this.binance.ensureExchangeInfo();
-        else if (typeof this.binance.exchange === 'function') await this.binance.exchange(paper[0].symbol);
+        else if (typeof this.binance.exchange === 'function') await this.binance.exchange(watched[0]);
         // Validate recovered stream identifiers against the official metadata
         // already fetched above, before opening either mark or candle sockets.
         for(const position of paper)this.exits.trackPosition?.(position);
@@ -285,17 +283,26 @@ class AutonomousEngine {
   async strategyTransitions(symbol, outcomes, policy) {
     for (const outcome of outcomes) {
       const transition = outcome.transition;
-      if (!transition || outcome.strategy !== "MEAN_REVERSION") continue;
-      if (transition.reason === "ZONE_ENTRY" && outcome.armed) {
+      if (outcome.strategy !== "MEAN_REVERSION") continue;
+      this.rsiObservationKeys ||= new Map();
+      const emit = async (type, candidate, message, level) => {
+        const key = `${candidate.candidateId}:${type}:${type === 'RSI_EXTREME_UPDATED' ? candidate.extremeUpdatedAt : candidate.enteredAt}`;
+        const previous = this.rsiObservationKeys.get(symbol) || {};
+        if (previous[type] === key) return;
+        await this.events.add(type, message, level, {
+          symbol, strategy: 'MEAN_REVERSION', ...candidate,
+          extremeAt: candidate.enteredAt, extremeRsi: candidate.extremeValue,
+          timestamp: new Date().toISOString(),
+          policySnapshot: opportunityLifecycle.policyEvidence(policy, 'MEAN_REVERSION'),
+        });
+        this.rsiObservationKeys.set(symbol, { ...previous, [type]: key });
+      };
+      if (transition?.reason === "ZONE_ENTRY" && outcome.armed) {
         const side = outcome.armed.direction;
-        await this.events.add(
-          "RSI_EXTREME_ARMED",
-          `${symbol}: candidato ${side} por entrada a zona RSI.`,
-          "WARN",
-          { symbol, ...outcome.armed, policySnapshot: opportunityLifecycle.policyEvidence(policy, 'MEAN_REVERSION') },
-        );
+        await emit('RSI_EXTREME_ARMED', outcome.armed, `${symbol}: candidato ${side} por entrada a zona RSI.`, 'WARN');
       }
-      if (transition.reason === "EXTREME_EXPIRED" && outcome.expired) {
+      if (outcome.extremeUpdated) await emit('RSI_EXTREME_UPDATED', outcome.extremeUpdated, `${symbol}: extremo RSI actualizado.`, 'INFO');
+      if (transition?.reason === "EXTREME_EXPIRED" && outcome.expired) {
         await this.events.add(
           "RSI_EXTREME_EXPIRED",
           `${symbol}: candidato RSI vencido; esperando reset de zona.`,
@@ -953,12 +960,7 @@ class AutonomousEngine {
       const open = await db.Position.findAll({
           where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
         }),
-        watch = [
-          ...new Set([
-            ...this.watchRows.map((x) => x.symbol),
-            ...open.map((x) => x.symbol),
-          ]),
-        ];
+        watch = await this.marketSubscriptionSymbols(bot, open);
       if (!watch.length)
         throw Object.assign(
           Error(`No se encontraron contratos ${policy.settlementAsset} elegibles con los filtros actuales.`),
@@ -1272,9 +1274,7 @@ class AutonomousEngine {
       const paper = await db.Position.findAll({
         where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
       }),
-      watched = [
-        ...new Set([...paper.map((x) => x.symbol)]),
-      ];
+      watched = await this.marketSubscriptionSymbols(bot, paper, []);
       if (watched.length) await this.market.watch(watched);
       else this.market.stop();
     } finally {
@@ -1409,12 +1409,7 @@ class AutonomousEngine {
     });
     for(const position of open)this.exits?.trackPosition?.(position);
     if (["RUNNING", "PAUSED", "DEGRADED"].includes(bot.state) && this.market.active)
-      await this.market.watch([
-        ...new Set([
-          ...chosen.map((x) => x.symbol),
-          ...open.map((x) => x.symbol),
-        ]),
-      ]);
+      await this.market.watch(await this.marketSubscriptionSymbols(bot, open, chosen));
     this.lastScan = new Date();
     this.lastAnalyzedCount = ranked.length;
     const cpu=process.cpuUsage(cpuStarted),memory=process.memoryUsage();
@@ -1641,6 +1636,10 @@ class AutonomousEngine {
     const result=require('./live-fees').economicViability(op,policy,options);
     op.featuresSnapshot={...op.featuresSnapshot,economicViability:result.evidence};
     op.revalidation={...op.revalidation,economicViability:result.evidence};
+    if (!result.accepted) {
+      const rejection = decisionObservation.netEconomicsRejection(op, result.evidence, result.reason);
+      if (rejection) op.rejectionEvidence = rejection;
+    } else delete op.rejectionEvidence;
     return result;
   }
   opportunityView(opportunity) {
@@ -2120,6 +2119,8 @@ class AutonomousEngine {
             continue;
           }
           const status = String(error.code || '').startsWith('REJECTED_') ? error.code : "REJECTED_EXECUTION";
+          const rejection = decisionObservation.netEconomicsRejection(op, error.economicViability || op.featuresSnapshot?.economicViability, error.economicRejectionReason || error.code, 'EXECUTION_PRECOMMIT');
+          if (rejection) op.rejectionEvidence = rejection;
           await this.rejectOpportunity(op, status, error.message, {
             portfolio, plan, risk: error.risk,
           });
@@ -2168,6 +2169,42 @@ class AutonomousEngine {
       promise: require('./measurement').measurementContext(bot).then(context => context.accountingPeriod) };
     try { return { ...(bot.toJSON ? bot.toJSON() : bot), accountingPeriod: await this.measurementCache.promise }; }
     catch (error) { this.measurementCache = null; throw error; }
+  }
+  async marketSubscriptionSymbols(bot, positions, watch = this.watchRows || []) {
+    if (!Object.hasOwn(db, 'Opportunity')) return opportunityLifecycle.subscriptionSymbols(watch, positions);
+    const context = await this.measurementContext(bot);
+    const [opportunities, otherPositionOwners] = await Promise.all([
+      db.Opportunity.findAll({ attributes: ['id', 'symbol', 'status'],
+        where: { ...require('./measurement').measurementWhere(context, 'Opportunity'), status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] } }),
+      // Do not drop exposure while protection/close/reconciliation is in flight.
+      // OPEN_PROTECTED owners were already read by the caller.
+      db.Position.findAll({ attributes: ['id', 'symbol', 'status'], where: { mode: bot.mode, settlementAsset: bot.settlementAsset,
+        status: activeStatuses.filter(status => status !== 'OPEN_PROTECTED') } }),
+    ]);
+    return opportunityLifecycle.subscriptionSymbols(watch, [...positions, ...otherPositionOwners.filter(row => activeStatuses.includes(row.status))], opportunities);
+  }
+  requestMarketSubscriptionSync() {
+    // A persisted episode owns tracking independently of the decision batch.
+    // Coalesce changes and read owners again after every awaited watch update.
+    // This work is not awaited by financial commit/protection installation.
+    if (!this.market?.active || !(this.market.desiredSymbols instanceof Set) || this.stopping || this.shuttingDown || this.contextBusy) return;
+    this.marketSubscriptionDirty = true;
+    if (this.marketSubscriptionSync) return;
+    const task = new Promise(resolve => setImmediate(resolve)).then(async () => {
+      while (this.marketSubscriptionDirty && this.market.active && !this.stopping && !this.shuttingDown && !this.contextBusy) {
+        this.marketSubscriptionDirty = false;
+        const bot = await this.config();
+        const positions = await db.Position.findAll({ where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses } });
+        const watch = ['STARTING', 'RUNNING', 'PAUSED', 'DEGRADED', 'RECONCILING'].includes(bot.state) ? this.watchRows || [] : [];
+        const wanted = await this.marketSubscriptionSymbols(bot, positions, watch);
+        if (this.stopping || this.shuttingDown || this.contextBusy || !this.market.active) return;
+        if (wanted.length !== this.market.desiredSymbols.size || wanted.some(symbol => !this.market.desiredSymbols.has(symbol))) await this.market.watch(wanted);
+      }
+    }).catch(error => { this.lastSubscriptionError = error.message; }).finally(() => {
+      if (this.marketSubscriptionSync === task) this.marketSubscriptionSync = null;
+    });
+    this.marketSubscriptionSync = task;
+    this.trackShutdownJob(task);
   }
   async persistOpportunityEpisode(op, status, bot) {
     bot = await this.measurementContext(bot);
@@ -2261,6 +2298,7 @@ class AutonomousEngine {
     op.timestamp = new Date(record.detectedAt).getTime();
     op.lifecycleTerminal = opportunityLifecycle.isTerminal(record);
     this.opportunityEpisodeRecords.set(thesisKey, record);
+    if (!op.lifecycleTerminal && this.market?.desiredSymbols instanceof Set && !this.market.desiredSymbols.has(record.symbol)) this.requestMarketSubscriptionSync();
     Object.assign(op,{mode,paperGeneration:bot.mode==='PAPER'?bot.paperGeneration:null,measurementStartedAt:bot.accountingPeriod.startedAt});
     if(Object.hasOwn(db,'TelemetrySnapshot')&&!op.lifecycleTerminal){try{
       this.telemetry.milestone(op,'OPPORTUNITY_DETECTED');
@@ -2306,8 +2344,11 @@ class AutonomousEngine {
       }
       if (current.positionId != null || current.status === 'EXECUTED') return null;
       const type = status === 'EXECUTED' ? 'OPPORTUNITY_EXECUTED' : status === 'EXPIRED' ? 'OPPORTUNITY_EXPIRED' : status === 'INVALIDATED' ? 'OPPORTUNITY_INVALIDATED' : 'OPPORTUNITY_REJECTED';
-      const terminal = { code: status, reason, at, previousStatus: current.status };
-      const evidence = { previousStatus: current.status, positionId,viabilityEvidence:op.featuresSnapshot?.viabilityEvidence,economicViability:op.featuresSnapshot?.economicViability, ...(status === 'EXPIRED' ? { expiredAt: at, validUntil: current.validUntil, lastKnownStage: current.decisionHistory?.lifecycle?.at(-1)?.type || current.status, ...(current.decisionHistory?.policySnapshot?.opportunityTtlMinutes != null ? { thresholdMinutes: current.decisionHistory.policySnapshot.opportunityTtlMinutes } : {}) } : {}) };
+      const rejection = observation.rejectionEvidence || op.featuresSnapshot?.viabilityEvidence?.rejectionEvidence || op.rejectionEvidence ||
+        decisionObservation.netEconomicsRejection(op, portfolio.economicViability || op.featuresSnapshot?.economicViability, status);
+      const rejectionEvidence = rejection ? JSON.parse(JSON.stringify({ ...rejection, opportunityId: current.id, terminalReason: reason })) : null;
+      const terminal = { code: status, reason, at, previousStatus: current.status, ...(rejectionEvidence ? { rejectionEvidence } : {}) };
+      const evidence = { previousStatus: current.status, positionId,viabilityEvidence:op.featuresSnapshot?.viabilityEvidence,economicViability:op.featuresSnapshot?.economicViability, ...(rejectionEvidence ? { rejectionEvidence } : {}), ...(status === 'EXPIRED' ? { expiredAt: at, validUntil: current.validUntil, lastKnownStage: current.decisionHistory?.lifecycle?.at(-1)?.type || current.status, ...(current.decisionHistory?.policySnapshot?.opportunityTtlMinutes != null ? { thresholdMinutes: current.decisionHistory.policySnapshot.opportunityTtlMinutes } : {}) } : {}) };
       const history = opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus(current.decisionHistory, status, at, { reason }), [{ key: `terminal:${current.decisionHistory?.activeInstance || 'legacy'}:${status}`, instance: current.decisionHistory?.activeInstance, type, at, code: status, reason, evidence }]);
       return { status, portfolio, positionId, finalizedAt: new Date(), score: op.score ?? current.score, scoreBreakdown: op.scoreBreakdown || current.scoreBreakdown,
         ...(op.scoreSnapshot ? { features: { ...op.scoreSnapshot.input.featuresSnapshot,...(op.featuresSnapshot?.economicViability?{economicViability:op.featuresSnapshot.economicViability}:{}),...(op.featuresSnapshot?.viabilityEvidence?{viabilityEvidence:op.featuresSnapshot.viabilityEvidence}:{}), policyFingerprint: op.policyFingerprint, regimeEvidence: { name: op.regime, quality: op.scoreSnapshot.input.regimeConfidence, scale: '0_100_HEURISTIC' } } } : {}), decisionHistory: { ...history, terminal } };
@@ -2352,7 +2393,11 @@ class AutonomousEngine {
         if (record.reload) await record.reload();
         const values = transform(record);
         operation = 'UPDATE';
-        if (values) await record.update(values);
+        if (values) {
+          const wasActive = opportunityLifecycle.isActiveOpportunity(record);
+          await record.update(values);
+          if (wasActive !== opportunityLifecycle.isActiveOpportunity(record)) this.requestMarketSubscriptionSync();
+        }
       } catch (error) {
         error.persistenceContext = { entity: 'Opportunity', operation, opportunityId: record.id, symbol: record.symbol, strategy: record.strategy, transaction: 'NONE' };
         throw error;
@@ -2406,7 +2451,7 @@ class AutonomousEngine {
         this.observationJobs ||= new Set();
         const expired = now >= opportunity.validUntil;
         const observationContext = { mode: context.mode, settlementAsset: context.settlementAsset, symbol, strategy: opportunity.strategy, opportunityId: opportunity.dbId, operation: 'CONFIRMATION_RESET' };
-        const task = this.persistenceHealth().run(observationContext, () => this.finalizeOpportunity(opportunity, expired ? 'EXPIRED' : 'INVALIDATED', {}, null, expired ? 'La oportunidad alcanzó su vencimiento.' : `Confirmación perdida: ${event.reason}`, { origin: 'DETECTION_RESET', transient: !expired && opportunityLifecycle.transientReset(event) })).then(() => true, () => false).finally(() => this.observationJobs.delete(task));
+        const task = this.persistenceHealth().run(observationContext, () => this.finalizeOpportunity(opportunity, expired ? 'EXPIRED' : 'INVALIDATED', {}, null, expired ? 'La oportunidad alcanzó su vencimiento.' : `Confirmación perdida: ${event.reason}`, { origin: 'DETECTION_RESET', transient: !expired && opportunityLifecycle.transientReset(event), rejectionEvidence: event.evidence?.rejectionEvidence })).then(() => true, () => false).finally(() => this.observationJobs.delete(task));
         this.observationJobs.add(task);
         if (!await task) return false;
       }
@@ -3327,9 +3372,7 @@ class AutonomousEngine {
     const open = await db.Position.findAll({
         where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
       }),
-      watched = [
-        ...new Set([...open.map((x) => x.symbol)]),
-      ];
+      watched = await this.marketSubscriptionSymbols(bot, open, ['RUNNING', 'PAUSED', 'DEGRADED', 'RECONCILING'].includes(bot.state) ? this.watchRows || [] : []);
     if(Object.hasOwn(db,'TelemetrySnapshot'))for(const p of open)this.firstMinutes?.enqueue(p);
     if (watched.length && !this.market.active && !this.stopping && !this.contextBusy) await this.market.watch(watched);
     // Revalue managed PAPER positions from a fresh current price after DB
@@ -3340,6 +3383,7 @@ class AutonomousEngine {
     }
     const now = Date.now();
     await this.expireOpportunities(bot, now);
+    this.requestMarketSubscriptionSync();
     await this.pruneDiagnostics(bot.mode, now);
     if (['DEGRADED', 'RECONCILING'].includes(bot.state)) await this.recoverDegraded();
   }

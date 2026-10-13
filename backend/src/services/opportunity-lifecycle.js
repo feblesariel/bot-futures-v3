@@ -5,6 +5,15 @@ const ACTIVE_OPPORTUNITY_STATUSES = Object.freeze(['DETECTED', 'WATCHING', 'READ
 function isActiveOpportunity(opportunity) {
   return ACTIVE_OPPORTUNITY_STATUSES.includes(opportunity?.status);
 }
+// Watch membership and market-data ownership are different concepts. Multiple
+// episodes/positions can own one symbol without creating duplicate sockets.
+function subscriptionSymbols(watch = [], positions = [], opportunities = []) {
+  return [...new Set([
+    ...watch.map(row => typeof row === 'string' ? row : row.symbol),
+    ...positions.map(row => row.symbol),
+    ...opportunities.filter(isActiveOpportunity).map(row => row.symbol),
+  ].filter(Boolean))];
+}
 function activeOpportunityWhere(context) {
   return { mode: context.mode, settlementAsset: context.settlementAsset, status: [...ACTIVE_OPPORTUNITY_STATUSES] };
 }
@@ -115,4 +124,4 @@ function policyEvidence(policy, strategy) {
   const keys = ['minScore','minRiskReward','liveFeeEstimatePct','paperFeePct', 'opportunityTtlMinutes', 'maxSpreadPct', 'maxFundingAbs', 'symbolCooldownMinutes', 'maxOpenPositions', 'maxRiskPerTradePct', 'maxTotalOpenRiskPct', 'maxDirectionalRiskPct', 'maxStrategyRiskPct', 'maxCorrelatedRiskPct', 'correlationThreshold', 'minimumEffectiveRiskFraction', 'maxLeverage'];
   return { ...Object.fromEntries(keys.filter(key => policy[key] !== undefined).map(key => [key, policy[key]])), minScore:require('./policy').strategyMinScore(policy,strategy), globalMinScore:policy.minScore,policyFingerprint:policy.policyFingerprint,scoreWeights:policy.scoreWeights,strategy: { ...(policy.strategyPolicies?.[strategy] || {}) } };
 }
-module.exports = { ACTIVE_OPPORTUNITY_STATUSES, isActiveOpportunity, activeOpportunityWhere, appendLifecycle, appendStatus, policyEvidence, identity, isTerminal, episodeStructure, canonicalStructure, episodeKey, permitsNewEpisode, sameEpisodeStructure, transientReset, transientRejection, episodeResetReason };
+module.exports = { ACTIVE_OPPORTUNITY_STATUSES, isActiveOpportunity, subscriptionSymbols, activeOpportunityWhere, appendLifecycle, appendStatus, policyEvidence, identity, isTerminal, episodeStructure, canonicalStructure, episodeKey, permitsNewEpisode, sameEpisodeStructure, transientReset, transientRejection, episodeResetReason };

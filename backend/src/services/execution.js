@@ -296,7 +296,7 @@ class ExecutionService {
       check.verifyFinancialState?.(bot);check();
       const fill=this.paperFill(op,policy);
       const economics=require('./live-fees').economicViability(op,policy,{mode:'PAPER',quantity:Number(params.quantity),liquidity:op.executionLiquidity});
-      if(!economics.accepted||economics.evidence.projectedFill!==fill.entry)throw Object.assign(Error(economics.reason||'PAPER_PROJECTION_CHANGED'),{code:'REJECTED_ENTRY_ADMISSION',postNotSent:true});
+      if(!economics.accepted||economics.evidence.projectedFill!==fill.entry)throw Object.assign(Error(economics.reason||'PAPER_PROJECTION_CHANGED'),{code:'REJECTED_ENTRY_ADMISSION',postNotSent:true,economicRejectionReason:economics.reason,economicViability:economics.evidence});
       position.thesis={...position.thesis,economicViability:economics.evidence,postFillExpectedNetTargetR:economics.evidence.expectedNetTargetR};
     const entryFilledAt=new Date().toISOString();
     const entry = n(fill.entry),

@@ -31,7 +31,7 @@ class StrategyEngine{
     if(candidate.rangeLow!==f['15m'].rangeLow||candidate.rangeHigh!==f['15m'].rangeHigh){state.invalidate('MR_RANGE_CHANGED');return {reason:'MR_RANGE_CHANGED',transition:state.lastTransition};}
     const direction=candidate.direction,entry=f['5m'].close,atr=f['15m'].atr,buffer=atr*n(c.stopAtrBuffer),structure=direction==='LONG'?f['15m'].recentLow:f['15m'].recentHigh;
     const stop=direction==='LONG'?Math.min(structure-buffer,entry-atr):Math.max(structure+buffer,entry+atr),target=candidate.rangeMid;
-    if((target-entry)*(direction==='LONG'?1:-1)<=0)return {reason:'MR_MIDPOINT_BEHIND_ENTRY'};
+    if((target-entry)*(direction==='LONG'?1:-1)<=0)return {reason:'MR_MIDPOINT_BEHIND_ENTRY',transition:signal.transition,armed:signal.armed};
     const op=opportunity({symbol,strategy:'MEAN_REVERSION',direction,regime,features:f,market,entry,stop,target,policy,now});
     if(op)op.meanReversionEvidence={at:candidate.enteredAt,extremeAt:candidate.enteredAt,extremePrice:candidate.extremePrice??entry,extremeRsi:candidate.extremeValue,trail:candidate.currentRequiredTrail,candidateId:candidate.candidateId,rangeLow:candidate.rangeLow,rangeHigh:candidate.rangeHigh,rangeMid:target,rangeObservedAt:candidate.rangeObservedAt,rangeSource:candidate.rangeSource,rangeFeatureObservedAt:candidate.rangeFeatureObservedAt,rangePosition:(entry-candidate.rangeLow)/(candidate.rangeHigh-candidate.rangeLow)};
     return {opportunity:op,transition:signal.transition,armed:signal.armed};

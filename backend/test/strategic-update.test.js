@@ -12,6 +12,190 @@ function bo(direction='LONG'){const f=frames(),e=new StrategyEngine(),r=directio
   const p=mergePolicy({strategyPolicies:{TREND_PULLBACK:{enabled:false},MEAN_REVERSION:{enabled:false}}});
   const first=e.detectDetailed('TESTUSDT',r,f,market,p,start).detected[0];assert.ok(first);return {f,e,r,p,first,sign:direction==='LONG'?1:-1};}
 function tick(x,at){return x.e.detectDetailed('TESTUSDT',x.r,x.f,market,x.p,at);}
+
+// Real MarketService + Engine ownership, with transport/DB adapters only.
+// No server, real DB, exchange requests or Telegram are started by these tests.
+function ownershipFixture(strategy='MEAN_REVERSION', extra=[]) {
+  const Engine=service('engine'),Market=service('market'),now=Date.now(),opened=[],closed=[],shadow=[];
+  const records=[row({id:1,symbol:'OUTUSDT',strategy,direction:'LONG',regime:strategy==='MEAN_REVERSION'?'RANGE':'TREND_UP',status:'DETECTED',
+    mode:'PAPER',settlementAsset:'USDT',detectedAt:new Date(now-30000),validUntil:new Date(now+300000),entryReference:101,stopPrice:99,targetPrice:105,
+    decisionHistory:{activeInstance:'episode-1',accountingPeriod:{generation:2}},features:{microEntry:{version:1,stage:'WAITING_REVERSAL',startedAt:now-30000,events:[]}}}),...extra];
+  const positions=[],bot={mode:'PAPER',settlementAsset:'USDT',state:'RUNNING',paperGeneration:2,accountingPeriod:{generation:2,startedAt:new Date(now-60000)},policy};
+  resetModels({Opportunity:{findAll:async q=>{
+    assert.equal(q.where.mode,'PAPER');assert.equal(q.where.settlementAsset,'USDT');
+    assert.deepEqual(q.where.status,['DETECTED','WATCHING','READY']);
+    return records.filter(r=>q.where.status.includes(r.status)&&(!q.where.symbol||q.where.symbol===r.symbol));
+  }},Position:{findAll:async()=>positions}});
+  const m=new Market({candlesWs:(symbol,frame)=>{opened.push([symbol,frame]);return()=>closed.push([symbol,frame]);}},()=>{});
+  m.hydrate=async symbol=>{m.books.set(symbol,{'5m':[]});return m.books.get(symbol);};m.timeframeFresh=()=>true;
+  m.shadow={watch:symbols=>shadow.push(symbols),stop:()=>{}};
+  const e=Object.create(Engine.prototype);Object.assign(e,{market:m,config:async()=>bot,strategies:new StrategyEngine(),watchRows:[{symbol:'OUTUSDT'},...Array.from({length:24},(_,i)=>({symbol:'WATCH'+i+'USDT'}))]});
+  const watch=async()=>m.watch(await e.marketSubscriptionSymbols(bot,positions));
+  const settle=async()=>{if(e.marketSubscriptionSync)await e.marketSubscriptionSync;};
+  return {e,m,records,positions,bot,opened,closed,shadow,watch,settle};
+}
+for(const strategy of ['MEAN_REVERSION','TREND_PULLBACK','BREAKOUT'])test(`${strategy}: active episode outside Watch keeps the same 5m/1m/shadow subscription`,async()=>{
+  const x=ownershipFixture(strategy);try{
+    await x.watch();const candle=x.m.streams.get('OUTUSDT'),microSocket=x.m.micro.sockets.get('OUTUSDT');
+    x.e.watchRows=x.e.watchRows.filter(r=>r.symbol!=='OUTUSDT').concat({symbol:'REPLACEMENTUSDT'});await x.watch();await x.watch();
+    assert.equal(x.e.watchRows.length,25);assert.equal(x.e.watchRows.some(r=>r.symbol==='OUTUSDT'),false);
+    assert.equal(x.m.streams.get('OUTUSDT'),candle);assert.equal(x.m.micro.sockets.get('OUTUSDT'),microSocket);
+    assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='5m').length,1);assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='1m').length,1);
+    assert.ok(x.shadow.at(-1).includes('OUTUSDT'));assert.equal(x.closed.filter(([s])=>s==='OUTUSDT').length,0);
+  }finally{x.m.stop();}
+});
+for(const status of ['EXPIRED','INVALIDATED','REJECTED_LOW_RR','CANCELED'])test(`ownership ${status}: terminal episode releases 5m/1m only after the last owner leaves`,async()=>{
+  const x=ownershipFixture();try{await x.watch();x.e.watchRows=x.e.watchRows.filter(r=>r.symbol!=='OUTUSDT');await x.watch();
+    await x.e.updateOpportunityRecord(x.records[0],()=>({status}));await x.settle();
+    assert.equal(x.m.desiredSymbols.has('OUTUSDT'),false);assert.equal(x.m.streams.has('OUTUSDT'),false);assert.equal(x.m.micro.sockets.has('OUTUSDT'),false);
+    assert.equal(x.closed.filter(([s])=>s==='OUTUSDT').length,2);assert.equal(x.shadow.at(-1).includes('OUTUSDT'),false);
+  }finally{x.m.stop();}
+});
+test('executed episode transfers ownership to the open position; closing it releases tracking',async()=>{
+  const x=ownershipFixture();try{await x.watch();x.e.watchRows=[];x.positions.push({symbol:'OUTUSDT'});
+    await x.e.updateOpportunityRecord(x.records[0],()=>({status:'EXECUTED'}));await x.settle();assert.equal(x.m.streams.has('OUTUSDT'),true);
+    x.positions.length=0;x.e.requestMarketSubscriptionSync();await x.settle();assert.equal(x.m.streams.has('OUTUSDT'),false);
+  }finally{x.m.stop();}
+});
+for(const status of ['PENDING_ENTRY','OPEN_UNPROTECTED','CLOSING','RECONCILING','MANUAL_REVIEW_REQUIRED'])test(`position owner ${status} prevents a terminal Opportunity from closing its market data`,async()=>{
+  const x=ownershipFixture();try{await x.watch();x.e.watchRows=[];x.positions.push({symbol:'OUTUSDT',status});
+    await x.e.updateOpportunityRecord(x.records[0],()=>({status:'INVALIDATED'}));await x.settle();assert.ok(x.m.streams.has('OUTUSDT'));
+    const symbols=await x.e.marketSubscriptionSymbols(x.bot,[]);assert.ok(symbols.includes('OUTUSDT'),'scan/recovery must preserve non-protected active owners too');
+    x.positions[0].status='CLOSED';x.positions.length=0;x.e.requestMarketSubscriptionSync();await x.settle();assert.equal(x.m.streams.has('OUTUSDT'),false);
+  }finally{x.m.stop();}
+});
+test('two active episodes of one symbol and Watch membership retain independent ownership',async()=>{
+  const second=row({id:2,symbol:'OUTUSDT',status:'READY'}),x=ownershipFixture('BREAKOUT',[second]);try{
+    await x.watch();x.e.watchRows=[];await x.e.updateOpportunityRecord(x.records[0],()=>({status:'INVALIDATED'}));await x.settle();assert.ok(x.m.streams.has('OUTUSDT'));
+    x.e.watchRows=[{symbol:'OUTUSDT'}];await x.e.updateOpportunityRecord(second,()=>({status:'EXPIRED'}));await x.settle();assert.ok(x.m.streams.has('OUTUSDT'));
+    x.e.watchRows=[];x.e.requestMarketSubscriptionSync();await x.settle();assert.equal(x.m.streams.has('OUTUSDT'),false);
+    assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='5m').length,1);
+  }finally{x.m.stop();}
+});
+test('restart desired set restores active DB episodes outside Watch and rearms their micro evidence',async()=>{
+  const x=ownershipFixture();try{x.e.watchRows=[];await x.watch();assert.deepEqual([...x.m.desiredSymbols],['OUTUSDT']);
+    await x.e.restoreStrategyEpisodes('OUTUSDT',x.bot);const restored=x.e.strategies.alphaPending.get('OUTUSDT:MEAN_REVERSION').raw;
+    assert.equal(restored.id,'episode-1');assert.equal(restored.microEntry.ready,false);assert.ok(restored.microEntry.rearmAt);
+    assert.equal(x.m.micro.sockets.has('OUTUSDT'),true);
+  }finally{x.m.stop();}
+});
+test('initialize actually subscribes an active episode with no Watch and no open positions',async()=>{
+  const x=ownershipFixture('BREAKOUT');x.bot.state='STOPPED';x.e.watchRows=[];
+  Object.assign(x.e,{restoreCooldowns:async()=>{},execution:{recoverPaperPending:async()=>{}},exits:{restorePaper:()=>{}},events:{add:async()=>{}},binance:{ensureExchangeInfo:async()=>{}}});
+  try{await x.e.initialize();assert.deepEqual([...x.m.desiredSymbols],['OUTUSDT']);assert.ok(x.m.micro.sockets.has('OUTUSDT'));assert.equal(x.bot.state,'STOPPED');}
+  finally{clearInterval(x.e.reconcileTimer);x.m.stop();}
+});
+test('scheduled recycle includes active Opportunity ownership without changing Watch membership',async()=>{
+  const x=ownershipFixture('BREAKOUT');try{await x.watch();x.e.watchRows=[];await x.watch();await x.m.reconnect('SCHEDULED');
+    assert.equal(x.e.watchRows.length,0);assert.deepEqual([...x.m.desiredSymbols],['OUTUSDT']);assert.ok(x.m.streams.has('OUTUSDT'));assert.ok(x.m.micro.sockets.has('OUTUSDT'));
+    assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='5m').length,2);assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='1m').length,1);
+  }finally{x.m.stop();}
+});
+
+test('Shadow routes depth20 to public and aggTrade/forceOrder to market; Unicode symbols stay encoded',()=>{
+  const {shadowUrl}=service('shadow-flow');assert.equal(shadowUrl('BTCUSDT','depth'),'wss://fstream.binance.com/public/stream?streams=btcusdt@depth20@500ms');
+  assert.equal(shadowUrl('BTCUSDT','market'),'wss://fstream.binance.com/market/stream?streams=btcusdt@aggTrade/btcusdt@forceOrder');
+  assert.ok(shadowUrl('币USDT','depth').includes(encodeURIComponent('币usdt')));
+});
+test('Shadow depth parses partial snapshots, preserves formula/freshness, and isolates gaps/reconnects',()=>{
+  let now=start;const marketCallbacks=[],depthCallbacks=[];
+  const adapter=list=>(symbol,message,error,open)=>{list.push({symbol,message,error,open});return()=>{};};
+  const flow=new ShadowFlow({now:()=>now,connect:adapter(marketCallbacks),connectDepth:adapter(depthCallbacks)});
+  flow.watch(['TESTUSDT']);try{
+    marketCallbacks[0].open();depthCallbacks[0].open();now+=65000;
+    const epoch=flow.snapshot('TESTUSDT').windows[60].continuityEpoch;
+    const send=(u,pu)=>depthCallbacks.at(-1).message({e:'depthUpdate',s:'TESTUSDT',E:now,T:now,u,pu,b:[['99','2'],['98','1']],a:[['101','1']]});
+    send(10,9);let book=flow.snapshot('TESTUSDT').book;assert.equal(book.bidNotional,296);assert.equal(book.askNotional,101);assert.equal(book.imbalance,195/397);assert.equal(book.freshnessMs,0);
+    now+=500;send(11,10);assert.equal(flow.snapshot('TESTUSDT').book.persistenceMs,500);assert.equal(flow.snapshot('TESTUSDT').book.sequenceStatus,'CONTINUOUS_PARTIAL_SNAPSHOT');
+    now+=500;send(13,12);assert.equal(flow.snapshot('TESTUSDT').book.sequenceStatus,'GAP_PARTIAL_SNAPSHOT');assert.equal(flow.snapshot('TESTUSDT').book.persistenceMs,0);
+    assert.equal(flow.snapshot('TESTUSDT').windows[60].continuityEpoch,epoch,'depth gap must not erase aggressive-flow coverage');
+    now+=3001;assert.equal(flow.snapshot('TESTUSDT').book,null);send(14,13);assert.ok(flow.snapshot('TESTUSDT').book);
+    depthCallbacks[0].error(Error('DEPTH_DISCONNECTED'));assert.equal(flow.snapshot('TESTUSDT').book,null);assert.equal(flow.sockets.size,1);assert.equal(flow.snapshot('TESTUSDT').windows[60].coverage,'OBSERVED_STREAM');
+    now+=30000;flow.watch(['TESTUSDT']);assert.equal(depthCallbacks.length,2);assert.equal(marketCallbacks.length,1);depthCallbacks[1].open();
+    depthCallbacks[0].message({e:'depthUpdate',E:now,u:999,pu:14,b:[['99','2']],a:[['101','1']]});assert.equal(flow.snapshot('TESTUSDT').book,null,'old socket cannot restore a book');
+    send(1,0);assert.equal(flow.snapshot('TESTUSDT').book.persistenceMs,0);assert.equal(flow.snapshot('TESTUSDT').book.lastUpdateId,1);
+    now+=500;send(2,1);marketCallbacks[0].error(Error('MARKET_SHADOW_GAP'));
+    assert.equal(flow.snapshot('TESTUSDT').book.persistenceMs,500,'independent market reconnect must not reset the depth certificate');
+    const certificate=micro.advance({strategy:'TREND_PULLBACK',direction:'LONG',setupTrace:{recoveryEventAt:start}},frames(),policy,start+1000);
+    depthCallbacks[1].error(Error('DEPTH_FAILURE'));assert.deepEqual(micro.advance({strategy:'TREND_PULLBACK',direction:'LONG',setupTrace:{recoveryEventAt:start}},frames(),policy,start+1000),certificate);
+    flow.watch([]);assert.equal(flow.sockets.size,0);assert.equal(flow.depthSockets.size,0);
+  }finally{flow.stop();}
+});
+test('Shadow depth connection failure is fail-open and leaves market streams/strategy decisions unchanged',()=>{
+  const flow=new ShadowFlow({now:()=>start,connect:()=>()=>{},connectDepth:()=>{throw Error('DEPTH_OFFLINE');}});
+  try{assert.doesNotThrow(()=>flow.watch(['TESTUSDT']));assert.equal(flow.sockets.size,1);assert.equal(flow.depthSockets.size,0);assert.equal(flow.snapshot('TESTUSDT').book,null);assert.equal(flow.symbols.get('TESTUSDT').depthError,'DEPTH_OFFLINE');}finally{flow.stop();}
+});
+
+for(const side of ['LONG','SHORT'])test(`MR ${side}: arming/update metadata survives alpha, emits once and retains frozen range`,async()=>{
+  const e=new StrategyEngine(),f=frames(side==='LONG'?96.5:103.5),r={name:'RANGE',confidence:65,regimeQuality:60,volatility:'NORMAL'},p=mergePolicy({strategyPolicies:{TREND_PULLBACK:{enabled:false},BREAKOUT:{enabled:false}}});
+  Object.assign(f['15m'],{rangeLow:90,rangeHigh:110,recentLow:96,recentHigh:104});f['5m'].rsi=50;e.detectDetailed('TESTUSDT',r,f,market,p,start);
+  const runtime=Object.create(service('engine').prototype),events=[];runtime.events={add:async(...args)=>events.push(args)};
+  f['5m'].rsi=side==='LONG'?28:72;const armed=e.detectDetailed('TESTUSDT',r,f,market,p,start+1000);assert.equal(armed.detected.length,1);const outcome=armed.outcomes.find(o=>o.strategy==='MEAN_REVERSION');assert.equal(outcome.transition.reason,'ZONE_ENTRY');assert.ok(outcome.armed);
+  await runtime.strategyTransitions('TESTUSDT',armed.outcomes,p);await runtime.strategyTransitions('TESTUSDT',armed.outcomes,p);
+  for(let i=2;i<6;i++)await runtime.strategyTransitions('TESTUSDT',e.detectDetailed('TESTUSDT',r,f,market,p,start+i*1000).outcomes,p);
+  assert.equal(events.filter(v=>v[0]==='RSI_EXTREME_ARMED').length,1);const a=events[0][3];assert.equal(a.strategy,'MEAN_REVERSION');assert.equal(a.extremeAt,start+1000);assert.equal(a.rangeLow,90);assert.equal(a.rangeHigh,110);assert.equal(a.rangeMid,100);assert.ok(a.candidateId);assert.equal(a.direction,side);
+  const pending=e.alphaPending.get('TESTUSDT:MEAN_REVERSION').raw;pending.microEntry.candle={old:true};pending.microEntry.triggerLevel=100;
+  f['5m'].rsi=side==='LONG'?23:77;const updated=e.detectDetailed('TESTUSDT',r,f,market,p,start+6000);
+  await runtime.strategyTransitions('TESTUSDT',updated.outcomes,p);await runtime.strategyTransitions('TESTUSDT',updated.outcomes,p);
+  assert.equal(events.filter(v=>v[0]==='RSI_EXTREME_UPDATED').length,1);const u=events.at(-1)[3];assert.equal(u.candidateId,a.candidateId);assert.equal(u.extremeRsi,f['5m'].rsi);assert.equal(u.extremeUpdatedAt,start+6000);assert.equal(u.rangeMid,100);
+  assert.equal(e.alphaPending.get('TESTUSDT:MEAN_REVERSION').raw.microEntry.candle,undefined,'existing deeper-extreme rearm remains intact');
+  const recovered=Object.create(service('engine').prototype),restartEvents=[];recovered.events={add:async(...args)=>restartEvents.push(args)};
+  const saved=e.alphaPending.get('TESTUSDT:MEAN_REVERSION').raw;
+  const record={id:93,symbol:'TESTUSDT',strategy:'MEAN_REVERSION',direction:side,regime:'RANGE',entryReference:saved.entryReference,stopPrice:saved.stopPrice,targetPrice:saved.targetCandidates[0],detectedAt:new Date(saved.timestamp),validUntil:new Date(Date.now()+300000),features:saved.featuresSnapshot,decisionHistory:{activeInstance:saved.id}};
+  resetModels({Opportunity:{findAll:async()=>[record]}});recovered.strategies=new StrategyEngine();
+  await recovered.restoreStrategyEpisodes('TESTUSDT',{mode:'PAPER',settlementAsset:'USDT',paperGeneration:1,accountingPeriod:{generation:1}});
+  assert.equal(recovered.strategies.context('TESTUSDT').candidate.candidateId,a.candidateId);
+  await recovered.strategyTransitions('TESTUSDT',recovered.strategies.detectDetailed('TESTUSDT',r,f,market,p,Date.now()).outcomes,p);assert.equal(restartEvents.length,0);
+  const disabled=e.detectDetailed('TESTUSDT',{...r,name:'UNCERTAIN'},f,market,p,start+8000);await runtime.strategyTransitions('TESTUSDT',disabled.outcomes,p);assert.equal(e.context('TESTUSDT').candidate,null);assert.equal(events.filter(v=>v[0]==='RSI_EXTREME_ARMED').length,1);
+});
+test('MR deeper extreme before an Opportunity reports the observed price without changing the candidate rules',()=>{
+  const e=new StrategyEngine(),f=frames(96.5),r={name:'RANGE',confidence:65,regimeQuality:60,volatility:'NORMAL'},p=mergePolicy({strategyPolicies:{TREND_PULLBACK:{enabled:false},BREAKOUT:{enabled:false}}});
+  Object.assign(f['15m'],{rangeLow:90,rangeHigh:110,recentLow:90,recentHigh:110});f['5m'].rsi=50;e.detectDetailed('TESTUSDT',r,f,market,p,start);
+  f['5m'].rsi=28;const first=e.detectDetailed('TESTUSDT',r,f,market,p,start+1000);assert.ok(first.outcomes.find(o=>o.strategy==='MEAN_REVERSION').armed);assert.equal(first.detected.length,0);
+  const id=e.context('TESTUSDT').candidate.candidateId;f['5m'].rsi=23;f['5m'].close=96;
+  const update=e.detectDetailed('TESTUSDT',r,f,market,p,start+2000).outcomes.find(o=>o.strategy==='MEAN_REVERSION');assert.equal(update.extremeUpdated.candidateId,id);assert.equal(update.extremeUpdated.extremePrice,96);assert.equal(update.extremeUpdated.extremeUpdatedAt,start+2000);assert.equal(update.extremeUpdated.rangeMid,100);assert.equal(update.armed,undefined);
+});
+test('gross RR rejection freezes exact failing inputs and survives immutable terminal persistence',async()=>{
+  const x=bo(),previous=x.first,before=service('decision-observability').capture(x.e,'TESTUSDT');x.f['5m'].close=103;
+  const result=tick(x,start+1000),outcome=result.outcomes.find(o=>o.strategy==='BREAKOUT');assert.match(outcome.reason,/RR actual insuficiente/);
+  const evidence=outcome.viabilityEvidence.rejectionEvidence,expected=(previous.referenceTarget-103)/(103-previous.stopPrice);
+  assert.equal(evidence.grossRRAtRejection,expected);assert.equal(evidence.entryReferenceAtRejection,103);assert.equal(evidence.ATR5m,2);assert.equal(evidence.projectedFillAtRejection,null);
+  const changes=service('decision-observability').confirmationChanges(before,x.e,result,'TESTUSDT',x.f,x.p,start+1000);assert.deepEqual(changes[0].event.evidence.rejectionEvidence,evidence);
+  const runtime=Object.create(service('engine').prototype),record=row({id:91,status:'DETECTED',features:{detection:{grossRR:2}},decisionHistory:{activeInstance:previous.id,lifecycle:[]}});
+  resetModels({Opportunity:{findByPk:async()=>record}});await runtime.finalizeOpportunity({...previous,dbId:91},'INVALIDATED',{},null,outcome.reason,{origin:'DETECTION_RESET',rejectionEvidence:evidence});
+  assert.equal(record.decisionHistory.terminal.rejectionEvidence.opportunityId,91);assert.equal(record.decisionHistory.terminal.rejectionEvidence.grossRRAtRejection,expected);assert.deepEqual(record.features.detection,{grossRR:2});
+  evidence.grossRRAtRejection=999;x.f['5m'].close=100;await runtime.finalizeOpportunity({...previous,dbId:91},'INVALIDATED',{},null,'later');
+  assert.equal(record.decisionHistory.terminal.rejectionEvidence.grossRRAtRejection,expected);assert.equal(record.decisionHistory.lifecycle.length,1);
+});
+test('final revalidation records current failing RR rather than detection RR',()=>{
+  const x=bo();closed(x.f,start,start+60000);const op=tick(x,start+60000).opportunities[0],detection=op.entryReference;
+  const events=service('decision-observability'),created=events.initialEvents(x.first,start).find(v=>v.type==='OPPORTUNITY_CREATED'),confirmed=events.initialEvents(op,start+60000).find(v=>v.type==='CONFIRMATION_CONFIRMED');
+  assert.equal(created.evidence.rewardRisk.stage,'DETECTION');assert.equal(confirmed.evidence.rewardRisk.stage,'CONFIRMATION');
+  const previousRR=confirmed.evidence.rewardRisk.grossRR;
+  x.f['5m'].close=103;const failed=x.e.revalidateOpportunity(op,x.r,x.f,x.p,start+60001);assert.equal(failed.valid,false);
+  assert.equal(failed.viabilityEvidence.rejectionEvidence.entryReferenceAtRejection,103);assert.equal(failed.viabilityEvidence.rejectionEvidence.stage,'FINAL_REVALIDATION');assert.equal(op.entryReference,detection);
+  assert.equal(confirmed.evidence.rewardRisk.grossRR,previousRR);assert.notEqual(previousRR,failed.viabilityEvidence.rejectionEvidence.grossRRAtRejection);
+});
+test('net economics rejection persists exact projected costs/quantity without mutating economics or detection',async()=>{
+  const runtime=Object.create(service('engine').prototype),op={id:'net-episode',dbId:92,symbol:'TESTUSDT',strategy:'BREAKOUT',direction:'LONG',entryReference:100,stopPrice:99,targetCandidates:[101.65],spreadPct:.02,quoteVolume:1e9,volatility:1,featuresSnapshot:{detection:{entryReference:99.9}}};
+  const result=runtime.entryEconomics(op,policy,{mode:'PAPER',quantity:3,now:start});assert.equal(result.reason,'NET_RISK_REWARD_INSUFFICIENT');assert.ok(result.evidence.grossRiskReward>=1.5);
+  const record=row({id:92,status:'WATCHING',decisionHistory:{activeInstance:op.id,lifecycle:[]}});resetModels({Opportunity:{findByPk:async()=>record}});
+  await runtime.finalizeOpportunity(op,result.reason,{},null,result.reason);const saved=record.decisionHistory.terminal.rejectionEvidence;
+  assert.equal(saved.expectedNetTargetR,result.evidence.expectedNetTargetR);assert.equal(saved.projectedFillAtRejection,result.evidence.projectedFill);assert.equal(saved.quantity,3);assert.equal(saved.stopPriceAtRejection,99);
+  assert.equal(saved.expectedEntryFeeUsd,result.evidence.expectedEntryFeeUsd);assert.equal(saved.expectedExitFeeUsd,result.evidence.expectedExitFeeUsd);assert.deepEqual(saved.exitSlippageReserve,result.evidence.exitSlippageReserve);
+  result.evidence.exitSlippageReserve.value=999;assert.notEqual(saved.exitSlippageReserve.value,999);assert.equal(op.featuresSnapshot.detection.entryReference,99.9);
+});
+test('last PAPER precommit rejection carries its own economics through the generic admission error',async()=>{
+  const op={id:'last-precommit',dbId:94,symbol:'TESTUSDT',strategy:'BREAKOUT',direction:'LONG',entryReference:100,stopPrice:99,targetCandidates:[101.65],spreadPct:.02,quoteVolume:1e9,volatility:1};
+  const economic=economics(op,policy,{mode:'PAPER',quantity:3});assert.equal(economic.reason,'NET_RISK_REWARD_INSUFFICIENT');
+  resetModels({Configuration:{findOne:async()=>({mode:'PAPER',state:'RUNNING'})},Position:{findByPk:async()=>({managedByBot:true,status:'PENDING_ENTRY'})},Order:{findOne:async()=>({status:'SUBMITTING'})}});
+  const execution=new Execution(noNetwork,{},noNetwork);execution.paperTransaction=async work=>work({LOCK:{UPDATE:'UPDATE'}});
+  await assert.rejects(execution.commitPaperFill({id:1},op,{quantity:3},policy,{clientOrderId:'owned'},{quantity:3},()=>{}),error=>{
+    assert.equal(error.code,'REJECTED_ENTRY_ADMISSION');assert.equal(error.postNotSent,true);assert.equal(error.economicRejectionReason,'NET_RISK_REWARD_INSUFFICIENT');
+    assert.equal(error.economicViability.expectedNetTargetR,economic.evidence.expectedNetTargetR);
+    const evidence=service('decision-observability').netEconomicsRejection(op,error.economicViability,error.economicRejectionReason,'EXECUTION_PRECOMMIT');assert.equal(evidence.stage,'EXECUTION_PRECOMMIT');assert.equal(evidence.quantity,3);assert.equal(evidence.projectedFillAtRejection,economic.evidence.projectedFill);return true;
+  });
+});
 for(const side of ['LONG','SHORT']){
   test(`BO ${side}: debounce alone cannot authorize; closed acceptance does`,()=>{const x=bo(side);assert.equal(tick(x,start+10000).opportunities.length,0);closed(x.f,start,start+60000,side);const op=tick(x,start+60000).opportunities[0];assert.ok(op);assert.equal(op.id,x.first.id);assert.equal(op.microEntry.stage,'ACCEPTANCE_CONFIRMED');assert.equal(x.e.revalidateOpportunity(op,x.r,x.f,x.p,start+60001).valid,true);});
   test(`BO ${side}: inside close and retest without reclaim never enter`,()=>{const x=bo(side);closed(x.f,start,start+60000,side,side==='LONG'?100.9:99.1);assert.equal(tick(x,start+60000).opportunities.length,0);x.f['5m'].close=x.first.breakoutEvidence.level+x.sign*.1;assert.equal(tick(x,start+61000).opportunities.length,0);assert.equal(x.e.alphaPending.get('TESTUSDT:BREAKOUT').raw.id,x.first.id);assert.equal(x.e.alphaPending.get('TESTUSDT:BREAKOUT').raw.microEntry.stage,'WAITING_RECLAIM');});

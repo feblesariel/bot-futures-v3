@@ -23,9 +23,35 @@ const reasonCodes = {
   'Reversión del precio no demostrada': 'PRICE_RECOVERY_LOST', 'Participación prácticamente ausente': 'VOLUME_CONDITION_LOST', 'Candidato RSI no vigente': 'RSI_CANDIDATE_NOT_VALID',
   'Recovery RSI perdió su trail': 'RSI_RECOVERY_LOST', 'Extremo escapó del rango': 'PRICE_OUTSIDE_RANGE',
 };
-function failureEvidence(reason, previous, features, policy, now) {
+function grossRrRejection(op, input, stage) {
+  return JSON.parse(JSON.stringify({
+    stage, reason: 'REWARD_RISK_LOST', observedAt: new Date(input.observedAt).toISOString(),
+    opportunityId: op.dbId ?? null, signalId: op.id, strategy: op.strategy, symbol: op.symbol, direction: op.direction,
+    grossRRAtRejection: input.grossRR, entryReferenceAtRejection: input.entryReference,
+    stopPriceAtRejection: input.stopPrice, targetPriceAtRejection: input.targetPrice,
+    initialRiskPerUnit: input.initialRiskPerUnit, rrDenominator: input.rrDenominator,
+    ATR5m: input.ATR5m, ATR15m: input.ATR15m,
+    projectedFillAtRejection: null, projectedFillStatus: 'NOT_CALCULATED_AT_THIS_STAGE',
+  }));
+}
+function netEconomicsRejection(op, evidence, reason, stage = 'ENTRY_ADMISSION') {
+  if (!evidence || !['NET_RISK_REWARD_INSUFFICIENT', 'REJECTED_LOW_RR'].includes(reason)) return null;
+  return JSON.parse(JSON.stringify({
+    stage, reason, observedAt: new Date(evidence.at).toISOString(), opportunityId: op.dbId ?? null,
+    signalId: op.id, strategy: op.strategy, symbol: op.symbol, direction: op.direction,
+    grossRRAtRejection: evidence.grossRiskReward, expectedNetTargetR: evidence.expectedNetTargetR,
+    entryReferenceAtRejection: evidence.entryReference, projectedFillAtRejection: evidence.projectedFill,
+    stopPriceAtRejection: op.stopPrice ?? op.invalidationPrice, targetPriceAtRejection: evidence.targetPrice,
+    quantity: evidence.quantity, initialRiskUsd: evidence.initialRiskUsd,
+    expectedEntryFeeUsd: evidence.expectedEntryFeeUsd, expectedExitFeeUsd: evidence.expectedExitFeeUsd,
+    expectedEntrySlippageUsd: evidence.expectedEntrySlippageUsd, exitSlippageReserve: evidence.exitSlippageReserve,
+    economics: evidence,
+  }));
+}
+function failureEvidence(reason, previous, features, policy, now, viabilityEvidence) {
   const m = features?.['5m'], old = previous.featuresSnapshot?.['5m'], c = policy.strategyPolicies?.[previous.strategy] || {};
   const result = { code: reasonCodes[reason] || 'SETUP_CONDITION_LOST', reason };
+  if (result.code === 'REWARD_RISK_LOST' && viabilityEvidence?.rejectionEvidence) result.rejectionEvidence = viabilityEvidence.rejectionEvidence;
   if(result.code.startsWith('PULLBACK_LOCAL_')||result.code==='PULLBACK_STRUCTURE_AMBIGUOUS')Object.assign(result,{currentValue:{ema20Slope15m:features?.['15m']?.ema20Slope,lowerHigh:features?.['15m']?.lowerHigh,higherLow:features?.['15m']?.higherLow},contextObservedAt:features?.['15m']?.observedAt??now});
   if (result.code === 'RSI_RECOVERY_LOST' && previous.meanReversionEvidence && m) {
     const e = previous.meanReversionEvidence;
@@ -51,19 +77,22 @@ function confirmationChanges(before, strategies, result, symbol, features, polic
     const outcome = result.outcomes.find(item => item.strategy === previous.strategy);
     const expired = now >= previous.validUntil;
     // Keep whole reasons containing semicolons (e.g. structural fallback).
-    const failures = Object.keys(reasonCodes).filter(reason => outcome?.reason?.includes(reason)).map(reason => failureEvidence(reason, previous, features, policy, now));
+    const failures = Object.keys(reasonCodes).filter(reason => outcome?.reason?.includes(reason)).map(reason => failureEvidence(reason, previous, features, policy, now, outcome.viabilityEvidence));
     if (!failures.length) failures.push({ code: expired ? 'OPPORTUNITY_TTL_REACHED' : outcome?.eligible === false || outcome?.status === 'DISABLED' ? 'REGIME_NO_LONGER_ELIGIBLE' : current ? 'CONDITION_VALID_SINCE_RESET' : 'SETUP_CONDITION_LOST', reason: outcome?.reason || (expired ? 'La oportunidad alcanzó su vencimiento.' : 'La confirmación pendiente dejó de existir.'), ...(outcome?.status === 'DISABLED' ? { currentValue: outcome.status } : {}) });
-    events.push({ opportunity: previous, event: { key: `reset:${previous.id}:${previous.confirmation?.conditionValidSince}`, type: 'CONFIRMATION_RESET', at: new Date(now).toISOString(), code: failures[0].code, reason: failures.map(item => item.reason).join('; '), evidence: { failures,viabilityEvidence:outcome?.viabilityEvidence, previousStage: previous.signalStage, conditionValidSince: previous.confirmation?.conditionValidSince } } });
+    events.push({ opportunity: previous, event: { key: `reset:${previous.id}:${previous.confirmation?.conditionValidSince}`, type: 'CONFIRMATION_RESET', at: new Date(now).toISOString(), code: failures[0].code, reason: failures.map(item => item.reason).join('; '), evidence: { failures,viabilityEvidence:outcome?.viabilityEvidence,rejectionEvidence:outcome?.viabilityEvidence?.rejectionEvidence, previousStage: previous.signalStage, conditionValidSince: previous.confirmation?.conditionValidSince } } });
   }
   return events;
 }
 function initialEvents(op, at) {
   const instance = op.id;
-  const events = [{ key: `created:${instance}`, type: 'OPPORTUNITY_CREATED', at: new Date(op.timestamp || at).toISOString(), evidence: { strategy: op.strategy, regime: op.regime, regimeConfidence: op.regimeConfidence, depthAtr: op.setupTrace?.depthAtr, durationMs: op.setupTrace?.pullbackDurationMs, meanReversion: op.meanReversionEvidence } }];
+  const rewardRisk = op.featuresSnapshot?.viabilityEvidence?.rewardRisk;
+  // A later revalidation must not be labelled as the original detection.
+  const detectionRisk = rewardRisk?.observedAt === op.timestamp ? rewardRisk : null;
+  const events = [{ key: `created:${instance}`, type: 'OPPORTUNITY_CREATED', at: new Date(op.timestamp || at).toISOString(), evidence: { strategy: op.strategy, regime: op.regime, regimeConfidence: op.regimeConfidence, depthAtr: op.setupTrace?.depthAtr, durationMs: op.setupTrace?.pullbackDurationMs, meanReversion: op.meanReversionEvidence, ...(detectionRisk ? { rewardRisk: { ...detectionRisk, stage: 'DETECTION' } } : {}) } }];
   for(const item of op.microEntry?.events||[])events.push({key:'micro:'+item.stage+':'+item.at,type:item.stage,at:new Date(item.at).toISOString(),evidence:{...op.microEntry},instance});
   if (op.confirmation) {
     events.push({ key: `started:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_STARTED', at: new Date(op.confirmation.conditionValidSince).toISOString(), evidence: { mode: op.confirmation.mode, requiredMs: op.confirmation.requiredMs }, checks: ['regime', 'setup', 'recovery', ...(op.strategy === 'TREND_PULLBACK' ? ['momentum', 'volume', 'structure'] : op.strategy === 'BREAKOUT' ? ['volume', 'momentum'] : [])] });
-    if (op.confirmation.confirmationAt) events.push({ key: `confirmed:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_CONFIRMED', at: new Date(op.confirmation.confirmationAt).toISOString(), evidence: op.confirmation, checks: ['confirmation'] });
+    if (op.confirmation.confirmationAt) events.push({ key: `confirmed:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_CONFIRMED', at: new Date(op.confirmation.confirmationAt).toISOString(), evidence: { ...op.confirmation, ...(rewardRisk ? { rewardRisk: { ...rewardRisk, stage: 'CONFIRMATION' } } : {}) }, checks: ['confirmation'] });
   }
   if (op.score != null) events.push(op.scoreSnapshot ? require('./score-snapshot').event(op, new Date(at).toISOString(), 'SCORE_CALCULATED') : { key: `score:first:${instance}`, type: 'SCORE_CALCULATED', at: new Date(at).toISOString(), evidence: { score: op.score, breakdown: op.scoreBreakdown } });
   if (op.setupTrace) {
@@ -76,4 +105,4 @@ function initialEvents(op, at) {
   if (op.strategy === 'BREAKOUT') events.push({ key: `breakout:detected:${instance}`, type: 'BREAKOUT_DETECTED', at: new Date(op.timestamp || at).toISOString(), evidence: { ...(op.breakoutEvidence || { rangeHigh: op.featuresSnapshot?.['15m']?.rangeHigh, rangeLow: op.featuresSnapshot?.['15m']?.rangeLow, compression: op.featuresSnapshot?.['15m']?.compression }), volumePace: op.featuresSnapshot?.['5m']?.volumePaceNormalized, volumeRatio: op.featuresSnapshot?.['5m']?.volumeRatio, bodyToRange: op.featuresSnapshot?.['5m']?.bodyToRange, closeLocation: op.featuresSnapshot?.['5m']?.closeLocation } });
   return events.map(event => ({ ...event, instance }));
 }
-module.exports = { capture, confirmationChanges, failureEvidence, initialEvents, reasonCodes };
+module.exports = { capture, confirmationChanges, failureEvidence, initialEvents, reasonCodes, grossRrRejection, netEconomicsRejection };
