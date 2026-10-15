@@ -487,6 +487,43 @@ test(
         if(width===1280)assert.equal(layout.rows,2,'tablet filters use two rows');
         if(width===390){assert.equal(layout.columns,1);assert.equal(layout.rows,count,'mobile filters stack');}
       }
+      async function checkOpportunityFlow(width) {
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".opportunity-flow-stages>div")].map(e=>[e.dataset.stage,e.querySelector("dt").textContent,Number(e.querySelector("dd").textContent)])'),[
+          ['detected','Detectadas',54],['confirmed','Confirmadas',26],['scorePass','Score',23],['strategyViabilityPass','Viables',22],
+          ['riskPass','Risk',20],['economicsPass','Economics',17],['executionPass','Ejecución',16],['executed','Ejecutadas',14],
+        ],'all funnel milestones preserve API counts and order');
+        assert.equal(await evaluate('document.querySelector(".opportunity-flow-watching strong").textContent'),'40','watching remains available outside the main milestones');
+        assert.equal(await evaluate('document.querySelector(".opportunity-flow .metric")'),null,'milestones use one compact card without nested metric cards');
+        const geometry=await evaluate(`(()=>{
+          const flow=document.querySelector('.opportunity-flow'),grid=flow.querySelector('.opportunity-flow-stages'),tabs=document.querySelector('.opportunities-card .segmented');
+          return{columns:getComputedStyle(grid).gridTemplateColumns.split(' ').length,height:flow.getBoundingClientRect().height,
+            gridFits:grid.scrollWidth<=grid.clientWidth,tabsFit:tabs.scrollWidth<=tabs.clientWidth,
+            labelsFit:[...grid.querySelectorAll('dt')].every(e=>e.scrollWidth<=e.clientWidth),
+            stageBounds:[...grid.children].map(e=>{const r=e.getBoundingClientRect();return{x:r.x,y:r.y,right:r.right,bottom:r.bottom};})};
+        })()`);
+        assert.equal(geometry.columns,width<=360?2:width<=1100?4:8,'responsive milestone grid '+width);
+        assert.equal(geometry.gridFits,true,'funnel fits '+width);
+        assert.equal(geometry.tabsFit,true,'all tracking tabs fit '+width);
+        assert.equal(geometry.labelsFit,true,'milestone labels fit '+width);
+        assert.ok(geometry.height<(width<=360?420:width<=1100?290:210),'compact closed funnel height '+width);
+        for(const [i,a] of geometry.stageBounds.entries())for(const b of geometry.stageBounds.slice(i+1))assert.ok(Math.min(a.right,b.right)<=Math.max(a.x,b.x)+1||Math.min(a.bottom,b.bottom)<=Math.max(a.y,b.y)+1,'milestones never overlap '+width);
+        assert.equal(await evaluate('document.querySelector(".opportunity-flow-reasons").open'),false,'discard details start collapsed');
+        assert.equal(await evaluate('document.querySelector(".opportunity-flow-reasons").innerText.includes("Régimen")'),false,'causes do not occupy the collapsed layout');
+        await evaluate('document.querySelector(".opportunity-flow-reasons summary").click()');
+        assert.equal(await evaluate('document.querySelector(".opportunity-flow-reasons").open'),true);
+        assert.deepEqual(await evaluate('[...document.querySelectorAll("[data-causes=terminal] dl>div")].map(e=>[e.querySelector("dt").textContent,Number(e.querySelector("dd").textContent)])'),[
+          ['Régimen',10],['Score',8],['TTL',8],['Estructura',6],['Economics',4],['Risk',2],
+        ],'all final causes remain available, largest first');
+        assert.deepEqual(await evaluate('[...document.querySelectorAll("[data-causes=affected] dl>div")].map(e=>[e.querySelector("dt").textContent,Number(e.querySelector("dd").textContent)])'),[['Momentum',11],['Score',8]],'nonterminal causes preserve their independent counts');
+        assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),true,'expanded causes fit '+width);
+        await evaluate('document.querySelector(".opportunity-flow-reasons summary").focus()');
+        assert.equal(await evaluate('document.activeElement===document.querySelector(".opportunity-flow-reasons summary")'),true,'discard summary receives keyboard focus');
+        await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+        await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+        await until('!document.querySelector(".opportunity-flow-reasons").open');
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".opportunities-card th")].map(e=>e.textContent)'),['Contrato / estrategia','Dirección','Calidad','Estado','Detectada','Detalle']);
+        assert.equal(await evaluate('document.querySelector(".opportunities-card [aria-pressed=true]").textContent.trim()'),'Activas (2)');
+      }
       async function checkPageFlow(route, width) {
         await checkTimestamps(route+' '+width);
         const flow = await evaluate(`(() => {
@@ -581,8 +618,8 @@ test(
         if(route==='/history')await until('document.querySelectorAll(".history-card tbody tr").length===20');
         if(route==='/opportunities') {
           await until('document.querySelectorAll("main tbody tr").length===1');
-          assert.equal(await evaluate('[...document.querySelectorAll(".metric > span")].filter(e=>e.textContent==="Detectadas").length'),1);
-          assert.ok(await evaluate('document.body.innerText.includes("Flujo de oportunidades") && document.body.innerText.includes("Régimen: 10") && document.body.innerText.includes("TTL: 8")'));
+          assert.equal(await evaluate('document.querySelectorAll(".opportunity-flow").length'),1,'funnel available');
+          assert.ok(await evaluate('document.body.innerText.includes("Flujo de oportunidades")'));
           const previousRequests=opportunityRequests.length;
           f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();
           for(let i=0;i<100&&opportunityRequests.length===previousRequests;i++)await pause(100);
@@ -594,6 +631,8 @@ test(
             for(let i=0;i<100&&opportunityRequests.length===beforeRequests;i++)await pause(100);
             assert.equal(opportunityRequests.at(-1).status,status,'tab uses server lifecycle');
             await until('document.querySelectorAll("main tbody tr").length===1');
+            assert.equal(await evaluate('document.querySelectorAll(".opportunities-card [aria-pressed=true]").length'),1,'one selected tab');
+            assert.ok(await evaluate('document.querySelector(".opportunities-card [aria-pressed=true]").textContent.startsWith('+JSON.stringify(label)+')'),'selected tab reflects lifecycle');
           }
         }
         if(route==='/configuration') {
@@ -622,7 +661,7 @@ test(
           assert.equal(await evaluate('document.querySelector("[name=reinvestmentMode] option[value=MANUAL]")===null'),true);
         }
         await until('document.querySelectorAll(".sidebar nav a").length===6');
-        for (const width of [1920, 1440, 1280, 1024, 768, 390]) {
+        for (const width of route==='/opportunities'?[1920,1440,1280,1024,768,390,320]:[1920,1440,1280,1024,768,390]) {
           await call("Emulation.setDeviceMetricsOverride", {
             width,
             height: 1000,
@@ -696,6 +735,7 @@ test(
             assert.equal(await evaluate('[...document.querySelectorAll(".sidebar nav a")].map(a=>a.textContent.trim()).join("|")'),'Centro de mando|Mercados|Oportunidades|Historial|Configuración|Conexiones');
           }
           if(route==='/opportunities'){
+            await checkOpportunityFlow(width);
             assert.equal(await evaluate('getComputedStyle(document.querySelector(".opportunity-actions-cell")).textAlign'),'right');
             if(width>540)assert.equal(await evaluate('(()=>{const cell=document.querySelector(".opportunity-actions-cell"),button=cell.querySelector("button"),padding=parseFloat(getComputedStyle(cell).paddingRight);return Math.abs(cell.getBoundingClientRect().right-padding-button.getBoundingClientRect().right)<2;})()'),true,'Detail aligns with the right edge of its action column');
           }

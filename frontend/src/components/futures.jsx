@@ -452,6 +452,64 @@ export function Markets() {
   );
 }
 const funnelCauseNames={regime:'Régimen',volatility:'Volatilidad',score:'Score',structure:'Estructura',momentum:'Momentum',recovery:'Recuperación',microConfirmation:'Confirmación 1m',rewardRisk:'R:R',economics:'Economics',risk:'Risk',executionLiquidity:'Liquidez de ejecución',ttl:'TTL',cooldown:'Cooldown',freshness:'Datos desactualizados',spread:'Spread',exchangeFilters:'Filtros Binance',participation:'Participación',closeQuality:'Cierre de ruptura',other:'Otros'};
+const opportunityFlowStages = [
+  ["detected", "Detectadas"],
+  ["confirmed", "Confirmadas"],
+  ["scorePass", "Score"],
+  ["strategyViabilityPass", "Viables"],
+  ["riskPass", "Risk"],
+  ["economicsPass", "Economics"],
+  ["executionPass", "Ejecución"],
+  ["executed", "Ejecutadas"],
+];
+function OpportunityFlow({ funnel }) {
+  const causes = [
+    ["terminal", "Resultado final", "Cada oportunidad tiene un único motivo final.", funnel.terminalCauses],
+    ["affected", "Durante el seguimiento", "Una oportunidad puede tener varios motivos; cada motivo la cuenta una sola vez.", funnel.affectedByCause],
+  ].map(([key, title, description, values]) => ({
+    key, title, description,
+    entries: Object.entries(values || {}).filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]),
+  })).filter(({ entries }) => entries.length);
+  return (
+    <Card
+      title="Flujo de oportunidades"
+      className="opportunity-flow"
+      extra={
+        <span className="opportunity-flow-watching" title="Oportunidades que iniciaron seguimiento en esta medición. Las actuales se muestran en Activas.">
+          En seguimiento <strong>{funnel.stages.watching ?? 0}</strong>
+        </span>
+      }
+    >
+      <dl className="opportunity-flow-stages" aria-label="Etapas del flujo" title="Oportunidades únicas de la medición actual. Cada etapa cuenta las que alguna vez la superaron; las evaluaciones repetidas no suman.">
+        {opportunityFlowStages.map(([key, label]) => (
+          <div key={key} data-stage={key}>
+            <dt>{label}</dt>
+            <dd>{funnel.stages[key] ?? 0}</dd>
+          </div>
+        ))}
+      </dl>
+      {causes.length > 0 && (
+        <details className="opportunity-flow-reasons">
+          <summary>Motivos de descarte</summary>
+          <p className="hint">Oportunidades únicas de la medición actual. Los motivos durante el seguimiento pueden solaparse y no equivalen a descartes finales.</p>
+          <div className="opportunity-flow-causes">
+            {causes.map(({ key, title, description, entries }) => (
+              <section key={key} data-causes={key}>
+                <h3>{title}</h3>
+                <p className="hint">{description}</p>
+                <dl>
+                  {entries.map(([cause, value]) => (
+                    <div key={cause}><dt>{funnelCauseNames[cause] || cause}</dt><dd>{value}</dd></div>
+                  ))}
+                </dl>
+              </section>
+            ))}
+          </div>
+        </details>
+      )}
+    </Card>
+  );
+}
 export function FuturesOpportunities() {
   const { data } = useTrading(),
     [filter, setFilter] = useState("active"),
@@ -483,24 +541,12 @@ export function FuturesOpportunities() {
         title="Oportunidades"
         description="Señales observadas y el resultado de sus controles de entrada."
       />
-      {counts.data?.funnel && <Card title="Flujo de oportunidades">
-        <div className="metrics three">
-          {Object.entries({detected:'Detectadas',watching:'En seguimiento',confirmed:'Confirmadas',scorePass:'Score aprobado',strategyViabilityPass:'Viables',riskPass:'Risk aprobado',economicsPass:'Economics aprobado',executionPass:'Ejecución habilitada',executed:'Ejecutadas'}).map(([key,label]) =>
-            <div className="metric" key={key}><span>{label}</span><strong>{counts.data.funnel.stages[key] ?? 0}</strong></div>)}
-        </div>
-        <p>Oportunidades únicas de la medición actual. Cada etapa cuenta las que alguna vez la superaron; las evaluaciones repetidas no suman.</p>
-        <p>Caídas finales: {Object.entries(counts.data.funnel.terminalCauses).map(([key,value]) =>
-          (funnelCauseNames[key] || key)+': '+value).join(' · ') || 'Sin bajas registradas.'}</p>
-        <details><summary>Causas durante el seguimiento</summary>
-          <p>Una oportunidad puede aparecer en varias causas; cada causa la cuenta una sola vez.</p>
-          <p>{Object.entries(counts.data.funnel.affectedByCause).map(([key,value]) => (funnelCauseNames[key] || key)+': '+value).join(' · ') || 'Sin bloqueos registrados.'}</p>
-        </details>
-      </Card>}
+      {counts.data?.funnel && <OpportunityFlow funnel={counts.data.funnel} />}
       <Card
         title="Seguimiento"
         className="opportunities-card"
         extra={
-          <div className="segmented compact">
+          <div className="segmented compact" role="group" aria-label="Estado de oportunidades">
             {[
               ["active", "Activas"],
               ["executed", "Ejecutadas"],
@@ -509,12 +555,13 @@ export function FuturesOpportunities() {
               <button
                 key={key}
                 className={filter === key ? "active" : ""}
+                aria-pressed={filter === key}
                 onClick={() => {
                   setFilter(key);
                   setPage(1);
                 }}
               >
-                {label} ({counts.data?.[key] ?? "—"})
+                <span>{label}</span> <span className="opportunity-tab-count">({counts.data?.[key] ?? "—"})</span>
               </button>
             ))}
           </div>
@@ -527,7 +574,7 @@ export function FuturesOpportunities() {
             "Calidad",
             "Estado",
             "Detectada",
-            "",
+            "Detalle",
           ]}
           loading={filter !== "active" && r.loading}
           error={r.error}
