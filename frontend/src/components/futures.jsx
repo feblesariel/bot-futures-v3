@@ -451,6 +451,7 @@ export function Markets() {
     </>
   );
 }
+const funnelCauseNames={regime:'Régimen',volatility:'Volatilidad',score:'Score',structure:'Estructura',momentum:'Momentum',recovery:'Recuperación',microConfirmation:'Confirmación 1m',rewardRisk:'R:R',economics:'Economics',risk:'Risk',executionLiquidity:'Liquidez de ejecución',ttl:'TTL',cooldown:'Cooldown',freshness:'Datos desactualizados',spread:'Spread',exchangeFilters:'Filtros Binance',participation:'Participación',closeQuality:'Cierre de ruptura',other:'Otros'};
 export function FuturesOpportunities() {
   const { data } = useTrading(),
     [filter, setFilter] = useState("active"),
@@ -482,6 +483,19 @@ export function FuturesOpportunities() {
         title="Oportunidades"
         description="Señales observadas y el resultado de sus controles de entrada."
       />
+      {counts.data?.funnel && <Card title="Flujo de oportunidades">
+        <div className="metrics three">
+          {Object.entries({detected:'Detectadas',watching:'En seguimiento',confirmed:'Confirmadas',scorePass:'Score aprobado',strategyViabilityPass:'Viables',riskPass:'Risk aprobado',economicsPass:'Economics aprobado',executionPass:'Ejecución habilitada',executed:'Ejecutadas'}).map(([key,label]) =>
+            <div className="metric" key={key}><span>{label}</span><strong>{counts.data.funnel.stages[key] ?? 0}</strong></div>)}
+        </div>
+        <p>Oportunidades únicas de la medición actual. Cada etapa cuenta las que alguna vez la superaron; las evaluaciones repetidas no suman.</p>
+        <p>Caídas finales: {Object.entries(counts.data.funnel.terminalCauses).map(([key,value]) =>
+          (funnelCauseNames[key] || key)+': '+value).join(' · ') || 'Sin bajas registradas.'}</p>
+        <details><summary>Causas durante el seguimiento</summary>
+          <p>Una oportunidad puede aparecer en varias causas; cada causa la cuenta una sola vez.</p>
+          <p>{Object.entries(counts.data.funnel.affectedByCause).map(([key,value]) => (funnelCauseNames[key] || key)+': '+value).join(' · ') || 'Sin bloqueos registrados.'}</p>
+        </details>
+      </Card>}
       <Card
         title="Seguimiento"
         className="opportunities-card"

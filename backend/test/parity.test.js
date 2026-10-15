@@ -40,7 +40,7 @@ function signal(strategy='TREND_PULLBACK',side='LONG'){
     f=features(96.5);Object.assign(f['15m'],{rangeLow:90,rangeHigh:110,recentLow:96,recentHigh:104});f['5m'].open=96;
     if(side==='SHORT')f=mirror(f);
     for(const frame of ['1h','4h'])Object.assign(f[frame],{ema20Slope:0,ema20:100,ema50:100,directionalEfficiency:0});
-    for(const [rsi,elapsed]of [[29,0],[28,1000],[23,2000],[30,3000],[30,18000]]){
+    for(const [rsi,elapsed]of [[31,0],[30,1000],[23,2000],[30,3000],[30,18000]]){
       f['5m'].rsi=side==='LONG'?rsi:100-rsi;op=strategies.detect(symbol,classify(f,policy),f,marketRow,policy,start+elapsed)[0];}
     now=start+120000;require('./micro-fixture').micro(f,start+1000,now,side);op=strategies.detect(symbol,classify(f,policy),f,marketRow,policy,now)[0];
   }
@@ -120,9 +120,8 @@ async function pair(t,strategy,side,patch,expected){
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
   test(`shared final strategy admission with mode-correct sizing: ${strategy} ${side}`,t=>pair(t,strategy,side,()=>{},true));
 const rejected={
-  HIGH_VOLATILITY:f=>{f.engine.market.features(symbol)['1h'].relativeAtrPercentile=85;},
   WRONG_SLOPE:f=>{f.engine.market.features(symbol)['15m'].ema20Slope=-.3;},
-  AMBIGUOUS_STRUCTURE:f=>{f.engine.market.features(symbol)['15m'].lowerHigh=true;},
+  CONTRARY_STRUCTURE:f=>{Object.assign(f.engine.market.features(symbol)['15m'],{higherLow:false,lowerHigh:true});},
   EMA_DISTANCE:f=>{const c=f.engine.market.features(symbol);c['5m'].close=c['15m'].ema20+c['15m'].atr*1.18;},
   GROSS_RR:f=>{f.op.referenceTarget=f.op.entryReference+(f.op.entryReference-f.op.stopPrice);f.op.targetCandidates=[f.op.referenceTarget];},
   NET_RR:f=>{f.op.executionLiquidity.expectedPrice=f.op.entryReference+.6;},
@@ -139,6 +138,12 @@ const rejected={
   TERMINAL_EPISODE:f=>{f.op.lifecycleTerminal=true;},
 };
 for(const [name,patch]of Object.entries(rejected))test(`same admission rejection: ${name}`,t=>pair(t,'TREND_PULLBACK','LONG',patch,false));
+for(const strategy of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT'])test('HIGH_VOLATILITY final admission remains shared: '+strategy+' '+side,t=>pair(t,strategy,side,f=>{f.engine.market.features(symbol)['1h'].relativeAtrPercentile=85;},true));
+test('ambiguous non-contrary Pullback final admission passes with reduced Score',t=>pair(t,'TREND_PULLBACK','LONG',f=>{f.engine.market.features(symbol)['15m'].lowerHigh=true;},true));
+test('neutral 4h final admission is shared',t=>pair(t,'TREND_PULLBACK','LONG',f=>{Object.assign(f.engine.market.features(symbol)['4h'],{ema20:100,ema50:100,ema20Slope:0,emaSeparationAtr:0,directionalEfficiency:.01});},true));
+test('strong opposite 4h final admission blocks both modes',t=>pair(t,'BREAKOUT','LONG',f=>{Object.assign(f.engine.market.features(symbol)['4h'],{ema20:98,ema50:101,ema20Slope:-.5,emaSeparationAtr:1.5,directionalEfficiency:.8});},false));
+test('MR HIGH_VOLATILITY continues to block both modes',t=>pair(t,'MEAN_REVERSION','LONG',f=>{f.engine.market.features(symbol)['1h'].relativeAtrPercentile=85;},false));
+
 test('same low Score rejection at the final authority',async t=>{
   const original=scoring.score;t.mock.method(scoring,'score',(...args)=>({...original(...args),score:1}));
   await pair(t,'TREND_PULLBACK','LONG',()=>{},false);

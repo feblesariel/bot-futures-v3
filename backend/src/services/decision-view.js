@@ -1,9 +1,10 @@
 const db = require('../models');
-const { Op, where: sqlWhere, json, fn, col } = require('sequelize');
+const { Op, where: sqlWhere, json } = require('sequelize');
 const { activeOpportunityWhere, isActiveOpportunity, ACTIVE_OPPORTUNITY_STATUSES } = require('./opportunity-lifecycle');
 const number = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 const strategyNames = { MEAN_REVERSION: 'Reversión a la media', TREND_PULLBACK: 'Pullback de tendencia', BREAKOUT: 'Ruptura', PAPER_TEST: 'Prueba PAPER' };
 const titles = { OPPORTUNITY_CREATED: 'Oportunidad creada', CONFIRMATION_STARTED: 'Confirmación iniciada', CONFIRMATION_CONFIRMED: 'Confirmación conseguida', CONFIRMATION_RESET: 'Confirmación perdida', SCORE_CALCULATED: 'Score calculado', SCORE_APPROVED: 'Score aprobado', RISK_APPROVED: 'Riesgo de cartera aprobado', REVALIDATION_APPROVED: 'Revalidación aprobada', OPPORTUNITY_EXPIRED: 'Oportunidad expirada', OPPORTUNITY_INVALIDATED: 'Oportunidad invalidada', OPPORTUNITY_REJECTED: 'Oportunidad descartada', OPPORTUNITY_EXECUTED: 'Entrada ejecutada', RSI_EXTREME_ARMED: 'Candidato RSI detectado', RSI_TRAIL_CHANGED: 'Trail RSI actualizado', RSI_SIGNAL_TRIGGERED: 'Recuperación RSI completada', RSI_EXTREME_EXPIRED: 'Candidato RSI expirado' };
+Object.assign(titles,{STRATEGY_VIABILITY_APPROVED:'Viabilidad estratégica aprobada',ECONOMICS_APPROVED:'Economics aprobados',EXECUTION_APPROVED:'Ejecución habilitada'});
 const resultNames = { REJECTED_LOW_SCORE: 'Puntuación insuficiente', REJECTED_SETUP_NO_LONGER_VALID: 'Confirmación perdida', INVALIDATED: 'Señal invalidada', REJECTED_SPREAD: 'Diferencia de compra y venta fuera de límite', REJECTED_FUNDING: 'Tasa de financiación fuera de límite', COOLDOWN: 'Contrato en período de espera', REJECTED_STALE: 'Datos de mercado desactualizados', REJECTED_REGIME: 'Régimen incompatible', REJECTED_CAPITAL: 'Capital insuficiente', REJECTED_CORRELATION: 'Correlación fuera de límite', REJECTED_MAX_POSITIONS: 'Máximo de posiciones', REJECTED_EXECUTION_LIQUIDITY: 'Liquidez insuficiente para la orden', REJECTED_EXECUTION: 'Incidencia durante la ejecución', EXECUTED: 'Ejecutada', EXPIRED: 'Expirada', DETECTED: 'En evaluación', CONFIRMING: 'Confirmando', READY: 'Lista', WATCHING: 'En seguimiento', SCORE_BELOW_THRESHOLD: 'En evaluación' };
 function presentationText(value) {
   return String(value || '').replace(/[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+/g, code => resultNames[code] || 'condición de seguridad')
@@ -27,6 +28,9 @@ titles.EVALUATION_STARTED = 'Evaluación final iniciada';
 Object.assign(titles, { SCORE_RECALCULATED: 'Score recalculado', SCORE_BELOW_THRESHOLD: 'Score insuficiente: continúa en evaluación', POST_TERMINAL_EVIDENCE: 'Evidencia posterior al resultado' });
 Object.assign(resultNames, { REJECTED_INSUFFICIENT_CAPITAL: 'Capital insuficiente', REJECTED_RISK: 'Riesgo bloqueado', REJECTED_RISK_BUDGET: 'Presupuesto de riesgo insuficiente', REJECTED_DIRECTIONAL_RISK: 'Límite de riesgo por dirección', REJECTED_STRATEGY_RISK: 'Límite de riesgo por estrategia', REJECTED_SYMBOL_CONCENTRATION: 'Concentración por contrato', REJECTED_INSUFFICIENT_MEANINGFUL_RISK: 'Riesgo autorizado insuficiente', REJECTED_LOW_RR: 'R:R insuficiente', REJECTED_LIQUIDATION_SAFETY: 'Margen de seguridad de liquidación insuficiente', REJECTED_EXTERNAL_POSITION_CONFLICT: 'Conflicto con posición externa', REJECTED_EXCHANGE_FILTER: 'Restricción del contrato', REJECTED_POST_FILL_RISK: 'Incidencia de riesgo después del fill' });
 Object.assign(resultNames, {
+  PULLBACK_STRUCTURE_FEATURES_INCOMPLETE:'Features estructurales 15m incompletas',
+  PRIMARY_DIRECTION_INVALID:'Dirección principal 1h insuficiente',HTF_STRONGLY_OPPOSED:'Oposición fuerte de 4h',CONTEXT_FEATURES_INCOMPLETE:'Contexto direccional incompleto',
+  PULLBACK_LOCAL_MOMENTUM_CONTRARY:'Pendiente 15m claramente contraria',PULLBACK_STRUCTURE_CONTRARY:'Estructura 15m exclusivamente contraria',
   PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED: 'El impulso de 15m todavía no acompaña la tendencia',
   PULLBACK_STRUCTURE_AMBIGUOUS: 'La estructura de 15m es contradictoria',
   NET_RISK_REWARD_INSUFFICIENT: 'Beneficio neto insuficiente después de costos',
@@ -96,7 +100,7 @@ function checklist(op, timeline) {
   const riskKey = { REJECTED_INSUFFICIENT_CAPITAL: 'capital', REJECTED_CORRELATION: 'correlation', REJECTED_MAX_POSITIONS: 'maxPositions' }[op.status];
   if (riskKey) failed.set(riskKey, terminalReason(op) || resultNames[op.status]);
   if (op.status === 'INVALIDATED' && op.decisionHistory?.terminal?.code === 'INVALIDATED') failed.set('revalidation', terminalReason(op));
-  const labels = { regime: 'Régimen compatible', setup: 'Setup', recovery: op.strategy === 'BREAKOUT' ? 'Ruptura vigente' : 'Recovery', momentum: 'Momentum', volume: 'Volumen', structure: 'Estructura', candleMomentum: 'Vela / momentum', confirmation: 'Confirmación temporal', score: 'Score mínimo', cooldown: 'Cooldown', freshness: 'Datos frescos', spread: 'Spread', funding: 'Funding', risk: 'Riesgo autorizado', capital: 'Capital', correlation: 'Correlación', maxPositions: 'Máximo de posiciones', revalidation: 'Revalidación' };
+  const labels = { strategyViability:'Viabilidad estratégica',economics:'Economics con cantidad final',execution:'Controles de ejecución',regime: 'Régimen compatible', setup: 'Setup', recovery: op.strategy === 'BREAKOUT' ? 'Ruptura vigente' : 'Recovery', momentum: 'Momentum', volume: 'Volumen', structure: 'Estructura', candleMomentum: 'Vela / momentum', confirmation: 'Confirmación CLOSED 1m', score: 'Score mínimo', cooldown: 'Cooldown', freshness: 'Datos frescos', spread: 'Spread', funding: 'Funding', risk: 'Riesgo autorizado', capital: 'Capital', correlation: 'Correlación', maxPositions: 'Máximo de posiciones', revalidation: 'Revalidación' };
   return Object.entries(labels).map(([key, label]) => ({ key, label, state: failed.has(key) ? 'FAIL' : passed.has(key) ? 'PASS' : 'NOT_EVALUATED', reason: failed.get(key) || (passed.has(key) ? 'Evaluación aprobada y persistida.' : 'No evaluado / sin evidencia persistida.'),
     ...(key === 'score' ? { value: observedScore(op), threshold: number(evaluationPolicy(op)?.minScore) } : {}) }));
 }
@@ -145,17 +149,11 @@ function queryWhere(bot, query = {}) {
 }
 async function opportunitiesCounts(bot) {
   bot = await require('./measurement').measurementContext(bot);
-  // Read-only product projection. Group in SQL instead of loading history.
-  const groups = await db.Opportunity.findAll({
-    attributes: ['status', [fn('COUNT', col('id')), 'total']],
-    where: queryWhere(bot, { status: 'all' }), group: ['status'], raw: true,
-  });
+  const funnel = require('./opportunity-funnel');
+  const episodes = await db.Opportunity.findAll({attributes:funnel.projection(require('sequelize').literal),where:queryWhere(bot,{status:'all'}),raw:true});
   const counts = { active: 0, executed: 0, notExecuted: 0 };
-  for (const group of groups) {
-    const key = isActiveOpportunity(group) ? 'active' : group.status === 'EXECUTED' ? 'executed' : 'notExecuted';
-    counts[key] += Number(group.total);
-  }
-  return { ...counts, mode: bot.mode, settlementAsset: bot.settlementAsset, capturedAt: new Date().toISOString() };
+  for (const episode of episodes) counts[isActiveOpportunity(episode)?'active':episode.status==='EXECUTED'?'executed':'notExecuted']++;
+  return { ...counts, funnel:funnel.aggregate(episodes), mode: bot.mode, settlementAsset: bot.settlementAsset, capturedAt: new Date().toISOString() };
 }
 async function orderedOpportunities(where,pagination={}) {
   // MySQL filesort must never carry historical JSON documents of several MB.

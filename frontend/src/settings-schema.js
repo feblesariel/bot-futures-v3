@@ -153,15 +153,15 @@ export const futuresFields = {
     "Un intervalo mayor reduce consultas; uno menor actualiza más seguido.",
   ),
   symbolCooldownMinutes: field(
-    "Espera entre operaciones",
-    "Tiempo de espera antes de volver a operar el mismo contrato.",
+    "Espera tras cierre sin protección",
+    "Espera tras STOP_LOSS u otros cierres: 20 min de fábrica. Tras TAKE_PROFIT, TRAILING_STOP, PROTECTED_STOP o BREAK_EVEN se aplica un máximo de 10 min.",
     "min",
     "Mayor o igual que 0",
     "Aumentarlo espacia las entradas sobre un mismo contrato.",
   ),
   opportunityTtlMinutes: field(
     "Vigencia de una señal",
-    "Vigencia desde la detección original, sin renovación por revalidar. Un valor cero usa la referencia de cinco minutos del runtime.",
+    "Vigencia desde la detección original, sin renovar al revalidar. Default experimental: ocho minutos. Cero usa esa referencia del runtime.",
     "min",
     "Mayor que 0",
     "Una vigencia mayor conserva señales más tiempo, siempre con revalidación.",
@@ -238,23 +238,23 @@ export const futuresFields = {
     "Aumentarlo conserva más peso en datos antiguos.",
   ),
   regimeMinSeparationAtr: field(
-    "Separación mínima de tendencia",
-    "Separación mínima normalizada por volatilidad para validar el contexto.",
+    "Separación mínima de tendencia 1h",
+    "Separación EMA20/50 en ATR de 1h necesaria para validar la dirección principal.",
     "ATR",
     "0 a 1",
     "Aumentarlo exige una tendencia más definida.",
   ),
   regimeMinEfficiency: field(
-    "Eficiencia mínima de tendencia",
-    "Consistencia del movimiento necesaria para considerar un contexto de tendencia.",
+    "Eficiencia mínima de tendencia 1h",
+    "Eficiencia direccional 1h necesaria para validar tendencia. 4h neutral reduce calidad y no bloquea.",
     "coeficiente",
     "0 a 1",
     "Aumentarlo exige movimientos menos erráticos.",
   ),
   regimeMinTimeframeEfficiency: field(
-    "Eficiencia mínima por timeframe",
-    "Piso individual de 1h y 4h para Retroceso en tendencia y Ruptura de rango. La reversión a la media conserva su contexto RANGE.",
-    "coeficiente", "0,10 a 1", "Aumentarlo exige más dirección en ambos timeframes.",
+    "Eficiencia mínima principal 1h",
+    "Piso de eficiencia 1h para Pullback y Breakout junto con la eficiencia mínima de régimen. 4h aporta contexto y sólo veta oposición fuerte.",
+    "coeficiente", "0,10 a 1", "Aumentarlo exige más dirección en el timeframe principal 1h.",
   ),
   dynamicScoreEnabled: field(
     "Evaluación adaptativa",
@@ -289,14 +289,14 @@ const strategyMetadata = {
   minVolumeRatio: ["Referencia de calidad de volumen", "Referencia del volumen para Score. El piso obligatorio de participación se configura por separado.", "number", "veces"],
   minParticipationRatio: ["Participación mínima", "Piso obligatorio del volume pace respecto del volumen medio 5m; usa la última vela cerrada si la actual aún no es fiable.", "number", "veces"],
   minVolumePaceElapsedSeconds: ["Observación mínima del volumen", "Tiempo de la vela 5m necesario para usar su volume pace; antes se utiliza evidencia de la última vela cerrada.", "number", "s"],
-  requireStructuralSwing: ["Exigir HL/LH confirmado", "Exige Higher Low para LONG o Lower High para SHORT. Desactivarlo no habilita por sí solo el fallback EMA50 ni elimina la estructura exclusiva obligatoria.", "boolean", "activado / desactivado"],
-  requireLocalMomentumAlignment: ["Exigir pendiente EMA20 15m alineada", "LONG exige pendiente EMA20 15m positiva; SHORT, negativa. Obligatorio en la policy actual; la pendiente 5m sólo es telemetría.", "boolean", "activado / desactivado"],
-  requireUnambiguousStructure: ["Exigir estructura HL/LH exclusiva", "LONG exige Higher Low sin Lower High simultáneo; SHORT exige Lower High sin Higher Low. Obligatorio en la policy actual.", "boolean", "activado / desactivado"],
-  allowEma50StructureFallback: ["Permitir estructura alternativa EMA50", "Autoriza el fallback direccional EMA50 cuando falta el swing exigido. No omite los demás requisitos estructurales; desactivado por defecto.", "boolean", "activado / desactivado"],
+  requireStructuralSwing: ["Estructura favorable como calidad", "Campo legacy conservado por compatibilidad. La estructura favorable puntúa calidad; sólo la estructura exclusivamente contraria bloquea.", "boolean", "activado / desactivado"],
+  requireLocalMomentumAlignment: ["Pendiente EMA20 15m como calidad", "Campo legacy conservado por compatibilidad. Slope 15m débil penaliza Score; sólo pendiente claramente contraria bloquea. La pendiente 5m sólo es telemetría.", "boolean", "activado / desactivado"],
+  requireUnambiguousStructure: ["Estructura HL/LH como calidad", "Campo legacy conservado por compatibilidad. HL/LH exclusivo favorable suma calidad. Ambos o ninguno permiten continuar con menor Score; el exclusivo contrario bloquea.", "boolean", "activado / desactivado"],
+  allowEma50StructureFallback: ["Compatibilidad estructural EMA50", "Campo legacy conservado por compatibilidad; EMA50 ya no funciona como gate alternativo obligatorio.", "boolean", "activado / desactivado"],
   minPullbackDepthAtr: ["Profundidad mínima del retroceso", "Corrección mínima observada antes del recovery, normalizada por ATR15m.", "number", "ATR15m"],
   minPullbackDurationSeconds: ["Duración mínima del retroceso", "Tiempo mínimo observado entre el inicio del pullback y su recovery posterior.", "number", "s"],
   confirmationMode: ["Fuente de evaluación de señal", "Selecciona evaluación continua o vela 5m cerrada para el setup. La opción estructural también usa evaluación continua. La confirmación 1m canónica sigue siendo obligatoria.", "enum", "opción"],
-  confirmationSeconds: ["Persistencia mínima del setup", "Debounce de condiciones válidas, en paralelo con la evidencia 1m. El tiempo transcurrido por sí solo nunca autoriza la entrada.", "number", "s"],
+  confirmationSeconds: ["Confirmación temporal legacy", "Campo legacy sin espera adicional. Una estructura CLOSED 1m válida y el trigger actual confirman; el tiempo por sí solo nunca autoriza la entrada.", "number", "s"],
   maxCompression: ["Compresión máxima del rango", "Máximo cociente entre la amplitud media de las últimas 5 velas y las 15 anteriores del rango previo 20×15m.", "number", "coeficiente"],
   minExtensionAtr: ["Extensión mínima de ruptura", "Distancia mínima más allá del nivel roto en ATR5m. También delimita la zona de retest; se revalida antes de entrar.", "number", "ATR5m"],
   maxExtensionAtr: ["Extensión máxima de ruptura", "Máxima distancia desde el nivel roto en ATR5m. Distinta de la amplitud de la vela: >2 ATR exige retest/reclaim, no rechazo absoluto.", "number", "ATR5m"],
@@ -316,7 +316,7 @@ const strategyMetadata = {
   trailMed: ["Recuperación RSI descriptiva intermedia", "Referencia en puntos RSI para un extremo intermedio; no exige recuperar esta cantidad para entrar.", "number", "puntos RSI"],
   trailMax: ["Recuperación RSI descriptiva máxima", "Referencia en puntos RSI para un extremo profundo; no exige recuperar esta cantidad para entrar.", "number", "puntos RSI"],
   extremeValidityMinutes: ["Vigencia del extremo RSI", "Edad máxima desde el arming original. Un extremo más profundo renueva la evidencia micro, sin renovar esta vigencia.", "number", "min"],
-  cooldownMinutes: ["Espera RSI tras cierre", "Espera del estado RSI tras cerrar una posición del contrato, de cualquier estrategia, antes de armar otro extremo MR. Cero usa la espera global.", "number", "min"],
+  cooldownMinutes: ["Espera RSI legacy", "Fallback legacy del estado RSI de cualquier estrategia. Comparte el cooldown del símbolo: protegido máximo 10 min; STOP_LOSS espera global, 20 min de fábrica.", "number", "min"],
   maxRangePositionLong: ["Posición máxima en rango LONG", "Máxima fracción (precio − mínimo) / amplitud para LONG. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
   minRangePositionShort: ["Posición mínima en rango SHORT", "Mínima fracción (precio − mínimo) / amplitud para SHORT. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
   stopAtrBuffer: ["Margen del Stop Loss", "Buffer ATR15m añadido al swing TP/MR o nivel roto BO. MR conserva además su distancia mínima canónica.", "number", "ATR15m"],
@@ -340,12 +340,12 @@ export const strategySections = [
 ];
 export const strategyFlowHelp = {
   TREND_PULLBACK: "Recovery válido → vela 1m cerrada direccional → ruptura de su high/low → revalidación. La pendiente EMA20 5m sólo es telemetría.",
-  BREAKOUT: "Ruptura → acceptance 1m o retest/reclaim → revalidación. Si la vela 5m conocida supera 2 ATR, se exige retest/reclaim. El debounce no confirma por sí solo.",
+  BREAKOUT: "Ruptura → acceptance 1m o retest/reclaim → revalidación. Si la vela 5m conocida supera 2 ATR, se exige retest/reclaim. Una acceptance válida no exige otra confirmación temporal.",
   MEAN_REVERSION: "RSI arma el extremo en RANGE; una vela 1m cerrada y la ruptura de su high/low confirman la reversión de precio. RSI recovery es descriptiva. Target: midpoint del rango congelado.",
 };
 export function strategyEntries(name, policy, include = () => true) {
   return Object.entries(policy)
-    .filter(([key]) => !(name === "MEAN_REVERSION" && ["targetR", "safetyTargetR", "weakTrendAllowed"].includes(key)) && include(key))
+    .filter(([key]) => !["requireStructuralSwing", "requireLocalMomentumAlignment", "requireUnambiguousStructure", "allowEma50StructureFallback", "confirmationSeconds", "cooldownMinutes"].includes(key) && !(name === "MEAN_REVERSION" && ["targetR", "safetyTargetR", "weakTrendAllowed"].includes(key)) && include(key))
     .sort(([ka, a], [kb, b]) => ka === "enabled" ? -1 : kb === "enabled" ? 1 : Number(typeof b === "boolean") - Number(typeof a === "boolean"));
 }
 export function strategyField(key, value, name) {
@@ -353,7 +353,7 @@ export function strategyField(key, value, name) {
   if (!definition) return {label: `Parámetro no reconocido (${key})`, description: "Campo inesperado sin metadata verificada. No se puede editar desde esta pantalla.", unit: "—", type: typeof value, explicit: false, readOnly: true};
   const [label, description, type, unit] = definition;
   return {...field(label, description, unit, "", "", key === "partialFraction" ? 100 : 1), type,
-    readOnly: ["requireLocalMomentumAlignment", "requireUnambiguousStructure"].includes(key)};
+    readOnly: ["requireStructuralSwing", "requireLocalMomentumAlignment", "requireUnambiguousStructure", "allowEma50StructureFallback", "confirmationSeconds", "cooldownMinutes"].includes(key)};
 }
 export const rootSections = {
   risk: ["maxRiskPerTradePct", "maxTotalOpenRiskPct", "maxOpenPositions", "maxLeverage"],

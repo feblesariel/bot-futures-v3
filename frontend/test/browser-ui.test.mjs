@@ -278,7 +278,7 @@ test(
                     LTCUSDT:{name:'UNCERTAIN',volatility:'HIGH_VOLATILITY'}};
                 }
                 if (u.pathname === "/api/decision-opportunities/counts")
-                  value = { active: 2, executed: 14, notExecuted: 38 };
+                  value = { active: 2, executed: 14, notExecuted: 38, funnel:{stages:{detected:54,watching:40,confirmed:26,scorePass:23,strategyViabilityPass:22,riskPass:20,economicsPass:17,executionPass:16,executed:14},terminalCauses:{regime:10,score:8,structure:6,ttl:8,economics:4,risk:2},affectedByCause:{momentum:11,score:8},activeBlockers:{score:1}} };
                 if (u.pathname === "/api/engine/start") {
                   let body='';for await(const chunk of req)body+=chunk;
                   startConfirmations.push(JSON.parse(body));
@@ -581,6 +581,8 @@ test(
         if(route==='/history')await until('document.querySelectorAll(".history-card tbody tr").length===20');
         if(route==='/opportunities') {
           await until('document.querySelectorAll("main tbody tr").length===1');
+          assert.equal(await evaluate('[...document.querySelectorAll(".metric > span")].filter(e=>e.textContent==="Detectadas").length'),1);
+          assert.ok(await evaluate('document.body.innerText.includes("Flujo de oportunidades") && document.body.innerText.includes("Régimen: 10") && document.body.innerText.includes("TTL: 8")'));
           const previousRequests=opportunityRequests.length;
           f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();
           for(let i=0;i<100&&opportunityRequests.length===previousRequests;i++)await pause(100);
@@ -597,7 +599,7 @@ test(
         if(route==='/configuration') {
           await until('document.querySelectorAll("details").length>0');
           await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');
-          assert.deepEqual(await evaluate('[...document.querySelectorAll("input")].filter(e=>e.getAttribute("aria-label")==="Score mínimo de la estrategia").map(e=>Number(e.value)).sort((a,b)=>a-b)'),[58,58,60]);
+          assert.deepEqual(await evaluate('[...document.querySelectorAll("input")].filter(e=>e.getAttribute("aria-label")==="Score mínimo de la estrategia").map(e=>Number(e.value)).sort((a,b)=>a-b)'),[55,55,56]);
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").value'),'10');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").max'),'60');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").value'),'5000000');

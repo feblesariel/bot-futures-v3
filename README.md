@@ -4,7 +4,7 @@ Sistema exclusivo de Binance USD-M Futures: contexto válido, setup real, trigge
 
 El producto tiene una sola policy estratégica actual. `npm run setup` / `npm run db:init` crean directamente los defaults documentados aquí; no hay versiones estratégicas seleccionables ni pasos de migración. En Configuración → Estrategias se editan los parámetros de Retroceso en tendencia, Reversión a la media y Ruptura de rango mediante **Guardar cambios**. Cada posición conserva su `policySnapshot` efectivo y su fingerprint: modificar la configuración no altera retroactivamente las posiciones abiertas. Historial y Learning conservan sus contextos de medición, estrategia, régimen, dirección y PAPER/LIVE.
 
-Configuración muestra metadata explícita y unidades para cada campo visible; los nombres de formulario identifican su path completo en la policy. Los requisitos TP `requireLocalMomentumAlignment` (pendiente EMA20 **15m** alineada) y `requireUnambiguousStructure` (HL/LH exclusivo) son obligatorios y se muestran en sólo lectura. La confirmación temporal es debounce: BO requiere acceptance o retest/reclaim, TP micro continuación y MR reversión de precio; los controles de recuperación RSI MR son referencias descriptivas. MR no ofrece `targetR` ni un objetivo de seguridad sin uso: su target es el midpoint congelado. Reinversión ofrece únicamente automática o desactivada, conforme a la validación vigente. Los modelos del algorithm contract y Shadow no tienen controles estratégicos. Cambiar labels/descripciones no cambia el fingerprint ni los defaults.
+Configuración muestra metadata explícita y unidades para cada campo visible. Los flags estructurales TP, confirmationSeconds y cooldownMinutes RSI legacy se conservan por compatibilidad, pero se ocultan como controles: estructura/slope débiles puntúan, CLOSED 1m con trigger actual confirma y el cooldown es compartido por símbolo. MR usa midpoint congelado. El algorithm contract identifica las reglas obligatorias; no agrega controles Shadow.
 
 ## Inicio rápido
 
@@ -188,22 +188,22 @@ Antes de un POST LIVE de ENTRY, `prepareEntryAdmission` relee ownership, Decisio
 
 | Régimen | Condiciones actuales |
 | --- | --- |
-| TREND_UP | EMA20 > EMA50 en 1h/4h, ambas pendientes EMA20 positivas y calidad suficiente |
-| TREND_DOWN | EMA20 < EMA50 en 1h/4h, ambas pendientes negativas y calidad suficiente |
-| RANGE | Sin tendencia alineada, pendientes absolutas < 0,25% en 1h y < 0,5% en 4h, percentil ATR < 85 |
-| UNCERTAIN | Contexto incompleto/desalineado o tendencia con evidencia débil |
+| TREND_UP | EMA20 > EMA50 y slope positivo en 1h, separación/eficiencia principal suficientes, sin oposición fuerte 4h |
+| TREND_DOWN | EMA20 < EMA50 y slope negativo en 1h, separación/eficiencia principal suficientes, sin oposición fuerte 4h |
+| RANGE | Sin tendencia principal válida ni veto fuerte, pendientes absolutas < 0,25% en 1h y < 0,5% en 4h, percentil ATR < 85 |
+| UNCERTAIN | Contexto incompleto, dirección principal débil fuera de RANGE u oposición fuerte 4h |
 
 La pendiente compara EMA20 actual con cuatro velas atrás. La claridad actual usa:
 
-`separación = promedio de abs(EMA20 − EMA50) / ATR en 1h y 4h`
+`separaciónTF = abs(EMA20 − EMA50) / ATR del timeframe`
 
-`eficiencia = promedio de eficiencia direccional en 1h y 4h`
+`eficienciaTF = desplazamiento neto / suma de movimientos absolutos de cierre en 21 velas`
 
-`calidad = 50 × separación / (1 + separación) + 50 × eficiencia`
+`calidadTF = 50 × separaciónTF / (1 + separaciónTF) + 50 × eficienciaTF`
 
-La eficiencia es desplazamiento neto dividido por suma de movimientos absolutos de cierre sobre las últimas 21 velas. Calidad queda en 0–100. Una tendencia pasa a UNCERTAIN si separación < **0,20 ATR** o eficiencia < **0,20**. Confidence es esa calidad para contextos válidos; en UNCERTAIN se limita a 40 y con features incompletas vale 0.
+La dirección principal **1h** requiere separación ≥ **0,20 ATR**, eficiencia ≥ **max(0,20 de régimen; 0,10 del piso principal)** y slope con signo favorable. Las features 1h/4h deben seguir completas y frescas. En TREND, regimeQuality = 0,80 × calidad1h + 0,20 × contexto4h: contexto4h usa su calidad si EMA/slope acompañan, o 25 si es neutral/débil/incierto sin oposición fuerte. RANGE/UNCERTAIN usan la media de ambas calidades; UNCERTAIN limita confidence a 40, e incompleto vale 0.
 
-Pullback y Breakout requieren además eficiencia direccional individual **1h ≥ 0,10 y 4h ≥ 0,10**. El promedio sigue requiriendo 0,20 y la separación media 0,20 ATR; EMA20/50 y pendientes permanecen alineadas. Este gate estratégico no cambia la clasificación de régimen ni el ranking del Watch y no se aplica a Mean Reversion. La evidencia utilizada se guarda en `featuresSnapshot.viabilityEvidence` y en la revalidación final.
+Para LONG, 4h veta sólo si EMA20 < EMA50, slope ≤ −0,25%, separación ≥ 0,40 ATR, eficiencia ≥ 0,35 y calidad4h ≥ 40 simultáneamente. SHORT aplica el espejo. Son referencias obligatorias del algorithm contract, reutilizando indicadores existentes. 4h neutral/débil/incierta sin ese veto permite evaluar y reduce calidad. Clasificación y admisión final comparten esta autoridad. regimeMinTimeframeEfficiency conserva su nombre por compatibilidad, pero se aplica a **1h**.
 
 **Confidence mide claridad/calidad del contexto; no es probabilidad de ganar.**
 
@@ -224,7 +224,7 @@ Por defecto el percentil compara **ATR relativo (ATR/precio)** actual con hasta 
 | TREND_DOWN | Trend Pullback SHORT; Breakout SHORT |
 | UNCERTAIN | Ninguna |
 
-Cada estrategia debe estar habilitada. HIGH_VOLATILITY bloquea Pullback/Breakout en el selector. Mean Reversion sólo se selecciona en RANGE y **su validación también rechaza HIGH_VOLATILITY**: ninguna de las tres puede ejecutar una nueva entrada en ese contexto.
+Cada estrategia debe estar habilitada. **HIGH_VOLATILITY permite Trend Pullback y Breakout** con dirección 1h válida y sin veto fuerte 4h. Continúan setup, micro, stop, RR, economics, Score, Risk y ejecución. La volatilidad influye en calidad y conserva el multiplicador financiero existente. Mean Reversion permanece bloqueada en HIGH_VOLATILITY, evitando reversión contra expansión direccional. UNCERTAIN no habilita estrategias.
 
 ## 7. Mean Reversion
 
@@ -233,22 +233,22 @@ RSI detecta el extremo y arma un episodio; el precio dispara la entrada. Flujo: 
 | Parámetro | Valor de fábrica |
 | --- | --- |
 | RSI | Período 14 sobre 5m |
-| Sobrecompra / sobreventa | ≥ 72 / ≤ 28 |
+| Sobrecompra / sobreventa | ≥ 70 / ≤ 30 |
 | RSI dinámico | Activado |
-| SHORT medio / extremo | ≥ 77 / ≥ 82 |
-| LONG medio / extremo | ≤ 23 / ≤ 18 |
+| SHORT medio / extremo | ≥ 75 / ≥ 80 |
+| LONG medio / extremo | ≤ 25 / ≤ 20 |
 | Recuperación normal / media / extrema | 5 / 7 / 9 puntos de RSI |
 | Recuperación fija si dinámico está desactivado | 5 puntos de RSI |
 | Vigencia del extremo | 15 minutos desde armado |
-| Cooldown tras cierre | 20 minutos |
+| Cooldown compartido | 10 min protegido/beneficio; STOP_LOSS 20 min de fábrica |
 | Buffer de stop | 0,35 × ATR15m |
 | Target | Midpoint del rango válido: `(rangeLow + rangeHigh) / 2` |
 
 En LONG guarda RSI mínimo; en SHORT, máximo. Un extremo más profundo actualiza evidencia sin renovar la vigencia original. Los trails dinámicos 5/7/9 se conservan para descripción/calidad; no autorizan una operación.
 
-Después del extremo espera una vela 1m completamente cerrada cuya apertura sea posterior o igual al armado. Debe ser alcista LONG o bajista SHORT. Guarda su high/low; sólo un precio ejecutable actual que supere/perfore ese trigger puede avanzar. El debounce existente de 15 segundos se conserva, pero por sí solo no confirma. La vigencia RSI original es distinta del TTL de Opportunity.
+Después del extremo espera una vela 1m completamente cerrada cuya apertura sea posterior o igual al armado. Debe ser alcista LONG o bajista SHORT. Guarda su high/low; sólo un precio ejecutable actual que supere/perfore ese trigger puede avanzar. No se exige otra espera temporal después de esa confirmación. La vigencia RSI original es distinta del TTL de Opportunity.
 
-Mean Reversion exige además `rangePosition = (precio5m actual − rangeLow15m) / (rangeHigh15m − rangeLow15m)`. Rango y números deben ser válidos, con amplitud positiva. **LONG ≤ 0,35; SHORT ≥ 0,65**; el precio debe permanecer dentro del rango. Es un HARD viability gate, no otra penalización de Score. Se recalcula inmediatamente antes de ejecutar y guarda `rangeLow`, `rangeHigh`, `rangePosition` y timestamp en la evidencia final, conservando el timestamp original del candidato RSI.
+Mean Reversion exige además `rangePosition = (precio5m actual − rangeLow15m) / (rangeHigh15m − rangeLow15m)`. Rango y números deben ser válidos, con amplitud positiva. **LONG ≤ 0,40; SHORT ≥ 0,60**; el precio debe permanecer dentro del rango. Es un HARD viability gate, no otra penalización de Score. Se recalcula inmediatamente antes de ejecutar y guarda `rangeLow`, `rangeHigh`, `rangePosition` y timestamp en la evidencia final, conservando el timestamp original del candidato RSI.
 
 Con extremos recientes de las cinco velas 15m anteriores a la última:
 
@@ -274,9 +274,9 @@ Régimen incompatible, rango nuevo, invalidación estructural o expiración term
 
 ## 8. Trend Pullback
 
-La admisión exige impulso local **EMA20 slope15m > 0 para LONG y < 0 para SHORT**; cero no está alineado. La estructura 15m debe ser exclusiva: LONG requiere Higher Low y no Lower High; SHORT requiere Lower High y no Higher Low. Ambos requisitos son obligatorios en la policy actual (`requireLocalMomentumAlignment` y `requireUnambiguousStructure`), sin cambiar régimen, Score, pivots ni los demás parámetros.
+La admisión conserva tendencia → corrección → recuperación → continuación. Estructura 15m **favorable exclusiva** (HL LONG sin LH; LH SHORT sin HL) aporta bonus fuerte de Score. **Ambos flags o ninguno** son ambigüedad no contraria y permiten continuar con menor calidad; un **swing exclusivamente contrario** rechaza (PULLBACK_STRUCTURE_CONTRARY). No se exige fallback EMA50.
 
-Se verifican durante confirmación, aprobación y revalidación final con las features hidratadas frescas. Una pérdida temporal de alineación/estructura reinicia la confirmación conservando la misma tesis e identidad de Opportunity mientras sigan vigentes su estructura y TTL. `viabilityEvidence.setup` conserva pendiente, alineación, ambos flags estructurales, exclusividad y timestamps; los motivos son `PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED` y `PULLBACK_STRUCTURE_AMBIGUOUS`.
+Slope EMA20 15m favorable fuerte mejora calidad; débil, cero o apenas adverso penaliza momentum. Se rechaza si slope × signoDirección < −0,05%, o si no es numérico (PULLBACK_LOCAL_MOMENTUM_CONTRARY). Se verifica en detección y admisión final con features frescas. viabilityEvidence.setup conserva slope, ambos flags, exclusividad, oposición y rol de calidad. Los cuatro flags TP legacy no reactivan los gates anteriores ni modifican snapshots de posiciones abiertas.
 
 La detección inicial usa el contexto 15m correspondiente. En aprobación y revalidaciones pre-entry, incluida la última comprobación antes del POST LIVE, la distancia se calcula como `abs(currentExecutablePrice - EMA20_15m) / ATR15m`, usando la referencia actual 5m que también actualiza `entryReference`. EMA20 y ATR se conservan tal como fueron calculados en el contexto 15m hidratado: no se proyectan con un precio aislado. Si la distancia supera 1,00 ATR, se rechaza con `REJECTED_SETUP_NO_LONGER_VALID` y no se envía el POST.
 
@@ -286,13 +286,13 @@ Busca corrección y recuperación a favor de tendencia. **Sí exige un retroceso
 
 | Condición | Regla de fábrica |
 | --- | --- |
-| Tendencia 1h/4h | TREND_UP LONG; TREND_DOWN SHORT |
-| Estructura 15m | Higher Low LONG; Lower High SHORT |
+| Tendencia principal 1h | TREND_UP LONG; TREND_DOWN SHORT; 4h como contexto/veto fuerte |
+| Estructura 15m | Favorable suma calidad; ambigua penaliza; exclusivamente contraria rechaza |
 | Distancia absoluta pre-entry del precio ejecutable a EMA20 15m | ≤ 1,00 × ATR15m |
-| Profundidad observada de corrección | ≥ 0,40 × ATR15m |
-| Duración hasta recuperación | ≥ 30 segundos; recuperación posterior al inicio |
+| Profundidad observada de corrección | ≥ 0,30 × ATR15m |
+| Duración hasta recuperación | ≥ 15 segundos; recuperación posterior al inicio |
 | Vigencia de recuperación | Máximo 10 minutos desde el evento real |
-| EMA50 como fallback estructural | Desactivado; swing estructural requerido |
+| Slope EMA20 15m | Débil penaliza calidad; claramente contrario rechaza |
 | Precio 5m frente a EMA20 5m | Por encima LONG; por debajo SHORT |
 | ROC5 | Positivo LONG; negativo SHORT |
 | RSI14 5m | Referencia de calidad: 48 LONG / 52 SHORT; no bloquea por sí solo |
@@ -300,7 +300,7 @@ Busca corrección y recuperación a favor de tendencia. **Sí exige un retroceso
 | Stop | Extremo reciente 15m con buffer 0,45 ATR; al menos 1 ATR desde entrada |
 | Target | 2,0R |
 
-Higher Low compara mínimos de las cinco velas anteriores a la última con las cinco precedentes; Lower High compara máximos. El cierre 15m debe seguir del lado válido del extremo reciente. Si se autoriza fallback y se desactiva exigir swing, EMA50 puede suplirlo estando del lado favorable.
+Higher Low compara mínimos de las cinco velas anteriores a la última con las cinco precedentes; Lower High compara máximos. El cierre 15m debe seguir del lado válido del extremo reciente. Stop estructural, proximidad máxima y recovery son hard viability; ausencia de swing perfecto sólo reduce calidad.
 
 Mide corrección desde un extremo local observado y exige recuperación posterior de precio/momentum. Descarta traza ante gap de observación > 5 minutos o al cumplir 4 horas desde inicio de corrección. Una profundización nueva exige una recuperación posterior válida.
 
@@ -308,7 +308,7 @@ Mide corrección desde un extremo local observado y exige recuperación posterio
 
 `stop SHORT = max(máximo reciente + 0,45 × ATR15m, entrada + ATR15m)`
 
-Después de RECOVERY_VALID, Trend Pullback espera una vela 1m CLOSED direccional posterior a recovery y guarda high LONG / low SHORT. Sólo la ruptura con precio ejecutable actual confirma MICRO_CONTINUATION. Revalida régimen, eficiencia 1h/4h, separación EMA, slopes 1h/4h/15m, pullback, distancia EMA, HL/LH, ROC, Score, economics, liquidez y Risk. EMA20 slope5m es exclusivamente telemetría: no es hard gate.
+Después de RECOVERY_VALID, Trend Pullback espera una vela 1m CLOSED direccional posterior a recovery y guarda high LONG / low SHORT. Sólo la ruptura con precio ejecutable actual confirma MICRO_CONTINUATION. Revalida dirección/eficiencia/separación 1h, veto 4h, oposición 15m, pullback, distancia EMA, ROC, Score, economics, liquidez y Risk. EMA20 slope5m es exclusivamente telemetría: no es hard gate.
 
 Persiste vela/trigger/cruce, recovery→micro/fill, slope5m, distancia EMA20_5m, volume pace, rango 5m conocido/ATR y margen HL/LH normalizado por ATR15m cuando hay estructura suficiente. Stop, target 2R y gestión TP se conservan.
 
@@ -316,12 +316,12 @@ El recovery de Trend Pullback conserva el timestamp del evento observado, tambi�
 
 ## 9. Breakout
 
-Rompe un rango comprimido **a favor de tendencia 1h/4h**, con participación y momentum direccional; evita perseguir una ruptura excesivamente extendida. Expansión ATR y cuerpo siguen graduando calidad sin nuevos pisos duros. El cierre favorable conserva el piso viable 0,25 y la referencia de calidad 0,60.
+Rompe un rango comprimido **a favor de la dirección principal 1h, con 4h como contexto/veto fuerte**, con participación y momentum direccional; evita perseguir una ruptura excesivamente extendida. Expansión ATR y cuerpo siguen graduando calidad sin nuevos pisos duros. El cierre favorable conserva el piso viable 0,25 y la referencia de calidad 0,60.
 
 | Parámetro | Regla de fábrica |
 | --- | --- |
 | Rango 15m | Máximo/mínimo de 20 velas anteriores a la última |
-| Compresión | Media high−low de últimas 5 del rango / media de las 15 anteriores ≤ 0,95 |
+| Compresión | Media high−low de últimas 5 del rango / media de las 15 anteriores ≤ 1,05 |
 | Dirección | LONG rompe máximo; SHORT rompe mínimo, compatibles con régimen |
 | Volume pace 5m | Piso 0,08; referencia de calidad 1,00 |
 | Expansión ATR 5m | Referencia de calidad: ATR14 / media de 20 ATR anteriores = 0,90 |
@@ -334,7 +334,7 @@ Rompe un rango comprimido **a favor de tendencia 1h/4h**, con participación y m
 
 El episodio espera ACCEPTANCE o RETEST_RECLAIM. Acceptance requiere una vela 1m completamente cerrada posterior a detección, direccional y con cierre más allá del nivel. Retest reutiliza la extensión mínima existente: regreso a ≤ 0,15 ATR5m o cruce breve del nivel; no crea una tesis nueva. Luego espera vela 1m de reclaim más allá del nivel y ruptura actual de su high LONG / low SHORT. Nunca ejecuta al close histórico de confirmación.
 
-Si el **high−low conocido de la vela 5m actual / ATR5m > 2**, bloquea acceptance directa con `BREAKOUT_OVEREXPANDED_RETEST_REQUIRED`. Sólo retest/reclaim puede entrar. Recalcula inmediatamente antes de admisión; no usa extremos finales futuros ni aplica esta regla a TP/MR. Los diez segundos quedan como debounce, nunca como confirmación suficiente. Conserva TTL, dedup, Score, Risk, stop, target 2R y todos los exits BO.
+Si el **high−low conocido de la vela 5m actual / ATR5m > 2**, bloquea acceptance directa con `BREAKOUT_OVEREXPANDED_RETEST_REQUIRED`. Sólo retest/reclaim puede entrar. Recalcula inmediatamente antes de admisión; no usa extremos finales futuros ni aplica esta regla a TP/MR. Acceptance CLOSED 1m válida y trigger actual no requieren retest ni otra espera si no hay sobreexpansión. Conserva TTL, dedup, Score, Risk, stop, target 2R y todos los exits BO.
 
 Un nuevo rango/nivel, stop atravesado, contexto incompatible o TTL invalidan/expiran el episodio. Un regreso al nivel es parte posible del retest. Participation/ROC/close-location se vuelven a exigir antes de entry; una pérdida transitoria mientras espera no genera otro UUID del mismo episodio.
 
@@ -362,12 +362,12 @@ Una ejecución en vuelo conserva ownership del episodio; una observación tardí
 
 ## 11. Confirmación
 
-El debounce existente es **15 segundos** para Pullback/MR y **10 segundos** para Breakout. Ningún reloj sustituye la confirmación estructural 1m CLOSED. Una vela debe estar cerrada por el exchange, ser posterior al milestone, recibida y no futura; un certificado con recepción de más de 120 segundos no autoriza entrada. Un stream 1m stale tampoco autoriza.
+La confirmación es **una estructura 1m CLOSED válida → trigger actual → admisión final → ENTRY**. Se elimina el debounce adicional como gate. confirmationSeconds permanece legible en policies antiguas, sin otra espera. confirmationMode=CANDLE_CLOSE sigue eligiendo la fuente 5m del setup; esa vela no sustituye micro 1m. La micro debe cerrar en el exchange, abrir después o al milestone, recibirse y no ser futura; una recepción de más de 120 segundos o stream 1m stale no autorizan. Freshness, ownership, stop, economics y Risk después de awaits siguen obligatorios.
 
 | Estrategia | Qué debe mantenerse |
 | --- | --- |
 | Mean Reversion | RANGE, extremo vigente, rechazo 1m cerrado y cruce de reversal trigger; midpoint viable |
-| Trend Pullback | Tendencia, corrección/recuperación demostradas, swing/distancia, momentum y volumen fiable |
+| Trend Pullback | Tendencia, corrección/recuperación demostradas, estructura no contraria/distancia, momentum y volumen fiable |
 | Breakout | Nivel vigente, ruptura sin exceso de extensión, compresión, participación mínima y momentum direccional |
 
 Todas requieren features numéricas válidas, régimen compatible, ausencia de HIGH_VOLATILITY, stop no atravesado y R:R actual ≥ 1,5.
@@ -395,7 +395,7 @@ El score mide calidad heurística entre 0 y 100. **No es probabilidad de ganar.*
 
 Contexto combina 85% claridad del régimen y 15% adecuación de volatilidad. Liquidez/costos combina 50% liquidez, 30% spread y 20% funding esperado según dirección y horizonte. R:R satura a 3R. Funding favorable no genera un premio ilimitado. Volumen utiliza una saturación gradual sobre su referencia de calidad. Learning ajusta como máximo −2 a +2 puntos y el resultado final se acota a 0–100. Correlación se controla en PortfolioRisk, sin otra penalización en score.
 
-**minScore global fallback = 55**; por estrategia: **Trend Pullback 60, Mean Reversion 58, Breakout 58**. Se aplica el umbral de la estrategia tanto en admisión como antes de ejecutar. Por debajo, la misma Opportunity puede seguir en evaluación mientras conserve su tesis y TTL. Superar el mínimo no evita controles de riesgo ni ejecución. Los pesos son una decisión experimental de producto, no una probabilidad calibrada ni evidencia de rentabilidad.
+**minScore global fallback = 52**; por estrategia: **Trend Pullback 56, Mean Reversion 55, Breakout 55**. Se aplica el umbral de la estrategia tanto en admisión como antes de ejecutar. Por debajo, la misma Opportunity puede seguir en evaluación mientras conserve su tesis y TTL. Superar el mínimo no evita controles de riesgo ni ejecución. Los pesos son una decisión experimental de producto, no una probabilidad calibrada ni evidencia de rentabilidad.
 
 ## 13. Batch / selección
 
@@ -411,7 +411,23 @@ Continúa el **batch de 3 segundos** desde la primera señal confirmada que prog
 
 Antes de planificar y justo antes de ejecutar revalida frescura, elegibilidad, régimen, confirmación vigente, precio, stop, target, spread, funding y TTL; recalcula score/sizing. Conserva niveles de stop/target de la propuesta durante revalidación, pero actualiza referencia de entrada. LIVE vuelve a conciliar cartera/disponible. Entradas posteriores respetan presupuestos restantes.
 
-**TTL = 5 minutos** desde detección original. Rearmar no lo renueva. Ranking/candidatos quedan registrados; una revalidación posterior puede rechazar al mejor candidato.
+**TTL = 8 minutos** desde detección original. Rearmar no lo renueva. Ranking/candidatos quedan registrados; una revalidación posterior puede rechazar al mejor candidato.
+
+### Hard viability, calidad y frecuencia intradía
+
+Hard viability conserva dirección 1h, veto fuerte 4h, estructura/slope claramente contrarios, corrección/recovery reales, límites del setup, trigger actual, stop, RR mínimo 1,5 bruto/neto, economics, freshness real, TTL, participation mínima, spread, depth, filtros Binance, ownership, conciliación y protecciones. Risk/sizing mantienen presets, caps y multiplicadores. Score nunca evita esos controles.
+
+Quality/Score incluye alineación imperfecta 4h sin veto, estructura 15m ambigua, slope 15m débil, régimen intermedio, volumen normal, calidad de cierre/cuerpo, expansión y proximidad ideal. Volumen fuerte mejora calidad; piso operativo sigue 0,08. No hay cuota de trades por hora ni promesa de profit por mayor frecuencia.
+
+Cooldown usa una autoridad común para admisión, RSI y restart. Tras TAKE_PROFIT, TRAILING_STOP, PROTECTED_STOP o BREAK_EVEN (incluido alias BREAK_EVEN_CLOSE), aplica **min(espera global configurada, 10 min)**. Tras STOP_LOSS y demás motivos conserva espera global, **20 min de fábrica**. No acumula otros 20 min RSI. Cero global explícito sigue desactivando la espera por compatibilidad. No renueva TTL.
+
+Policies existentes siguen válidas: valores numéricos explícitos conservan su configuración; defaults nuevos completan fábrica/campos ausentes. Aplicar valores experimentales a una policy guardada requiere guardar esos campos estratégicos en Configuración. No aplica otro preset de Risk. Posiciones abiertas conservan su policySnapshot de gestión.
+
+### Funnel observable
+
+Oportunidades muestra Detected, Watching, Confirmed, Score pass, Strategy viability pass, Risk pass, Economics pass, Execution pass y Executed desde /api/decision-opportunities/counts.funnel. Cuenta una vez cada fila/episodio persistido en el entorno, stablecoin y medición actuales. Los milestones cuentan si alguna vez se aprobaron; no son una secuencia estricta porque economics puede rechazar antes de Score/Risk. Viabilidad se registra tras revalidar setup/micro; economics pass exige quantity y prueba de liquidez; execution pass habilita ejecución, no demuestra fill.
+
+terminalCauses asigna una causa final exclusiva a cada no ejecutada; suma más activas/ejecutadas coincide con Detected. affectedByCause cuenta episodios afectados por resets/Score una vez por causa y puede solaparse; activeBlockers muestra el último bloqueo activo. Usa lifecycle/Decision evidence, sin filas por tick ni renovar TTL. La proyección compacta usa JSON_TABLE de MySQL 8, conserva timestamp/autoridad por evento y excluye observaciones posteriores al resultado terminal.. Históricos sin milestones quedan sin evidencia; sólo EXECUTED demuestra admisión completa. NO_SETUP previos no son Opportunities únicas.
 
 ## 14. Risk / portfolio
 
@@ -445,7 +461,7 @@ Correlación usa hasta 60 retornos logarítmicos 1h alineados por fecha, mínimo
 
 Pérdida diaria/semanal se mide contra equity propio al inicio del período e incluye efecto de valuación actual. Día/semana contables son UTC; semana comienza lunes. Bloqueos diarios/semanales quedan retenidos durante su período. Drawdown se mide contra máximo de equity propio. Llegar al límite bloquea entradas y conserva gestión existente.
 
-Otros filtros duros: funding absoluto ≤ **0,002** (tasa 0,20% por evento), spread permitido, R:R ≥ **1,5**, distancia al stop entre **0,1% y 15%**, filtros Binance y seguridad de liquidación. Cooldown general de símbolo: **20 minutos** tras cierre.
+Otros filtros duros: funding absoluto ≤ **0,002** (tasa 0,20% por evento), spread permitido, R:R ≥ **1,5**, distancia al stop entre **0,1% y 15%**, filtros Binance y seguridad de liquidación. Cooldown de símbolo: **10 minutos** tras beneficio/protección, **20 minutos** de fábrica tras STOP_LOSS y demás cierres (ver sección 13).
 
 ## 15. Sizing
 
@@ -685,7 +701,7 @@ Cada etapa utiliza un registro `FinancialAccounts` separado (`LIVE:<moneda>:STAG
 | Estado al reiniciar | Comportamiento actual |
 | --- | --- |
 | Opportunity activa | Fila/historial permanecen; confirmación runtime no vuelve como ejecutable. Mantenimiento aplica TTL; nuevas observaciones comprueban estructura/reset |
-| Episodios BO/TP/MR | Recupera microEntry, recovery/extremo/rango, retest y vela/trigger persistidos; requiere nueva observación fresca y debounce, sin inferir cruces durante downtime |
+| Episodios BO/TP/MR | Recupera microEntry, recovery/extremo/rango, retest y vela/trigger persistidos; requiere nueva observación fresca y certificado CLOSED 1m, sin inferir cruces durante downtime |
 | Posición propia abierta | Recupera y sigue símbolo; LIVE contrasta Binance, PAPER retoma con precio fresco |
 | SL/TP LIVE | Siguen en Binance; verifica identidad/protección; ausencia/ambigüedad bloquean entradas |
 | SL/TP PAPER | Conserva registros simulados; el primer precio fresco no genera fills. Sólo retoma automáticamente si la evidencia del intervalo descarta SL/TP, parcial, BE, trailing y time stop; de lo contrario requiere revisión |
@@ -796,7 +812,7 @@ Buffers: máximo 10000 eventos por buffer/símbolo y cinco minutos; corte/trunca
 
 **First minutes:** seis observaciones programadas desde entryFilledAt: +15/+30/+60/+120/+180/+300s. El commit financiero PAPER termina antes de encolar schedules; LIVE confirma SL/TP antes de notificar observadores. Ningún INSERT de telemetría pertenece a la transacción financiera. Scheduler independiente, fail-open e idempotente por `snapshotKey`: un scan acotado de hasta 100 posiciones filled por consulta, en la medición actual, recupera schedules faltantes incluso tras crash entre commit y enqueue o cierre rápido. Repite el scan cada 30s una vez completado; no escribe Positions/Fills/accounting. Horizontes recuperados más de tres segundos tarde se insertan `MISSING / SCHEDULE_RECOVERED_TOO_LATE`, sin precio ni R; los futuros quedan PENDING. Guarda precio de contrato/mark observado, R bruto de precio, remanente, SL/TP y parcial/BE/trailing. Offline, tick stale/ausente o posición ya cerrada registra MISSING y reason, nunca interpola ni utiliza una vela futura. Los pendientes se observan en batches y las posiciones se leen juntas, sin N+1. Las fallas de telemetría sólo incrementan counters y no degradan el engine por sí mismas.
 
-Los streams 1m son compartidos entre estrategias, para Watch/posiciones/Opportunities activas, cache de diez velas cerradas y una actual, sin hidratación REST ni requests por Strategy×Symbol. Todo restart descarta el certificado/trigger micro transitorio y exige una nueva vela cerrada que abra después del recovery del backend: TP conserva recovery fresca; MR conserva extreme/rango vigentes; BO conserva retest estructural y el requisito sticky, pero exige nueva acceptance/reclaim según su path. No infiere crosses durante downtime. BO >2 ATR en cualquier fase pre-entry cambia al mismo episodio WAITING_RETEST, conservando TTL/detección/level, sin rechazo terminal por ese único motivo. MR congela el rango desde el arming aun si todavía no puede crear Opportunity; cambios incompatibles usan `MR_RANGE_CHANGED`, sin reanclar midpoint. TP registra detection/confirmation/final telemetry con timestamps; FINAL_ADMISSION/ENTRY usan escalares actuales, no el snapshot de detección. Scanner Top100/Watch25/3m, Risk BALANCED, pesos/minScore y exits TP/BO se conservan. Trailing añade candidatos rechazados (motivo/candidato/stop) como diagnóstico limitado a un evento por posición/motivo cada cinco minutos, sin Telegram. Market data añade evidencia de REST fallback, event time inválido, out-of-order, reconexión/stale micro y scan-analysis failure con motivo real.
+Los streams 1m son compartidos entre estrategias, para Watch/posiciones/Opportunities activas, cache de diez velas cerradas y una actual, sin hidratación REST ni requests por Strategy×Symbol. Todo restart descarta el certificado/trigger micro transitorio y exige una nueva vela cerrada que abra después del recovery del backend: TP conserva recovery fresca; MR conserva extreme/rango vigentes; BO conserva retest estructural y el requisito sticky, pero exige nueva acceptance/reclaim según su path. No infiere crosses durante downtime. BO >2 ATR en cualquier fase pre-entry cambia al mismo episodio WAITING_RETEST, conservando TTL/detección/level, sin rechazo terminal por ese único motivo. MR congela el rango desde el arming aun si todavía no puede crear Opportunity; cambios incompatibles usan `MR_RANGE_CHANGED`, sin reanclar midpoint. TP registra detection/confirmation/final telemetry con timestamps; FINAL_ADMISSION/ENTRY usan escalares actuales, no el snapshot de detección. Scanner Top100/Watch25/3m, Risk BALANCED, pesos y exits TP/BO se conservan; los nuevos minScore se describen en la sección 12. Trailing añade candidatos rechazados (motivo/candidato/stop) como diagnóstico limitado a un evento por posición/motivo cada cinco minutos, sin Telegram. Market data añade evidencia de REST fallback, event time inválido, out-of-order, reconexión/stale micro y scan-analysis failure con motivo real.
 
 Sizing PAPER, economics y fill usan `projectedPaperFill`: stop distance, riesgo y margen se calculan con esa misma proyección adversa. Depth adquirido para una quantity mayor puede reutilizarse conservadoramente al bajar quantity; settlement final conserva hasta cuatro pasadas y nunca aumenta quantity después de autorización. La reserva economics conserva su fórmula y registra por separado timestamps/freshness de spread, liquidez, volatilidad y depth; un timestamp desconocido queda null.
 

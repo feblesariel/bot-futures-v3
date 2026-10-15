@@ -1,13 +1,42 @@
-function classifyStructure(f){const h=f['1h'],four=f['4h'];if(!h||!four)return {name:'UNCERTAIN',confidence:0,evidence:['Faltan timeframes de contexto.']};const bullish=h.ema20>h.ema50&&four.ema20>four.ema50&&h.ema20Slope>0&&four.ema20Slope>0;const bearish=h.ema20<h.ema50&&four.ema20<four.ema50&&h.ema20Slope<0&&four.ema20Slope<0;const highVol=h.atrPercentile>=85||h.atrPct>=5;const lowVol=h.atrPercentile<=20;let name='UNCERTAIN',confidence=40,evidence=[];if(bullish||bearish){name=bullish?'TREND_UP':'TREND_DOWN';confidence=Math.min(95,60+Math.round(Math.abs(h.ema20Slope)*15+Math.abs(four.ema20Slope)*10));evidence.push(`EMA 20/50 alineadas en 1h y 4h (${name==='TREND_UP'?'alcistas':'bajistas'}).`,'Pendiente EMA del contexto confirma dirección.');}else if(Math.abs(h.ema20Slope)<.25&&Math.abs(four.ema20Slope)<.5&&h.atrPercentile<85){name='RANGE';confidence=65;evidence.push('Pendientes EMA débiles en 1h y 4h; sin tendencia alineada.');}else evidence.push('Timeframes sin alineación suficiente; no se fuerza operación.');if(highVol)evidence.push('Volatilidad alta: ATR relativo o percentil elevado.');if(lowVol)evidence.push('Volatilidad baja: ATR en percentil bajo.');return {name,confidence,volatility:highVol?'HIGH_VOLATILITY':lowVol?'LOW_VOLATILITY':'NORMAL',evidence};}
-function classify(f,policy={}){
- const source=policy.useRelativeAtr!==false?{...f,'1h':{...f['1h'],atrPercentile:f['1h']?.relativeAtrPercentile}}:f;
- const base=classifyStructure(source);
- const h=f['1h'],four=f['4h'];
- if(!h||!four||![h.emaSeparationAtr,four.emaSeparationAtr,h.directionalEfficiency,four.directionalEfficiency,h.relativeAtrPercentile].every(Number.isFinite))return {...base,name:'UNCERTAIN',confidence:0,regimeQuality:0,evidence:['Features incompletas.']};
- const separation=(h.emaSeparationAtr+four.emaSeparationAtr)/2,efficiency=(h.directionalEfficiency+four.directionalEfficiency)/2;
- const regimeQuality=Math.max(0,Math.min(100,separation/(1+separation)*50+efficiency*50));
- const weak=separation<(policy.regimeMinSeparationAtr??.2)||efficiency<(policy.regimeMinEfficiency??.2);
- const name=base.name.startsWith('TREND')&&weak?'UNCERTAIN':base.name;
- return {...base,name,confidence:name==='UNCERTAIN'?Math.min(40,regimeQuality):regimeQuality,regimeQuality,emaSeparationAtr:separation,directionalEfficiency:efficiency,volatility:(policy.useRelativeAtr===false?h.atrPercentile:h.relativeAtrPercentile)>=85||h.atrPct>=5?'HIGH_VOLATILITY':(policy.useRelativeAtr===false?h.atrPercentile:h.relativeAtrPercentile)<=20?'LOW_VOLATILITY':'NORMAL',evidence:[...base.evidence,`Separación ${separation.toFixed(2)} ATR; eficiencia ${efficiency.toFixed(2)}.`,...(weak?['Evidencia direccional débil; no se fuerza TREND.']:[])]};
+const contract = require('./algorithm-contract');
+const quality = f => Math.max(0, Math.min(100, f.emaSeparationAtr / (1 + f.emaSeparationAtr) * 50 + f.directionalEfficiency * 50));
+function complete(f) {
+  return !!f && ['ema20', 'ema50', 'ema20Slope', 'emaSeparationAtr', 'directionalEfficiency'].every(key => Number.isFinite(f[key])) &&
+    f.emaSeparationAtr >= 0 && f.directionalEfficiency >= 0 && f.directionalEfficiency <= 1;
 }
-module.exports={classify};
+// Shared authority for detection and final admission, including supplied regimes.
+function directionalContext(features, policy = {}, direction) {
+  const h = features?.['1h'], four = features?.['4h'];
+  if (!complete(h) || !complete(four)) return { valid: false, code: 'CONTEXT_FEATURES_INCOMPLETE' };
+  const sign = direction === 'LONG' ? 1 : direction === 'SHORT' ? -1 : 0;
+  const primaryValid = sign !== 0 && (h.ema20 - h.ema50) * sign > 0 && h.ema20Slope * sign > 0 &&
+    h.emaSeparationAtr >= (policy.regimeMinSeparationAtr ?? .2) &&
+    h.directionalEfficiency >= Math.max(policy.regimeMinEfficiency ?? .2, policy.regimeMinTimeframeEfficiency ?? .1);
+  const stronglyOpposed = sign !== 0 && (four.ema20 - four.ema50) * sign < 0 &&
+    four.ema20Slope * sign <= -contract.htfOppositionMinSlopePct &&
+    four.emaSeparationAtr >= contract.htfOppositionMinSeparationAtr &&
+    four.directionalEfficiency >= contract.htfOppositionMinEfficiency && quality(four) >= contract.htfOppositionMinQuality;
+  const aligned4h = (four.ema20 - four.ema50) * sign > 0 && four.ema20Slope * sign > 0;
+  return { valid: primaryValid && !stronglyOpposed, primaryValid, stronglyOpposed, aligned4h,
+    quality1h: quality(h), quality4h: quality(four), efficiency1h: h.directionalEfficiency, efficiency4h: four.directionalEfficiency,
+    code: !primaryValid ? 'PRIMARY_DIRECTION_INVALID' : stronglyOpposed ? 'HTF_STRONGLY_OPPOSED' : 'PASS' };
+}
+function classify(f, policy = {}) {
+  const h = f?.['1h'], four = f?.['4h'];
+  if (!complete(h) || !complete(four) || !Number.isFinite(h.relativeAtrPercentile) || !Number.isFinite(h.atrPct))
+    return { name: 'UNCERTAIN', confidence: 0, regimeQuality: 0, evidence: ['Features incompletas.'] };
+  const percentile = policy.useRelativeAtr === false ? h.atrPercentile : h.relativeAtrPercentile;
+  const volatility = percentile >= 85 || h.atrPct >= 5 ? 'HIGH_VOLATILITY' : percentile <= 20 ? 'LOW_VOLATILITY' : 'NORMAL';
+  const direction = h.ema20 > h.ema50 ? 'LONG' : 'SHORT', context = directionalContext(f, policy, direction);
+  let name = 'UNCERTAIN';
+  if (context.valid) name = direction === 'LONG' ? 'TREND_UP' : 'TREND_DOWN';
+  else if (!context.stronglyOpposed && Math.abs(h.ema20Slope) < .25 && Math.abs(four.ema20Slope) < .5 && percentile < 85) name = 'RANGE';
+  const regimeQuality = name.startsWith('TREND') ? Math.max(0, context.quality1h * .8 + (context.aligned4h ? context.quality4h : 25) * .2) :
+    (quality(h) + quality(four)) / 2;
+  return { name, confidence: name === 'UNCERTAIN' ? Math.min(40, regimeQuality) : regimeQuality, regimeQuality, volatility,
+    emaSeparationAtr: h.emaSeparationAtr, directionalEfficiency: h.directionalEfficiency, directionalContext: context,
+    evidence: [name.startsWith('TREND') ? 'Direccion principal 1h '+direction+'; 4h como contexto/veto.' : 'Contexto '+name+': '+context.code+'.',
+      'Separacion 1h '+h.emaSeparationAtr.toFixed(2)+' ATR; eficiencia '+h.directionalEfficiency.toFixed(2)+'.',
+      ...(volatility === 'HIGH_VOLATILITY' ? ['Volatilidad alta; TP/BO mantienen evaluacion estrategica.'] : [])] };
+}
+module.exports = { classify, directionalContext };

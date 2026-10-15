@@ -7,6 +7,9 @@ function capture(strategies, symbol) {
   };
 }
 const reasonCodes = {
+  PULLBACK_STRUCTURE_FEATURES_INCOMPLETE:'PULLBACK_STRUCTURE_FEATURES_INCOMPLETE',
+  PRIMARY_DIRECTION_INVALID:'PRIMARY_DIRECTION_INVALID',HTF_STRONGLY_OPPOSED:'HTF_STRONGLY_OPPOSED',CONTEXT_FEATURES_INCOMPLETE:'CONTEXT_FEATURES_INCOMPLETE',
+  PULLBACK_LOCAL_MOMENTUM_CONTRARY:'PULLBACK_LOCAL_MOMENTUM_CONTRARY',PULLBACK_STRUCTURE_CONTRARY:'PULLBACK_STRUCTURE_CONTRARY',
   PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED:'PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED',
   PULLBACK_STRUCTURE_AMBIGUOUS:'PULLBACK_STRUCTURE_AMBIGUOUS',
   'Features incompletas': 'FEATURES_INCOMPLETE', 'Features numéricas inválidas': 'FEATURES_INVALID',
@@ -52,7 +55,7 @@ function failureEvidence(reason, previous, features, policy, now, viabilityEvide
   const m = features?.['5m'], old = previous.featuresSnapshot?.['5m'], c = policy.strategyPolicies?.[previous.strategy] || {};
   const result = { code: reasonCodes[reason] || 'SETUP_CONDITION_LOST', reason };
   if (result.code === 'REWARD_RISK_LOST' && viabilityEvidence?.rejectionEvidence) result.rejectionEvidence = viabilityEvidence.rejectionEvidence;
-  if(result.code.startsWith('PULLBACK_LOCAL_')||result.code==='PULLBACK_STRUCTURE_AMBIGUOUS')Object.assign(result,{currentValue:{ema20Slope15m:features?.['15m']?.ema20Slope,lowerHigh:features?.['15m']?.lowerHigh,higherLow:features?.['15m']?.higherLow},contextObservedAt:features?.['15m']?.observedAt??now});
+  if(result.code.startsWith('PULLBACK_LOCAL_')||['PULLBACK_STRUCTURE_AMBIGUOUS','PULLBACK_STRUCTURE_CONTRARY'].includes(result.code))Object.assign(result,{currentValue:{ema20Slope15m:features?.['15m']?.ema20Slope,lowerHigh:features?.['15m']?.lowerHigh,higherLow:features?.['15m']?.higherLow},contextObservedAt:features?.['15m']?.observedAt??now});
   if (result.code === 'RSI_RECOVERY_LOST' && previous.meanReversionEvidence && m) {
     const e = previous.meanReversionEvidence;
     Object.assign(result, { previousValue: old?.rsi, currentValue: m.rsi, requiredValue: e.extremeRsi + (previous.direction === 'LONG' ? 1 : -1) * e.trail, threshold: e.trail });

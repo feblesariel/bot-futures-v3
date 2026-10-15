@@ -1347,8 +1347,8 @@ require('./helpers').runIsolatedSuites({
       features['5m'].close = 101.4; const b = (await evaluate(acceptedAt + 10000)).detected[0];
       assert.equal(b.id, a.id); assert.equal(b.dbId, a.dbId);
       features['5m'].volumeRatioRaw = 1.1; require('./micro-fixture').micro(features,acceptedAt+5000,acceptedAt+75000,'LONG',101.39);await evaluate(acceptedAt + 75000);
-      assert.equal(f.records.length, 1); assert.equal(b.validUntil, f.now + 300000);
-      assert.equal(e.strategies.alphaPending.get('TESTUSDT:BREAKOUT').raw.validUntil, f.now + 300000);
+      assert.equal(f.records.length, 1); assert.equal(b.validUntil, f.now + 480000);
+      assert.equal(e.strategies.alphaPending.get('TESTUSDT:BREAKOUT').raw.validUntil, f.now + 480000);
       assert.ok(f.records[0].decisionHistory.lifecycle.some(event => event.type === 'WAITING_RECLAIM'));
     });
 

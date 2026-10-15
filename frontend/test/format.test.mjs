@@ -89,7 +89,7 @@ test('canonical strategy settings are editable without a load/restore preset',as
   const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
   const schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
   const require=createRequire(import.meta.url),{factoryPolicy}=require('../../backend/src/services/policy'),p=factoryPolicy();
-  assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,60);assert.equal(p.strategyPolicies.MEAN_REVERSION.minScore,58);assert.equal(p.strategyPolicies.BREAKOUT.minExtensionAtr,.15);
+  assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,56);assert.equal(p.strategyPolicies.MEAN_REVERSION.minScore,55);assert.equal(p.strategyPolicies.BREAKOUT.minExtensionAtr,.15);
   for(const key of ['viabilityCloseLocation','minExtensionAtr','maxRangePositionLong','minRangePositionShort'])assert.notEqual(schema.strategyField(key,.25).label,'Control de estrategia');
   assert.equal(Object.keys(schema).some(key=>/preset/i.test(key)),false);
 });
@@ -126,8 +126,8 @@ test('every rendered canonical setting has explicit metadata, correct type, and 
     for(const [name,policy] of Object.entries(p.strategyPolicies))assert.equal(schema.strategyEntries(name,policy)[0][0],'enabled');
   }
   const a=schema.strategyField('requireLocalMomentumAlignment',true,'TREND_PULLBACK'),b=schema.strategyField('requireUnambiguousStructure',true,'TREND_PULLBACK');
-  assert.equal(a.label,'Exigir pendiente EMA20 15m alineada');assert.match(a.description,/15m positiva/);assert.match(a.description,/5m sólo es telemetría/);
-  assert.equal(b.label,'Exigir estructura HL/LH exclusiva');assert.match(b.description,/sin Lower High/);assert.ok(a.readOnly&&b.readOnly);
+  assert.equal(a.label,'Pendiente EMA20 15m como calidad');assert.match(a.description,/débil penaliza Score/);assert.match(a.description,/5m sólo es telemetría/);
+  assert.equal(b.label,'Estructura HL/LH como calidad');assert.match(b.description,/exclusivo contrario bloquea/);assert.ok(a.readOnly&&b.readOnly);
   assert.equal(schema.strategyField('unexpected',true).explicit,false);assert.equal(schema.strategyField('unexpected',true).readOnly,true);
 });
 
@@ -152,7 +152,7 @@ test('configuration copy and units describe the current algorithms without expos
   assert.match(s.strategyField('cooldownMinutes',20).description,/de cualquier estrategia/);
   const limits=require('../../backend/src/services/policy-validation');
   assert.deepEqual(inputLimits(limits.strategyLimits.partialFraction,{},100),{min:0,max:100,minExclusive:true,maxExclusive:true,integer:undefined});
-  assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).max,28);
+  assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).max,30);
   assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).maxExclusive,true);
   assert.equal(Object.keys(s.generalFields).some(key=>key in p.algorithmContract||/shadow/i.test(key)),false);
 });

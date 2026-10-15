@@ -255,10 +255,7 @@ class AutonomousEngine {
     for (const row of rows) {
       if (seen.has(row.symbol)) continue;
       seen.add(row.symbol);
-      const minutes = n(
-        row.policySnapshot?.strategyPolicies?.MEAN_REVERSION?.cooldownMinutes ||
-          row.policySnapshot?.symbolCooldownMinutes,
-      );
+      const minutes = require('./symbol-cooldown').cooldownMinutes(row, bot.policy);
       this.strategies.setCooldown(row.symbol, row.closedAt, minutes);
     }
   }
@@ -268,10 +265,7 @@ class AutonomousEngine {
     this.cachedLearning = null;
     this.strategies.context(position.symbol).releasePosition();
     this.strategies.pullbackTrace.states.delete(position.symbol);
-    const minutes = n(
-      position.policySnapshot?.strategyPolicies?.MEAN_REVERSION
-        ?.cooldownMinutes || position.policySnapshot?.symbolCooldownMinutes,
-    );
+    const minutes = require('./symbol-cooldown').cooldownMinutes(position);
     this.strategies.setCooldown(position.symbol, closedAt, minutes);
     await this.events.add(
       "STRATEGY_COOLDOWN",
@@ -1531,6 +1525,7 @@ class AutonomousEngine {
     }
   }
   validateOpportunity(op, policy, mode=policy.mode||'LIVE') {
+    delete op.strategyViabilityPassedAt;
     if (op.validUntil <= Date.now())
       return {
         valid: false,
@@ -1604,6 +1599,7 @@ class AutonomousEngine {
       const checked=this.strategies.revalidateOpportunity(op,regime,features,policy);
       if(!checked.valid){op.featuresSnapshot={...op.featuresSnapshot,viabilityEvidence:checked.viabilityEvidence};return checked;}
       Object.assign(op,checked.opportunity);
+      op.strategyViabilityPassedAt=Date.now();
     }
     const target = n(op.targetCandidates?.[0]);
     if (price && target && (op.direction === 'LONG' ? price >= target : price <= target))
@@ -1911,6 +1907,7 @@ class AutonomousEngine {
         };
         if (raw.lifecycleTerminal || raw.dbId && opportunityLifecycle.isTerminal(await db.Opportunity.findByPk(raw.dbId))) continue;
         const valid = this.validateOpportunity(raw, policy, bot.mode);
+        if(raw.strategyViabilityPassedAt)this.observeOpportunity(raw,{key:'viability:approved',type:'STRATEGY_VIABILITY_APPROVED',at:new Date(raw.strategyViabilityPassedAt).toISOString(),checks:['strategyViability'],evidence:{phase:'ENTRY_ADMISSION'}});
         this.observeOpportunity(raw, { key: `evaluation:${bot.revision || 0}`, type: 'EVALUATION_STARTED', at: new Date().toISOString(), evidence: { policySnapshot: opportunityLifecycle.policyEvidence(policy, raw.strategy) } });
         if (!valid.valid) {
           await this.rejectOpportunity(raw, valid.status, valid.reason);
@@ -1970,26 +1967,13 @@ class AutonomousEngine {
           continue;
         }
         this.observeOpportunity(op, { key: 'score:approved', type: 'SCORE_APPROVED', at: new Date().toISOString(), checks: ['score'], evidence: { score: op.score, minScore: strategyMinScore(policy,op.strategy), breakdown: op.scoreBreakdown } });
-        if (
-          n(policy.symbolCooldownMinutes) > 0 &&
-          (await db.Position.findOne({
-            where: {
-              mode: bot.mode,
-              symbol: op.symbol,
-              status: "CLOSED",
-              closedAt: {
-                [Op.gte]: new Date(
-                  Date.now() - n(policy.symbolCooldownMinutes) * 60000,
-                ),
-              },
-            },
-          }))
-        ) {
-          await this.rejectOpportunity(
-            op,
-            "COOLDOWN",
-            `Contrato en espera ${policy.symbolCooldownMinutes} min tras el cierre.`,
-          );
+        const lastClose = await db.Position.findOne({
+          where: { mode: bot.mode, settlementAsset: bot.settlementAsset, symbol: op.symbol, managedByBot: true, status: 'CLOSED' },
+          order: [['closedAt', 'DESC']],
+        });
+        if (lastClose && require('./symbol-cooldown').cooldownUntil(lastClose, policy) > Date.now()) {
+          const minutes = require('./symbol-cooldown').cooldownMinutes(lastClose, policy);
+          await this.rejectOpportunity(op, 'COOLDOWN', 'Contrato en espera '+minutes+' min tras '+lastClose.closeReason+'.');
           continue;
         }
 
@@ -2064,9 +2048,11 @@ class AutonomousEngine {
               await this.rejectOpportunity(op,'REJECTED_EXECUTION_LIQUIDITY','La profundidad o el precio ejecutable dejaron de ser vigentes después de revalidar.',{portfolio,plan,executionLiquidity:liquidity});continue;
             }
             op.executionLiquidity=liquidity;
+            this.observeOpportunity(op, {key:'execution:approved',type:'EXECUTION_APPROVED',at:new Date().toISOString(),checks:['execution'],evidence:{quantity:plan.quantity,observedAt:liquidity.at}});
           }
           const economic=this.entryEconomics(op,policy,{mode:bot.mode,quantity:plan.quantity,liquidity:op.executionLiquidity,entryCost:plan.sizing?.estimatedEntryCost});
           if(!economic.accepted){await this.rejectOpportunity(op,economic.reason,economic.reason,{portfolio,plan,economicViability:economic.evidence});continue;}
+          this.observeOpportunity(op,{key:'economics:approved',type:'ECONOMICS_APPROVED',at:new Date().toISOString(),checks:['economics'],evidence:{quantity:plan.quantity,expectedNetTargetR:economic.evidence.expectedNetTargetR}});
           { this.opportunityHandoffs ||= new Set(); this.opportunityHandoffs.add(op.id); }
           const riskContext={portfolio,positions,featureMap:this.features};
           (this.entryAdmissions ||= new Map()).set(op.id, { op, plan, policy, exchange, riskContext, revision: bot.revision,
