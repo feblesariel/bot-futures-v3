@@ -705,6 +705,7 @@ require('./helpers').runIsolatedSuites({
         return Array.isArray(where[key]) ? where[key].includes(record[key]) : record[key]===where[key];
       });
       db.Opportunity={findOne:async({where})=>[...records].reverse().find(r=>matches(r,where))||null,
+        max:async(field,{where})=>{const rows=records.filter(r=>matches(r,where));return rows.length?Math.max(...rows.map(r=>r[field])):null;},
         findByPk:async id=>records.find(r=>r.id===id),
         findAll:async options=>{
           const rows=records.filter(r=>matches(r,options.where));

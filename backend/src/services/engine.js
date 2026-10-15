@@ -2199,10 +2199,12 @@ class AutonomousEngine {
     const policySnapshot = opportunityLifecycle.policyEvidence(this.policy(bot), op.strategy);
     const thesisKey = opportunityLifecycle.identity(bot, op);
     const scope = { ...require('./measurement').measurementWhere(bot, 'Opportunity'), settlementAsset: op.settlementAsset || bot.settlementAsset || 'USDT', symbol: op.symbol, strategy: op.strategy, direction: op.direction };
-    // Sort only the small ID projection. Sorting full JSON evidence exceeded
-    // MySQL sort memory in the LIVE session; fetch the selected row by PK.
-    const latest = await db.Opportunity.findOne({ attributes:['id'], where: { ...scope, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] }, order: [['id', 'DESC']] })
-      || await db.Opportunity.findOne({ attributes:['id'], where: scope, order: [['id', 'DESC']] });
+    // The active-status index cannot provide global id order across statuses.
+    // Even SELECT id filesorts the JSON read for the measurement predicate.
+    // MAX selects the same newest active episode without sorting its evidence.
+    const activeId = await db.Opportunity.max('id', { where: { ...scope, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] } });
+    const latest = activeId != null ? { id: activeId }
+      : await db.Opportunity.findOne({ attributes:['id'], where: scope, order: [['id', 'DESC']] });
     let record = latest ? await db.Opportunity.findByPk(latest.id) : null;
     this.opportunityEpisodeRecords ||= new Map();
     if (record && this.opportunityHandoffs?.has(record.decisionHistory?.activeInstance)) {

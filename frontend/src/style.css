@@ -2145,49 +2145,15 @@ td:first-child {
 .opportunity-columns>section{min-width:0}.signal-checks{list-style:none;padding:0;margin:0;display:grid;gap:16px}.signal-checks li{display:flex;gap:12px;font-size:13px}.signal-checks small{display:block;color:var(--muted);margin-top:4px}
 .opportunities-card th:last-child,.opportunity-actions-cell{text-align:right;width:100px}
 .opportunity-actions-cell .button{margin-left:auto}
-.opportunity-flow-watching{display:inline-flex;align-items:baseline;gap:var(--space-2);font-size:11px;color:var(--muted)}
-.opportunity-flow-watching strong{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
-.opportunity-flow-stages{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:var(--space-4) 0}
-.opportunity-flow-stages>div{min-width:0;padding:0 var(--space-3);border-left:1px solid var(--border)}
-.opportunity-flow-stages>div:first-child{border-left:0;padding-left:0}
-.opportunity-flow-stages dt{font-size:11px;line-height:1.5;overflow-wrap:anywhere}
-.opportunity-flow-stages dd{margin-top:var(--space-1);font-size:20px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.opportunity-flow-stages>div:last-child dd{color:var(--accent)}
-.opportunity-flow-reasons{margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid var(--border)}
-.opportunity-flow-reasons>summary{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);font-size:12px;color:var(--muted);padding:var(--space-1) 0}
-.opportunity-flow-reasons>summary::after{content:"+";font-size:16px;line-height:1}
-.opportunity-flow-reasons[open]>summary::after{content:"−"}
-.opportunity-flow-reasons>summary:hover{color:var(--text)}
-.opportunity-flow-reasons>summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:4px}
-.opportunity-flow-reasons>.hint{margin:var(--space-3) 0;font-size:11px}
-.opportunity-flow-causes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-5)}
-.opportunity-flow-causes section{min-width:0}
-.opportunity-flow-causes h3{font-size:12px;font-weight:600;margin:0}
-.opportunity-flow-causes .hint{font-size:11px;margin:var(--space-2) 0 var(--space-3)}
-.opportunity-flow-causes dl{display:grid;gap:var(--space-2)}
-.opportunity-flow-causes dl>div{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-3);font-size:12px}
-.opportunity-flow-causes dt{overflow-wrap:anywhere}
-.opportunity-flow-causes dd{font-weight:600;font-variant-numeric:tabular-nums}
 .opportunities-card .opportunity-tab-count{font-variant-numeric:tabular-nums}
 @media(min-width:541px){
   .opportunities-card td{padding-top:var(--space-3);padding-bottom:var(--space-3)}
   .opportunities-card td:nth-child(4){white-space:normal}
 }
-@media(max-width:1100px){
-  .opportunity-flow-stages{grid-template-columns:repeat(4,minmax(0,1fr))}
-  .opportunity-flow-stages>div:nth-child(4n+1){border-left:0;padding-left:0}
-}
 @media(max-width:600px){
-  .opportunity-flow-stages>div{padding-right:var(--space-1);padding-left:var(--space-2)}
-  .opportunity-flow-stages dt{font-size:10px}
-  .opportunity-flow-causes{grid-template-columns:1fr;gap:var(--space-4)}
   .opportunities-card .card-heading-row{align-items:stretch}
   .opportunities-card .segmented{width:100%}
   .opportunities-card .segmented.compact button{display:flex;flex:1;flex-wrap:wrap;align-items:center;justify-content:center;gap:var(--space-1);padding:6px var(--space-1);font-size:11px;min-width:0;white-space:normal}
-}
-@media(max-width:360px){
-  .opportunity-flow-stages{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .opportunity-flow-stages>div:nth-child(2n+1){border-left:0;padding-left:0}
 }
 @media(max-width:1100px){.connections-grid{grid-template-columns:1fr}.connection-card{height:auto}}
 @media(max-width:600px){.opportunity-columns{grid-template-columns:1fr}.opportunity-quality{grid-template-columns:1fr}.opportunity-identity time{width:100%;margin-left:0}.modal-footer{padding:16px 18px}.opportunity-actions-cell{width:auto}.connection-facts>div{gap:12px}}

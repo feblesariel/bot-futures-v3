@@ -1187,15 +1187,18 @@ require('./helpers').runIsolatedSuites({
     const { service, resetModels, row } = require('./helpers');
     const Engine = service('engine'), lifecycle = service('opportunity-lifecycle');
     const Monitor = service('decision-persistence-health');
+    const { Op } = require('sequelize');
 
     function fixture() {
-      const records = [], decisions = [], logs = [], bot = { mode: 'PAPER', settlementAsset: 'USDT', paperGeneration: 3 };
-      const matches = (record, where) => Object.entries(where).every(([key, value]) => Array.isArray(value) ? value.includes(record[key]) : value === record[key]);
+      const records = [], decisions = [], logs = [], reads = [], bot = { mode: 'PAPER', settlementAsset: 'USDT', paperGeneration: 3 };
+      const matches = (record, where) => Object.entries(where).every(([key, value]) => Array.isArray(value) ? value.includes(record[key]) : value === record[key]) &&
+        (where[Op.and] || []).every(condition => Number(record.decisionHistory?.accountingPeriod?.generation || 1) === condition.logic);
       let inserts = 0, updates = 0;
       const model = {
-        findOne: async ({ where }) => [...records].reverse().find(item => matches(item, where)) || null,
+        max: async (field, options) => { reads.push({ kind: 'max', field, options }); const rows = records.filter(item => matches(item, options.where)); return rows.length ? Math.max(...rows.map(item => item[field])) : null; },
+        findOne: async options => { reads.push({ kind: 'findOne', options }); return [...records].reverse().find(item => matches(item, options.where)) || null; },
         findAll: async ({ where }) => records.filter(item => matches(item, where)),
-        findByPk: async id => records.find(item => item.id === id) || null,
+        findByPk: async id => { reads.push({ kind: 'findByPk', id }); return records.find(item => item.id === id) || null; },
         findOrCreate: async ({ where, defaults }) => {
           const existing = records.find(item => item.opportunityKey === where.opportunityKey);
           if (existing) return [existing, false];
@@ -1224,8 +1227,89 @@ require('./helpers').runIsolatedSuites({
           'PONSUSDT', { '5m': { close: price, atr: .002 }, '15m': { rangeLow: .4121, rangeHigh: .4285 }, ...extraFeatures }, { strategyPolicies: { BREAKOUT: { maxExtensionAtr: 1.8 } } }, observedAt, bot);
         await Promise.all([...e.observationJobs || []]); return result;
       };
-      return { e, engine, signal, observe, model, records, decisions, logs, bot, now, counts: () => ({ inserts, updates }) };
+      return { e, engine, signal, observe, model, records, decisions, logs, reads, bot, now, counts: () => ({ inserts, updates }) };
     }
+
+    test('sort-memory regression: newest active id wins over newer terminals and unrelated identities without ordering JSON', async () => {
+      const f = fixture(), first = await f.e.persistOpportunity(f.signal('first'), 'WATCHING');
+      const copy = (id, extra = {}) => row({ ...first, id, opportunityKey: 'fixture-' + id, decisionHistory: structuredClone(first.decisionHistory), ...extra });
+      const active = copy(4), terminal = copy(9, { status: 'EXPIRED' });
+      active.decisionHistory.largeEvidence = 'x'.repeat(350000);
+      const foreign = [
+        copy(10, { mode: 'LIVE' }), copy(11, { settlementAsset: 'USDC' }),
+        copy(12, { symbol: 'OTHERUSDT' }), copy(13, { strategy: 'TREND_PULLBACK' }),
+        copy(14, { direction: 'LONG' }),
+        copy(15, { decisionHistory: { ...structuredClone(first.decisionHistory), accountingPeriod: { generation: 99 } } }),
+      ];
+      f.records.splice(0, f.records.length, active, terminal, ...foreign, first);
+      const terminalBefore = JSON.stringify(terminal), countBefore = f.records.length;
+      f.reads.length = 0;
+      const signal = f.signal('rearmed', 65), record = await f.e.persistOpportunity(signal, 'WATCHING');
+      assert.equal(record.id, 4); assert.equal(signal.dbId, 4);
+      assert.equal(f.records.length, countBefore); assert.equal(f.counts().inserts, 1);
+      assert.equal(JSON.stringify(terminal), terminalBefore);
+      assert.deepEqual(f.reads.map(read => read.kind), ['max', 'findByPk']);
+      assert.equal(f.reads[0].field, 'id'); assert.equal(f.reads[0].options.order, undefined);
+      assert.equal(f.reads[0].options.group, undefined); assert.equal(f.reads[0].options.limit, undefined);
+      assert.deepEqual(f.reads[0].options.where.status, ['DETECTED', 'WATCHING', 'READY']);
+      assert.equal(f.reads[0].options.where[Op.and][0].logic, 3);
+      assert.equal(f.reads[1].id, 4);
+    });
+
+    test('empty active aggregate falls back to the same latest terminal without reviving or duplicating it', async () => {
+      const f = fixture(), signal = f.signal('first'), record = await f.e.persistOpportunity(signal, 'WATCHING');
+      await f.e.finalizeOpportunity(signal, 'EXPIRED', {}, null, 'TTL');
+      const before = JSON.stringify(record); f.reads.length = 0;
+      const duplicate = f.signal('duplicate'); await f.e.persistOpportunity(duplicate, 'WATCHING');
+      assert.equal(duplicate.dbId, record.id); assert.equal(duplicate.lifecycleTerminal, true);
+      assert.equal(f.records.length, 1); assert.equal(JSON.stringify(record), before);
+      assert.deepEqual(f.reads.map(read => read.kind), ['max', 'findOne', 'findByPk']);
+      assert.deepEqual(f.reads[1].options.attributes, ['id']);
+      assert.deepEqual(f.reads[1].options.order, [['id', 'DESC']]);
+      assert.equal(f.reads[1].options.where.status, undefined);
+    });
+
+    test('failed active lookup remains a persistence failure, never an empty result authorizing a duplicate', async () => {
+      const f = fixture(), max = f.model.max;
+      const cause = Object.assign(new Error('Out of sort memory'), { name: 'SequelizeDatabaseError', original: { code: 'ER_OUT_OF_SORTMEMORY', sqlState: 'HY001' } });
+      f.model.max = async () => { throw cause; };
+      await assert.rejects(f.e.persistOpportunity(f.signal('first'), 'WATCHING'), error => error === cause);
+      assert.equal(f.records.length, 0); assert.equal(f.counts().inserts, 0); assert.equal(f.reads.length, 0);
+      assert.equal(f.e.persistenceHealth().snapshot().state, 'DEGRADED');
+      assert.equal(f.logs[0].dbCode, 'ER_OUT_OF_SORTMEMORY'); assert.equal(f.logs[0].sqlState, 'HY001');
+      f.model.max = max;
+      await f.e.persistOpportunity(f.signal('recovered'), 'WATCHING');
+      assert.equal(f.records.length, 1); assert.equal(f.e.persistenceHealth().snapshot().state, 'CONFIRMED');
+    });
+
+    test('real MySQL dialect compiles active MAX without ORDER BY, joins or payload projection; fallback stays bounded', async () => {
+      const f = fixture(); await f.e.persistOpportunity(f.signal('sql-contract'), 'WATCHING');
+      const fs = require('node:fs'), vm = require('node:vm'), Sequelize = require('sequelize'), module = { exports: {} };
+      vm.runInNewContext(fs.readFileSync(require.resolve('../src/models'), 'utf8'), { module,
+        require: name => name === 'sequelize' ? Sequelize : name === '../config'
+          ? { db: { database: 'unit_test_only', username: 'none', password: 'none', host: '127.0.0.1', port: 1 } }
+          : assert.fail('unexpected dependency ' + name) });
+      const isolated = module.exports, queries = [];
+      isolated.sequelize.connectionManager.getConnection = async () => assert.fail('database access forbidden');
+      isolated.sequelize.query = async sql => { queries.push(sql); return { max: 1, id: 1 }; };
+      try {
+        const aggregate = f.reads.find(read => read.kind === 'max');
+        assert.equal(await isolated.Opportunity.max(aggregate.field, aggregate.options), 1);
+        await isolated.Opportunity.findOne(f.reads.find(read => read.kind === 'findOne').options);
+        await isolated.Opportunity.findByPk(1);
+        assert.match(queries[0], /^SELECT max\(`id`\) AS `max` FROM `Opportunities`/i);
+        assert.doesNotMatch(queries[0], /ORDER BY|GROUP BY|LIMIT|JOIN|CAST\(/i);
+        assert.match(queries[0], /COALESCE\(json_unquote\(json_extract\(`decisionHistory`/i);
+        for (const [field, value] of Object.entries({ mode: 'PAPER', settlementAsset: 'USDT', symbol: 'PONSUSDT', strategy: 'BREAKOUT', direction: 'SHORT' }))
+          assert.ok(queries[0].includes('`' + field + "` = '" + value + "'"), field + ' filter preserved');
+        assert.ok(queries[0].includes("`status` IN ('DETECTED', 'WATCHING', 'READY')"));
+        assert.doesNotMatch(queries[0].split(' FROM ')[0], /decisionHistory|features/);
+        assert.match(queries[1], /^SELECT `id` FROM/);
+        assert.match(queries[1], /ORDER BY `Opportunity`\.`id` DESC LIMIT 1;$/);
+        assert.match(queries[2], /WHERE `Opportunity`\.`id` = 1;/);
+        assert.doesNotMatch(queries[2], /ORDER BY|JOIN/);
+      } finally { await isolated.sequelize.close(); }
+    });
 
     test('A/B/D/I: same breakout loses confirmation, rearms with new UUID/cycle and scores without a new row or renewed TTL', async () => {
       const f = fixture(), a = f.signal('A', 61); a.confirmation = { conditionValidSince: f.now, requiredMs: 15000 };

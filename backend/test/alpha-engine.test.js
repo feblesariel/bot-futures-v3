@@ -1181,6 +1181,7 @@ require('./helpers').runIsolatedSuites({
       const records = [], bot = { mode: 'PAPER', settlementAsset: 'USDT' };
       const matches = (record, where) => Object.entries(where).every(([key, value]) => Array.isArray(value) ? value.includes(record[key]) : record[key] === value);
       resetModels({ Opportunity: {
+        max: async (field, { where }) => { const rows = records.filter(record => matches(record, where)); return rows.length ? Math.max(...rows.map(record => record[field])) : null; },
         findOne: async ({ where }) => [...records].reverse().find(record => matches(record, where)) || null,
         findByPk: async id => records.find(record => record.id === id),
         findAll: async ({ where }) => records.filter(record => matches(record, where)),
@@ -1253,12 +1254,19 @@ require('./helpers').runIsolatedSuites({
       const next=f.signal('C',66,nextTrace);await f.engine.persistOpportunity(next,'WATCHING');await f.engine.persistOpportunity(f.signal('D',68,nextTrace),'WATCHING');assert.equal(f.records.length,2);assert.equal(first.status,'INVALIDATED');
     });
 
-    test('LIVE sort-memory regression selects only IDs while sorting and then loads complete evidence by PK',async()=>{
-      const f=fixture(),model=require('../src/models').Opportunity,find=model.findOne;let sorts=0;
-      model.findOne=async options=>{if(options.order){assert.deepEqual(options.attributes,['id']);sorts++;}return find(options);};
-      await f.engine.persistOpportunity(f.signal('A',61),'WATCHING');
-      await f.engine.persistOpportunity(f.signal('A',62),'WATCHING');
-      assert.ok(sorts>=2);assert.equal(f.records.length,1);assert.equal(f.records[0].score,62);
+    test('PAPER/LIVE sort-memory regression aggregates active ids and loads complete evidence by PK',async()=>{
+      for(const mode of ['PAPER','LIVE']){
+        const f=fixture();f.bot.mode=mode;f.bot.accountingPeriod={generation:1};
+        const model=require('../src/models').Opportunity,find=model.findOne,max=model.max,byPk=model.findByPk;
+        let aggregates=0,fallbacks=0,loads=0;
+        model.max=async(field,options)=>{assert.equal(field,'id');assert.equal(options.order,undefined);aggregates++;return max(field,options);};
+        model.findOne=async options=>{assert.deepEqual(options.attributes,['id']);assert.equal(options.where.status,undefined);fallbacks++;return find(options);};
+        model.findByPk=async id=>{loads++;return byPk(id);};
+        await f.engine.persistOpportunity(f.signal('A',61),'WATCHING');
+        await f.engine.persistOpportunity(f.signal('A',62),'WATCHING');
+        assert.equal(aggregates,2);assert.equal(fallbacks,1);assert.equal(loads,1);
+        assert.equal(f.records.length,1);assert.equal(f.records[0].score,62);
+      }
     });
 
     test('concurrent persistence is context-scoped, terminal episodes cannot resurrect without a real reset', async () => {
