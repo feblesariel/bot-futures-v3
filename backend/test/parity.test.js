@@ -40,7 +40,7 @@ function signal(strategy='TREND_PULLBACK',side='LONG'){
     f=features(96.5);Object.assign(f['15m'],{rangeLow:90,rangeHigh:110,recentLow:96,recentHigh:104});f['5m'].open=96;
     if(side==='SHORT')f=mirror(f);
     for(const frame of ['1h','4h'])Object.assign(f[frame],{ema20Slope:0,ema20:100,ema50:100,directionalEfficiency:0});
-    for(const [rsi,elapsed]of [[31,0],[30,1000],[23,2000],[30,3000],[30,18000]]){
+    for(const [rsi,elapsed]of [[33,0],[30,1000],[23,2000],[30,3000],[30,18000]]){
       f['5m'].rsi=side==='LONG'?rsi:100-rsi;op=strategies.detect(symbol,classify(f,policy),f,marketRow,policy,start+elapsed)[0];}
     now=start+120000;require('./micro-fixture').micro(f,start+1000,now,side);op=strategies.detect(symbol,classify(f,policy),f,marketRow,policy,now)[0];
   }
@@ -81,6 +81,7 @@ async function authority(mode,x,patch=()=>{}){
   engine.entryAdmissions.set(op.id,{op,policy,exchange,plan,riskContext:{},epoch:0,stateEpoch:0,revision:1,symbolRevision:0});
   const fixture={engine,op,plan,p,intent,portfolio,financial,exchange,book,bot,market,stale:()=>fresh=false};patch(fixture);
   const params={quantity:plan.quantity,newClientOrderId:intent.clientOrderId};
+  fixture.params=params;
   try{
     const check=await engine.prepareEntryAdmission(p,params,intent);
     if(fixture.defer)return {accepted:true,fixture,check};
@@ -119,12 +120,29 @@ async function pair(t,strategy,side,patch,expected){
 }
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
   test(`shared final strategy admission with mode-correct sizing: ${strategy} ${side}`,t=>pair(t,strategy,side,()=>{},true));
+for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
+  test(`${strategy} ${side}: canonical admission commits one PAPER fill and both hard protections`,async t=>{
+    const x=signal(strategy,side);t.mock.method(Date,'now',()=>x.now);const result=await authority('PAPER',x);assert.equal(result.accepted,true);
+    const {p,intent,params,op,plan,bot,engine}=result.fixture,orders=[],fills=[];
+    Object.assign(p,{side,stopPrice:op.stopPrice,currentStop:op.stopPrice,targetPrice:op.targetCandidates[0],settlementAsset:'USDT',
+      exchangeSnapshot:metadata,openedAt:new Date(x.now),fundingState:{},exitState:{stopUpdates:[]}});
+    resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>bot},
+      Position:{findByPk:async()=>p,findAll:async()=>[]},Order:{findOne:async()=>intent,findAll:async()=>[intent],create:async values=>{const o=row({id:orders.length+1,...values});orders.push(o);return o;}},
+      Fill:{create:async values=>fills.push(values)}});
+    await engine.execution.commitPaperFill(p,op,plan,x.policy,intent,params,result.check);
+    assert.equal(p.status,'OPEN_PROTECTED');assert.equal(intent.status,'FILLED');assert.equal(fills.length,1);
+    assert.deepEqual(orders.map(o=>[o.kind,o.status,o.workingType]),[['SL','ACTIVE','MARK_PRICE'],['TP','ACTIVE','MARK_PRICE']]);
+    assert.equal(p.quantity,Number(params.quantity));assert.ok(p.thesis.economicViability.expectedNetTargetR>=1.5);
+    assert.ok(p.entryFee>0);assert.equal(bot.paperBalance,1000-p.entryFee);
+    await assert.rejects(engine.execution.commitPaperFill(p,op,plan,x.policy,intent,params,result.check),{admissionReason:'OWNERSHIP_OR_ADMISSION_LOST'});
+    assert.equal(fills.length,1,'replayed execution cannot fill again');
+  });
 const rejected={
   WRONG_SLOPE:f=>{f.engine.market.features(symbol)['15m'].ema20Slope=-.3;},
   CONTRARY_STRUCTURE:f=>{Object.assign(f.engine.market.features(symbol)['15m'],{higherLow:false,lowerHigh:true});},
   EMA_DISTANCE:f=>{const c=f.engine.market.features(symbol);c['5m'].close=c['15m'].ema20+c['15m'].atr*1.18;},
   GROSS_RR:f=>{f.op.referenceTarget=f.op.entryReference+(f.op.entryReference-f.op.stopPrice);f.op.targetCandidates=[f.op.referenceTarget];},
-  NET_RR:f=>{f.op.executionLiquidity.expectedPrice=f.op.entryReference+.6;},
+  NET_RR:f=>{f.op.executionLiquidity.expectedPrice=f.op.entryReference+(f.op.direction==='LONG'?1:-1)*.6;},
   STALE:f=>f.stale(),
   RISK_LOCK:f=>{f.financial.state='RISK_LOCKED';},
   CORRELATION:f=>{f.engine.portfolio.exposure=()=>({directionRisk:0,strategyRisk:0,correlatedRisk:100,maxCorrelation:1,pairs:[]});},
@@ -138,6 +156,16 @@ const rejected={
   TERMINAL_EPISODE:f=>{f.op.lifecycleTerminal=true;},
 };
 for(const [name,patch]of Object.entries(rejected))test(`same admission rejection: ${name}`,t=>pair(t,'TREND_PULLBACK','LONG',patch,false));
+for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT']){
+  for(const name of ['STALE','EXPIRED','GROSS_RR','NET_RR','DEPTH','CONFIRMATION_LOST'])
+    test(`${strategy} ${side}: both adapters reject ${name}`,t=>pair(t,strategy,side,rejected[name],false));
+  for(const [name,patch]of Object.entries({
+    UNCLOSED:f=>{f.op.microEntry.candle.closed=false;},
+    HISTORICAL:f=>{f.op.microEntry.candle.openTime=f.op.microEntry.startedAt-60000;},
+    OLD_CERTIFICATE:f=>{f.op.microEntry.candle.receivedAt=Date.now()-120001;},
+    FUTURE:f=>{f.op.microEntry.candle.closeTime=Date.now()+60000;},
+  }))test(`${strategy} ${side}: ${name} 1m cannot authorize either adapter`,t=>pair(t,strategy,side,patch,false));
+}
 for(const strategy of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT'])test('HIGH_VOLATILITY final admission remains shared: '+strategy+' '+side,t=>pair(t,strategy,side,f=>{f.engine.market.features(symbol)['1h'].relativeAtrPercentile=85;},true));
 test('ambiguous non-contrary Pullback final admission passes with reduced Score',t=>pair(t,'TREND_PULLBACK','LONG',f=>{f.engine.market.features(symbol)['15m'].lowerHigh=true;},true));
 test('neutral 4h final admission is shared',t=>pair(t,'TREND_PULLBACK','LONG',f=>{Object.assign(f.engine.market.features(symbol)['4h'],{ema20:100,ema50:100,ema20Slope:0,emaSeparationAtr:0,directionalEfficiency:.01});},true));

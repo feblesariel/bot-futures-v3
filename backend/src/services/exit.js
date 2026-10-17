@@ -396,7 +396,7 @@ class ExitManager {
   async retainBreakEven(position, r, rules, now) {
     if (!breakEvenEligible(position,r,rules) || breakEvenApplied(position) || position.exitState?.breakEven?.eligible) return;
     const save=async(latest,options)=>{
-      if (!latest || !['OPEN_PROTECTED','RECONCILING'].includes(latest.status) || !(n(latest.remainingQuantity)>0) ||
+      if (!latest || !['OPEN_PROTECTED','RECONCILING'].includes(latest.status) || !(n(latest.remainingQuantity)>0) || !breakEvenEligible(latest,r,rules) ||
         breakEvenApplied(latest) || latest.exitState?.breakEven?.eligible) return;
       const exitState={...latest.exitState,breakEven:{...latest.exitState?.breakEven,eligible:true,
         eligibleAt:new Date(now).toISOString(),triggerR:n(rules.breakEvenAtR),source:latest.partialTaken?'PARTIAL_CONFIRMED':'OBSERVED_PRICE'}};
@@ -406,6 +406,14 @@ class ExitManager {
       save(await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE}),{transaction}));
     else await db.sequelize.transaction(async transaction=>
       save(await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE}),{transaction}));
+  }
+  timeStopDue(position, rules, r, now) {
+    const age = now - new Date(position.openedAt).getTime();
+    // Read only this position's snapshot. Legacy rows have no absolute cap.
+    return Number.isFinite(age) && age >= 0 && (
+      Number(rules.maxHoldingHours) > 0 && age > Number(rules.maxHoldingHours) * 3600000 ||
+      Number(rules.timeStopHours) > 0 && age > Number(rules.timeStopHours) * 3600000 && r < 0.25
+    );
   }
   async onPrice(symbol, price, now = Date.now(), currentFeatures = null, executionContext = null, recoveryCandle = null) {
     if (this.busy.has(symbol)) return;
@@ -470,6 +478,8 @@ class ExitManager {
             {},
           stop = n(position.currentStop) || n(position.stopPrice),
           target = n(position.targetPrice);
+        const maxHoldingReached = Number(rules.maxHoldingHours) > 0 &&
+          now - new Date(position.openedAt).getTime() > Number(rules.maxHoldingHours) * 3600000;
         if (position.mode === "PAPER") {
           const mark=this.markObservation(symbol,now);
           if (position.exitState?.protectionTrigger || mark && mark.eventTime>observed.filledAt && (long ? mark.price <= stop : mark.price >= stop)) {
@@ -482,6 +492,12 @@ class ExitManager {
             await this.flush(position);
             await this.execution.closePaper(position, price, "TAKE_PROFIT", 1, executionContext);
             await this.onClosed(position, new Date());
+            continue;
+          }
+          if (maxHoldingReached) {
+            await this.flush(position);
+            if (await this.execution.closePaper(position, price, "TIME_STOP", 1, executionContext))
+              await this.onClosed(position, new Date());
             continue;
           }
           if (
@@ -517,12 +533,7 @@ class ExitManager {
                 `${rules.trailingMode || "ATR"}_TRAILING`,
               );
           }
-          if (
-            rules.timeStopHours &&
-            now - new Date(position.openedAt).getTime() >
-              n(rules.timeStopHours) * 3600000 &&
-            r < 0.25
-          ) {
+          if (this.timeStopDue(position, rules, r, now)) {
             await this.flush(position);
             await this.execution.closePaper(position, price, "TIME_STOP", 1, executionContext);
             await this.onClosed(position, new Date());
@@ -530,6 +541,11 @@ class ExitManager {
         } else {
           // Binance owns hard SL/TP. Advanced exits modify only positions created
           // by V3 and every action is confirmed through ExecutionService REST.
+          if (maxHoldingReached) {
+            await this.flush(position);
+            await this.execution.closeLive(position, "TIME_STOP");
+            continue;
+          }
           if (
             rules.partialAtR &&
             acquiredR >= n(rules.partialAtR) &&
@@ -572,12 +588,7 @@ class ExitManager {
               catch(error){if(error.code!=='INVALID_STOP_IMPROVEMENT'||!error.retryableStopImprovement)throw error;}
             }
           }
-          if (
-            rules.timeStopHours &&
-            now - new Date(position.openedAt).getTime() >
-              n(rules.timeStopHours) * 3600000 &&
-            r < 0.25
-          )
+          if (this.timeStopDue(position, rules, r, now))
             await this.execution.closeLive(position, "TIME_STOP");
         }
       }

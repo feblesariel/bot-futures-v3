@@ -4,6 +4,14 @@ const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 const WATCH_REFERENCE_SCALES = Object.freeze({spreadPct:0.12,fundingAbs:0.002,source:'FIXED_COMPARABLE_SCALES'});
 // Above 20M/day, more aggregate volume adds no attention priority.
 const liquiditySuitability = volume => clamp(75 + 25 * (n(volume) - 5e6) / 15e6, 0, 100);
+function rangeCandidate(row) {
+  return row.eligible === true && row.regime?.name === 'RANGE' && row.regime.volatility !== 'HIGH_VOLATILITY' &&
+    row.selector?.some(item => item.strategy === 'MEAN_REVERSION' && item.eligible === true) &&
+    ['5m','15m','1h','4h'].every(tf => Number.isFinite(row.features?.[tf]?.close) && row.features[tf].close > 0 &&
+      Number.isFinite(row.features[tf].atr) && row.features[tf].atr > 0) &&
+    Number.isFinite(row.features['15m'].rangeLow) && Number.isFinite(row.features['15m'].rangeHigh) && row.features['15m'].rangeLow > 0 &&
+    row.features['15m'].rangeHigh > row.features['15m'].rangeLow;
+}
 function universePriority(market) {
   const range = n(market.rangePct24h);
   const components = { liquidity: liquiditySuitability(market.quoteVolume) * .15,
@@ -19,10 +27,23 @@ class MarketScanner{
     return {watchPriorityScore:Number(Object.values(breakdown).reduce((a,b)=>a+b,0).toFixed(2)),watchPriorityBreakdown:Object.fromEntries(Object.entries(breakdown).map(([k,v])=>[k,Number(v.toFixed(2))]))};
   }
   choose(rows,current,watchN,residenceMs,now=Date.now()){
-    const byScore=[...new Map(rows.map(row=>[row.symbol,row])).values()].sort((a,b)=>b.watchPriorityScore-a.watchPriorityScore||a.symbol.localeCompare(b.symbol)),cutoff=byScore[Math.min(watchN-1,byScore.length-1)]?.watchPriorityScore||0;
-    const residents=byScore.filter(row=>current.has(row.symbol)&&now-current.get(row.symbol)<residenceMs&&row.watchPriorityScore>=cutoff-8);
-    const selected=[...residents];for(const row of byScore)if(selected.length<watchN&&!selected.some(x=>x.symbol===row.symbol))selected.push(row);
-    return selected.slice(0,watchN);
+    const capacity=Math.max(0,Math.min(25,Math.floor(watchN)||0));
+    const byScore=[...new Map(rows.filter(row=>row.eligible!==false&&Number.isFinite(row.watchPriorityScore)&&
+      (!Array.isArray(row.selector)||row.selector.some(item=>item.eligible))).map(row=>[row.symbol,row])).values()]
+      .sort((a,b)=>b.watchPriorityScore-a.watchPriorityScore||a.symbol.localeCompare(b.symbol));
+    const pick=(pool,count)=>{
+      if(count<=0)return [];
+      const cutoff=pool[Math.min(count-1,pool.length-1)]?.watchPriorityScore||0;
+      const residents=pool.filter(row=>current.has(row.symbol)&&now-current.get(row.symbol)<residenceMs&&row.watchPriorityScore>=cutoff-8);
+      const selected=residents.slice(0,count),symbols=new Set(selected.map(row=>row.symbol));
+      for(const row of pool)if(selected.length<count&&!symbols.has(row.symbol)){selected.push(row);symbols.add(row.symbol);}
+      return selected;
+    };
+    // Coverage, never fabricated regimes/setups: reserve up to 4/25 for valid MR
+    // contexts. Unused capacity and any additional RANGE rows compete normally.
+    const ranges=byScore.filter(rangeCandidate),reserved=pick(ranges,Math.min(ranges.length,Math.ceil(capacity*4/25)));
+    const symbols=new Set(reserved.map(row=>row.symbol));
+    return [...reserved,...pick(byScore.filter(row=>!symbols.has(row.symbol)),capacity-reserved.length)];
   }
 }
 module.exports=MarketScanner;

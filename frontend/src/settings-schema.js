@@ -326,12 +326,14 @@ const strategyMetadata = {
   partialAtR: ["Nivel de cierre parcial", "Movimiento favorable en R de precio requerido para habilitar el cierre parcial.", "number", "R"],
   partialFraction: ["Porción del cierre parcial", "Porcentaje de cantidad cerrado al alcanzar el nivel parcial, sujeto a filtros de ejecución.", "number", "%"],
   breakEvenAtR: ["Nivel para proteger la entrada", "Movimiento favorable en R de precio que habilita llevar el Stop a entrada segura, respetando la secuencia de gestión.", "number", "R"],
+  breakEvenAfterPartial: ["Break-even después del parcial", "Exige una reducción parcial confirmada antes de habilitar BE. Un intento pendiente o rechazado conserva el Stop anterior.", "boolean", "activado / desactivado"],
   trailingMode: ["Tipo de Stop dinámico", "SWING usa estructura 15m con buffer canónico; ATR usa el múltiplo configurado; R_BASED bloquea ganancias por escalones de R.", "enum", "opción"],
   trailingAtR: ["Nivel para activar Stop dinámico", "Movimiento favorable en R de precio necesario para evaluar mejoras del Stop dinámico.", "number", "R"],
   trailingAtr: ["Distancia del Stop dinámico ATR", "Múltiplo ATR15m del trailing en modo ATR. No se usa en SWING ni R_BASED.", "number", "ATR15m"],
   timeStopHours: ["Plazo de evaluación temporal", "Pasado este tiempo se cierra sólo si el R actual de precio es menor que 0,25; no es una duración máxima absoluta.", "number", "h"],
+  maxHoldingHours: ["Permanencia máxima", "Pasado este plazo se solicita el cierre por el mecanismo habitual, incluso con beneficio. Cero desactiva este límite; depende de mercado fresco y ejecución confirmada.", "number", "h"],
 };
-const managementKeys = new Set(["stopAtrBuffer", "targetR", "partialAtR", "partialFraction", "breakEvenAtR", "trailingMode", "trailingAtR", "trailingAtr", "timeStopHours", "exitMode", "safetyTargetR"]);
+const managementKeys = new Set(["stopAtrBuffer", "targetR", "partialAtR", "partialFraction", "breakEvenAtR", "breakEvenAfterPartial", "trailingMode", "trailingAtR", "trailingAtr", "timeStopHours", "maxHoldingHours", "exitMode", "safetyTargetR"]);
 export const strategySections = [
   ["Entrada y setup", key => !managementKeys.has(key) && !key.startsWith("confirmation")],
   ["Confirmación", key => key.startsWith("confirmation")],

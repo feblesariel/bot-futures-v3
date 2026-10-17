@@ -31,6 +31,8 @@ function breakEvenApplied(position) {
 function breakEvenEligible(position, r, rules) {
   const threshold = Number(rules.breakEvenAtR);
   if (!(threshold > 0)) return false;
+  // Missing flag in historical snapshots preserves their original behavior.
+  if (rules.breakEvenAfterPartial === true && position.partialTaken !== true) return false;
   return Number(r) >= threshold || position.exitState?.breakEven?.eligible === true ||
     // Both adapters persist partialTaken only after a confirmed owned reduction.
     (position.partialTaken === true &&

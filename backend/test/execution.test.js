@@ -1287,16 +1287,23 @@ require('./helpers').runIsolatedSuites({
       const f=fixture();f.rules.breakEvenAtR=1.5;
       await f.manager.onPrice(f.p.symbol,101.7,f.now);assert.deepEqual(f.calls,['PARTIAL']);assert.equal(f.p.exitState.breakEven,undefined);
     });
-    for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])
-      test(`${strategy}: management honors the actual snapshot thresholds and fraction`,async()=>{
-        const f=fixture(strategy),snapshot=service('policy').mergePolicy({});
+    for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])for(const side of ['LONG','SHORT'])
+      test(`${strategy} ${side}: management honors the actual snapshot thresholds and fraction`,async()=>{
+        const f=fixture(strategy,side),snapshot=service('policy').mergePolicy({});
         f.p.policySnapshot=snapshot;
         const rules=snapshot.strategyPolicies[strategy];rules.trailingAtR=0;rules.timeStopHours=0;
-        await f.manager.onPrice(f.p.symbol,100+2*Number(rules.partialAtR)+.01,f.now);
+        await f.manager.onPrice(f.p.symbol,100+f.sign*(2*Number(rules.partialAtR)+.01),f.now);
         assert.deepEqual(f.calls,['PARTIAL','BREAK_EVEN']);
         assert.ok(Math.abs(f.p.remainingQuantity-10*(1-Number(rules.partialFraction)))<1e-10);
         assert.equal(f.p.exitState.breakEven.triggerR,Number(rules.breakEvenAtR));
       });
+    for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])test(`${strategy}: rejected partial cannot enable BE under the new snapshot`,async()=>{
+      const f=fixture(strategy);f.p.policySnapshot=service('policy').mergePolicy();
+      f.e.closeLiveFraction=async()=>false;
+      await f.manager.onPrice(f.p.symbol,101.7,f.now);
+      assert.equal(f.p.partialTaken,false);assert.equal(f.p.currentStop,98);
+      assert.equal(f.p.exitState.breakEven,undefined);assert.deepEqual(f.calls,[]);
+    });
     test('closed or flat remnant cannot acquire BE from a stale callback',async()=>{
       const f=fixture();f.p.status='CLOSED';f.p.remainingQuantity=0;
       await f.manager.onPrice(f.p.symbol,101.7,f.now);assert.deepEqual(f.calls,[]);

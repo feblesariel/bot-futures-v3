@@ -10,6 +10,8 @@ module.exports = Object.freeze({
   strategicQualityModel: 'IMPERFECT_STRUCTURE_WEAK_SLOPE_SCORE_V2',
   confirmationModel: 'SINGLE_CLOSED_1M_CURRENT_TRIGGER_V2',
   protectedCloseCooldownMinutes: 10,
+  watchSelectionModel: 'ELIGIBLE_RANGE_COVERAGE_4_OF_25_RESIDENCE_V1',
+  intradayExitModel: 'SNAPSHOT_MAX_AGE_CONFIRMED_PARTIAL_BE_V1',
   microEntryModel: 'EXCHANGE_CLOSED_1M_POST_THESIS_V1',
   breakoutEntryPaths: 'ACCEPTANCE_OR_RETEST_RECLAIM_V1',
   breakoutOverexpansionAtr: 2,

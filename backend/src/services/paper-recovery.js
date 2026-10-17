@@ -11,11 +11,12 @@ function recoveryLevels(position) {
   if (rules.breakEvenAtR && !breakEvenApplied(position)) levels.push({ kind: 'BREAK_EVEN', price: entry + direction * unit * n(rules.breakEvenAtR) });
   if (rules.trailingAtR) levels.push({ kind: 'TRAILING', price: entry + direction * unit * n(rules.trailingAtR) });
   if (rules.timeStopHours) levels.push({ kind: 'TIME_STOP', at: new Date(stamp(position.openedAt) + n(rules.timeStopHours) * 3600000).toISOString(), price: entry + direction * unit * .25 });
+  if (Number(rules.maxHoldingHours) > 0) levels.push({ kind: 'MAX_HOLDING_TIME', at: new Date(stamp(position.openedAt) + n(rules.maxHoldingHours) * 3600000).toISOString() });
   return levels;
 }
 function possibleTriggers(position, range, until, levelFilter=()=>true) {
   const long = position.side === 'LONG';
-  return recoveryLevels(position).filter(levelFilter).filter(level => level.kind === 'TIME_STOP'
+  return recoveryLevels(position).filter(levelFilter).filter(level => level.kind === 'MAX_HOLDING_TIME' ? until > stamp(level.at) : level.kind === 'TIME_STOP'
     ? until > stamp(level.at) && (long ? range.low < level.price : range.high > level.price)
     : level.kind === 'SL' ? (long ? range.low <= level.price : range.high >= level.price)
     : (long ? range.high >= level.price : range.low <= level.price));
