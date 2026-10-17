@@ -737,7 +737,9 @@ Recuperar datos/base no prueba ejecución LIVE resuelta: exige ownership, cuenta
 
 ## 23. Learning
 
-Usa **posiciones propias cerradas del motor actual**, con PnL/R válidos. Separa entorno, stablecoin y generación PAPER; excluye externas/trades técnicos como evidencia. LIVE excluye fees/fills pendientes.
+Usa **posiciones propias cerradas de las tres estrategias**, con PnL/R no nulos. Separa entorno, stablecoin, generación PAPER y etapa LIVE actual suministrada por el motor. Excluye externas/PAPER_TEST y salidas técnicas `SAFETY_*`, `POST_FILL_RISK`, `ENTRY_NOT_SENT`, `PAPER_RECOVERY_MANUAL`; rechaza estados explícitos desconocidos/pendientes/inconsistentes de fees, fills o funding. Los cierres manuales de una estrategia propia todavía pueden formar parte de la muestra: deben segmentarse en investigación. Los registros legacy sin marca de estado no se reescriben ni se certifican retrospectivamente como auditados.
+
+El motor comparte una sola lectura de estadísticas ante misses concurrentes y cachea el resultado hasta cinco minutos, invalidando tras cierres/cambios de contexto. La consulta está limitada a 500 candidatos por defecto y proyecta sólo campos usados por Learning, sin traer los snapshots completos de `thesis`. Los descartes posteriores por evidencia incompleta pueden reducir la muestra útil por debajo de 500; no se promete rellenarla recorriendo más historial. El reporte diario/semanal/mensual es otro camino: conserva lecturas sobre posiciones y todavía debe vigilarse al aumentar el historial.
 
 | Parámetro | Valor de fábrica |
 | --- | --- |
@@ -798,7 +800,7 @@ README.md
 package.json / package-lock.json
 ```
 
-Los grupos backend se ejecutan en procesos separados dentro de cinco archivos de dominio: reemplazan el cache CommonJS de modelos/config y necesitan aislamiento para impedir que los mocks financieros se mezclen. Frontend conserva core y navegador. Ampliar estos archivos; no crear un test/report/script por incidente. Research temporal debe usar TEMP fuera del checkout, con costos y ventanas OOS separadas; eliminar resultados al finalizar.
+Los grupos backend se ejecutan en procesos separados por dominio: reemplazan el cache CommonJS de modelos/config y necesitan aislamiento para impedir que los mocks financieros se mezclen. Las regresiones transversales de estabilidad están en `backend/test/stability-audit.test.js`; `backend/test-support/mysql-sort-audit.cjs` es un harness explícito para una instancia TEMP de MySQL propia y aislada. Frontend conserva core y navegador. Los tests reutilizables permanecen versionados; resultados, dumps y research temporal usan TEMP fuera del checkout y se eliminan al finalizar.
 
 ## Referencia técnica opcional
 
@@ -810,13 +812,15 @@ Ownership de market data: Watch, posiciones abiertas y Opportunities pre-entry p
 
 MR conserva metadata de transición hasta Events: `RSI_EXTREME_ARMED` identifica el arming real una sola vez por candidate; `RSI_EXTREME_UPDATED` identifica un extremo más profundo, sin crear un nuevo arming ni cambiar sus reglas. Los eventos incluyen identidad, dirección, timestamps, RSI/precio y rango congelado. Recovery no reproduce el arming histórico. Los rechazos RR guardan en `Opportunity.decisionHistory.terminal.rejectionEvidence` y en el evento terminal del lifecycle los valores del cálculo que falló: entry/stop/target, RR, riesgo por unidad, ATR y observedAt. Net economics conserva además projected fill, quantity, fees y reserve. No reemplazan la evidencia de detection/confirmation; un projected fill aún no calculado queda null con reason. No requiere schema nuevo ni reescribe históricos.
 
-**Whale / Order Flow es SHADOW ONLY:** no participa en estrategias, Score, ranking, Risk, sizing ni exits. Un socket público combinado por símbolo Watch/posición observa `aggTrade`, `depth20@500ms` y `forceOrder`; no usa credenciales ni APIs privadas. Según Binance, buyer maker=true significa venta agresiva; false, compra agresiva. Agrega ventanas 10/30/60s de notionals, ratio, counts y máximos. P99 usa notionals de **aggregate trades**, mínimo 1000 observaciones (aproximadamente diez observaciones en la cola superior); menor muestra produce null. No identifica traders ni afirma observar cada trade individual.
+**Whale / Order Flow es SHADOW ONLY:** no participa en estrategias, Score, ranking, Risk, sizing ni exits. Por símbolo suscripto utiliza dos conexiones públicas: `aggTrade`/`forceOrder` combinados y depth20 separado; no usa credenciales ni APIs privadas. Según Binance, buyer maker=true significa venta agresiva; false, compra agresiva. Agrega ventanas 10/30/60s de notionals, ratio, counts y máximos. P99 usa notionals de **aggregate trades**, mínimo 1000 observaciones (aproximadamente diez observaciones en la cola superior); menor muestra produce null. No identifica traders ni afirma observar cada trade individual.
 
 Depth20 mide notional/imbalance, persistencia del signo y estado de secuencia de snapshots parciales; no reconstruye un book completo ni atribuye intención a una orden. Usa `wss://fstream.binance.com/public/stream` con `depth20@500ms`; aggTrade/forceOrder usan una conexión separada en `/market/stream`. Ambos transportes tienen retry/ownership propios: un fallo/reconnect/gap de depth invalida su book/persistencia sin inventar cobertura de aggressive flow ni afectar execution liquidity. `forceOrder` SELL representa liquidación LONG y BUY SHORT; Binance publica sólo el último evento por símbolo en su ventana de 1000ms, por lo que los agregados no son liquidaciones exhaustivas. OI público se intenta cada 120s/símbolo. Top trader position ratio está deshabilitado: `null / UNAVAILABLE_REQUIRES_API_KEY`; no usa credenciales, no consulta ese endpoint y no genera retries por su ausencia. Una cola secuencial global permite como máximo una consulta shadow cada 2s, timeout 4s y backoff 5min ante 418/429. Datos faltantes/stale quedan null con calidad/coverage explícitos. `TRADING_V3_SHADOW_FLOW=0` deshabilita captura shadow sin cambiar decisiones.
 
 Buffers: máximo 10000 eventos por buffer/símbolo y cinco minutos; corte/truncamiento invalida cobertura completa. Cada ventana 10/30/60s registra `coverageStart`, `windowCoverageMs` y `continuityEpoch`: sólo es `OBSERVED_STREAM` al cubrir continuamente toda esa ventana. Cold start/reconnect/gap reinician cobertura; un socket caído es `UNAVAILABLE`. Cero eventos con cobertura parcial no significa cero flujo observado. Un gap también reinicia persistencia de depth. Se persisten agregados por milestones, no ticks: detección, comienzo de confirmación, acceptance/retest/reclaim, continuación/reversión, admisión y fill. Cola DB de 256 descriptores, batches de hasta 32, dedup por clave única; producer no bloquea y descarta nuevos snapshots al llenarse. Captura y DB se difieren con `setImmediate`, cediendo entre snapshots; `milestoneAt`, `snapshotObservedAt` y `captureLagMs` evitan presentarlos como datos históricos exactos del milestone. Drops/failures/persisted se cuentan; sin retries complejos. Los snapshots de +60s/+300s incluyen contexto shadow disponible. `prospectiveTelemetry` en overview expone estado, requests y counters. `ENGINE_RUNTIME_TRACE` vincula los metadatos de software al intento de START; la inspección Git es asíncrona y no bloquea los gates ni la gestión de precios.
 
-**First minutes:** seis observaciones programadas desde entryFilledAt: +15/+30/+60/+120/+180/+300s. El commit financiero PAPER termina antes de encolar schedules; LIVE confirma SL/TP antes de notificar observadores. Ningún INSERT de telemetría pertenece a la transacción financiera. Scheduler independiente, fail-open e idempotente por `snapshotKey`: un scan acotado de hasta 100 posiciones filled por consulta, en la medición actual, recupera schedules faltantes incluso tras crash entre commit y enqueue o cierre rápido. Repite el scan cada 30s una vez completado; no escribe Positions/Fills/accounting. Horizontes recuperados más de tres segundos tarde se insertan `MISSING / SCHEDULE_RECOVERED_TOO_LATE`, sin precio ni R; los futuros quedan PENDING. Guarda precio de contrato/mark observado, R bruto de precio, remanente, SL/TP y parcial/BE/trailing. Offline, tick stale/ausente o posición ya cerrada registra MISSING y reason, nunca interpola ni utiliza una vela futura. Los pendientes se observan en batches y las posiciones se leen juntas, sin N+1. Las fallas de telemetría sólo incrementan counters y no degradan el engine por sí mismas.
+**First minutes:** seis observaciones programadas desde entryFilledAt: +15/+30/+60/+120/+180/+300s. El commit financiero PAPER termina antes de encolar schedules; LIVE confirma SL/TP antes de notificar observadores. Ningún INSERT de telemetría pertenece a la transacción financiera. Scheduler independiente, fail-open e idempotente por `snapshotKey`: un barrido inicial paginado de hasta 100 posiciones por consulta, en la medición actual, recupera schedules incluso tras crash entre commit y enqueue o cierre rápido; después revisa cada 30s sólo posiciones modificadas desde el inicio del pase anterior, con un segundo de solapamiento y proyección compacta. No relee todo el historial cerrado cada 30s ni escribe Positions/Fills/accounting. Horizontes recuperados más de tres segundos tarde se insertan `MISSING / SCHEDULE_RECOVERED_TOO_LATE`, sin precio ni R; los futuros quedan PENDING. Guarda precio de contrato/mark observado, R bruto de precio, remanente, SL/TP y parcial/BE/trailing. Offline, tick stale/ausente o posición ya cerrada registra MISSING y reason, nunca interpola ni utiliza una vela futura. Las posiciones se leen juntas, sin N+1; un horario perdido o posición cerrada no calcula Shadow ni lee el mercado. Falla DB: backoff de 30s con cola acotada; el tiempo perdido se documenta como MISSING.
+
+`TRADING_V3_SHADOW_FLOW=0` desactiva streams/OI y también los INSERT de hitos Shadow; First Minutes sigue independiente, sin adjuntar el bloque Shadow a +60/+300s. La persistencia Shadow tiene cola 256, lotes 32 y dedup cache 4096; tras error descarta explícitamente el trabajo opcional afectado y espera 30s, sin rellenar precios antiguos. `milestoneAt` conserva el instante del evento, `snapshotObservedAt` el de captura y `captureLagMs` la diferencia: una captura retrasada no es una observación disponible en la decisión original. Los errores no escapan a los commits financieros, pero los observers comparten CPU/event loop/pool MySQL: fail-open no garantiza cero interferencia bajo saturación.
 
 Los streams 1m son compartidos entre estrategias, para Watch/posiciones/Opportunities activas, cache de diez velas cerradas y una actual, sin hidratación REST ni requests por Strategy×Symbol. Todo restart descarta el certificado/trigger micro transitorio y exige una nueva vela cerrada que abra después del recovery del backend: TP conserva recovery fresca; MR conserva extreme/rango vigentes; BO conserva retest estructural y el requisito sticky, pero exige nueva acceptance/reclaim según su path. No infiere crosses durante downtime. BO >2 ATR en cualquier fase pre-entry cambia al mismo episodio WAITING_RETEST, conservando TTL/detección/level, sin rechazo terminal por ese único motivo. MR congela el rango desde el arming aun si todavía no puede crear Opportunity; cambios incompatibles usan `MR_RANGE_CHANGED`, sin reanclar midpoint. TP registra detection/confirmation/final telemetry con timestamps; FINAL_ADMISSION/ENTRY usan escalares actuales, no el snapshot de detección. Scanner Top100/Watch25/3m, Risk BALANCED, pesos y exits TP/BO se conservan; los nuevos minScore se describen en la sección 12. Trailing añade candidatos rechazados (motivo/candidato/stop) como diagnóstico limitado a un evento por posición/motivo cada cinco minutos, sin Telegram. Market data añade evidencia de REST fallback, event time inválido, out-of-order, reconexión/stale micro y scan-analysis failure con motivo real.
 
@@ -845,7 +849,9 @@ Checks documentales: `npm run docs:check` y `git diff --check`. Las posiciones c
 
 Hay un único mecanismo canónico: **npm run db:init**. Crea las tablas e índices finales y una configuración PAPER detenida; ejecutarlo de nuevo es idempotente. No elimina datos ni transforma silenciosamente esquemas incompatibles. El arranque verifica el esquema: no lo altera. El usuario inicial se crea mediante **npm run setup**; si existe, conserva su acceso.
 
-Las 13 tablas son: Users, ExchangeCredentials, TelegramConfigurations, Configurations, FinancialAccounts, RiskStates, MarketSnapshots, Opportunities, Decisions, Positions, Orders, Fills y Events. Órdenes/fills tienen relación con posiciones y decisiones con oportunidades. Los importes financieros usan DECIMAL y la contabilidad modifica saldos en transacciones. No se guarda cada tick. MFE/MAE son extremos observados; pueden perder el último tramo antes de un fill nativo. Los timestamps de máximos no existen en registros antiguos y un crossing time no es el tiempo hasta el máximo. OHLC no demuestra orden intrabar. Cierres manuales y trades con incidentes deben separarse de outcomes autónomos al evaluar la estrategia, conservando todos en accounting.
+Las **14 tablas** son: Users, ExchangeCredentials, TelegramConfigurations, Configurations, FinancialAccounts, RiskStates, MarketSnapshots, Opportunities, Decisions, Positions, Orders, Fills, Events y TelemetrySnapshots. Órdenes/fills tienen FK a Positions y Decisions a Opportunities. `positionId/opportunityId` de TelemetrySnapshots son vínculos lógicos, sin FK declarada. Una instalación limpia crea TelemetrySnapshots y sus índices; una DB anterior puede carecer de ella. El arranque actual exige las 14 tablas, aunque la telemetría no es una dependencia de las transacciones financieras: si falta, `SCHEMA_TABLE_MISSING` identifica `telemetryOnly=true` y bloquea el arranque sin hacer DDL. Una actualización debe revisarse y autorizarse por separado; esta auditoría no crea tablas en la DB existente.
+
+Los importes financieros usan DECIMAL y la contabilidad modifica saldos en transacciones. No se guarda cada tick. MFE/MAE son extremos observados; pueden perder el último tramo antes de un fill nativo. Los timestamps de máximos no existen en registros antiguos y un crossing time no es el tiempo hasta el máximo. OHLC no demuestra orden intrabar. Cierres manuales y trades con incidentes deben separarse de outcomes autónomos al evaluar la estrategia, conservando todos en accounting.
 
 Binance y Telegram se configuran en **Conexiones**. Las claves se cifran con AES-256-GCM usando APP_MASTER_KEY; el navegador recibe únicamente máscara y estado. No se devuelve el secreto guardado. Cambiar o eliminar Binance exige motor detenido y ausencia de exposición LIVE; probar conexión sólo lee Binance. LIVE exige su autorización explícita y controles de cuenta. La sesión usa cookie HttpOnly, SameSite=Strict y Secure cuando se sirve por HTTPS; las escrituras verifican origen y cabecera de aplicación.
 
@@ -856,7 +862,7 @@ No cambies APP_MASTER_KEY de una instalación existente: impediría descifrar su
 - **Centro de mando:** estado, PLAY/STOP, capital operativo, riesgo, scanner, posiciones y salud.
 - **Mercados:** universo, elegibles, analizados, Active Watch y evidencia de contexto. El badge «Volatilidad Watch · X/Y alta» usa exclusivamente la clasificación `HIGH_VOLATILITY` existente, agregada en `scan.watchVolatility` del `/api/overview` ya consultado. Comparte un `asOf` con sus contextos y muestra carga/datos desactualizados explícitamente. Es observabilidad, sin nuevos gates, scans, llamadas Binance ni polling adicional; alta volatilidad puede reducir oportunidades junto con otros filtros.
 - **Oportunidades:** una fila por tesis; calidad, setup, plan, cronología y vínculo a posición.
-- **Portafolio:** capital y resultados del modo configurado, fees/funding, historial y resultados por estrategia. Las estadísticas con menos de 50 operaciones se identifican como muestra insuficiente.
+- **Historial:** posiciones propias cerradas, filtros, detalle y resultados netos. Capital/riesgo están en Centro de mando y Configuración; no existe una pantalla separada «Portafolio» en la navegación actual.
 - **Configuración:** motor, scanner, calidad, riesgo, ejecución y una sección por estrategia con entrada, confirmación, stop/target y gestión.
 - **Conexiones:** acceso Binance y Telegram. Tener claves guardadas no activa LIVE.
 
@@ -910,7 +916,9 @@ La recuperación se serializa con ejecución y conciliación. Antes de RUNNING e
 
 429/418 y cooldown Binance impiden hammering. Los errores definitivos se distinguen de resultados POST desconocidos. El SDK binance-api-node puede omitir HTTP status/headers; sin evidencia suficiente se conserva uncertainty y un cooldown conservador. Retry-After sólo se usa si está disponible.
 
-/health expone PID, inicio, uptime, DB/lease, mercado/frescura, accounting, execution, currentSafety, retry y salud de logging. Una falla de log no se transforma en incertidumbre de órdenes. Logs y journal locales están en backend/logs, ignorados por Git; no contienen claves, firmas, tokens ni SQL sensible.
+/health expone PID, inicio, uptime, DB/lease, mercado/frescura, accounting, execution, currentSafety, retry y salud de logging. Una falla de log no se transforma en incertidumbre de órdenes. Logs y journal locales están en backend/logs, ignorados por Git; se redactan campos sensibles conocidos y URLs/secretos en excepciones, sin prometer que cualquier texto arbitrario de un driver esté libre de datos sensibles. Tratar esos archivos como evidencia privada.
+
+Rotación local: `backend.jsonl` rota antes de superar 25 MiB y `process-incidents.jsonl` antes de 5 MiB, conservando cada archivo completo bajo un nombre único timestamp/PID/secuencia. No se borran ni sobrescriben archivos históricos. Una línea individual mayor al umbral puede superarlo; un rename temporalmente denegado en Windows conserva el append y reporta degradación. Un fallo de escritura no sale hacia la lógica financiera. El journal lee hasta 64 KiB finales y puede recuperar el último archivo rotado si el append nuevo falló; un registro individual mayor que esa lectura puede requerir inspección manual. La rotación limita archivos activos, **no el total de archivos archivados**: la retención/exportación de incidentes necesita una política operativa autorizada. La escritura sigue siendo síncrona; un disco lento puede retrasar el event loop.
 
 GET /api/live/preflight no envía reemplazos, cierres de seguridad ni cancelaciones Binance. Puede persistir evidencia contable: su readOnly se refiere al exchange, **no** a una transacción SQL de sólo lectura. Para investigar DB sin escrituras se requiere una conexión/transacción MySQL READ ONLY independiente.
 
@@ -970,6 +978,8 @@ Telegram informa inicio completado en RUNNING, pausa de entradas, apertura confi
 No se envían IDs, UUIDs, JSON, scanner rutinario, oportunidades, decisiones, cálculos de score, conciliaciones normales ni ajustes internos de stop. Los problemas de mercado esperan 10 s; si se recuperan antes no avisan. Deduplicación durable por transición, posición, parcial/incidente, recuperación sólo de incidentes notificados y cooldown de 5 min para problemas no críticos repetidos. Los críticos son inmediatos. Un inicio pendiente espera a que finalice START; las transiciones antiguas no se reanuncian después de restart. Telegram no reintenta un POST ambiguo. Los cierres pendientes de contabilidad conservan su marca durable y un cierre entregado no se vuelve a enviar tras restart.
 
 ## Revisión intradía de las tres estrategias — 17/10/2026
+
+Este informe corresponde a la implementación estratégica anterior. Sus tablas de parámetros siguen vigentes; los resultados de validación y hallazgos de estabilidad posteriores están en la auditoría siguiente. Las cifras de tests de cada informe identifican su propia corrida, no una única medición acumulada.
 
 ### A. Diagnóstico inicial
 
@@ -1165,3 +1175,220 @@ Procedimiento futuro, **requiere autorización separada y no se ejecutó**:
 5. **¿Riesgos de sobreoperación/costos?** Más candidatos de calidad moderada, salidas por ruido con trailing más cercano, más rotación y exposición acumulada a spread/slippage/funding y comisiones. Los parciales tempranos pueden recortar ganadores; los caps pueden cerrar operaciones aún encaminadas. Mantener Risk y cooldown no demuestra una expectancy positiva.
 6. **¿Qué falta validar?** Frecuencia y rentabilidad, cambios de régimen, fills/slippage reales, estabilidad sobre días distintos, drawdown y resultado neto de parciales/BE/trailing. Los tests son evidencia funcional sobre escenarios sintéticos y fallos simulados.
 7. **¿Nueva medición PAPER?** Recomendada después de revisar y autorizar despliegue/aplicación estratégica. No requiere reiniciar balances ni métricas financieras. La validación funcional debe quedar completamente aprobada antes de aplicar; rentabilidad y objetivo de frecuencia siguen sin demostrar.
+
+## Auditoría integral de estabilidad, persistencia y almacenamiento — 17/10/2026
+
+### A. Estado general y alcance de la evidencia
+
+Se revisaron los productores y lectores de datos, SQL Sequelize, esquema, índices declarados, cronología de oportunidades, telemetría, Learning, mercado, mantenimiento y logging. Se conservan íntegramente los parámetros intradía, Risk, economics, sizing, protecciones y contabilidad. No se modificó frontend. Las correcciones son de selección/persistencia, recuperación y coste de observabilidad.
+
+**La DB operativa no fue inspeccionada:** este checkout no tiene `backend/.env` ni variables DB/DOTENV en el entorno disponible. No se probaron credenciales implícitas ni se consultaron las otras instancias MySQL locales. Cantidades, tamaños, percentiles JSON, índices instalados, planes y actividad de producción quedan **no medidos**. Tampoco se observó una jornada de mercado ni tráfico Binance real. Dos instancias MySQL preexistentes se mantuvieron intactas.
+
+Se creó una instancia MySQL 8.0.46 exclusivamente de testing en TEMP, enlazada a loopback y puerto dedicado, sin leer configuraciones de servidor existentes. Antes de cualquier escritura, el harness verifica que `@@datadir` coincide exactamente con su directorio temporal propio; rechaza puerto 3306 y directorios ajenos. Allí se probaron esquema limpio, SQL real y JSON grandes. Sus cifras describen la reproducción, no al bot operativo.
+
+| Severidad | Hallazgo | Resultado |
+| --- | --- | --- |
+| Alta | Fallback de episodio y últimos Decisions/Events ordenaban evidencia JSON | Selección por MAX + PK, conservando predicados y transacciones; incidente reproducido en aislamiento |
+| Alta | Listado activo del overview podía ordenar JSON leído sólo por el filtro de generación | Proyección escalar sin ORDER BY y orden idéntico en memoria para el conjunto activo ya leído completo |
+| Alta, pendiente de escala | JSON de episodios no tiene tope global; hay lecturas históricas y purgas con subconsultas JSON | Conservada evidencia; propuesta de índices/normalización y medición real, sin migraciones ni borrados |
+| Alta, pendiente de escala | MarketSnapshots puede ingresar más filas que las eliminadas por la retención actual; TelemetrySnapshots no tiene retención | Identificado y cuantificado bajo supuestos explícitos; no se aceleraron borrados de investigación |
+| Media | First Minutes repetía barridos históricos y reintentaba inserciones continuamente ante error | Pase inicial + recuperación incremental, proyección compacta y backoff 30s |
+| Media | Shadow OFF seguía permitiendo envelopes de hitos no disponibles; lag podía usar el instante de persistencia como milestone | OFF omite esos INSERT; timestamps del evento real y lag explícito; backoff acotado |
+| Media | Cache misses concurrentes de Learning repetían consulta/cálculo; contexto LIVE no se transmitía completo | Una lectura compartida; etapa LIVE y proyección escalar; exclusión de estados explícitos incompletos/técnicos |
+| Media | Logs activos sin rotación | Rotación sin borrar archivos, tolerante a fallos y restart; el total de archivos archivados sigue requiriendo retención operativa |
+| Baja | Cantidad de tablas, sockets, barrido First Minutes y navegación desactualizados en README | Corregidos contra código y pruebas |
+
+No apareció en las pruebas un defecto nuevo de ejecución financiera, pero eso no certifica la salud del despliegue existente ni estabilidad de meses. Bajo errores críticos de persistencia el sistema **puede y debe** mostrar DEGRADED; no se rebajó esa protección para esconder fallos.
+
+### B. MySQL e incidente ER_OUT_OF_SORTMEMORY
+
+**Veredicto del incidente:** la corrección activa `MAX(id)` ya estaba presente y era semánticamente correcta. El fallback todavía usaba `ORDER BY id DESC LIMIT 1`; ahora también usa MAX sobre su scope original. Se carga evidencia completa exclusivamente por PK después de elegir el ID. Un error SQL se propaga a `DecisionPersistenceHealth`; nunca se interpreta como un conjunto vacío que autorice otra Opportunity. La serialización por identidad, clave única de episodio, estados terminales, TTL, medición y handoff de ejecución siguen intactos.
+
+SQL equivalente simplificado (los predicados reales conservan modo, stablecoin, símbolo, estrategia, dirección y generación cuando corresponde):
+
+```sql
+SELECT MAX(id) AS max FROM Opportunities
+WHERE mode = :mode AND settlementAsset = :asset
+  AND symbol = :symbol AND strategy = :strategy AND direction = :direction
+  AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(decisionHistory,
+      '$.accountingPeriod.generation')), 1) = :generation
+  AND status IN ('DETECTED', 'WATCHING', 'READY');
+-- Fallback: mismos predicados de identidad/medición, sin el filtro de status.
+-- Después: SELECT ... FROM Opportunities WHERE id = :id;
+```
+
+La selección del último Decision y últimos Events de auditoría/Telegram usa el mismo patrón `latest-record.js`. Las lecturas transaccionales mantienen su transacción; no se modifican ownership, resolución de órdenes ni claims de notificación. No se introdujeron hints en producción ni se cambió `sort_buffer_size` del servidor existente.
+
+**Reproducción real aislada:** 83 filas sintéticas, `JSON_STORAGE_SIZE(decisionHistory)=307.378 bytes` en la muestra grande, sort buffer 262.144 bytes. Se utilizó el SQL generado por los modelos Sequelize actuales e índices del inicializador canónico. `EXPLAIN FORMAT=JSON`, nunca EXPLAIN ANALYZE. El índice secundario se forzó **sólo en la reproducción** para recrear el plan vulnerable; el optimizador normal del laboratorio elegía PRIMARY en las consultas antiguas y no fallaba. Ese detalle explica por qué una corrida pequeña en verde no descartaba el incidente.
+
+| Consulta del laboratorio | Plan normal | Con índice secundario forzado | Ejecución con JSON grande |
+| --- | --- | --- | --- |
+| MAX activo | Sin filesort; índice modo/detectedAt/id | Sin filesort; índice modo/status/validUntil | ID 80 correcto |
+| MAX fallback | Sin filesort | Sin filesort | ID 83 terminal correcto |
+| SELECT id + ORDER BY id DESC LIMIT 1 anterior | PRIMARY descendente, sin filesort | Using filesort | ER_OUT_OF_SORTMEMORY |
+| SELECT completo + ORDER BY id DESC LIMIT 1 anterior | PRIMARY descendente, sin filesort | Using filesort | ER_OUT_OF_SORTMEMORY |
+
+IDs más altos de otro modo/generación no fueron seleccionados. **Seleccionar sólo id no bastaba**: el motor podía transportar el JSON utilizado en WHERE al sort. Los MAX eliminaron esa dependencia del orden en los planes comprobados. No es un diagnóstico de RAM general insuficiente.
+
+Otros puntos revisados: paginación histórica de Opportunities/Positions con generación JSON, detalle de Decisions y Events, reportes de Learning, `opportunitiesCounts` y lectura financiera de historial. Los IDs de páginas se hidratan separadamente, pero un predicado JSON puede seguir participando del plan; no se afirma ausencia universal de filesort. El activo del overview ahora evita el sort SQL; la paginación histórica y los detalles necesitan EXPLAIN y tamaños **del despliegue real** antes de certificarlos bajo histórico grande. Ordenar en MySQL no es por sí mismo un defecto: el riesgo concreto es combinar un plan de filesort con documentos grandes.
+
+| Tabla | Registros operativos | Tamaño operativo / JSON medio y máximo | Uso | Riesgo de crecimiento | Problema encontrado | Solución / recomendación |
+| --- | --- | --- | --- | --- | --- | --- |
+| Opportunities | No medido | No medido | `Engine.persistOpportunityEpisode`, transiciones y evidencia; leen admisión/recovery, funnel y detalle | Una por episodio, JSON mutable de tamaño no acotado globalmente | Fallback ordenado; historial JSON puede crecer al rearmar | MAX + PK; conservar evidencia; estudiar normalización y generación escalar |
+| Decisions | No medido | No medido | `Engine.journal`, calidad/rechazos/ejecución; leen observabilidad y reportes | Rutina por símbolo/slot y evaluaciones de tesis | Último proposal ordenado; proyecciones repetidas; sampling por runtime | Último por MAX + PK; mantener firmas/caps; índices de búsqueda propuestos |
+| Events | No medido | No medido | `EventService`, auditoría, incidentes y notificaciones; leen recovery/health/detalle | Por transiciones, órdenes y fallos; no cada tick | Últimos JSON por clave; selección de conjuntos todavía requiere vigilancia | MAX para últimos; preservar seguridad/claims; revisar planes de conjuntos |
+| MarketSnapshots | No medido | No medido | Scanner por contrato analizado/ciclo; diagnóstico de universo y régimen | Hasta 48.000 filas/día con Top100 y 3 min | Purga máxima actual 24.000/día por entorno: puede acumular backlog | No se amplió el borrado; definir resumen/archivo y medir backlog |
+| TelemetrySnapshots | No medido | No medido | Hitos Shadow + seis schedules First Minutes; recovery y exportación prospectiva | Ligado a eventos/entradas, sin retención actual | Barridos repetidos, retry excesivo, OFF no suprimía envelopes | Incremental/proyección/backoff/OFF; plan de archivo sin borrar investigación |
+| Positions | No medido | No medido | Execution/Exit/reconciliación; contabilidad, Risk, historial y Learning | Una por intento/posición; snapshots y checkpoints | Lecturas repetidas de snapshots completos por consumidores estadísticos | Learning/First Minutes compactos; autoridad contable intacta |
+| Orders | No medido | Sin JSON en el modelo | Intents propios, SL/TP, reemplazos/reducciones/cierre; ejecución/recovery | Por operación y ajustes de protección | Ningún borrado/relajación aplicado | Conservar historial e identidad única clientOrderId |
+| Fills | No medido | Sin JSON en el modelo | Fills/fees/slippage confirmados; ledger y conciliación | Por fill real, incluso múltiples fills por orden | Sin cambio funcional | Conservar; índices positionId/executedAt y dedup de trades |
+| FinancialAccounts | No medido | Sin JSON en el modelo | Accounting/periodos/peaks/locks y reinversión; Risk/reporting | Por contexto y etapas autorizadas; updates frecuentes | No es una tabla de telemetría descartable | Conservar íntegra; accountKey único |
+| RiskStates | No medido | Sin JSON en el modelo | Estado/razón/base/peak por modo | Cardinalidad pequeña; update ante cambios | Ningún cambio solicitado ni aplicado | Conservar íntegra; mode único |
+
+Índices canónicos comprobados en el esquema aislado: Opportunity PK/id y clave única opportunityKey; `(mode,status,validUntil)` y `(mode,detectedAt,id)`; Decision FK opportunityId y `(mode,createdAt,opportunityId)`; Event `(mode,createdAt)`; MarketSnapshot `(mode,cycleId,symbol)` y createdAt; Position `(mode,status,symbol)` y `(mode,status,closedAt)`; Fill FK/tiempo y clave compuesta de dedup; Telemetry snapshotKey único, `(status,scheduledAt)`, `(positionId,kind,stage)`. Los índices instalados en la DB actual **no están medidos**. `schema.verify` verifica tablas/columnas, no certifica que todos los índices estén presentes.
+
+Propuestas de esquema, **no ejecutadas**: medir primero compuestos de identidad de Opportunity + id, `(mode,settlementAsset,opportunityId,status,id)` en Decisions, `(mode,type,id)` en Events y `(kind,status,scheduledAt,id)` en Telemetry. Una generación escalar/indexable y una tabla de lifecycle referenciada evitarían parsear/reescribir documentos enormes, pero requieren diseño, backfill y migración autorizada. No se presentan como implementados.
+
+### C. Persistencia, conservación y crecimiento
+
+1. Universo/scanner guarda un MarketSnapshot compacto por análisis válido; el payload OHLC completo ya no se escribe allí. `NO_SETUP` sin tesis se limita por símbolo/slot de cinco minutos en Decisions.
+2. Detección crea/reutiliza Opportunity con identidad de medición/estructura, timestamps y TTL originales. `features` conserva micro/trace y evidencia vigente; `decisionHistory` guarda política resumida, instancias, estados, lifecycle y resultado terminal. No es un ledger financiero.
+3. Confirmación/Score/viabilidad/economics agregan evidencia. Los eventos Score intermedios tienen muestreo hasta 12 por instancia; Decisions intermedios tienen límite por clave/runtime y firma persistida del último registro. No son un límite global de bytes: nuevos rearms y evidencias finales pueden seguir ampliando un episodio. Los contadores de muestreo de Decisions no son una cuota durable que sobreviva cualquier restart.
+4. Admisión aprobada conserva plan y snapshot; Execution persiste Position, intents/Orders, Fills y protecciones. Saldos/fees/funding y cierre usan las transacciones/conciliación existentes. Shadow y First Minutes se notifican después de los checkpoints financieros.
+5. TelemetrySnapshot usa clave única: Shadow por instancia/hito, First Minutes por Position/offset. La dedup Shadow por instancia no equivale a una sola fila por episodio DB cuando hubo rearms; análisis debe agrupar por opportunityId y respetar los timestamps.
+
+**A — Indispensable, conservar:** Positions, Orders, Fills, FinancialAccounts, RiskStates, ownership/ejecución/protecciones, referencias de Opportunity/Decision de operaciones, auditoría de seguridad, claims/notificaciones y contexto de medición. Nunca truncarlos como mantenimiento estadístico.
+
+**B — Investigación, conservar o archivar con política explícita:** rechazos y funnel, lifecycle/Score muestreado, evolución de RSI/micro, regímenes, Shadow y First Minutes con sus MISSING/coverage/lag. Un dato ausente es evidencia de calidad de captura. No se borró ni resumió retrospectivamente ninguno en esta auditoría.
+
+**C — Redundante/regenerable:** copias idénticas por tick, envelopes Shadow cuando está OFF, consultas repetidas del mismo cache miss, snapshots completos traídos para un consumidor que usa unos pocos escalares, builds/caches y salidas temporales de tests. Se redujeron productores/lectores redundantes; no se purgó contenido histórico.
+
+Retención **existente**, sin ejecutar aquí ni ampliar: `pruneDiagnostics` trabaja como máximo una vez/hora por entorno, en batches de hasta 1000 filas por tabla. Decisions rutinarios no vinculados: 7 días; ciertos resultados terminales/Opportunities sin vínculos: 30 días; MarketSnapshots antiguos y fuera del ciclo actual: 14 días; Events elegibles sin positionId y fuera de su lista protegida: 180 días. Usa subconsultas para no eliminar referencias de posiciones; esas comprobaciones con JSON pueden ser costosas. La lista protegida de Events no equivale a una clasificación formal completa A/B: revisar esa política antes de aumentar purgas. TelemetrySnapshots no tiene purga automática. El valor `candleCache=90` está declarado, pero no existe una tabla de velas ni una limpieza MySQL que lo aplique.
+
+Capacidad teórica, **supuestos, no actividad medida**: Top100 completo cada 3 min implica `100 × 1440 / 3 = 48.000` MarketSnapshots/día, 2000/h, 33,3/min; slots NO_SETUP de cinco minutos pueden producir hasta 28.800 Decisions/día con esos 100 símbolos, además de tesis. La purga máxima 1000/h equivale a 24.000/día **siempre que se ejecute cada hora en ese entorno y encuentre filas elegibles**. No asegura compensar la entrada. Por tanto no se certifica crecimiento estable durante meses con la política actual.
+
+Para telemetría: `filas/día = S × E + 6 × T`, con E instancias observadas, S hitos únicos por instancia y T entradas; First Minutes sólo actualiza esas seis filas. Ejemplo explícito E=100, S=8 y T=15: 890 filas/día, 37,1/h y 0,62/min en promedio; no es una predicción de oportunidades. Un agregado Shadow sintético serializado con 10.000 aggTrades ocupó 2831 bytes; no es JSON_STORAGE_SIZE real ni incluye todos los envoltorios/índices, y no sirve para afirmar el tamaño de la DB operativa.
+
+### D. Shadow, First Minutes y Learning
+
+| Subsistema | Implementado | Habilitado | Guarda datos / dónde | Coste acotado y límites | Utilidad actual | Recomendación |
+| --- | --- | --- | --- | --- | --- | --- |
+| Whale/Order Flow | Sí: aggTrade, depth20, forceOrder, OI público; topTrader no | Default código ON salvo env=0; actividad/configuración efectiva no observadas | TelemetrySnapshots en hitos; ventanas en memoria; no persiste cada mensaje | 2 sockets/símbolo; buffers de hasta 10.000 trades y 10.000 liquidaciones/símbolo, poda 5 min; OI cada 120s/símbolo, global ≥2s y timeout 4s; cola 256/lotes32/dedup4096/backoff30s | Captura prospectiva; ningún módulo de decisiones ni análisis estadístico productivo consume esas filas como predictor | Mantener Shadow; medir coste ON/OFF en PAPER y analizar cobertura/lag antes de usarlo en research |
+| First Minutes | Sí: 15/30/60/120/180/300s desde fill | Scheduler cuando el modelo canónico existe; no depende de Shadow ON | Seis TelemetrySnapshots/Position, actualizados PENDING→RECORDED/MISSING | Tick 1s sin solape, cola256/32 posiciones por tick, recuperación/pending paginados100, cache4096, backoff30s | Evidencia temprana para entradas intradía y calidad de ejecución; no decide salidas ni entradas | Conservar; medir tasa MISSING y latencia bajo carga |
+| Learning | Sí: posiciones cerradas, grupos/contextos/decay/bootstrap | Según policy efectiva y muestra; actividad real no observada | Lee Positions y contexto Configuration/etapa; no aprende de TelemetrySnapshots | 500 candidatos, cache5min y una lectura concurrente; bootstrap1000 réplicas por grupo; reportes de overview siguen siendo un coste separado | Ajuste modesto de Score/sizing cuando hay evidencia suficiente | Conservar límites; separar análisis descriptivo de muestra válida, medir coste y segmentar cierres manuales/incidentes |
+
+Cobertura Shadow real: epoch/reconnect/gaps/saturación invalidan continuidad; un book desconectado o viejo queda null. depth es snapshot parcial top20, no libro completo. aggTrades son agregados, no identidad de ballenas. forceOrder es muestreado, no un censo exhaustivo. OI no identifica participantes ni garantiza alineación temporal exacta con precio. `topTrader=null` significa no disponible, no cero ni ausencia de grandes participantes.
+
+Los snapshots guardan `observedAt`, event times, coverage, faltantes y lag. El timestamp del milestone **no autoriza usar el snapshot posterior como feature conocida antes de entrar**. Para estudiar edge: cortes por símbolo/día y régimen, muestras fuera de entrenamiento, control de costos, multiple testing y comparación de cobertura/faltantes; ninguna selección automática de features/umbrales se implementó. El valor predictivo actual es **no demostrado**; su utilidad presente es diagnóstico y preparación de datos.
+
+First Minutes es fail-open: no await de INSERT dentro de ENTRY/SL/TP y una falla no revierte el commit. Un horario perdido queda MISSING, incluso al recuperar después de restart; nunca se reconstruye con velas futuras. Posiciones cerradas no disparan lecturas Shadow innecesarias. El flag real `breakEven.applied` se reconoce separadamente de elegibilidad. No se marca como programada una entrada sin timestamp de fill confirmado.
+
+Learning: mínimo 50 trades/grupo, ESS≥20 y ≥10 bloques símbolo/día con intervalo bootstrap95% que excluya cero cuando confianza está ON. Los bloques y grupos correlacionados no son observaciones independientes. `Learning.adjustment` puede producir puntos brutos hasta ±5; el efecto final se limita a **±2 en scoring.score**, y el multiplicador producido queda en **0,80–1,05**, sujeto a todos los hard limits. No cambia stop/target/reglas ni presupuestos. No se certificó la calidad de las estadísticas guardadas porque no se leyó producción.
+
+### E. Inconsistencias documentales corregidas
+
+| Sección | Afirmación anterior | Código real | Corrección |
+| --- | --- | --- | --- |
+| Confirmación / HIGH_VOLATILITY | La versión anterior original pedía ausencia de HIGH_VOL para todos | TP/BO direccionales admitidos; MR vetada | Ya corregida en revisión intradía; auditada nuevamente con selector, Alpha y admisión PAPER/LIVE |
+| Base de datos | 13 tablas | 14 modelos/tablas, incluida TelemetrySnapshots | Enumeración, FK/vínculos lógicos y diagnóstico de tabla faltante |
+| Shadow | Un socket combinado para los tres streams | Dos conexiones por símbolo | Descripción corregida sin confundir depth parcial con book completo |
+| Shadow OFF | Deshabilita captura | Antes detenía transportes pero podía guardar envelopes vacíos | Código y documentación ahora omiten también INSERT Shadow; First Minutes continúa |
+| First Minutes | Repite barrido cada30s | Antes recorría todo el histórico elegible | Código y descripción actualizados a pase inicial + incremental |
+| Learning | Separación de medición y registros técnicos, sin detalles de proyección | Faltaba transmitir etapa LIVE y exclusiones explícitas adicionales | Contexto/proyección/exclusiones corregidos; límites efectivos explicados |
+| Logs | Sólo rutas y afirmación absoluta de ausencia de secretos | Sin rotación; redacción limitada a campos conocidos | Rotación, fallo/restart, privacidad y total archivado sin límite explicitados |
+| Navegación | Pantalla Portafolio | Seis rutas actuales; no hay Portafolio separado | Reemplazada por responsabilidades reales de Historial/centro/configuración |
+| Tests | Cinco archivos de dominio y ninguna excepción | Suites por dominio, pruebas transversales y harness aislado reutilizable | Fuentes de regresión y separación de artefactos temporales |
+| Informe estratégico A–G | Resultados de esa corrida | Evidencia histórica de implementación, no última auditoría | Etiqueta temporal; parámetros conservados y nueva evidencia en esta sección |
+
+No existe veto accidental de HIGH_VOLATILITY para TP/BO en los caminos probados, incluida admisión final. Un contrato como BTWUSDT sigue necesitando metadata oficial, contexto, setup, anti-chase, stop, economics, liquidez, Risk y micro real; no se consultó ni certificó una oportunidad real de ese contrato.
+
+### F. Filesystem, limpieza y logs
+
+Inventario inicial en backend/frontend/scripts/shared, excluyendo dependencias: 149 archivos y 2.548.365 bytes; los más grandes eran código/tests requeridos. No había `backend/logs/backend.jsonl`, `backend/logs/process-incidents.jsonl`, dumps, reports, JSONL de investigación, capturas, builds dist ni artefactos untracked del usuario en este checkout. Eso no describe otro despliegue ni otros directorios fuera del proyecto.
+
+Dependencias regenerables necesarias para validar: backend/node_modules 4750 archivos / 31.000.320 bytes; frontend/node_modules 2675 / 40.789.671 bytes. Se conservaron porque los tests/build las necesitan. `.env.example` se conservó como plantilla; no se creó .env. Git ignora node_modules, logs, dist, caches, reports, screenshots y outputs de tests. Los JSON de producto/locks son fuentes requeridas, no basura.
+
+No se borró nada del checkout ni logs existentes, backups, secretos, historiales o datos financieros. El laboratorio MySQL, sus bases nuevas, build y resultados de esta auditoría se alojaron exclusivamente en un directorio TEMP propio; se cerraron sus conexiones y se apagó únicamente su proceso verificado. La revisión automática rechazó tanto la limpieza recursiva del laboratorio como la de los ocho archivos temporales propios, con el motivo «blocked by policy»; no se intentó eludir ese bloqueo. Queda pendiente retirar `C:\Users\Ariel\AppData\Local\Temp\trading-v3-audit-d086268647b849f897cd04adec4f9d6d` (200 archivos, 252.435.708 bytes), ya sin servidor, y los ocho archivos exteriores `trading-v3-audit-{root.txt,backend.log,focused.log,all-tests.log,backend-final.log,logging-final.log,projections-final.log}` y `trading-v3-mysql-audit.cjs` en TEMP. Sus rutas/propiedad y ausencia de reparse points se verificaron antes de solicitar la limpieza. Esto es un impedimento de limpieza del entorno, no datos operativos ni artefactos del checkout. Las únicas fuentes nuevas permanentes del proyecto son módulos necesarios y tests/harness reutilizables; no se creó una carpeta de reportes.
+
+Rotación implementada en `log-rotation.js` y productores existentes: 25 MiB backend, 5 MiB journal; nombres únicos y archivos completos, sin borrar ni comprimir históricos. Se probaron writer nuevo después de restart, colisión de nombres, EPERM de rename, ENOSPC y recuperación desde archivo rotado tras append fallido. Sigue pendiente una política autorizada de archivo/retención total y vigilancia de espacio libre: rotar no elimina el crecimiento total.
+
+### G. Performance y límites restantes
+
+Mejoras comprobables por forma de trabajo: MAX evita el sort vulnerable; se elimina el sort SQL del listado activo; Learning lee proyecciones escalares y 25 llamadas simultáneas de prueba comparten **una** lectura; First Minutes deja de recorrer cerradas sin cambios, no calcula Shadow para MISSING y no dispara hasta32 retries de INSERT por segundo con DB caída; Shadow OFF no escribe envelopes y los fallos opcionales tienen backoff. No son benchmarks de CPU/latencia del bot operativo.
+
+Scanner conserva Top100/Watch25, cuatro workers y cuatro timeframes por contrato. Cada hidratación completa implica hasta400 consultas REST; el seguimiento sano evita que una respuesta REST tardía sustituya WS vigente, pero no elimina toda consulta REST programada. La unión de Watch/posiciones/episodios evita sockets duplicados; suscripciones totales pueden superar25 para conservar ownership. Shadow añade dos sockets por símbolo de esa unión; micro1m y MARK_PRICE mantienen mecanismos separados obligatorios. No se recortó gestión para ahorrar conexiones.
+
+Persisten riesgos medibles antes de escalar: pool Sequelize compartido (máximo8), dos workers opcionales que pueden competir por conexiones; serialización/bootstrap y append de logs síncronos en el event loop; historial completo en captura financiera del contexto; varias consultas solapadas de `Learning.report` para día/7d/30d; funnel con proyección de toda la medición; detalles/paginación históricos; purgas con NOT EXISTS/JSON; crecimiento de lifecycle, archivos archivados y telemetría sin retención. La cola Promise de `OperationalNotifications.enqueue` serializa entregas pero no tiene un máximo explícito de tareas: una tormenta de incidentes con transporte lento puede acumular trabajo; no se alteró el protocolo durable de avisos/claims sin un caso de carga y política de coalescing validados. No se prometen límites globales de memoria/DB ni estabilidad de meses por pasar tests. Se mantuvieron las autoridades financieras y se documentan propuestas en vez de introducir cachés contables o purgas nuevas sin validar.
+
+Plan previo a escalar: obtener metadata y planes seguros del despliegue autorizado (`information_schema.tables`, SHOW INDEX y EXPLAIN, sin ANALYZE); para JSON, muestrear pocos IDs por PK y declarar que son muestras, sin AVG/MAX sobre todo el historial. Medir event-loop lag, tiempo/adquisición de pool, p95 de consultas, cola/drops/MISSING de telemetría, entradas por día y disco libre. Probar PAPER con Shadow ON/OFF y carga/histórico equivalentes. Después decidir índices/archivo/resúmenes mediante una tarea de migración separada.
+
+Si falta TelemetrySnapshots: verificar backup y esquema real, reproducir instalación sobre una copia aislada, revisar CREATE TABLE/índices de ese modelo y autorizar una ventana de actualización de esquema. El arranque no hace DDL. No usar db:init sobre la DB existente como acción automática de esta auditoría ni resetear ninguna medición financiera.
+
+### H. Pruebas y reproducibilidad
+
+Comandos principales ejecutados, con outputs de trabajo en TEMP:
+
+```text
+npm test
+npm --prefix backend test
+node --test --test-concurrency=1 backend/test/stability-audit.test.js backend/test/engine-recovery.test.js
+node --test --test-concurrency=1 backend/test/stability-audit.test.js backend/test/opportunity-funnel.test.js backend/test/strategic-update.test.js
+node backend/test-support/mysql-sort-audit.cjs <TEMP propio con servidor aislado verificado> <puerto dedicado>
+npm --prefix frontend run build -- --outDir <TEMP propio>/frontend-build
+node --check <cada archivo JS/CJS modificado o añadido>
+npm run docs:check
+git diff --check
+```
+
+El servidor de laboratorio se inicializó con `mysqld --no-defaults --initialize-insecure` y datadir nuevo en TEMP; se arrancó oculto con bind loopback/puerto dedicado, sin binlog ni configuración externa. El harness no busca una DB productiva ni usa credenciales de aplicación. Ejecutó `schema.initialize/verify` **sólo en esa instancia nueva** y reprodujo cuatro consultas reales con JSON grande. No se ejecutó el comando db:init contra ninguna instalación existente.
+
+Regresiones añadidas: MAX/PK con JSON350KB, error que no se convierte en ausencia, contexto/orden activo sin sort SQL, barrido inicial/incremental/cambio de contexto/paginación y fill tardío de ID viejo, cache no contaminado sin fillAt, First Minutes sin precio inventado y BE aplicado real, backoff/colas, Shadow OFF y lag real, cache misses coalescidos, etapa LIVE/exclusiones/proyección Learning, límites efectivos de influencia, rotación sin pérdidas y fallos Windows/disco, journal después de restart y diagnóstico de tabla de telemetría faltante. Los tests existentes conservan idempotencia, contabilidad, PAPER/LIVE, HIGH_VOL por estrategia y toda la gestión intradía anterior.
+
+Resultados: `npm test` aprobó backend 365/365 y frontend 53/53; después de las últimas regresiones, la suite completa de backend aprobó **368/368**, cero fallos y cero omitidos, en 58,26s. Los 41 dominios aislados mantienen sus 794 casos internos aprobados. La corrida dirigida final de estabilidad/funnel/intradía aprobó 142/142; estabilidad/recovery aprobó 32/32. Se añadieron 19 casos transversales en stability-audit. Build frontend en TEMP: 110 módulos, aprobado; sintaxis de los 18 archivos JS/CJS modificados/añadidos, `docs:check` y `git diff --check`: aprobados. Los fallos intermedios de fixtures por el nuevo MAX/PK y backoff se corrigieron y se repitieron las suites; no se ocultaron mediante skips. No hubo datos de mercado real ni estadísticas de rentabilidad; las pruebas financieras utilizan modelos/adaptadores simulados. La integración MySQL fue real, pero exclusivamente sintética/aislada. No hay lint configurado; no se añadió otro sistema de tooling.
+
+### I. Archivos modificados
+
+| Tipo | Archivo | Funciones / motivo |
+| --- | --- | --- |
+| Persistencia/optimización | `backend/src/services/latest-record.js` | MAX sobre scope + PK; utilidad para último Decision/Event sin sort de JSON |
+| Persistencia/optimización | `backend/src/services/engine.js` | Fallback MAX, últimos Decision/auditoría, cache Learning coalescido/contexto/invalidation, timestamps reales Shadow y omisión de su bloque al estar OFF |
+| Persistencia/optimización | `backend/src/services/decision-view.js` | Orden escalar en memoria del listado activo ya no paginado; mantiene orden detectedAt/id |
+| Persistencia/optimización | `backend/src/services/operational-notifications.js` | MAX para últimos registros de scope/incident/risk, conservando transacciones/claims |
+| Telemetría | `backend/src/services/first-minutes.js` | Incremental, proyección, backoff, no lectura de MISSING/cerradas, fillAt y BE aplicado |
+| Telemetría | `backend/src/services/prospective-telemetry.js` | OFF efectivo para persistencia y backoff/drop explícitos |
+| Estadísticas | `backend/src/services/learning.js` | Etapa LIVE, R no nulo, proyección compacta y exclusiones explícitas de resultados incompletos/técnicos |
+| Logs | `backend/src/services/log-rotation.js` | Rotación preservando archivos, recuperación ante colisiones/EPERM |
+| Logs | `backend/src/services/operational-logging.js` | Destino existente utiliza rotación y reporta fallos sin escapar al caller |
+| Logs | `backend/src/services/runtime-safety.js` | Journal rotado y último incidente recuperable desde archivo si append posterior falla |
+| Diagnóstico de esquema | `backend/src/services/schema.js` | Error estructurado de tabla faltante, identificando telemetría; sin DDL en verify |
+| Tests nuevos | `backend/test/stability-audit.test.js` | Regresiones transversales de persistencia, telemetría, Learning y logs |
+| Tests MySQL | `backend/test-support/mysql-sort-audit.cjs` | Harness reutilizable y protegido para MySQL TEMP; no reporte permanente |
+| Tests adaptados | `backend/test/engine-recovery.test.js` | Dos MAX sin orden; dialecto SQL y dobles Event/Decision adecuados al mismo contrato |
+| Tests adaptados | `backend/test/alpha-engine.test.js` | Lookup activo/fallback con agregados, sin fallback ordenado |
+| Tests adaptados | `backend/test/accounting-learning-history.test.js` | Dobles de persistencia para MAX/PK y evidencia de auditoría existente |
+| Tests adaptados | `backend/test/strategic-update.test.js` | Retry de schedules respeta backoff y marca horario perdido MISSING |
+| Tests adaptados | `backend/test-support/live-resilience-fixture.js` | Modelo Event simulado admite MAX/PK; transporte sigue aislado |
+| Documentación | `README.md` | Contratos actuales, correcciones y esta auditoría con limitaciones |
+
+No se modificaron archivos de frontend, modelos productivos, presets/estrategias/defaults intradía, Score, portfolio/Risk, economics, Execution, ExitManager, stop-replacement ni Accounting. El único cambio dentro del camino de reconciliación es cómo se selecciona el último Event existente, con la misma semántica. No hubo limpieza de fuentes o tests necesarios.
+
+### J. Runtime y despliegue
+
+No se inició, reinició, pausó, detuvo ni activó el bot. No se modificó policy persistida ni posiciones/órdenes reales; no hubo órdenes Binance ni escrituras en la DB productiva; contabilidad, capital, mediciones y generaciones operativas intactos. No hubo migraciones en la instalación existente, commits ni pushes. El MySQL iniciado fue únicamente el laboratorio propio, después cerrado; sus escrituras/bases son exclusivamente de testing. Build generado en TEMP, sin reemplazar frontend/dist. Cambios exclusivamente en disco para revisión y futura aplicación autorizada.
+
+### K. Evaluación final
+
+1. **¿Resuelto ER_OUT_OF_SORTMEMORY anterior?** Sí en el camino identificado de selección activa/fallback: MAX elimina el sort y la reproducción real lo verifica con el mismo buffer. Se extendió la solución a últimos Decision/Events. No equivale a certificar toda consulta histórica ni el plan instalado en producción.
+2. **¿Otros riesgos MySQL?** Sí: histórico/funnel/reportes, JSON de lifecycle, purgas con subconsultas y pool compartido. Necesitan medición/planes del despliegue antes de garantizar meses de operación.
+3. **¿Conservar permanentemente?** A financiero/ejecución/seguridad; B de investigación conservar o archivar con política revisada. C repetido/regenerable puede resumirse o no producirse. No se borró histórico existente.
+4. **¿Ballenas agrega valor?** Diagnóstico y datos prospectivos sí; ventaja predictiva no demostrada y no hay consumidor de señal productivo. Cuesta CPU/memoria/sockets; medir antes de mantener captura extensa durante un piloto.
+5. **¿First Minutes confiable?** Funcionalmente validado, idempotente y explícito respecto de faltantes. No garantiza las seis capturas bajo outage, latencia >3s o saturación; eso queda MISSING y debe medirse.
+6. **¿Learning válido?** Filtros/contextos y límites efectivos validados; no se certificaron estadísticas operativas actuales. Muchos trades intradía no garantizan bloques independientes ni muestra suficiente. Cierres manuales requieren segmentación analítica.
+7. **¿README alineado?** Actualizado contra código/tests/esquema limpio, con recomendaciones separadas de cambios implementados y mediciones operativas desconocidas explícitas.
+8. **¿Archivos innecesarios?** No encontrados en el checkout auditado. Los logs futuros y su total archivado, dependencias/caches y resultados temporales tienen responsabilidades explícitas; no se eliminaron datos ajenos.
+9. **¿Bloqueo HIGH_VOL accidental?** No en TP/BO; MR sigue vetada. Ninguna volatilidad autoriza por sí sola una operación.
+10. **¿Tres estrategias intradía conservadas?** Sí: defaults, entradas, parciales, BE, trailing, time stops y snapshots anteriores siguen cubiertos por la suite, sin cambios estratégicos en esta tarea.
+11. **¿Defecto que desaconseje otra PAPER?** No apareció un bloqueo funcional pendiente en los caminos validados. Preparar el despliegue/esquema/configuración reales y observar recursos; no usar PAPER como prueba de rentabilidad ni permiso LIVE.
+12. **¿Antes de LIVE supervisado 300 USDT / Agresivo?** Autorización explícita separada; confirmar DB/esquema/índices/planes reales, capacidad de disco/pool y ausencia de incidentes; prueba prolongada PAPER y contraste de captura Shadow; credenciales/permisos/restricciones/capital real, hedge/margen/leverage/brackets/filtros/depth/economics y preflight; demostrar ownership/recovery/SL/TP, alertas e intervención supervisada. Aplicar la configuración sólo con revisión/autorización y preservar snapshots/ledger/baselines. No se verificó ese preflight real ni se autorizó el piloto.
+
+**Veredicto: APTO PARA NUEVA MEDICIÓN PAPER**, como código funcionalmente validado, condicionado a despliegue autorizado y verificación del entorno existente. **Un piloto LIVE no está autorizado ni certificado por esta auditoría**: salud/capacidad/planes de la DB y capacidades de la cuenta real siguen sin medir. Los riesgos de escala descritos impiden afirmar estabilidad durante semanas o meses sin trabajo operativo adicional. Tests aprobados no demuestran rentabilidad.

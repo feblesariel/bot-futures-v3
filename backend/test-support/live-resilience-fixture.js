@@ -34,7 +34,7 @@ function fixture() {
     Fill: { findOrCreate: async ({ where, defaults }) => {
       let f = fills.find(f => f.exchangeTradeId === where.exchangeTradeId);
       if (!f) { f = row({ ...where, ...defaults }); fills.push(f); } return [f];
-    } }, Event: {findOne:async()=>null}, ExchangeCredential: { count: async () => 1 },
+    } }, Event: {max:async()=>null,findByPk:async()=>null,findOne:async()=>null}, ExchangeCredential: { count: async () => 1 },
   });
   const e = Object.create(Engine.prototype);
   Object.assign(e, { config: async () => bot, stateEpoch: 0, execution: { revision: 0, closing: new Set(), trading: noNetwork },

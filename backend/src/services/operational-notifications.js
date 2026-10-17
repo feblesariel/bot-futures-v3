@@ -270,8 +270,8 @@ class OperationalNotifications {
       startedAt=timestamp(ledger?.startedAt || ledger?.createdAt);
     }
     if(!(generation>0) || !Number.isFinite(startedAt) || startedAt>this.now())return null;
-    const latest=await db.Event.findOne({where:{mode:bot.mode,type:'TELEGRAM_ENGINE_PENDING',createdAt:{[Op.lte]:new Date(this.startedAt)},[Op.and]:[
-      where(json('metadata.type'),'START'),where(json('metadata.state'),'DONE'),where(json('metadata.data.settlementAsset'),bot.settlementAsset)]},order:[['id','DESC']]});
+    const latest=await require('./latest-record')(db.Event,{mode:bot.mode,type:'TELEGRAM_ENGINE_PENDING',createdAt:{[Op.lte]:new Date(this.startedAt)},[Op.and]:[
+      where(json('metadata.type'),'START'),where(json('metadata.state'),'DONE'),where(json('metadata.data.settlementAsset'),bot.settlementAsset)]});
     if(latest && Number.isFinite(timestamp(latest.metadata.data?.at || latest.createdAt)))startedAt=Math.max(startedAt,timestamp(latest.metadata.data?.at || latest.createdAt));
     return {mode:bot.mode,settlementAsset:bot.settlementAsset,generation,startedAt};
   }
@@ -296,7 +296,7 @@ class OperationalNotifications {
   async incident(key,data,{recovered=false,immediate=false,type='DEGRADED'}={}) {
     const record=await db.sequelize.transaction(async transaction=>{
       await db.Configuration.findOne({where:{singletonKey:1},transaction,lock:transaction.LOCK.UPDATE});
-      let previous=await db.Event.findOne({where:{type:'TELEGRAM_INCIDENT',[Op.and]:keyed(key)},order:[['id','DESC']],transaction});
+      let previous=await require('./latest-record')(db.Event,{type:'TELEGRAM_INCIDENT',[Op.and]:keyed(key)},{transaction});
       // Reuse incidents written with the older per-code keys. Delivery keys
       // use the incident row id, so grouping must preserve that identity.
       if (!previous && key===`problem:${data.mode}:${data.settlementAsset}:reconciliation:global`) {
@@ -375,7 +375,7 @@ class OperationalNotifications {
     const locked=risk.state==='RISK_LOCKED' && !['MAX_POSITIONS','MAX_V3_OPEN_RISK','MAX_TOTAL_OPEN_RISK'].includes(risk.riskLockReason),key=`risk:${bot.mode}:${bot.settlementAsset}`;
     const marker=await db.sequelize.transaction(async transaction=>{
       await db.Configuration.findOne({where:{singletonKey:1},transaction,lock:transaction.LOCK.UPDATE});
-      const previous=await db.Event.findOne({where:{type:'TELEGRAM_RISK_STATE',[Op.and]:keyed(key)},order:[['id','DESC']],transaction});
+      const previous=await require('./latest-record')(db.Event,{type:'TELEGRAM_RISK_STATE',[Op.and]:keyed(key)},{transaction});
       if (previous?.metadata?.locked===locked&&previous?.metadata?.reason===(risk.riskLockReason||null))return null;
       return db.Event.create({mode:bot.mode,type:'TELEGRAM_RISK_STATE',level:'INFO',message:'Estado de notificación de riesgo.',metadata:{key,locked,reason:risk.riskLockReason||null}},{transaction});
     });

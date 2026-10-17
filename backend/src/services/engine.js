@@ -78,7 +78,7 @@ class AutonomousEngine {
       (state, reason, error, details) => this.onMarketStatus(state, reason, error, details),
     );
     this.telemetry=new (require('./prospective-telemetry'))(db,this.market.shadow);
-    this.firstMinutes=new (require('./first-minutes').FirstMinutes)(db,(p,seconds)=>{let shadowFlow;try{if([60,300].includes(seconds))shadowFlow=this.market.shadow.snapshot(p.symbol);}catch{this.telemetry.failures++;}return {shadowFlow,contract:this.market.fresh(p.symbol)?{price:Number(this.market.books.get(p.symbol)?.['5m']?.at(-1)?.close),eventTime:this.market.eventTimes.get(p.symbol),receivedAt:this.market.accepted.get(p.symbol)}:null,mark:this.exits.markObservation(p.symbol)};});
+    this.firstMinutes=new (require('./first-minutes').FirstMinutes)(db,(p,seconds)=>{let shadowFlow;try{if(this.market.shadow.enabled&&[60,300].includes(seconds))shadowFlow=this.market.shadow.snapshot(p.symbol);}catch{this.telemetry.failures++;}return {shadowFlow,contract:this.market.fresh(p.symbol)?{price:Number(this.market.books.get(p.symbol)?.['5m']?.at(-1)?.close),eventTime:this.market.eventTimes.get(p.symbol),receivedAt:this.market.accepted.get(p.symbol)}:null,mark:this.exits.markObservation(p.symbol)};});
     this.firstMinutes.context=async()=>this.measurementContext(await this.config());
     if(Object.hasOwn(db,'TelemetrySnapshot'))this.execution.firstMinutes=this.firstMinutes;
     this.features = new Map();
@@ -113,7 +113,7 @@ class AutonomousEngine {
     this.stopping = false;
     this.starting = false;
     this.cycleId = null;
-    this.cachedLearning = null;
+    this.cachedLearning = null; this.learningRead = null;
     this.diagnosticSlots = new Map();
     this.journalSlots = new Map();
     this.lastRetentionAt = new Map();
@@ -145,11 +145,17 @@ class AutonomousEngine {
   }
   async learningStatistics(bot, policy) {
     const key = JSON.stringify([bot.mode, bot.settlementAsset, bot.paperGeneration, bot.revision, policy.policyFingerprint, policy.minimumSampleSize, policy.learningWindowTrades, policy.learningHalfLifeDays]);
-    if (!this.cachedLearning || this.cachedLearning.key !== key || Date.now() - this.cachedLearning.at > 300000) {
-      const stats = await this.learning.stats(policy.minimumSampleSize, { ...policy, mode: bot.mode });
-      this.cachedLearning = { key, at: Date.now(), stats };
-    }
-    return this.cachedLearning;
+    if (this.cachedLearning?.key === key && Date.now() - this.cachedLearning.at <= 300000) return this.cachedLearning;
+    if (this.learningRead?.key === key) return this.learningRead.promise;
+    const promise = (async()=>{
+      const context=await this.measurementContext(bot);
+      const stats = await this.learning.stats(policy.minimumSampleSize, { ...policy, mode: bot.mode, accountingPeriod:context.accountingPeriod });
+      const result={key,at:Date.now(),stats};
+      if(this.learningRead?.promise===promise)this.cachedLearning=result;
+      return result;
+    })();
+    this.learningRead={key,promise};
+    try{return await promise;}finally{if(this.learningRead?.promise===promise)this.learningRead=null;}
   }
   async clearContext() {
     this.stopping = true;
@@ -169,7 +175,7 @@ class AutonomousEngine {
     this.universe.clear(); this.watchRows = []; this.watchResidence.clear();
     this.features.clear(); this.regimes.clear(); this.opportunities.clear();
     this.strategies.reset();this.restoredEpisodeSymbols?.clear();
-    this.exits.checkpoints?.clear(); this.exits.observedPositions?.clear(); this.cachedLearning = null; this.lastScan = null;
+    this.exits.checkpoints?.clear(); this.exits.observedPositions?.clear(); this.cachedLearning = null; this.learningRead = null; this.lastScan = null;
     this.diagnosticSlots.clear(); this.journalSlots.clear();
     this.cycleId = null; this.lastError = null; this.marketRecoveryPending = false;
     this.lastReconciliation = null; this.liveAccount = null;
@@ -262,7 +268,7 @@ class AutonomousEngine {
   async positionClosed(position, closedAt) {
     this.exits.checkpoints.delete(position.id);
     this.exits.releasePosition?.(position);
-    this.cachedLearning = null;
+    this.cachedLearning = null; this.learningRead = null;
     this.strategies.context(position.symbol).releasePosition();
     this.strategies.pullbackTrace.states.delete(position.symbol);
     const minutes = require('./symbol-cooldown').cooldownMinutes(position);
@@ -2203,8 +2209,8 @@ class AutonomousEngine {
     // Even SELECT id filesorts the JSON read for the measurement predicate.
     // MAX selects the same newest active episode without sorting its evidence.
     const activeId = await db.Opportunity.max('id', { where: { ...scope, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] } });
-    const latest = activeId != null ? { id: activeId }
-      : await db.Opportunity.findOne({ attributes:['id'], where: scope, order: [['id', 'DESC']] });
+    const lastId = activeId != null ? activeId : await db.Opportunity.max('id', { where: scope });
+    const latest = lastId == null ? null : { id: lastId };
     let record = latest ? await db.Opportunity.findByPk(latest.id) : null;
     this.opportunityEpisodeRecords ||= new Map();
     if (record && this.opportunityHandoffs?.has(record.decisionHistory?.activeInstance)) {
@@ -2289,9 +2295,9 @@ class AutonomousEngine {
     if (!op.lifecycleTerminal && this.market?.desiredSymbols instanceof Set && !this.market.desiredSymbols.has(record.symbol)) this.requestMarketSubscriptionSync();
     Object.assign(op,{mode,paperGeneration:bot.mode==='PAPER'?bot.paperGeneration:null,measurementStartedAt:bot.accountingPeriod.startedAt});
     if(Object.hasOwn(db,'TelemetrySnapshot')&&!op.lifecycleTerminal){try{
-      this.telemetry.milestone(op,'OPPORTUNITY_DETECTED');
-      this.telemetry.milestone(op,'CONFIRMATION_STARTED',{evidence:{conditionValidSince:op.confirmation?.conditionValidSince??null}});
-      for(const item of op.microEntry?.events||[]){const stage=item.stage==='WAITING_RECLAIM'?'RETEST':item.stage==='ACCEPTANCE_CONFIRMED'?'ACCEPTANCE':item.stage==='RECLAIM_CONFIRMED'?'RECLAIM':item.stage==='MICRO_CONTINUATION_CONFIRMED'?'MICRO_CONTINUATION':item.stage;this.telemetry.milestone(op,stage,{evidence:{milestoneAt:item.at,microEntry:op.microEntry}});}
+      this.telemetry.milestone(op,'OPPORTUNITY_DETECTED',{at:op.timestamp});
+      this.telemetry.milestone(op,'CONFIRMATION_STARTED',{at:op.confirmation?.conditionValidSince??op.timestamp,evidence:{conditionValidSince:op.confirmation?.conditionValidSince??null}});
+      for(const item of op.microEntry?.events||[]){const stage=item.stage==='WAITING_RECLAIM'?'RETEST':item.stage==='ACCEPTANCE_CONFIRMED'?'ACCEPTANCE':item.stage==='RECLAIM_CONFIRMED'?'RECLAIM':item.stage==='MICRO_CONTINUATION_CONFIRMED'?'MICRO_CONTINUATION':item.stage;this.telemetry.milestone(op,stage,{at:item.at,evidence:{microEntry:op.microEntry}});}
     }catch{}}
     return record;
   }
@@ -2573,7 +2579,7 @@ class AutonomousEngine {
       const previous = this.proDecisionWrites.get(key) || Promise.resolve();
       const task = previous.catch(() => {}).then(async () => {
         if (!this.proDecisionSignatures.has(key)) {
-          const stored = await this.persistenceHealth().run({ ...persistenceContext, operation: 'FIND_LAST_DECISION' }, () => db.Decision.findOne({ where: { mode: bot.mode, settlementAsset: bot.settlementAsset, opportunityId: op.dbId, status }, order: [['id', 'DESC']], attributes: ['proposal'] }));
+          const stored = await this.persistenceHealth().run({ ...persistenceContext, operation: 'FIND_LAST_DECISION' }, () => require('./latest-record')(db.Decision, { mode: bot.mode, settlementAsset: bot.settlementAsset, opportunityId: op.dbId, status }, { attributes: ['proposal'] }));
           remember(stored?.proposal?.observationSignature || null);
         }
         if (this.proDecisionSignatures.get(key) === signature || sampled && (this.proDecisionCounts.get(key)||0)>=12) return null;
@@ -2632,7 +2638,7 @@ class AutonomousEngine {
       }
       if (remote) await intent.update({status:remote.status,exchangeOrderId:String(remote.orderId)});
       if(!remote && liveExecutionState.unresolved(intent)){
-        const audit=await db.Event.findOne({where:{mode:'LIVE',type:'BINANCE_REQUEST_AUDIT',[Op.and]:where(json('metadata.clientOrderId'),intent.clientOrderId)},attributes:['id','metadata'],order:[['id','DESC']]});
+        const audit=await require('./latest-record')(db.Event,{mode:'LIVE',type:'BINANCE_REQUEST_AUDIT',[Op.and]:where(json('metadata.clientOrderId'),intent.clientOrderId)},{attributes:['id','metadata']});
         // Historical -4130 was mislabeled ERROR/SUBMITTING. A negative lookup
         // alone is never evidence of rejection; the original response is.
         if(Number(audit?.metadata?.errorCode)===-4130){
@@ -2798,7 +2804,7 @@ class AutonomousEngine {
       exitPrice: exitPrice || position.exitPrice,
     });
     if(previousAccounting?.status==='PENDING' && commissionAccounting.status==='VALUED'){
-      this.cachedLearning=null;
+      this.cachedLearning=null;this.learningRead=null;
       await this.events.add('COMMISSION_VALUED',`${position.symbol}: comisiones nativas valoradas con evidencia histórica Binance.`,'INFO',{positionId:position.id,settlementAsset:position.settlementAsset,feesNative:commissionAccounting.feesNative,convertedTotal:commissionAccounting.convertedTotal,references:commissionAccounting.commissions.map(item=>({tradeId:item.tradeId,source:item.source,reference:item.reference,priceTimestamp:item.priceTimestamp}))});
     }
     else if(commissionAccounting.status==='PENDING' && commissionAccounting.commissions.some(item=>item.attempts>(previousAccounting?.commissions?.find(saved=>saved.tradeId===item.tradeId)?.attempts||0))){

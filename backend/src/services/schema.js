@@ -69,7 +69,7 @@ async function verify(db) {
   const qi=db.sequelize.getQueryInterface(), tables=new Set((await qi.showAllTables()).map(x=>String(x).toLowerCase()));
   for(const model of Object.values(db).filter(x=>typeof x?.getTableName==='function')) {
     const name=model.getTableName();
-    if(!tables.has(name.toLowerCase())) throw Error('Falta '+name+'. Ejecute npm run db:init.');
+    if(!tables.has(name.toLowerCase())) throw Object.assign(Error('Falta '+name+'. '+(name==='TelemetrySnapshots'?'Es telemetría, pero el contrato de arranque exige la tabla. Revise una actualización de esquema autorizada por separado.':'Revise la inicialización autorizada de la DB.')),{code:'SCHEMA_TABLE_MISSING',table:name,telemetryOnly:name==='TelemetrySnapshots'});
     const columns=await qi.describeTable(name);
     if(Object.keys(model.getAttributes()).some(key=>!columns[key])) throw Error('Esquema incompatible en '+name+'. Revise la inicialización de la DB.');
   }

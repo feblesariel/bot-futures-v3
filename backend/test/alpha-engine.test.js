@@ -1264,7 +1264,7 @@ require('./helpers').runIsolatedSuites({
         model.findByPk=async id=>{loads++;return byPk(id);};
         await f.engine.persistOpportunity(f.signal('A',61),'WATCHING');
         await f.engine.persistOpportunity(f.signal('A',62),'WATCHING');
-        assert.equal(aggregates,2);assert.equal(fallbacks,1);assert.equal(loads,1);
+        assert.equal(aggregates,3);assert.equal(fallbacks,0);assert.equal(loads,1);
         assert.equal(f.records.length,1);assert.equal(f.records[0].score,62);
       }
     });

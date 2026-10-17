@@ -156,8 +156,11 @@ async function opportunitiesCounts(bot) {
   return { ...counts, funnel:funnel.aggregate(episodes), mode: bot.mode, settlementAsset: bot.settlementAsset, capturedAt: new Date().toISOString() };
 }
 async function orderedOpportunities(where,pagination={}) {
-  // MySQL filesort must never carry historical JSON documents of several MB.
-  const ids=await db.Opportunity.findAll({attributes:['id'],where,order:[['detectedAt','DESC'],['id','DESC']],raw:true,...pagination});
+  // Active lists were already unpaginated. Sort their scalar projection in JS:
+  // even SELECT id can filesort JSON read only by a generation predicate.
+  const active=pagination.limit==null&&pagination.offset==null;
+  const ids=await db.Opportunity.findAll(active?{attributes:['id','detectedAt'],where,raw:true}:{attributes:['id'],where,order:[['detectedAt','DESC'],['id','DESC']],raw:true,...pagination});
+  if(active)ids.sort((a,b)=>new Date(b.detectedAt)-new Date(a.detectedAt)||Number(b.id)-Number(a.id));
   if(!ids.length)return [];
   const records=await db.Opportunity.findAll({where:{...where,id:ids.map(r=>r.id)}}),byId=new Map(records.map(r=>[String(r.id),r]));
   return ids.map(r=>byId.get(String(r.id))).filter(Boolean);

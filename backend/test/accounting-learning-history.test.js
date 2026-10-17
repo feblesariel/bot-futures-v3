@@ -712,7 +712,7 @@ require('./helpers').runIsolatedSuites({
           return options.group ? [...new Set(rows.map(r=>r.status))].map(status=>({status,total:rows.filter(r=>r.status===status).length})) : rows;
         },count:async({where})=>records.filter(r=>matches(r,where)).length,
         findOrCreate:async({defaults})=>{const r=row({id:records.length+1,...defaults,reload:async()=>r});records.push(r);return[r,true];}};
-      db.Decision={findOne:async()=>null,create:async values=>{const r=row({id:decisions.length+1,...values});decisions.push(r);return r;},
+      db.Decision={max:async()=>null,findByPk:async()=>null,findOne:async()=>null,create:async values=>{const r=row({id:decisions.length+1,...values});decisions.push(r);return r;},
         count:async({where})=>decisions.filter(r=>matches(r,where)).length,findAll:async({where})=>decisions.filter(r=>matches(r,where))};
       e.journalSlots=new Map();e.universe=new Map();
       const signal=id=>({id,symbol:'TESTUSDT',strategy:'BREAKOUT',direction:'LONG',regime:'TREND_UP',
@@ -913,6 +913,8 @@ require('./helpers').runIsolatedSuites({
       f.engine.binance.orderByClientId=async(s,id,algo)=>algo?null:lookup(s,id);
       // Explicitly match Sequelize's JSON predicate without reading a real DB.
       require('../src/models').Event.findOne=async({where})=>where[require('sequelize').Op.and].logic===rejected.clientOrderId?{id:99,metadata:{errorCode:'-4130'}}:null;
+      require('../src/models').Event.max=async(_field,options)=>(await require('../src/models').Event.findOne(options))?.id??null;
+      require('../src/models').Event.findByPk=async()=>({id:99,metadata:{errorCode:'-4130'}});
       await f.engine.reconcileLive();assert.equal(rejected.status,'REJECTED');assert.equal(unknown.status,'SUBMITTING');assert.equal(f.p.status,'CLOSED');
       assert.equal(f.engine.unresolvedExecutionOrders.some(o=>o.id===21),true);
       await f.engine.reconcileLive();assert.equal(f.records.filter(e=>e[0]==='EXECUTION_INTENT_RESOLVED').length,1);assert.equal(f.persisted.length,2);

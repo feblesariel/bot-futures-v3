@@ -62,18 +62,29 @@ function installProcessHandlers({ target = process, logger, shutdown, exitOnComp
 function journal(directory) {
   try { fs.mkdirSync(directory, { recursive: true }); } catch { /* Record exposes its own failure status. */ }
   const filename = path.join(directory, 'process-incidents.jsonl');
+  const append=require('./log-rotation').rotatingAppend(filename,{maxBytes:5*1024*1024});
   const status = { state: 'CONFIRMED', failures: 0, lastErrorCode: null };
   return {
     filename, status,
     record: details => {
-      try { fs.appendFileSync(filename, JSON.stringify({ at: new Date().toISOString(), pid: process.pid, ...details }) + '\n', { mode: 0o600 }); status.state = 'CONFIRMED'; }
+        try { append(JSON.stringify({ at: new Date().toISOString(), pid: process.pid, ...details }) + '\n', { mode: 0o600 }); status.state = 'CONFIRMED';
+          if(append.rotationError){const error=append.rotationError;append.rotationError=null;Object.assign(status,{state:'DEGRADED',failures:status.failures+1,lastErrorCode:error.code||'LOG_ROTATION_FAILED'});} }
       catch (error) { Object.assign(status, { state: 'DEGRADED', failures: status.failures + 1, lastErrorCode: error.code || 'JOURNAL_WRITE_FAILED' }); }
     },
     last: () => {
       let fd;
       try {
-        if (!fs.existsSync(filename)) return null;
-        fd = fs.openSync(filename, 'r');
+        let readable=filename;
+        if (!fs.existsSync(readable) || !fs.statSync(readable).size) {
+          // Rotation can succeed just before an ENOSPC append failure. Retain
+          // the previous incident across restart without reading whole logs.
+          const prefix=path.basename(filename)+'.',archives=fs.readdirSync(directory,{withFileTypes:true})
+            .filter(e=>e.isFile()&&e.name.startsWith(prefix)&&/^\d+\.\d+\.\d+$/.test(e.name.slice(prefix.length)))
+            .sort((a,b)=>Number(b.name.slice(prefix.length).split('.')[0])-Number(a.name.slice(prefix.length).split('.')[0])||Number(b.name.split('.').at(-1))-Number(a.name.split('.').at(-1)));
+          if(!archives.length)return null;
+          readable=path.join(directory,archives[0].name);
+        }
+        fd = fs.openSync(readable, 'r');
         const size = fs.fstatSync(fd).size, buffer = Buffer.alloc(Math.min(size, 65536));
         fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
         const line = buffer.toString().trim().split('\n').at(-1);

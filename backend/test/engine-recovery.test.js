@@ -16,7 +16,7 @@ require('./helpers').runIsolatedSuites({
       resetModels({sequelize:{transaction:async fn=>fn({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({})},
         FinancialAccount:{findOne:async()=>({accountKey:'LIVE:USDT',startedAt:new Date(now-1)})},
         TelegramConfiguration:{findOne:async()=>({notificationPreferences:{}})},
-        Event:{findOne:async({where})=>events.filter(e=>matches(e,where)).at(-1)||null,findAll:async({where})=>events.filter(e=>matches(e,where)),create:async data=>{const e=row({...data,id:events.length+1,createdAt:new Date(now)});events.push(e);return e;}},
+        Event:{max:async(_f,{where})=>events.filter(e=>matches(e,where)).at(-1)?.id??null,findByPk:async id=>events.find(e=>e.id===id),findOne:async({where})=>events.filter(e=>matches(e,where)).at(-1)||null,findAll:async({where})=>events.filter(e=>matches(e,where)),create:async data=>{const e=row({...data,id:events.length+1,createdAt:new Date(now)});events.push(e);return e;}},
         Position:{findAll:async()=>positions,findOne:async()=>positions.find(p=>p.status==='OPEN_PROTECTED')||null,findByPk:async id=>positions.find(p=>p.id===id)},
         Order:{findAll:async()=>orders},Fill:{findAll:async()=>fills}});
       const engine={config:async()=>bot,execution:{lock:false},market:{fresh:()=>false},marketReady:()=>false,currentLiveSafety:()=>({state:'CONFIRMED'}),positionView:p=>p};
@@ -250,7 +250,7 @@ require('./helpers').runIsolatedSuites({
       resetModels({sequelize:{transaction:fn=>{const task=transactionTail.then(()=>fn({LOCK:{UPDATE:'UPDATE'}}));transactionTail=task.catch(()=>{});return task;}},Configuration:{findOne:async()=>bot},
         FinancialAccount:{findOne:async options=>typeof options.where.accountKey==='string'?{accountKey:'LIVE:USDT',startedAt:measurementStart}:stage},
         TelegramConfiguration:{findOne:async()=>{if(bot.notificationReadFailure)throw Error('isolated notification config read failure');return {enabled:true,notificationPreferences:bot.preferences || {}};}},
-        Event:{findAll:async options=>select(events,options),findOne:async options=>select(events,options)[0] || null,
+        Event:{max:async(_f,options)=>Math.max(0,...select(events,options).map(e=>e.id))||null,findByPk:async id=>events.find(e=>e.id===id),findAll:async options=>select(events,options),findOne:async options=>select(events,options)[0] || null,
           create:async data=>{const e=row({...data,id:events.length+1,createdAt:new Date(now)}),update=e.update;e.update=async next=>{
             if(loseSendAck && e.type==='TELEGRAM_DELIVERY' && next.metadata?.status==='SENT'){loseSendAck=false;throw Error('lost DB ACK after Telegram HTTP');}
             updates++;return update.call(e,next);};events.push(e);return e;}},
@@ -1207,7 +1207,7 @@ require('./helpers').runIsolatedSuites({
           records.push(result); inserts++; return [result, true];
         },
       };
-      resetModels({ Opportunity: model, Decision: { findOne: async () => decisions.at(-1), create: async values => { decisions.push(values); return values; } } });
+      resetModels({ Opportunity: model, Decision: { max:async()=>decisions.length?decisions.length:null,findByPk:async()=>decisions.at(-1), findOne: async () => decisions.at(-1), create: async values => { decisions.push(values); return values; } } });
       const logger = Object.fromEntries(['error', 'warn', 'info'].map(level => [level, data => logs.push({ level, ...data })]));
       const engine = () => {
         const result = Object.create(Engine.prototype);
@@ -1263,9 +1263,9 @@ require('./helpers').runIsolatedSuites({
       const duplicate = f.signal('duplicate'); await f.e.persistOpportunity(duplicate, 'WATCHING');
       assert.equal(duplicate.dbId, record.id); assert.equal(duplicate.lifecycleTerminal, true);
       assert.equal(f.records.length, 1); assert.equal(JSON.stringify(record), before);
-      assert.deepEqual(f.reads.map(read => read.kind), ['max', 'findOne', 'findByPk']);
-      assert.deepEqual(f.reads[1].options.attributes, ['id']);
-      assert.deepEqual(f.reads[1].options.order, [['id', 'DESC']]);
+      assert.deepEqual(f.reads.map(read => read.kind), ['max', 'max', 'findByPk']);
+      assert.equal(f.reads[1].options.attributes, undefined);
+      assert.equal(f.reads[1].options.order, undefined);
       assert.equal(f.reads[1].options.where.status, undefined);
     });
 
@@ -1295,7 +1295,7 @@ require('./helpers').runIsolatedSuites({
       try {
         const aggregate = f.reads.find(read => read.kind === 'max');
         assert.equal(await isolated.Opportunity.max(aggregate.field, aggregate.options), 1);
-        await isolated.Opportunity.findOne(f.reads.find(read => read.kind === 'findOne').options);
+        await isolated.Opportunity.max('id',f.reads.filter(read => read.kind === 'max')[1].options);
         await isolated.Opportunity.findByPk(1);
         assert.match(queries[0], /^SELECT max\(`id`\) AS `max` FROM `Opportunities`/i);
         assert.doesNotMatch(queries[0], /ORDER BY|GROUP BY|LIMIT|JOIN|CAST\(/i);
@@ -1304,8 +1304,8 @@ require('./helpers').runIsolatedSuites({
           assert.ok(queries[0].includes('`' + field + "` = '" + value + "'"), field + ' filter preserved');
         assert.ok(queries[0].includes("`status` IN ('DETECTED', 'WATCHING', 'READY')"));
         assert.doesNotMatch(queries[0].split(' FROM ')[0], /decisionHistory|features/);
-        assert.match(queries[1], /^SELECT `id` FROM/);
-        assert.match(queries[1], /ORDER BY `Opportunity`\.`id` DESC LIMIT 1;$/);
+        assert.match(queries[1], /^SELECT max\(`id`\) AS `max` FROM/i);
+        assert.doesNotMatch(queries[1], /ORDER BY|LIMIT|GROUP BY|JOIN/i);
         assert.match(queries[2], /WHERE `Opportunity`\.`id` = 1;/);
         assert.doesNotMatch(queries[2], /ORDER BY|JOIN/);
       } finally { await isolated.sequelize.close(); }

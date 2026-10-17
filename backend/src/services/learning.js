@@ -19,12 +19,19 @@ class LearningEngine {
     const mode = policy.mode || filters.environment || 'PAPER';
     // Technical PAPER_TEST/imported records may remain in financial history,
     // but cannot displace production-strategy observations in the sample window.
-    const where = { mode, status: 'CLOSED', netPnl:{[Op.ne]:null}, managedByBot: true, strategy: { [Op.in]: Object.keys(require('./policy').strategyDefaults) } };
+    const measurement=mode==='LIVE'&&policy.accountingPeriod?require('./measurement').measurementWhere({...policy,mode},'Position'):{};
+    if(!policy.settlementAsset)delete measurement.settlementAsset;
+    const where = { ...measurement, mode, status: 'CLOSED', netPnl:{[Op.ne]:null}, realizedR:{[Op.ne]:null}, managedByBot: true, strategy: { [Op.in]: Object.keys(require('./policy').strategyDefaults) } };
     if (mode === 'PAPER') { const bot = await db.Configuration.findOne({ where: { singletonKey: 1 } }); where.paperGeneration = n(bot.paperGeneration); }
     if (policy.settlementAsset) where.settlementAsset = policy.settlementAsset;
-    const requested=mode==='LIVE'&&attributes?[...new Set([...attributes,'thesis'])]:attributes;
-    const rows=await db.Position.findAll({where,attributes:requested,order:[['closedAt','DESC']],limit:n(policy.learningWindowTrades||500)});
-    return mode==='LIVE'?rows.filter(p=>!['PENDING','FILL_UNKNOWN'].includes(p.thesis?.commissionAccounting?.status)):rows;
+    const requested=attributes?[...new Set([...attributes,'thesis','closeReason','fundingState'])]:attributes;
+    // Score learning consumes these scalars, never the full entry/market/order
+    // snapshots repeated in thesis. Keep the same nested shape for consumers.
+    const projection=requested?.map(field=>field==='thesis'?[require('sequelize').literal("JSON_OBJECT('opportunity', JSON_OBJECT('regime', JSON_EXTRACT(`thesis`, '$.opportunity.regime'), 'score', JSON_EXTRACT(`thesis`, '$.opportunity.score'), 'volatility', JSON_EXTRACT(`thesis`, '$.opportunity.volatility')), 'commissionAccounting', JSON_OBJECT('status', JSON_EXTRACT(`thesis`, '$.commissionAccounting.status')))") ,'thesis']:field==='fundingState'?[require('sequelize').literal("JSON_OBJECT('accountingStatus', JSON_EXTRACT(`fundingState`, '$.accountingStatus'))"),'fundingState']:field);
+    const rows=await db.Position.findAll({where,attributes:projection,order:[['closedAt','DESC']],limit:n(policy.learningWindowTrades||500)});
+    return rows.filter(p=>!['PENDING','FILL_UNKNOWN','UNKNOWN','INCONSISTENT'].includes(p.thesis?.commissionAccounting?.status)&&
+      !['UNKNOWN','PENDING','INCONSISTENT'].includes(p.fundingState?.accountingStatus)&&
+      !/^(SAFETY_|POST_FILL_RISK$|ENTRY_NOT_SENT$|PAPER_RECOVERY_MANUAL$)/.test(p.closeReason||''));
   }
   async status(policy = {}, statistics = null, analyzedAt = null) {
     if (statistics) {

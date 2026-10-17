@@ -432,5 +432,5 @@ test('schedule INSERT failure retries in observer only and succeeds once storage
   let broken=true,now=start,attempts=0;const rows=new Map(),p={id:1,managedByBot:true,status:'OPEN_PROTECTED',thesis:{entryFilledAt:new Date(start).toISOString(),strategyEntryEvidence:{stage:'MICRO_CONTINUATION_CONFIRMED'}}};
   const db={Position:{findAll:async()=>[p]},TelemetrySnapshot:{bulkCreate:async values=>{attempts++;if(broken)throw Error('TABLE_UNAVAILABLE');for(const v of values)if(!rows.has(v.snapshotKey))rows.set(v.snapshotKey,v);},findAll:async()=>[],update:async()=>assert.fail('none due')}};
   const worker=new FirstMinutes(db,()=>({}),{now:()=>now});worker.enqueue(p);await worker.tick();assert.ok(worker.failures>0);assert.equal(rows.size,0);assert.equal(worker.queue.size,1);
-  broken=false;now+=1000;await worker.tick();assert.equal(rows.size,6);assert.equal(worker.queue.size,0);const before=attempts;await worker.tick();assert.equal(attempts,before);assert.ok([...rows.values()].every(r=>r.status==='PENDING'));
+  broken=false;now+=30000;await worker.tick();assert.equal(rows.size,6);assert.equal(worker.queue.size,0);const before=attempts;await worker.tick();assert.equal(attempts,before);assert.equal(rows.get('FIRST_MINUTES:1:15').status,'MISSING');assert.equal([...rows.values()].filter(r=>r.status==='PENDING').length,5);
 });
