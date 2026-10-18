@@ -1,13 +1,18 @@
-const {defaults,mergePolicy}=require('./policy');
+const {defaults,mergePolicy,factoryPolicy}=require('./policy');
 const PAPER_ONLY=['paperFeePct','paperSlippagePct','paperAdaptiveSlippageMaxPct'];
 const LIVE_ONLY=['liveFeeEstimatePct'];
 const LIVE_API_DERIVED=['walletBalance','marginBalance','availableBalance','unrealizedProfit','positionInitialMargin','openOrderInitialMargin','commission','commissionAsset','commissionRate','makerCommissionRate','takerCommissionRate','fundingIncome','tickSize','stepSize','minQty','maxQty','minNotional','leverageBrackets','exchangeFilters','positionAmt','orderId'];
-const READ_ONLY_RUNTIME=['policyFingerprint','scoreWeights','mode','state','paperBalance','paperInitialEquity','engineState','systemHealth','Orders','Fills','Positions','Events'];
-const SHARED=[...Object.keys(defaults).filter(key=>!PAPER_ONLY.includes(key)&&!LIVE_ONLY.includes(key)&&key!=='exitRules'&&!READ_ONLY_RUNTIME.includes(key)),'reinvestmentMode','strategyModel','marginReservePct','positionMarginTargetPct'];
+const READ_ONLY_RUNTIME=['policyFingerprint','scoreWeights','strategyModel','mode','state','paperBalance','paperInitialEquity','engineState','systemHealth','Orders','Fills','Positions','Events'];
+const SHARED=[...Object.keys(defaults).filter(key=>!PAPER_ONLY.includes(key)&&!LIVE_ONLY.includes(key)&&key!=='exitRules'&&!READ_ONLY_RUNTIME.includes(key)),'reinvestmentMode','marginReservePct','positionMarginTargetPct'];
 const category=key=>PAPER_ONLY.includes(key)?'PAPER_ONLY':LIVE_ONLY.includes(key)?'LIVE_ONLY':LIVE_API_DERIVED.includes(key)?'LIVE_API_DERIVED':READ_ONLY_RUNTIME.includes(key)||key==='exitRules'?'READ_ONLY_RUNTIME':SHARED.includes(key)?'SHARED':null;
 const fields=Object.fromEntries([...new Set([...SHARED,...PAPER_ONLY,...LIVE_ONLY,...LIVE_API_DERIVED,...READ_ONLY_RUNTIME,'exitRules'])].map(key=>[key,{category:category(key),source:LIVE_API_DERIVED.includes(key)?'BINANCE':PAPER_ONLY.includes(key)?'PAPER_SIMULATION':LIVE_ONLY.includes(key)?'V3_SAFETY_ESTIMATE':READ_ONLY_RUNTIME.includes(key)?'RUNTIME':'V3_POLICY',editable:['PAPER_ONLY','LIVE_ONLY','SHARED'].includes(category(key))}]));
 function validatePolicyPayload(body,current,targetMode) {
   const values=body?.policy || {};
+  if(values.strategyPolicies != null)for(const [name,rules] of Object.entries(values.strategyPolicies)){
+    const allowed=require('./policy').strategyDefaults[name];
+    if(!allowed||!rules||typeof rules!=='object'||Array.isArray(rules)||Object.keys(rules).some(key=>!Object.hasOwn(allowed,key)))
+      throw Object.assign(Error('Parámetros estratégicos obsoletos o desconocidos.'),{status:400,code:'INVALID_STRATEGY_FIELDS'});
+  }
   for(const key of Object.keys(values)) {
     const kind=category(key);
     if(!kind)throw Object.assign(Error(`Campo de política no reconocido: ${key}.`),{status:400,code:'UNKNOWN_POLICY_FIELD'});
@@ -19,7 +24,7 @@ function validatePolicyPayload(body,current,targetMode) {
   for(const key of LIVE_API_DERIVED)if(Object.prototype.hasOwnProperty.call(body||{},key))throw Object.assign(Error(`${key} es un dato Binance de sólo lectura.`),{status:400,code:'POLICY_FIELD_READ_ONLY'});
 }
 function contextPolicy(bot,targetMode,patch={}){
-  const base=targetMode===bot.mode?bot.policy:bot.environmentPolicies?.[targetMode]?.policy||{allocatedCapital:targetMode==='PAPER'?Number(bot.paperBalance):0};
+  const base=targetMode===bot.mode?bot.policy:bot.environmentPolicies?.[targetMode]?.policy||{...factoryPolicy(),allocatedCapital:targetMode==='PAPER'?Number(bot.paperBalance):0};
   return mergePolicy({...base,...patch});
 }
 module.exports={fields,category,PAPER_ONLY,LIVE_ONLY,SHARED,LIVE_API_DERIVED,READ_ONLY_RUNTIME,validatePolicyPayload,contextPolicy};

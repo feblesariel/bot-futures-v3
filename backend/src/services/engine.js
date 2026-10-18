@@ -312,7 +312,7 @@ class AutonomousEngine {
       }
       // Optional, compact evidence: at most four changed observations per
       // candidate (or one no-candidate observation per closed 5m slot).
-      if(require('./scalping').enabled(policy)&&outcome.strategyState){
+      if(outcome.strategyState){
         this.rsiDiagnosticKeys ||= new Map();
         const state=outcome.strategyState,period=state.candidateId||Math.floor(Date.now()/300000),previous=this.rsiDiagnosticKeys.get(symbol),key=JSON.stringify([period,state.status,outcome.reason]);
         const count=previous?.period===period?previous.count:0;
@@ -909,21 +909,8 @@ class AutonomousEngine {
         Error("RSI SHORT debe cumplir: sobrecompra < medio < extremo ≤ 100."),
         { status: 400, code: "INVALID_STRATEGY_POLICY" },
       );
-    const bounds = require("./policy-validation").strategyExitLimits;
-    for (const [name, rules] of Object.entries(policy.strategyPolicies || {})) {
-      if (
-        (name!=='MEAN_REVERSION'&&!(n(rules.targetR) > bounds.targetR.exclusiveMinimum)) ||
-        !(n(rules.stopAtrBuffer) > bounds.stopAtrBuffer.exclusiveMinimum) ||
-        n(rules.partialFraction) <= bounds.partialFraction.exclusiveMinimum ||
-        n(rules.partialFraction) >= bounds.partialFraction.exclusiveMaximum ||
-        !(n(rules.timeStopHours) > bounds.timeStopHours.exclusiveMinimum)
-      )
-        throw Object.assign(
-          Error(`Política de salida inválida para ${name}.`),
-          { status: 400, code: "INVALID_STRATEGY_POLICY" },
-        );
-    }
   }
+
   async start(confirmLive = false) {
     if(this.startPromise)throw Object.assign(Error('El motor ya está iniciando.'),{status:409,code:'ENGINE_BUSY'});
     const pending=Promise.resolve().then(()=>this.performStart(confirmLive));
@@ -942,6 +929,7 @@ class AutonomousEngine {
     if (this.degradation?.autoRecoverable && bot.state === 'DEGRADED')
       throw Object.assign(Error('Recuperación automática en curso. Nuevas entradas temporalmente bloqueadas.'),
         { status: 409, code: 'AUTO_RECOVERY_PENDING' });
+    require('./strategy-policy-update').assertCurrent(bot.policy);
     if (bot.state === "RUNNING") return this.snapshot();
     if(this.closeAll?.busy)throw Object.assign(Error('Cierre conjunto en curso; entradas pausadas.'),{code:'CLOSE_ALL_BUSY',status:409});
     const initialState = bot.state, initialIncident = this.degradation, marketWasActive = this.market.active;
@@ -1416,7 +1404,7 @@ class AutonomousEngine {
         "WATCHLIST_CHANGED",
         `Active Watch: ${chosen.map((x) => `${x.symbol} ${x.watchPriorityScore}`).join(", ")}.`,
         "INFO",
-        ...(require('./scalping').enabled(policy)?[{observedAt:now,promoted:chosen.filter(x=>!old.has(x.symbol)).map(x=>({symbol:x.symbol,eventPromotion:Boolean(x.eventPromotion),sourceObservedAt:x.features?.['5m']?.lastUpdated??null,selectionLagMs:Number.isFinite(x.features?.['5m']?.lastUpdated)?Math.max(0,now-x.features['5m'].lastUpdated):null})),lagMeaning:'LAST_OBSERVATION_TO_WATCH_NOT_SETUP_ONSET'}]:[]),
+        ...([{observedAt:now,promoted:chosen.filter(x=>!old.has(x.symbol)).map(x=>({symbol:x.symbol,eventPromotion:Boolean(x.eventPromotion),sourceObservedAt:x.features?.['5m']?.lastUpdated??null,selectionLagMs:Number.isFinite(x.features?.['5m']?.lastUpdated)?Math.max(0,now-x.features['5m'].lastUpdated):null})),lagMeaning:'LAST_OBSERVATION_TO_WATCH_NOT_SETUP_ONSET'}]),
       );
     const open = await db.Position.findAll({
       where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: "OPEN_PROTECTED" },
@@ -1432,7 +1420,7 @@ class AutonomousEngine {
       activeWatch:chosen.length,wsSubscriptions:this.market.streams?.size??null,durationMs:Date.now()-scanStarted,cpuMs:(cpu.user+cpu.system)/1000,
       rssBytes:memory.rss,heapUsedBytes:memory.heapUsed,publicRequests:requestsStarted==null?null:this.binance.publicRequestCount-requestsStarted,
       estimatedKlineWeight:top.length*8,cycleId:this.cycleId};
-    if(require('./scalping').enabled(policy))this.scanDiagnostics.localScalping={model:policy.strategyModel,eventCandidates:ranked.filter(x=>x.eventPromotion).length,notPromoted:ranked.filter(x=>x.eventPromotion&&!chosen.some(c=>c.symbol===x.symbol)).slice(0,5).map(x=>x.symbol),lostProfitability:'NOT_INFERRED'};
+    this.scanDiagnostics.localScalping={model:require('./scalping').MODEL,eventCandidates:ranked.filter(x=>x.eventPromotion).length,notPromoted:ranked.filter(x=>x.eventPromotion&&!chosen.some(c=>c.symbol===x.symbol)).slice(0,5).map(x=>x.symbol),lostProfitability:'NOT_INFERRED'};
     await this.events.add(
       "SCAN_COMPLETED",
       `${ranked.length} analizados; Active Watch ${chosen.length}.`,
@@ -1483,7 +1471,7 @@ class AutonomousEngine {
         const policy = this.policy(bot),
           features = this.market.features(symbol),
           market = this.universe.get(symbol);
-        if (!features || !market?.eligible) continue;
+        if (!features || !market?.eligible || !require('./strategy-policy-update').readiness(bot.policy).ready) continue;
         this.analysisBusy?.add(symbol);
         await this.restoreStrategyEpisodes(symbol,bot);
         const observationBefore = decisionObservation.capture(this.strategies, symbol);
@@ -1534,7 +1522,7 @@ class AutonomousEngine {
           );
         }
         if (result.opportunities.length && !this.decidePromise)
-          this.decidePromise = wait(require('./scalping').enabled(policy)?require('./algorithm-contract').localScalpingBatchMs:3000)
+          this.decidePromise = wait(require('./algorithm-contract').localScalpingBatchMs)
             .then(() => this.decide())
             .catch((error) => this.fail(error, 'DECISION'))
             .finally(() => {
@@ -1548,6 +1536,8 @@ class AutonomousEngine {
   }
   validateOpportunity(op, policy, mode=policy.mode||'LIVE') {
     delete op.strategyViabilityPassedAt;
+    if(!require('./strategy-policy-update').readiness(policy).ready)return {valid:false,status:'REJECTED_STRATEGY_POLICY',reason:'STRATEGY_POLICY_UPDATE_REQUIRED'};
+    if(op.localSetup?.model!==require('./scalping').MODEL)return {valid:false,status:'REJECTED_STRATEGY_POLICY',reason:'OBSOLETE_STRATEGY_EPISODE'};
     if (op.validUntil <= Date.now())
       return {
         valid: false,
@@ -1724,6 +1714,7 @@ class AutonomousEngine {
     if (!admission) reject('ADMISSION_MISSING');
     const { op, policy, exchange } = admission, mode=position.mode, executionRevision = this.execution.revision || 0;
     const bot = await this.config();
+    if(!require('./strategy-policy-update').readiness(bot.policy).ready)reject('STRATEGY_POLICY_UPDATE_REQUIRED');
     const persisted = op.dbId ? await db.Opportunity.findByPk(op.dbId) : null;
     const owned = await db.Position.findByPk(position.id);
     const orders = await db.Order.findAll({ where: {...liveExecutionState.pendingWhere,mode} });
@@ -1894,6 +1885,7 @@ class AutonomousEngine {
       const bot = await this.config();
       if (this.databaseBlocked || cfg.databaseLeaseReady === false || this.stopping || this.contextBusy || this.closeAll?.busy || bot.state !== 'RUNNING' || this.market.lock || (!explicit && !this.opportunities.size)) return;
       const policy = this.policy(bot);
+      require('./strategy-policy-update').assertCurrent(bot.policy);
       this.validatePolicy(policy);
       await this.learningStatistics(bot, policy);
       const observedCandidates = explicit
@@ -3506,7 +3498,7 @@ class AutonomousEngine {
     if(bot.mode==='LIVE')await this.hasUnresolvedLiveOrders();
     const policy = this.policy(bot);
     let policyValidation = { valid: true };
-    try { this.validatePolicy(policy, { allowUnallocatedCapital: bot.state === 'STOPPED' }); }
+    try { require('./strategy-policy-update').assertCurrent(bot.policy);this.validatePolicy(policy, { allowUnallocatedCapital: bot.state === 'STOPPED' }); }
     catch (error) { policyValidation = { valid: false, code: error.code, message: error.message, errors: error.validationErrors || [] }; }
     const open = frozen.positions;
     // Freeze each market valuation once. Never re-read WS marks after awaiting
@@ -3588,6 +3580,7 @@ class AutonomousEngine {
       systemHealth: health==='HEALTHY' && incidentStatus.activeIncident ? 'DEGRADED' : health,
       decisionPersistence,
       policyValidation,
+      strategyConfiguration:require('./strategy-policy-update').readiness(bot.policy),
       engineBlockReason: policyValidation.valid ? null : policyValidation.code,
       policy,
       capital: risk,

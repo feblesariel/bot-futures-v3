@@ -1,6 +1,7 @@
 // Decision rules that are deliberately not user-configurable. Shadow settings
 // are excluded: they do not change strategy, sizing or execution decisions.
 module.exports = Object.freeze({
+  operatingStrategyContract: 'SINGLE_LOCAL_SCALP_FROZEN_THESIS_V3',
   localScalpingModel: 'LOCAL_SCALP_V1',
   localScalpingBatchMs: 500,
   localScalpingAuthority: 'CLOSED_5M_SETUP_15M_COHERENCE_1H_4H_CONTEXT',
@@ -11,13 +12,13 @@ module.exports = Object.freeze({
   localAdmissionRetryMs: 3000,
   localTrailingMinIntervalMs: 15000,
   localTrailingMinImprovementAtr: .10,
-  directionalContextModel: 'PRIMARY_1H_STRONG_4H_VETO_V2',
+  directionalContextModel: 'CLOSED_5M_TREND_EXPANSION_15M_COHERENCE_1H_4H_VETO',
   htfOppositionMinSlopePct: .25,
   htfOppositionMinSeparationAtr: .4,
   htfOppositionMinEfficiency: .35,
   htfOppositionMinQuality: 40,
   pullbackContrarySlopePct: .05,
-  strategicQualityModel: 'IMPERFECT_STRUCTURE_WEAK_SLOPE_SCORE_V2',
+  strategicQualityModel: 'LOCAL_STRUCTURE_HARD_GATE_COMPLEMENTARY_SCORE',
   confirmationModel: 'SINGLE_CLOSED_1M_CURRENT_TRIGGER_V2',
   protectedCloseCooldownMinutes: 10,
   watchSelectionModel: 'ELIGIBLE_RANGE_COVERAGE_4_OF_25_RESIDENCE_V1',

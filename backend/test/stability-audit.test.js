@@ -62,7 +62,7 @@ test('First Minutes queue is bounded and DB failure backs off rather than retryi
 test('Shadow persistence failure backs off, drops explicitly and never feeds decisions or retries old prices',async()=>{
   let now=start,writes=0,snapshots=0;
   const t=new Telemetry({TelemetrySnapshot:{bulkCreate:async()=>{writes++;throw Error('unavailable');}}},{snapshot:()=>{snapshots++;return {coverage:'PARTIAL'};}},{now:()=>now});
-  const op={id:'episode',symbol:'TESTUSDT'};t.milestone(op,'DETECTED');await t.flushing;assert.equal(writes,1);
+  const op={localSetup:{model:'LOCAL_SCALP_V1'},id:'episode',symbol:'TESTUSDT'};t.milestone(op,'DETECTED');await t.flushing;assert.equal(writes,1);
   for(let i=0;i<100;i++)t.milestone({...op,id:i},'CONFIRMED');assert.equal(t.dropped,100);assert.equal(snapshots,1);
   now+=30000;t.milestone({...op,id:'later'},'DETECTED');await t.flushing;assert.equal(writes,2);
 });
@@ -90,7 +90,7 @@ test('Learning query projects scalars, scopes LIVE generation and excludes expli
   assert.ok(query.where.realizedR[Op.ne]===null);
 });
 test('Learning effective limits remain Score +/-2 and sizing .80..1.05 even with extreme raw adjustments',()=>{
-  const learning=new (service('learning'))(),op={strategy:'BREAKOUT',regime:'TREND_UP',direction:'LONG'};
+  const learning=new (service('learning'))(),op={localSetup:{model:'LOCAL_SCALP_V1'},strategy:'BREAKOUT',regime:'TREND_UP',direction:'LONG'};
   for(const expectancy of [-100,100]){const a=learning.adjustment([{key:'strategy:BREAKOUT',confidenceAware:true,eligibleForAdjustment:true,clusterCount:20,effectiveSampleSize:50,confidenceInterval:expectancy>0?[1,2]:[-2,-1],weightedExpectancyR:expectancy,count:100}],op);
     assert.ok(a.multiplier>=.8&&a.multiplier<=1.05);assert.ok(Math.abs(service('scoring').score(op,{historicalAdjustment:a.points}).scoreBreakdown.historicalAdjustment)<=2);}
   assert.equal(learning.adjustment([{key:'strategy:BREAKOUT',count:100,eligibleForAdjustment:true,confidenceAware:true,clusterCount:1,effectiveSampleSize:100,confidenceInterval:[1,2],weightedExpectancyR:10}],op).multiplier,1);

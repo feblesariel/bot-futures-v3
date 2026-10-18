@@ -1,7 +1,6 @@
 // One local authority shared by scanner, selector, Alpha and final admission.
-// Missing model markers keep persisted pre-scalping policies/snapshots unchanged.
+// MODEL is an internal audit/cohort identifier, never an operational selector.
 const MODEL='LOCAL_SCALP_V1';
-const enabled=p=>p?.strategyModel===MODEL;
 const clamp=x=>Math.max(0,Math.min(100,x));
 const weights=Object.freeze({regime:15,setup:15,momentum:20,structure:20,rewardRisk:10,liquidity:10,volume:10});
 const common={minScore:62,partialAtR:0,breakEvenAtR:1,breakEvenAfterPartial:false,trailingAtR:1.3,trailingAtr:1,
@@ -16,8 +15,6 @@ const overrides={
   BREAKOUT:{...common,minParticipationRatio:.4,maxCompression:.9,minExtensionAtr:.15,maxExtensionAtr:.8,minAtrExpansionRatio:1.05,
     targetR:2.25,timeStopMinutes:15,maxHoldingMinutes:30,continuationReviewMinutes:10},
 };
-function adopt(policy){return {...policy,strategyModel:MODEL,marginReservePct:20,positionMarginTargetPct:30,
-  strategyPolicies:Object.fromEntries(Object.entries(policy.strategyPolicies).map(([name,c])=>[name,{...c,...overrides[name]}]))};}
 function localFeatures(candles,atr,now,duration){
   const closed=candles.filter(c=>c.openTime+duration<=now),bars=closed.slice(-8);if(bars.length<8||!(atr>0))return null;
   if(bars.some((c,i)=>i>0&&c.openTime!==bars[i-1].openTime+duration))return null;
@@ -195,4 +192,4 @@ function qualities(op,f,regime,c,now,v){
     momentumQuality:micro?clamp(micro.bodyRatio*40+micro.closeLocation*20+Math.min(30,Math.abs(m.roc5)*30)+(op.microEntry.ready?10:0)):40,
     volumeQuality:clamp(pace/Math.max(c.minVolumeRatio||c.minParticipationRatio,1e-12)*55),volatilitySuitability:70};
 }
-module.exports={MODEL,enabled,weights,overrides,adopt,localFeatures,context,classify,microQuality,marginBudget,qualityMultiplier,structure,createSignal,checks,qualities,earlyEconomics};
+module.exports={MODEL,weights,overrides,localFeatures,context,classify,microQuality,marginBudget,qualityMultiplier,structure,createSignal,checks,qualities,earlyEconomics};

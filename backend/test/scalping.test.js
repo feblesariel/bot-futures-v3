@@ -3,7 +3,7 @@ const {service,resetModels,row}=require('./helpers');
 const x=require('../test-support/scalping-fixture'),scalp=service('scalping'),micro=service('micro-entry'),alpha=service('alpha'),{mergePolicy,factoryPolicy}=service('policy');
 const {PortfolioRiskEngine}=service('portfolio'),Exit=service('exit'),economic=service('live-fees').economicViability;
 test('factory adopts one scalping model; saved intraday policies and risk presets remain unchanged',()=>{
- const old=mergePolicy({});assert.equal(old.strategyModel,undefined);assert.equal(old.strategyPolicies.TREND_PULLBACK.maxHoldingMinutes,undefined);
+ const old=mergePolicy({});assert.equal(old.strategyModel,undefined);assert.equal(service('strategy-policy-update').readiness(old).ready,false);
  const p=factoryPolicy();assert.equal(p.strategyModel,scalp.MODEL);assert.equal(p.strategyPolicies.TREND_PULLBACK.maxHoldingMinutes,45);
  assert.deepEqual(service('policy-validation').policyIssues(p),[]);
  for(const k of service('risk-profiles').controlledFields)assert.equal(p[k],service('risk-profiles').presets.BALANCED[k]);
@@ -113,7 +113,7 @@ test('latency projection never fabricates POST, missing phases or negative durat
 });
 
 test('Learning separates the new model in a bounded scalar PK read; accounting keeps older financial results',async()=>{
- const queries=[],old={id:1,strategy:'BREAKOUT',closedAt:new Date(x.now-1000),strategyModel:undefined,thesis:{},netPnl:-2,realizedR:-1},recent={...old,id:2,strategyModel:scalp.MODEL};
+ const queries=[],old={id:1,strategy:'BREAKOUT',closedAt:new Date(x.now-1000),strategyModel:undefined,thesis:{},netPnl:-2,realizedR:-1},recent={...old,id:2,strategyModel:scalp.MODEL,strategyContract:service('algorithm-contract').operatingStrategyContract};
  resetModels({Position:{max:async()=>2,findAll:async q=>{queries.push(q);return[old,recent];}}});
  const learning=new(service('learning'))(),p={...x.policy(),mode:'LIVE',settlementAsset:'USDT'};
  assert.equal((await learning.closedTrades(p)).length,2,'financial history is never filtered by strategy design');

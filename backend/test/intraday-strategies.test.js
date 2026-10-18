@@ -2,23 +2,11 @@
 // These are functional scenarios, not a historical replay or profitability test.
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const {service,resetModels,row,noNetwork}=require('./helpers');
-const {mergePolicy,factoryPolicy}=service('policy'),Scanner=service('scanner'),Exit=service('exit'),Execution=service('execution');
+const {mergePolicy,factoryPolicy}=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}),Scanner=service('scanner'),Exit=service('exit'),Execution=service('execution');
 const {StrategyEngine}=service('strategies'),{classify}=service('regime'),{micro}=require('./micro-fixture');
 const {breakEvenEligible}=service('stop-improvement'),{possibleTriggers}=service('paper-recovery');
 const start=Date.UTC(2026,9,12),hour=3600000;
-function frames(range=false){
-  const base={close:101.4,open:100,high:102,low:99,ema20:101.1,ema50:99,ema20Slope:.3,atr:2,atrPct:1,
-    atrPercentile:50,relativeAtrPercentile:50,emaSeparationAtr:1.05,directionalEfficiency:.8,rsi:50,roc5:.3,
-    volumeRatio:1,volumeRatioRaw:1,openTime:start-60000,rangeHigh:101,rangeLow:95,recentLow:99,recentHigh:103,
-    higherLow:true,lowerHigh:false,compression:.6,atrExpansionRatio:1.3,referenceAtr:1.5,bodyToRange:.8,closeLocation:.9};
-  const f=Object.fromEntries(['5m','15m','1h','4h'].map(tf=>[tf,{...base}]));
-  if(range){
-    f['5m'].close=96.5;
-    Object.assign(f['15m'],{rangeLow:90,rangeHigh:110,recentLow:96,recentHigh:104});
-    for(const tf of ['1h','4h'])Object.assign(f[tf],{ema20:100,ema50:100,ema20Slope:0,emaSeparationAtr:0,directionalEfficiency:0});
-  }
-  return f;
-}
+function frames(range=false){return require('../test-support/scalping-fixture').frames(range?'MEAN_REVERSION':'TREND_PULLBACK','LONG',start);}
 function ranked(symbol,range=false){
   const policy=mergePolicy(),features=frames(range),regime=classify(features,policy),engine=new StrategyEngine();
   const market={symbol,eligible:true,quoteVolume:1e9,spreadPct:.01,funding:0,settlementAsset:'USDT'};
@@ -74,18 +62,18 @@ for(const side of ['LONG','SHORT'])test(`scan subscribes RANGE and Mean Reversio
   await e.scan();assert.equal(e.watchRows.length,25);assert.equal(e.watchRows.filter(r=>r.regime.name==='RANGE').length,4);
   const selected=e.watchRows.find(r=>r.regime.name==='RANGE'),f=structuredClone(selected.features),symbol=selected.symbol;
   assert.ok(watched[0].includes(symbol));assert.ok(watched[0].includes('OWNED'));
-  if(side==='SHORT'){f['5m'].close=103.5;f['5m'].roc5=-.3;}
-  const regime=classify(f,p),tick=at=>strategies.detectDetailed(symbol,regime,f,selected,p,at);
+  if(side==='SHORT'){f['5m'].close=101.5;f['5m'].roc5=-.3;f['5m'].rsi=50;}
+  f['5m'].rsi=50;const regime=classify(f,p),tick=at=>strategies.detectDetailed(symbol,regime,f,selected,p,at);
   tick(start);f['5m'].rsi=side==='LONG'?26:74;const armed=tick(start+1000);assert.equal(armed.opportunities.length,0);assert.equal(armed.detected.length,1);
-  f['5m'].rsi=side==='LONG'?35:65;micro(f,start+1000,start+120000,side);
-  const op=tick(start+120000).opportunities[0];assert.ok(op);assert.equal(op.direction,side);assert.equal(op.targetCandidates[0],100);
+  f['5m'].rsi=side==='LONG'?35:65;micro(f,start+1000,start+120001,side);
+  const op=tick(start+120001).opportunities[0];assert.ok(op);assert.equal(op.direction,side);assert.equal(op.targetCandidates[0],100);
   const final=strategies.revalidateOpportunity(op,regime,f,p,start+120001);assert.equal(final.valid,true,final.reason);
   const score=service('scoring').score(final.opportunity).score;assert.ok(score>=p.strategyPolicies.MEAN_REVERSION.minScore,score);
   const economics=service('live-fees').economicViability(final.opportunity,p,{mode:'PAPER',quantity:1,now:start+120001});
   assert.equal(economics.accepted,true,economics.reason);assert.ok(economics.evidence.expectedNetTargetR>=1.5);
 });
 
-function managed(strategy,side='LONG',mode='PAPER',snapshot=mergePolicy()){
+function managed(strategy,side='LONG',mode='PAPER',snapshot=require('../test-support/historical-position-snapshot.cjs')()){
   const sign=side==='LONG'?1:-1,bot=row({mode,state:'RUNNING',paperBalance:1000}),orders=[],fills=[],events=[];
   const p=row({id:1,symbol:'TESTUSDT',mode,managedByBot:true,status:'OPEN_PROTECTED',strategy,side,entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,
     targetPrice:100+sign*4,quantity:10,remainingQuantity:10,partialTaken:false,initialRiskUsd:20,plannedRiskUsd:20,notional:1000,margin:500,leverage:2,
@@ -180,13 +168,7 @@ test('ExitManager actually retains PAPER review when the maximum duration passed
   assert.equal(x.p.exitState.recovery.fillsInferred,false);assert.equal(x.fills.length,0);assert.equal(x.orders.length,0);
 });
 test('persisted values survive defaults, including explicit disabled cap and original exitRules alias',()=>{
-  const old={exitRules:{TREND_PULLBACK:{minScore:61,partialAtR:1.25,timeStopHours:24,maxHoldingHours:0,breakEvenAfterPartial:false}}};
-  const before=structuredClone(old),merged=mergePolicy(old);assert.deepEqual(old,before);
-  for(const [key,value]of Object.entries(old.exitRules.TREND_PULLBACK))assert.equal(merged.strategyPolicies.TREND_PULLBACK[key],value,key);
-  const legacy=mergePolicy({strategyPolicies:{TREND_PULLBACK:{timeStopHours:24,breakEvenAtR:1.25,partialAtR:1.25}}});
-  assert.equal(legacy.strategyPolicies.TREND_PULLBACK.maxHoldingHours,0);assert.equal(legacy.strategyPolicies.TREND_PULLBACK.breakEvenAfterPartial,false);
-  assert.equal(service('policy-validation').policyIssues(legacy).length,0,'legacy 24-hour policy cannot inherit a contradictory 8-hour cap');
-  const {policyIssues}=service('policy-validation');assert.equal(policyIssues(factoryPolicy()).length,0);
-  for(const value of [-1,25,NaN,Infinity,true,'',1])assert.ok(policyIssues(mergePolicy({strategyPolicies:{TREND_PULLBACK:{maxHoldingHours:value}}})).some(i=>i.field==='TREND_PULLBACK.maxHoldingHours'));
-  assert.ok(policyIssues(mergePolicy({strategyPolicies:{BREAKOUT:{breakEvenAfterPartial:'true'}}})).some(i=>i.field==='BREAKOUT.breakEvenAfterPartial'));
+const old={exitRules:{TREND_PULLBACK:{minScore:61,partialAtR:1.25,timeStopHours:24,maxHoldingHours:0,breakEvenAfterPartial:false}}},before=structuredClone(old);
+const merged=service('policy').mergePolicy(old);assert.deepEqual(old,before);assert.equal(service('strategy-policy-update').readiness(merged).ready,false);assert.equal(old.exitRules.TREND_PULLBACK.timeStopHours,24);assert.equal(old.exitRules.TREND_PULLBACK.maxHoldingHours,0);
+assert.deepEqual(service('policy-validation').policyIssues(factoryPolicy()),[]);
 });

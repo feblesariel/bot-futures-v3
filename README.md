@@ -2,9 +2,21 @@
 
 Bot exclusivo de Binance USD-M Futures con Trend Pullback, Mean Reversion y Breakout. La configuración canónica nueva es **LOCAL_SCALP_V1**, experimental: estructura, invalidación y recorrido locales. El horizonte5–30min no predice duración ni rentabilidad. Una instalación nueva comienza PAPER/STOPPED sin capital autorizado.
 
-Una configuración nueva, adoptable explícitamente. factoryPolicy crea el modelo local; mergePolicy sin strategyModel conserva reglas anteriores para policies guardadas. Actualizar archivos no migra producción. Posiciones anteriores conservan íntegro su policySnapshot; campos en horas se interpretan cuando faltan minutos. Fingerprint identifica modelo, parámetros y contrato interno.
+Existe una sola configuración operativa vigente y tres estrategias. factoryPolicy crea esa configuración; mergePolicy no convierte una policy obsoleta ni habilita reglas anteriores. strategyModel y el contrato de algoritmo son identificadores internos de auditoría y cohorte, de sólo lectura. Actualizar archivos no actualiza la policy productiva. Posiciones anteriores conservan íntegro su policySnapshot; campos en horas se interpretan cuando faltan minutos.
 
-Configuración → Estrategias permite preparar el modelo en el formulario y guardarlo explícitamente con motor detenido. Preparar no guarda ni cambia Risk/capital. No restaurar todos los valores para adoptar sólo estrategias. Campos legacy sin efecto local se ocultan en esa sección; los controles globales del clasificador1h anterior conservan efecto sobre policies anteriores.
+Configuración → Estrategias muestra siempre los parámetros actuales y Gestión del margen. No hay selector de versiones, botón de preparación ni preset operativo anterior. Una policy obsoleta muestra una propuesta **sin guardar**, con aviso de actualización pendiente. Sólo Guardar cambios y confirmar explícitamente puede persistirla, con motor STOPPED y sin transiciones concurrentes. No modifica Risk, capital ni snapshots.
+
+### Configuración única y actualización controlada
+
+Una instalación nueva queda PAPER/STOPPED con la configuración actual, sin capital autorizado. Una base existente sin marcador interno o campos estratégicos requeridos conserva su policy original: START, detección y admisión de nuevas entradas rechazan con STRATEGY_POLICY_UPDATE_REQUIRED. PLAY y restart no convierten policies. La gestión de posiciones existentes sigue utilizando sus snapshots originales; la comprobación de entradas no impide ExitManager.
+
+La consulta de configuración entrega strategyConfiguration.ready/updateRequired y values, un borrador puro de los parámetros vigentes; no los guarda. Los valores explícitos de una configuración actual se conservan; para una obsoleta se proponen los defaults estratégicos actuales y se conserva enabled. Los campos retirados no se vuelven controles operativos. Los porcentajes de margen explícitos se conservan; los ausentes se proponen20/30.
+
+La actualización autorizada utiliza el PUT /api/config existente con updateStrategies:true, confirmation:"UPDATE STRATEGIES", mode, revision y policy limitada a strategyPolicies, marginReservePct y positionMarginTargetPct. Se verifica STOPPED bajo bloqueo transaccional de Configuration, revisión/modo, ownership, ausencia de trabajo concurrente, intents ambiguos y posiciones en transición. Protecciones SL/TP vigentes y posiciones OPEN_PROTECTED no se modifican ni impiden por sí solas guardar. El guard local y una segunda comprobación antes de completar la transacción evitan competir con gestión en curso. Ante error se revierte la transacción.
+
+Se incrementa revisión y fingerprint y se registra STRATEGY_CONFIGURATION_UPDATED. Se invalidan oportunidades de entrada y caché de Learning conservando cooldowns; **no** se tocan FinancialAccounts, RiskStates, balances, posiciones, órdenes, credenciales, pérdidas, locks ni límites. El entorno no seleccionado conserva su configuración y requiere su propia actualización explícita si es obsoleta. Seleccionar un entorno existente STOPPED restaura íntegra su policy, sin convertirla: una vista estratégica actual se usa sólo para validar las condiciones financieras de esa selección. Sus nuevas entradas siguen bloqueadas hasta la actualización. Un entorno sin configuración guardada recibe la única configuración de fábrica, sin autorizar capital LIVE. Una nueva etapa estadística es una acción separada, no parte de Guardar estrategias.
+
+La compatibilidad histórica se limita a snapshots/gestión y registros de auditoría: ExitManager conserva horas, parciales, BE, trailing y niveles antiguos cuando esos son sus parámetros de entrada; historical-policy sólo evita aplicar una regla de margen nueva a validación post-fill de exposición ya persistida. No proporciona detección ni sizing de nuevas entradas alternativos.
 
 ## Inicio rápido
 
@@ -162,9 +174,9 @@ En LOCAL_SCALP_V1, claridad/proximidad usan autoridad local. Hasta dos candidato
 
 | Timeframe | Uso | ¿Debe estar cerrado? | Antigüedad máxima de actualización |
 | --- | --- | --- | --- |
-| 1m | Certificado de aceptación, reclaim, continuación o reversión | Sí; sólo cierres observados después del milestone | Stream actual ≤60s; cierre/recepción ≤90s local,120s legacy |
+| 1m | Certificado de aceptación, reclaim, continuación o reversión | Sí; sólo cierres observados después del milestone | Stream actual ≤60s; cierre/recepción ≤90s |
 | 5m | Estructura de8 cierres, RSI/ATR/momentum/volumen y precio actual | Estructura cerrada; precio/ATR/ROC actual pueden ser intrabar | 60 segundos por defecto |
-| 15m | Coherencia local; estructura/stop legacy | Puede incluir vela abierta | Transporte35min; admisión local exige actualización≤5min |
+| 15m | Coherencia local; snapshots históricos conservan su estructura/stop | Puede incluir vela abierta | Transporte35min; admisión local exige actualización≤5min |
 | 1h | Tendencia, calidad y correlaciones | Sí | 130 minutos |
 | 4h | Contexto direccional mayor | Sí | 9 horas |
 
@@ -198,7 +210,7 @@ LOCAL_SCALP_V1 utiliza una sola autoridad en [scalping.js](backend/src/services/
 
 Eficiencia local = desplazamiento neto / recorrido absoluto entre8 cierres. Slope compara EMA20 contra cuatro velas atrás, en porcentaje. HL/LH local compara extremos de últimos3 cierres contra los3 anteriores. Compresión = amplitud media de últimos3 cierres /5 anteriores. Son heurísticas, no probabilidades.
 
-HIGH_VOLATILITY: percentil de ATR1h o5m ≥85 (relativo salvo useRelativeAtr=false), o ATR/precio≥5%. Permite TP/BO direccionales con todos los demás gates; MR bloqueada. Políticas sin marcador conservan el clasificador1h anterior y parámetros guardados, incluido veto4h con calidad≥40. El veto4h local es algo más estricto: no requiere ese último umbral de calidad. No se duplica el clasificador dentro del scanner.
+HIGH_VOLATILITY: percentil de ATR1h o5m ≥85 (relativo salvo useRelativeAtr=false), o ATR/precio≥5%. Permite TP/BO direccionales con todos los demás gates; MR bloqueada. Políticas obsoletas no habilitan entradas. El veto4h vigente no requiere el umbral de calidad40 usado históricamente. Scanner, selector y admisión comparten la autoridad local.
 
 ## 6. Selector de estrategias
 
@@ -251,7 +263,7 @@ Su identidad distingue entorno, stablecoin, contrato, estrategia y dirección. S
 
 En el mismo episodio **no crea nuevas filas aunque cambien UUID de señal o cycleId**. Puede perder confirmación, rearmarse, cambiar score y revalidarse conservando la fila. Mantiene detección, ciclo y vencimiento originales: rearmar no concede otros cinco minutos.
 
-En Breakout la estructura canónica es **régimen + dirección + nivel roto + límites del rango de la autoridad efectiva (8×5m local /20×15m legacy)**, normalizados al tick del contrato. El timestamp de inicialización al reiniciar Node, UUID, cycleId y Score no crean estructura nueva. Regresar al nivel puede formar parte del retest; no equivale por sí solo a reset. La clave determinista y el índice único conservan una sola Opportunity por episodio.
+En Breakout la estructura canónica es **régimen + dirección + nivel roto + límites del rango vigente (8×5m); las identidades20×15m sólo se interpretan como registros históricos**, normalizados al tick del contrato. El timestamp de inicialización al reiniciar Node, UUID, cycleId y Score no crean estructura nueva. Regresar al nivel puede formar parte del retest; no equivale por sí solo a reset. La clave determinista y el índice único conservan una sola Opportunity por episodio.
 
 **Una observación no es una Opportunity nueva.** Cooldown sigue siendo un control de admisión: puede dejar un único resultado terminal de una tesis real, pero siguientes observaciones del mismo episodio no generan filas ni rechazos repetidos. Una fila terminal nunca revive; un episodio estructuralmente nuevo crea otra fila y su propio TTL.
 
@@ -286,27 +298,27 @@ Certificado1m del stream compartido: closeTime=openTime+60s, cierre observado, e
 
 No agrega requests ni espera artificial para llenar micro-cache. Una vela casi doji no confirma TP/BO. Sólo cruce actual posterior del high LONG /low SHORT habilita; igualdad no alcanza. Caducar exige certificado nuevo y conserva TTL original. Restart descarta trigger/certificado y exige vela que abra tras recovery del backend.
 
-Evidencia conserva certificado, parámetros y contexto observado, sin velas posteriores. Policies sin marcador mantienen120s y paths anteriores. Posiciones abiertas nunca se readmiten con gates nuevos.
+Evidencia conserva certificado, parámetros y contexto observado, sin velas posteriores. Policies obsoletas no habilitan nuevas entradas; las posiciones abiertas nunca se readmiten con gates nuevos.
 
 ## 12. Score
 
 Viabilidad y calidad separadas: Score no rescata estructura, certificado, stop, target o liquidez inválidos. Siete componentes0–100 heurísticos.
 
-| Componente | Anterior | LOCAL_SCALP_V1 |
-| --- | --- | --- |
-| Régimen | 10 | 15 |
-| Setup | 15 | 15 |
-| Momentum | 30 | 20 |
-| Estructura | 10 | 20 |
-| R:R | 20 | 10 |
-| Liquidez/spread/funding | 10 | 10 |
-| Volumen | 5 | 10 |
+| Componente | Peso vigente |
+| --- | --- |
+| Régimen | 15 |
+| Setup | 15 |
+| Momentum | 20 |
+| Estructura | 20 |
+| R:R | 10 |
+| Liquidez/spread/funding | 10 |
+| Volumen | 10 |
 
 Mínimos **TP62 /MR60 /BO62**, fallback52. Momentum incorpora cuerpo/ubicación/fuerza direccional; estructura favorable TP es gate y después calidad. RR es complemento, economics evalúa plan completo aparte. Participación mínima y referencia de calidad de volumen están separadas. Learning máximo±2 puntos, sin saltar gates. Score/fingerprint/evidencia se guardan en snapshots existentes.
 
 ## 13. Batch / selección
 
-LOCAL_SCALP_V1 usa **500ms**; legacy mantiene3s. Una promesa compartida compara la última evaluación de las tesis y conserva todos los gates pre-POST. Reducción deliberada máxima2,5s; no es benchmark de latencia total.
+La selección vigente usa **500ms**. Una promesa compartida compara la última evaluación de las tesis y conserva todos los gates pre-POST. Reducción deliberada máxima2,5s; no es benchmark de latencia total.
 
 1. Score mayor.
 2. R:R mayor.
@@ -322,13 +334,13 @@ Antes de planificar y justo antes de ejecutar revalida frescura, elegibilidad, r
 
 ### Hard viability, calidad y frecuencia intradía
 
-Hard viability local exige dirección/estructura operativas5m, contexto1h/4h compatible, slope15m no claramente contrario, corrección/recovery reales, certificado de calidad, trigger actual, stop/target coherentes, RR bruto/neto≥1,5, economics, freshness, TTL, participación, spread/depth/filtros, ownership/conciliación y protecciones. Risk mantiene presets/caps. Score no evita gates. Policies anteriores conservan su autoridad1h.
+Hard viability local exige dirección/estructura operativas5m, contexto1h/4h compatible, slope15m no claramente contrario, corrección/recovery reales, certificado de calidad, trigger actual, stop/target coherentes, RR bruto/neto≥1,5, economics, freshness, TTL, participación, spread/depth/filtros, ownership/conciliación y protecciones. Risk mantiene presets/caps. Score no evita gates. La autoridad1h anterior no admite nuevas entradas.
 
-Calidad complementa estructura obligatoria con claridad, participación, momentum, RR y liquidez. El piso operativo local es TP0,50/MR0,35/BO0,40;0,08 corresponde sólo al modelo anterior. No hay cuota de trades ni promesa de beneficio por frecuencia.
+Calidad complementa estructura obligatoria con claridad, participación, momentum, RR y liquidez. El piso operativo es TP0,50/MR0,35/BO0,40;0,08 es un valor histórico, sin autoridad de entrada vigente. No hay cuota de trades ni promesa de beneficio por frecuencia.
 
 Cooldown usa una autoridad común para admisión, RSI y restart. Tras TAKE_PROFIT, TRAILING_STOP, PROTECTED_STOP o BREAK_EVEN (incluido alias BREAK_EVEN_CLOSE), aplica **min(espera global configurada, 10 min)**. Tras STOP_LOSS y demás motivos conserva espera global, **20 min de fábrica**. No acumula otros 20 min RSI. Cero global explícito sigue desactivando la espera por compatibilidad. No renueva TTL.
 
-Policies existentes siguen válidas: valores numéricos explícitos conservan su configuración; defaults nuevos completan fábrica/campos ausentes. Aplicar valores experimentales a una policy guardada requiere guardar esos campos estratégicos en Configuración. No aplica otro preset de Risk. Posiciones abiertas conservan su policySnapshot de gestión.
+Policies actuales conservan sus valores explícitos. Policies estratégicas obsoletas requieren la actualización controlada descrita al inicio antes de nuevas entradas. Los defaults no las convierten al reiniciar. No se aplica otro preset de Risk. Posiciones abiertas conservan su policySnapshot de gestión.
 
 ### Funnel observable
 
@@ -376,7 +388,7 @@ Primero invalidación legítima, después riesgo/cantidad. No mueve stop ni aume
 
 requestedRisk = riskBasis × maxRiskPerTradePct/100 × quality × volatility × correlation × drawdown × historical × liquidity.
 
-Local: quality = clamp(0,40 +0,60×(Score−mínimoEstrategia)/(85−mínimoEstrategia),0,40,1). Inferior al mínimo rechaza. TP62 pide40% del techo, TP75≈73,91%, Score85 llega100%, antes de otros factores. Fórmula anterior clamp((Score−55)/35,0,35,1) sólo para policies anteriores.
+Local: quality = clamp(0,40 +0,60×(Score−mínimoEstrategia)/(85−mínimoEstrategia),0,40,1). Inferior al mínimo rechaza. TP62 pide40% del techo, TP75≈73,91%, Score85 llega100%, antes de otros factores. Fórmula anterior clamp((Score−55)/35,0,35,1) únicamente como referencia histórica; no existe fallback para entradas nuevas.
 
 Recortan trade, total, dirección, estrategia, símbolo, correlación y exposición externa. Si concede menos del50% solicitado (default), rechaza residual insignificante. Sin correlación comparable, misma dirección consume conservadoramente presupuesto correlacionado y factor0,65.
 
@@ -632,7 +644,7 @@ Prioriza estrategia+régimen+dirección, después estrategia+régimen y estrateg
 
 Puede mejorar/reducir modestamente Score y tamaño. **No modifica régimen, disparadores, stop, target ni límites duros. Learning nunca salta hard risk limits.** Desactivar confianza usa expectativa de grupos con muestra suficiente, dentro de los mismos topes.
 
-LOCAL_SCALP_V1 separa cohorte por strategyModel de entrada además de modo/asset/generación. Proyecta ese escalar, obtiene MAX(id) global y lee sin ORDER BY una ventana PK de como máximo min(5000,4×learningWindowTrades) IDs, por defecto2000; filtra modelo y ordena closedAt en memoria para hasta500. No añade sort SQL sobre policySnapshot ni escanea indefinidamente. Si faltan observaciones queda neutral. **Este filtro sólo se aplica a stats/status de Learning; la lectura financiera de closedTrades conserva trades anteriores.**
+Learning separa cohorte por los identificadores internos strategyModel y operatingStrategyContract del snapshot de entrada, además de modo/asset/generación. Proyecta únicamente esos dos escalares JSON, obtiene MAX(id) global y lee sin ORDER BY una ventana PK de como máximo min(5000,4×learningWindowTrades) IDs, por defecto2000; filtra el contrato vigente y ordena closedAt en memoria para hasta500. Operaciones del contrato anterior permanecen históricas y no ajustan esta cohorte. No añade sort SQL sobre policySnapshot ni escanea indefinidamente. Si faltan observaciones queda neutral. **Este filtro sólo se aplica a stats/status de Learning; la lectura financiera de closedTrades conserva trades anteriores.**
 
 ## 24. Ejemplo completo
 
@@ -694,7 +706,7 @@ Buffers: máximo 10000 eventos por buffer/símbolo y cinco minutos; corte/trunca
 
 `TRADING_V3_SHADOW_FLOW=0` desactiva streams/OI y también los INSERT de hitos Shadow; First Minutes sigue independiente, sin adjuntar el bloque Shadow a +60/+300s. La persistencia Shadow tiene cola 256, lotes 32 y dedup cache 4096; tras error descarta explícitamente el trabajo opcional afectado y espera 30s, sin rellenar precios antiguos. `milestoneAt` conserva el instante del evento, `snapshotObservedAt` el de captura y `captureLagMs` la diferencia: una captura retrasada no es una observación disponible en la decisión original. Los errores no escapan a los commits financieros, pero los observers comparten CPU/event loop/pool MySQL: fail-open no garantiza cero interferencia bajo saturación.
 
-Los streams 1m son compartidos entre estrategias, para Watch/posiciones/Opportunities activas, cache de diez velas cerradas y una actual, sin hidratación REST ni requests por Strategy×Symbol. Todo restart descarta el certificado/trigger micro transitorio y exige una nueva vela cerrada que abra después del recovery del backend: TP conserva recovery fresca; MR conserva extreme/rango vigentes; BO conserva retest estructural y el requisito sticky, pero exige nueva acceptance/reclaim según su path. No infiere crosses durante downtime. BO >2 ATR en cualquier fase pre-entry cambia al mismo episodio WAITING_RETEST, conservando TTL/detección/level, sin rechazo terminal por ese único motivo. MR congela el rango desde el arming aun si todavía no puede crear Opportunity; cambios incompatibles usan `MR_RANGE_CHANGED`, sin reanclar midpoint. TP registra detection/confirmation/final telemetry con timestamps; FINAL_ADMISSION/ENTRY usan escalares actuales, no el snapshot de detección. Top100/Watch25/3m y presets de Risk se conservan; el modelo local cambia pesos, stops y salidas de fábrica según secciones5–19. Políticas guardadas no se adoptan automáticamente. Trailing añade candidatos rechazados (motivo/candidato/stop) como diagnóstico limitado a un evento por posición/motivo cada cinco minutos, sin Telegram. Market data añade evidencia de REST fallback, event time inválido, out-of-order, reconexión/stale micro y scan-analysis failure con motivo real.
+Los streams 1m son compartidos entre estrategias, para Watch/posiciones/Opportunities activas, cache de diez velas cerradas y una actual, sin hidratación REST ni requests por Strategy×Symbol. Episodios anteriores sin evidencia de setup local no se restauran para nuevas entradas. Para episodios vigentes, todo restart descarta el certificado/trigger micro transitorio y exige una nueva vela cerrada que abra después del recovery del backend: TP conserva recovery fresca; MR conserva extreme/rango vigentes; BO conserva retest estructural y el requisito sticky, pero exige nueva acceptance/reclaim según su path. No infiere crosses durante downtime. BO >2 ATR en cualquier fase pre-entry cambia al mismo episodio WAITING_RETEST, conservando TTL/detección/level, sin rechazo terminal por ese único motivo. MR congela el rango desde el arming aun si todavía no puede crear Opportunity; cambios incompatibles usan `MR_RANGE_CHANGED`, sin reanclar midpoint. TP registra detection/confirmation/final telemetry con timestamps; FINAL_ADMISSION/ENTRY usan escalares actuales, no el snapshot de detección. Top100/Watch25/3m y presets de Risk se conservan; el modelo local cambia pesos, stops y salidas de fábrica según secciones5–19. Políticas guardadas no se adoptan automáticamente. Trailing añade candidatos rechazados (motivo/candidato/stop) como diagnóstico limitado a un evento por posición/motivo cada cinco minutos, sin Telegram. Market data añade evidencia de REST fallback, event time inválido, out-of-order, reconexión/stale micro y scan-analysis failure con motivo real.
 
 Sizing PAPER, economics y fill usan `projectedPaperFill`: stop distance, riesgo y margen se calculan con esa misma proyección adversa. Depth adquirido para una quantity mayor puede reutilizarse conservadoramente al bajar quantity; settlement final conserva hasta cuatro pasadas y nunca aumenta quantity después de autorización. La reserva economics conserva su fórmula y registra por separado timestamps/freshness de spread, liquidez, volatilidad y depth; un timestamp desconocido queda null.
 
@@ -862,7 +874,7 @@ Con cobertura de entrada conocida y sin legacyExtrema, el primer R positivo regi
 
 ## Informe de implementación experimental LOCAL_SCALP_V1
 
-Registro histórico del rediseño inicial, anterior a la corrección focalizada del lifecycle. Los parámetros operativos actuales están en las secciones7–13; los targets2R y resultados de tests de este informe describen aquella versión, sin sobrescribir policies guardadas.
+Registro histórico del rediseño inicial, anterior a la corrección focalizada del lifecycle y a la unificación de configuración. Sus columnas anterior/nuevo comparan implementaciones pasadas, no opciones operativas. Los parámetros operativos actuales están en las secciones7–13; los targets2R y resultados de tests de este informe describen aquella versión, sin sobrescribir policies guardadas.
 
 Este informe corresponde al cambio en disco. Las secciones1–27 anteriores son la referencia operativa. No se acumulan los informes de implementaciones anteriores: permanecen en Git.
 
@@ -872,7 +884,7 @@ Sí: el diseño previo era principalmente de continuidad/reversión de horizonte
 
 Componentes correctos conservados: CLOSED1m observado, trigger actual, intents/lease/reconciliación, depth/filtros, hard Risk, contabilización por fills y snapshots. Desalineaciones corregidas: autoridad local, invalidación/target, calidad micro obligatoria, economics de parciales, timers y margen prudencial.
 
-Corte READ ONLY 2026-10-17 22:48:04.802 UTC: PID6232 iniciado16:46:29 Argentina, LIVE RUNNING revisión2, Agresivo, asignado300,25, sin strategyModel. TP54/3h/8h, MR53/2h/4h, BO53/2h/6h, parcial0,8R. Esa policy sigue anterior, no fue actualizada.
+Corte READ ONLY 2026-10-17 22:48:04.802 UTC: PID6232 iniciado16:46:29 Argentina, LIVE RUNNING revisión2, Agresivo, asignado300,25, sin strategyModel. TP54/3h/8h, MR53/2h/4h, BO53/2h/6h, parcial0,8R. En ese corte la policy era anterior y no había sido actualizada; no describe el runtime actual.
 
 Corte22:48:39.523 UTC:75 episodios LIVE IDs1–75:7 EXECUTED,2 DETECTED,50 INVALIDATED,6 EXPIRED,4 NET_RISK_REWARD_INSUFFICIENT,3 REJECTED_SETUP_NO_LONGER_VALID,1 REJECTED_SYMBOL_CONCENTRATION,2 REJECTED_ENTRY_ADMISSION. Lectura escalar por PK, no JSON histórico masivo ni certificación de cohorte financiera. Scores ejecutados TP n5:58,25–64,26 mediana61,25; MR n1:55,53; BO n1:60,03. No se asigna Score cero a una ausencia de evaluación. Lectura posterior de los mismos IDs, 23:15:44.734 UTC: 55/75 Scores NULL y ninguno cero. TP:5 ejecutados con mediana61,25;28 terminales,12 puntuados (54,03–65,79) y16 NULL. MR:1 ejecutado55,53;21 terminales todos NULL. BO:1 ejecutado60,03;19 terminales,1 puntuado67,27 y18 NULL. Es otro corte del mismo conjunto (las2 activas anteriores ya habían terminalizado), no todo el universo LIVE al segundo corte. No hay muestra comparable suficiente para inferir calidad ni rentabilidad a partir de estos Scores. Una muestra adicional de1000 Decisions es observaciones repetidas, no1000 oportunidades. Nada de esto calibró los parámetros ni mide rentabilidad.
 
@@ -1099,6 +1111,8 @@ Casos nuevos: seis detecciones reales LONG/SHORT hasta autoridad final PAPER/LIV
 
 No existía replay completo. Se implementó un **screening OHLC causal, no backtest**, público y sin archivos/DB: BTCUSDT/ETHUSDT,15 y16oct2026 UTC, cada5min,120 barras previas porTF,20 GET públicos por corrida; tres corridas con resultados/hashes idénticos, máximo1500 velas1m por día/símbolo. Excluye velas de timeframe mayor incompletas y reconstruye sólo OHLC parcial con minutos ya conocidos. No sintetiza eventTime/receivedAt de certificados WS. C no se instala como otra policy: es sólo comparación offline de cuerpo0,40/volumen0,65 frente B0,35/0,50.
 
+La tabla siguiente es evidencia archivada del harness anterior: A utilizaba el clasificador retirado. No se reproduce con el código actual. El harness vigente compara A_DIRECTION_ONLY_SHAPE, B_LOCAL y C_STRICT_MICRO sobre la misma autoridad local; sus variantes son pantallas OHLC offline y no modelos operativos. No se volvió a ejecutar investigación de mercado para esta unificación.
+
 | Símbolo/día | Ventanas elegibles TP/BO A→B | Microshape direccional A→B→C | Ventanas MR A→B | Microshape MR A→B→C |
 | --- | --- | --- | --- | --- |
 | BTC15 | 128→69 | 65→12→8 | 12→17 | 12→4→3 |
@@ -1119,7 +1133,7 @@ c4079e13cff9edfc209008263f463e810f7271c5a69d9fe88eb1143bea7c40f3;
 | Archivo | Categoría | Función / motivo |
 | --- | --- | --- |
 | [README.md](README.md) | Documentación | Referencia canónica + informe A–O, compatibilidad, límites y despliegue |
-| [backend/src/services/scalping.js](backend/src/services/scalping.js) | Estrategias/sizing | adopt, localFeatures, context/classify, createSignal/checks, microQuality, qualities, marginBudget: autoridad local |
+| [backend/src/services/scalping.js](backend/src/services/scalping.js) | Estrategias/sizing | localFeatures, context/classify, createSignal/checks, microQuality, qualities, marginBudget: única autoridad local; sin adopt ni selector operativo |
 | [backend/src/services/learning.js](backend/src/services/learning.js) | Learning/persistencia | closedTrades/stats/status: cohorte estratégica con proyección escalar y ventana PK sin sort SQL; contabilidad sin filtro de modelo |
 | [backend/src/services/features.js](backend/src/services/features.js) | Estrategias | calculate: evidencia compacta de ocho cierres5m |
 | [backend/src/services/regime.js](backend/src/services/regime.js) | Estrategias | classify/directionalContext: delegación a autoridad efectiva por marcador |
@@ -1168,7 +1182,7 @@ Cambios exclusivamente en disco. La lectura de 23:15:44.734 UTC confirmó revisi
 3. Confirmar por Binance/DB FLAT, ningún intent ambiguo, órdenes residuales ni fills pendientes; conciliar fees/funding y accounting.
 4. Conservar trades/FinancialAccounts/RiskStates y cohortes anteriores. Verificar daily/weekly locks y safety peak/drawdown persistentes.
 5. Desplegar código/build en ventana autorizada, reinicio controlado sólo después de comprobar las precondiciones. Arrancar STOPPED, lease/recovery/esquema correctos, sin db:init ni migración.
-6. En Estrategias preparar/adoptar explícitamente strategyModel LOCAL_SCALP_V1, strategyPolicies completas y parámetros de margen20/30. Revisar diff contra policy guardada; no reemplazar Risk/capital con el preset Moderado de fábrica.
+6. En Estrategias revisar la propuesta vigente y sus diferencias, Guardar cambios y confirmar la actualización controlada con STOPPED/revisión vigente. No enviar ni editar strategyModel. Guardar únicamente los parámetros estratégicos y de margen; no reemplazar Risk/capital con defaults de fábrica. Verificar STRATEGY_CONFIGURATION_UPDATED y fingerprint.
 7. Preferir nueva medición PAPER autorizada y aislada por su cohorte. Si posteriormente se autoriza nueva etapa LIVE, usar la acción existente Resetear saldo inicial sólo con sus precondiciones de FLAT/STOPPED/conciliación y confirmación; crea FinancialAccount/etapa, preserva historia y curva de seguridad.
 8. Confirmar saldo Binance disponible real después de pérdidas/fees; no asumir300 ni asignar más sin autorización. No resetear pérdidas/drawdown/locks para habilitar.
 9. Verificar fingerprint/policy efectiva/contexto/fees/brackets, neutralidad de Learning sin muestra nueva, nuevos timeframes/SLTP y gates. PLAY sólo con autorización posterior; monitorizar costos, lags/MISSING, exits, margen/risgo y protecciones.
@@ -1316,7 +1330,7 @@ No se cambian scanner, residencia, Watch, umbrales, capital, órdenes, esquema, 
 
 Backend: alpha transmite la etapa real a scalping.checks; el rechazo local captura entrada/SL/TP/ATR/RR exactos como ya hacía el camino anterior. decision-observability reconoce cada código local y conserva el valor/intervalo del stop. observeDetection pasa la observación actual a finalizeOpportunity, que distingue REJECTION_OBSERVATION de LAST_AVAILABLE_SNAPSHOT. decision-view traduce motivos y elige la evidencia previa al terminal más reciente de la misma instancia; excluye futuros/otras instancias y declara evidencia faltante. No cambia si una entrada es admitida ni cuándo termina el episodio. No repara datos históricos mediante escrituras.
 
-Frontend: el rediseño original tocó settings.jsx/settings-schema.js y sus tests; modelo es informativo y Preparar configuración scalping sólo edita borrador. marginReservePct y positionMarginTargetPct siguen20/30 y se guardan por PUT /api/config con revisión existente. strategyPolicies.<estrategia>.<campo> conserva el mismo contrato. RSI trail es descriptivo, almacenado; no se presenta como trigger. Campos locales de minutos/micro/stop son efectivos; horas/buffers/modos fijos legacy permanecen ocultos. Los tres controles raíz de régimen1h sin efecto local ahora se ocultan en ese modelo y siguen disponibles para policies anteriores. No se borran sus valores.
+Frontend actual: settings.jsx/settings-schema.js muestran directamente las tres estrategias vigentes y Gestión del margen. No hay botón de preparación, selector ni etiqueta Intradía anterior. marginReservePct y positionMarginTargetPct tienen defaults20/30, con sus valores explícitos conservados. strategyPolicies.<estrategia>.<campo> conserva el contrato de campos actuales; horas, buffers antiguos y modos fijos no son controles editables. Los tres controles raíz del clasificador1h retirado desaparecen de los defaults y de la edición; los datos históricos no se reescriben. El aviso de actualización distingue borrador y policy persistida. Los acordeones conservan su diseño.
 
 Gestión del margen tiene subtítulo, explicación distinta para ambos porcentajes y aclara que no son riesgo ni consumo obligatorio. Se separan labels/inputs/límites/ayuda, bloque de margen, acordeones y subsecciones abiertas; buffers y distancias locales están en Stop y target. Cabecera entera sigue siendo summary nativo con teclado; iconos+/− alineados y sin rotación. FormField admite un ID explícito para que la etiqueta enfoque el NumericInput anidado. Estilos acotados a estos bloques, sin cambiar otras pantallas.
 
@@ -1379,3 +1393,33 @@ Backend completo510/510 entradas del runner, cero fallos, sin skips (60,15s); in
 Frontend55/55 (201,57s), sin cambios productivos en frontend. Build Vite110 módulos en TEMP externo, retirado; hash de frontend/dist idéntico antes/después. Sintaxis JS/CJS, docs:check y git diff --check aprobados. No hay script lint configurado. Comandos: npm --prefix backend test; npm --prefix frontend test; node --test backend/test/scalp-lifecycle.test.js backend/test/scalping.test.js backend/test/parity.test.js; node backend/test-support/lifecycle-comparison.cjs; Vite build con outDir TEMP externo; node --check de archivos modificados; npm run docs:check; git diff --check.
 
 Todo quedó en disco. Se conservó PID17068 en3003, iniciado02:32:14.158 UTC y sin modo watch; no se reinició/interrumpió, no se llamó API de mantenimiento/preflight, no hubo Binance real, escrituras productivas, policy guardada, migraciones, cambios contables, commit ni push. No se crearon reportes permanentes ni se editaron pantallas. **APTO PARA PRUEBA PAPER aislada**, sin autorización de despliegue LIVE ni evidencia de rentabilidad.
+
+
+## Unificación de la configuración operativa — 2026-10-18
+
+La separación entre estrategia anterior y LOCAL_SCALP_V1 fue una implementación incorrecta de compatibilidad: el marcador seleccionaba dos autoridades de régimen, Alpha, Score, microconfirmación, sizing y economics. Se retiraron esos despachadores; sólo queda la autoridad local actual, con tres estrategias. El identificador LOCAL_SCALP_V1 permanece interno para auditoría; operatingStrategyContract=SINGLE_LOCAL_SCALP_FROZEN_THESIS_V3 identifica esta semántica en fingerprints y cohortes. No es una versión elegible por el usuario.
+
+El botón retirado Preparar configuración scalping copiaba al borrador cuatro campos de factoryPolicy: strategyModel, strategyPolicies, marginReservePct y positionMarginTargetPct. No guardaba por sí mismo. La etiqueta Intradía anterior aparecía cuando faltaba el marcador en el borrador. El problema no era sólo visual: el backend tenía reglas antiguas alcanzables con ese mismo estado. Hoy la pantalla siempre muestra configuración vigente y margen, con aviso explícito si todavía es propuesta; Guardar solicita confirmación adicional sólo cuando hace falta actualizar. Su diseño de acordeones no cambió.
+
+Una lectura SQL acotada en transacción READ ONLY, corte2026-10-18T03:25:18.270Z, encontró Configuration1 LIVE/STOPPED revisión2, Agresivo, allocatedCapital0, sin strategyModel ni porcentajes de margen. Guardaba mínimos54/53/53 y salidas3h/8h,2h/4h,2h/6h. Esto acredita una policy persistida anterior en ese corte, **no** el estado en memoria ni capital Binance actual. El listener3003 conservó PID8708. No se llamó a preflight, no se modificó esa policy y no se desplegó el código.
+
+Cambios principales:
+
+| Área | Archivos y responsabilidad |
+| --- | --- |
+| Autoridad estratégica | services/scalping.js, regime.js, selector.js, strategies.js, alpha.js, scoring.js: detección y calidad actuales sin fallback operativo |
+| Entradas y economics | services/micro-entry.js, engine.js, execution.js, portfolio.js, live-fees.js, binance.js: certificado/episodio vigente, rechazo de policy obsoleta, sizing y plan completo actuales |
+| Configuración | services/policy.js, policy-validation.js, policy-context.js, strategy-policy-update.js y server.js: fábrica única, campos actuales, borrador puro, actualización explícita STOPPED y selección de entorno sin conversión |
+| Historia/cohorte | services/historical-policy.js, algorithm-contract.js, learning.js: compatibilidad post-fill aislada y filtro escalar de contrato sin filtrar contabilidad |
+| Frontend | settings.jsx, settings-schema.js, style.css y tests: sin botón/selector; margen siempre visible, cambios pendientes y confirmación |
+| Tests | single-strategy-configuration.test.js, fixtures de entradas actuales y historical-position-snapshot.cjs de datos históricos; actualización de suites estratégicas, financieras, paridad y recovery |
+
+Los parámetros de calidad y económicos del scalping vigente no se relajaron: Score62/60/62, participación0,50/0,35/0,40, RSI68/32, TTL8min, tesis congelada y RR bruto/neto mínimo1,5. TP/BO conservan target máximo2,25R condicionado por estructura previa y3ATR5m. Se conserva el lifecycle que distingue tesis inválida de admisión transitoria. No se modificó ExitManager, los presets de Risk, ledger, accounting ni la seguridad nativa de órdenes. La gestión histórica lee el snapshot original, sin merge con defaults nuevos.
+
+Validación de esta unificación: npm --prefix backend test **534/534 entradas del runner**, frontend **55/55**, sin fallos ni skips. Dentro de la cobertura: **29** casos dedicados a configuración única/actualización; **157** casos de paridad/admisión PAPER/LIVE del dominio correspondiente. Se retiraron fixtures de nuevas entradas que exigían el algoritmo eliminado; no se presentan como prueba de equivalencia. Las regresiones históricas de gestión/contabilidad/recovery permanecen, con snapshots de datos separados de la fábrica vigente. Transportes y DB fueron simulados; no se probó una actualización productiva.
+
+Navegador real con configuración actual y obsoleta:320/375/430/768/1366/1920px, interacción de inputs/acordeones, teclado, validación, confirmación, guardado simulado/relectura y bloqueo RUNNING. Inspección visual de capturas320/375/430/1366/1920px. Build Vite110 módulos en TEMP externo, sin reemplazar frontend/dist; SHA256 del árbol servido conservado:40c00aa61fc13830e6dd9c247953c741702a72694603704e0a87b670a47a7428. docs:check, comprobación de sintaxis y git diff --check aprobados. No existe script lint configurado. Artefactos de investigación externos se eliminan al finalizar.
+
+Despliegue pendiente de autorización: STOP coordinado para nuevas entradas (no cierra posiciones); resolver o esperar cierres según decisión expresa; verificar conciliación/protecciones e intents; desplegar controladamente; actualizar Estrategias mediante Guardar y confirmación con STOPPED/revisión vigente; verificar fingerprint, Risk/capital y cohorte neutral hasta muestra suficiente. Una nueva etapa LIVE, si se decide, requiere su autorización y precondiciones financieras separadas, sin resetear pérdidas, locks o drawdown. Esta tarea no ejecutó ninguno de esos pasos operativos ni creó una medición.
+
+Resultado funcional: preparado para validación PAPER tras despliegue autorizado y actualización explícita si corresponde. Rentabilidad y frecuencia futura no demostradas por estos tests.

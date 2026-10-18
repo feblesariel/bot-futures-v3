@@ -88,7 +88,7 @@ require('./helpers').runIsolatedSuites({
       assert.equal(f.sent.length,0);assert.equal(f.events.length,0);
     });
     test('START only after RUNNING preparation finishes; lifecycle is once per durable transition, including restart',async()=>{
-      const f=fixture(),context={policy:{allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1},analyzedMarkets:100,activeWatch:25};
+      const f=fixture(),context={policy:{...require('./helpers').currentPolicy(),allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1},analyzedMarkets:100,activeWatch:25};
       await f.n.riskTransition(f.bot,{state:'NORMAL',operatingCapital:97.82});
       const e={id:100,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'STARTING',to:'RUNNING',notificationContext:context}};
       f.bot.state='RUNNING';f.engine.starting=true;await f.n.onEvent(e);assert.equal(f.sent.length,0);
@@ -103,7 +103,7 @@ require('./helpers').runIsolatedSuites({
     });
     test('STOP shows canonical capital and protection only when confirmed; automatic recovery is not another START',async()=>{
       const f=fixture();trade(f);f.engine.reconcileTimer={};f.bot.state='STOPPED';
-      await f.n.onEvent({id:200,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'RUNNING',to:'STOPPED',notificationContext:{policy:{allocatedCapital:97.83}}}});
+      await f.n.onEvent({id:200,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'RUNNING',to:'STOPPED',notificationContext:{policy:{...require('./helpers').currentPolicy(),allocatedCapital:97.83}}}});
       assert.equal(f.sent.length,1);assert.match(f.sent[0],/continúan administradas/);assert.match(f.sent[0],/Posiciones abiertas: 1/);
       f.bot.state='RUNNING';await f.n.onEvent({id:201,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'DEGRADED',to:'RUNNING',reason:'AUTO_RECOVERY'}});
       assert.equal(f.sent.length,1,'automatic recovery only notifies a previously alerted incident');
@@ -211,7 +211,7 @@ require('./helpers').runIsolatedSuites({
     });
     test('deferred RUNNING notification refreshes operating capital without using assigned capital',async()=>{
       const f=fixture();f.bot.state='RUNNING';f.engine.starting=true;
-      await f.n.onEvent({id:501,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'STARTING',to:'RUNNING',notificationContext:{policy:{allocatedCapital:100}}}});
+      await f.n.onEvent({id:501,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'STARTING',to:'RUNNING',notificationContext:{policy:{...require('./helpers').currentPolicy(),allocatedCapital:100}}}});
       assert.equal(f.sent.length,0);await f.n.riskTransition(f.bot,{state:'NORMAL',operatingCapital:96.47});
       f.engine.starting=false;await f.n.sweep();assert.equal(f.sent.length,1);
       assert.match(f.sent[0],/Capital operativo: 96,47 USDT/);assert.doesNotMatch(f.sent[0],/Capital asignado|100,00/);
@@ -470,7 +470,7 @@ require('./helpers').runIsolatedSuites({
       assert.match(render(formatNotification('CLOSE',{position:closed(short,'TIME_STOP',0,0)})),/^⚪/);
       assert.match(render(formatNotification('CLOSE',{position:closed(short,'TRAILING_STOP',.1,.5)})),/Motivo: Trailing Stop/);
     });
-    const lifecycle={mode:'LIVE',settlementAsset:'USDT',operatingCapital:96.47,policy:{allocatedCapital:100,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1},analyzedMarkets:100,activeWatch:25};
+    const lifecycle={mode:'LIVE',settlementAsset:'USDT',operatingCapital:96.47,policy:{...require('./helpers').currentPolicy(),allocatedCapital:100,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1},analyzedMarkets:100,activeWatch:25};
     test('RUNNING snapshot reports actual operating capital and concise scan/watch context',()=>{
       assert.equal(render(formatNotification('START',lifecycle)),['▶️ Trading Bot V3 · LIVE ACTIVO','Capital operativo: 96,47 USDT','Perfil: Agresivo','Riesgo/trade: 1,00 %','',
         'Scanner: 100 mercados','Watch: 25','','Buscando oportunidades.'].join('\n'));
@@ -496,7 +496,7 @@ require('./helpers').runIsolatedSuites({
     });
     test('missing optional data, raw identifiers and unknown enums never leak into messages',()=>{
       for(const text of [formatNotification('ENTRY',{position:{...short,initialExposure:{},tickSize:'.01',initialRiskUsd:null}}),
-        formatNotification('START',{mode:'LIVE',policy:{allocatedCapital:100}}),formatNotification('STOP',{mode:'LIVE'}),
+        formatNotification('START',{mode:'LIVE',policy:{...require('./helpers').currentPolicy(),allocatedCapital:100}}),formatNotification('STOP',{mode:'LIVE'}),
         formatNotification('CRITICAL',{reason:'service.js UUID-123',stack:'secret stack',orderId:'123'}),
         formatNotification('PARTIAL',{position:{symbol:'A<script>',side:'SHORT',strategy:'INTERNAL_ENUM'},partial:{}})]) {
         assert.doesNotMatch(text,/undefined|null|NaN|UUID|orderId|INTERNAL_ENUM|secret stack|<script>|Capital asignado|R: —/);
@@ -648,7 +648,7 @@ require('./helpers').runIsolatedSuites({
       try{
         f.stale('ACEUSDT');e.onMarketStatus('SYMBOL_STALE','ACEUSDT',null,f.m.diagnose('ACEUSDT'));await tick();
         assert.deepEqual(invalidations,['ACEUSDT']);assert.deepEqual(rejections,['ace']);assert.ok(e.opportunities.has('btc'));assert.equal(e.marketRecoveryPending,undefined);
-        const valid=e.validateOpportunity({symbol:'ACEUSDT',validUntil:Date.now()+60000},{});assert.equal(valid.status,'REJECTED_STALE');
+        const valid=e.validateOpportunity({localSetup:{model:'LOCAL_SCALP_V1'},symbol:'ACEUSDT',validUntil:Date.now()+60000},require('./helpers').currentPolicy());assert.equal(valid.status,'REJECTED_STALE');
         f.stale('BTCUSDT');e.onMarketStatus('GLOBAL_MARKET_STALE','PARTIAL_MARKET_STALE');await e.marketDegradePromise;
         assert.ok(invalidations.includes(undefined));assert.ok(invalidations.includes('DEGRADED'));assert.equal(e.marketRecoveryPending,true);
       }finally{f.m.stop();}
@@ -716,7 +716,7 @@ require('./helpers').runIsolatedSuites({
     const Activity=service('engine-activity');
 
     test('configuration reads preserve persisted LIVE policy and never create defaults when it is missing',async()=>{
-      const engine=Object.create(Engine.prototype), policy=service('policy').mergePolicy({allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1});
+      const engine=Object.create(Engine.prototype), policy=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).mergePolicy({allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1});
       let bot=row({mode:'LIVE',settlementAsset:'USDT',state:'STOPPED',policy});
       resetModels({Configuration:{findOne:async()=>bot}});
       assert.equal((await engine.config()).policy,policy);
@@ -729,7 +729,7 @@ require('./helpers').runIsolatedSuites({
 
     test('financial read failure keeps its exact code without inventing an execution incident',async()=>{
       const engine=new Engine({}, {add:async()=>{throw Error('Unexpected event write');}}, {}, {});
-      const bot=row({mode:'LIVE',settlementAsset:'USDT',state:'STOPPED',policy:service('policy').mergePolicy({allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1})});
+      const bot=row({policy:require('./helpers').currentPolicy(),mode:'LIVE',settlementAsset:'USDT',state:'STOPPED',policy:({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).mergePolicy({allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1})});
       resetModels({Event:{findAll:async()=>[]},ExchangeCredential:{count:async()=>0},Opportunity:{findAll:async()=>[]}});
       engine.accounting.presentationInput=async()=>({bot,positions:[],history:[],fills:[],orders:[],now:new Date()});
       engine.accounting.presentation=async()=>({});engine.hasUnresolvedLiveOrders=async()=>false;
@@ -881,7 +881,7 @@ require('./helpers').runIsolatedSuites({
 
     function fixture() {
       cfg.databaseLeaseReady = true;
-      const bot = row({ state: 'RUNNING', mode: 'PAPER', settlementAsset: 'USDT', policy: { allocatedCapital:100 } });
+      const bot=row({policy:require('./helpers').currentPolicy(), state: 'RUNNING', mode: 'PAPER', settlementAsset: 'USDT', policy:{...require('./helpers').currentPolicy(),allocatedCapital:100 } });
       const records = [];
       const engine = Object.create(Engine.prototype);
       Object.assign(engine, {
@@ -1408,11 +1408,11 @@ require('./helpers').runIsolatedSuites({
     });
 
     test('real Breakout detector confirmation loss and rearm preserve DB identity and original runtime TTL', async () => {
-      const f = fixture(), e = f.e, p = service('policy').mergePolicy({ strategyPolicies: { TREND_PULLBACK: { enabled: false }, MEAN_REVERSION: { enabled: false } } });
+      const f = fixture(), e = f.e, p = ({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).mergePolicy({ strategyPolicies: { TREND_PULLBACK: { enabled: false }, MEAN_REVERSION: { enabled: false } } });
       e.strategies = new (service('strategies').StrategyEngine)(); e.policy = () => p;
       const regime = { name: 'TREND_UP', confidence: 85, regimeQuality: 80, volatility: 'NORMAL' };
       const context = { close: 101.4, open: 100, high: 102, low: 99, ema20: 101.1, ema50: 99, ema20Slope: .3, atr: 2, atrPct: 1, atrPercentile: 50, relativeAtrPercentile: 50, emaSeparationAtr: 1.05, directionalEfficiency: .8, rsi: 55, roc5: .3, volumeRatio: 1, volumeRatioRaw: 1, openTime: f.now - 60000, rangeHigh: 101, rangeLow: 95, recentLow: 99, recentHigh: 103, higherLow: true, lowerHigh: false, compression: .6, atrExpansionRatio: 1.3, currentAtr: 2, referenceAtr: 2 / 1.3, bodyToRange: .8, closeLocation: .9, returns: [] };
-      const features = Object.fromEntries(['5m', '15m', '1h', '4h'].map(frame => [frame, { ...context }]));
+      const features=require('../test-support/scalping-fixture').frames('BREAKOUT','LONG',f.now);
       const market = { settlementAsset: 'USDT', quoteVolume: 1e9, liquidityProxy: 1e9, spreadPct: .01, funding: 0, filters: [{ filterType: 'PRICE_FILTER', tickSize: '.01' }] };
       const evaluate = async at => {
         const before = service('decision-observability').capture(e.strategies, 'TESTUSDT');
@@ -1424,13 +1424,13 @@ require('./helpers').runIsolatedSuites({
       };
       const a = (await evaluate(f.now)).detected[0]; assert.ok(a);
       await evaluate(f.now + 15000); assert.equal(f.records[0].status, 'DETECTED');
-      const acceptedAt=Math.ceil(f.now/60000)*60000+60000;require('./micro-fixture').micro(features,f.now,acceptedAt);
+      const acceptedAt=Math.ceil(f.now/60000)*60000+60001;require('./micro-fixture').micro(features,f.now,acceptedAt);
       await evaluate(acceptedAt);assert.equal(f.records[0].status,'WATCHING');
-      features['5m'].close = 101; await evaluate(acceptedAt + 5000);
+      features['5m'].close = 100.1;features['5m'].lastUpdated=acceptedAt+5000;await evaluate(acceptedAt + 5000);
       assert.equal(f.records[0].status, 'DETECTED');
-      features['5m'].close = 101.4; const b = (await evaluate(acceptedAt + 10000)).detected[0];
+      features['5m'].close = 100.4;features['5m'].lastUpdated=acceptedAt+10000;const b = (await evaluate(acceptedAt + 10000)).detected[0];
       assert.equal(b.id, a.id); assert.equal(b.dbId, a.dbId);
-      features['5m'].volumeRatioRaw = 1.1; require('./micro-fixture').micro(features,acceptedAt+5000,acceptedAt+75000,'LONG',101.39);await evaluate(acceptedAt + 75000);
+      features['5m'].volumeRatioRaw = 1.1; require('./micro-fixture').micro(features,acceptedAt+5000,acceptedAt+75000,'LONG',100.39);await evaluate(acceptedAt + 75000);
       assert.equal(f.records.length, 1); assert.equal(b.validUntil, f.now + 480000);
       assert.equal(e.strategies.alphaPending.get('TESTUSDT:BREAKOUT').raw.validUntil, f.now + 480000);
       assert.ok(f.records[0].decisionHistory.lifecycle.some(event => event.type === 'WAITING_RECLAIM'));
@@ -1564,7 +1564,7 @@ require('./helpers').runIsolatedSuites({
 
     function fixture(){
       cfg.liveEnabled=true;cfg.databaseLeaseReady=true;
-      const bot=row({mode:'LIVE',state:'RUNNING',settlementAsset:'USDT',policy:{}}),orders=[],positions=[],records=[];
+      const bot=row({policy:require('./helpers').currentPolicy(),mode:'LIVE',state:'RUNNING',settlementAsset:'USDT',policy:require('./helpers').currentPolicy()}),orders=[],positions=[],records=[];
       const engine=Object.create(Engine.prototype);
       resetModels({sequelize:{authenticate:async()=>{}},Order:{findAll:async()=>orders},Position:{findAll:async()=>positions}});
       Object.assign(engine,{config:async()=>bot,events:{add:async(...args)=>records.push(args)},stateEpoch:0,execution:{lock:false,closing:new Set(),revision:1},
@@ -1772,7 +1772,7 @@ require('./helpers').runIsolatedSuites({
     });
 
     test('K: own LIVE partial and STOP management still run during DEGRADED, without evaluating entries',async()=>{
-      const f=fixture(),Exit=service('exit'),policy=service('policy').mergePolicy({strategyPolicies:{MEAN_REVERSION:{trailingAtR:0,timeStopHours:0}}});
+      const f=fixture(),Exit=service('exit'),policy=require('../test-support/historical-position-snapshot.cjs')({strategyPolicies:{MEAN_REVERSION:{trailingAtR:0,timeStopHours:0}}});
       f.bot.state='DEGRADED';const p=row({id:2,mode:'LIVE',symbol:'TESTUSDT',managedByBot:true,status:'OPEN_PROTECTED',strategy:'MEAN_REVERSION',side:'LONG',entryPrice:100,quantity:10,remainingQuantity:10,stopPrice:98,currentStop:98,targetPrice:110,highestPrice:100,lowestPrice:100,initialRiskUsd:20,policySnapshot:policy,thesis:{},exitState:{},openedAt:new Date()});
       let partials=0,stops=0;resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>f.bot},Position:{findAll:async()=>[p],findByPk:async()=>p}});
       Object.assign(f.engine,{pendingTicks:new Map(),tickBusy:new Set(),universe:{get:()=>null},exits:new Exit({closeLiveFraction:async()=>{partials++;await p.update({partialTaken:true,remainingQuantity:5});},replaceLiveStop:async()=>{stops++;await p.update({exitState:{...p.exitState,breakEven:{...p.exitState.breakEven,applied:true}}});}},f.engine.events)});
@@ -1786,7 +1786,7 @@ require('./helpers').runIsolatedSuites({
       const p=row({id:2,mode:'LIVE',symbol:'PONSUSDT',managedByBot:true,status:'OPEN_PROTECTED',thesis:{},remainingQuantity:22});
       resetModels({Order:{findAll:async()=>[{kind:'SL_REPLACE',status:'SUBMITTING'}]},Position:{findByPk:async()=>p}});
       const e=new Execution(noNetwork);
-      await assert.rejects(e.open({}, {}, {},'LIVE',{}),{code:'REJECTED_ENTRY_GUARD'});
+      await assert.rejects(e.open({localSetup:{model:'LOCAL_SCALP_V1'}}, {}, require('./helpers').currentPolicy(),'LIVE',{}),{code:'REJECTED_ENTRY_GUARD'});
       assert.equal(await e.replaceLiveStop(p,.42),false);assert.equal(await e.closeLiveFraction(p,.33),false);
     });
 
@@ -1948,7 +1948,7 @@ require('./helpers').runIsolatedSuites({
     const Exit = service('exit'), Execution = service('execution'), Engine = service('engine');
 
     function fixture(saved = {}) {
-      const now = Date.now(), events = [], fills = [], orders = [], bot = row({ mode: 'PAPER', state: 'RUNNING', settlementAsset: 'USDT', paperBalance: 1000, policy: {} });
+      const now = Date.now(), events = [], fills = [], orders = [], bot = row({ mode: 'PAPER', state: 'RUNNING', settlementAsset: 'USDT', paperBalance: 1000, policy:require('./helpers').currentPolicy() });
       const position = row({ id: 1, mode: 'PAPER', settlementAsset:'USDT', symbol: 'TESTUSDT', managedByBot: true, status: 'OPEN_PROTECTED', side: 'LONG', strategy: 'TREND_PULLBACK', entryPrice: 100, quantity: 10, remainingQuantity: 5,
         exchangeSnapshot:{tick:'0.01',step:'0.001'},partialTaken: true, stopPrice: 95, currentStop: 101, targetPrice: 115, margin: 250, notional: 500, highestPrice: 108, lowestPrice: 99, mfe: 80, mae: 10, fees: 0, grossPnl: 0, netPnl: 0,
         policySnapshot: { paperFeePct: 0, paperSlippagePct: 0, paperAdaptiveSlippageMaxPct: 0, strategyPolicies: { TREND_PULLBACK: { timeStopHours: 36 } } },

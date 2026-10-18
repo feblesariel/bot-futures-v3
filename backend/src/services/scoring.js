@@ -3,7 +3,7 @@ const {SCORE_WEIGHTS}=require('./policy');
 const DEFAULT_WEIGHTS=SCORE_WEIGHTS;
 function score(op,options={}) {
   if(typeof options==='number')options={historicalAdjustment:options};
-  const weights=op.featuresSnapshot?.localSetup?.model===require('./scalping').MODEL?require('./scalping').weights:DEFAULT_WEIGHTS;
+  const weights=DEFAULT_WEIGHTS;
   const horizon=Math.max(0,Number(op.holdingHorizonHours||8)), interval=Math.max(1,Number(op.fundingIntervalHours||8));
   const fundingCost=Number(op.funding||0)*(op.direction==='SHORT'?-1:1)*horizon/interval;
   const liquidity=clamp(op.liquidityQuality??((Math.log10(Math.max(1,Number(op.quoteVolume||op.liquidity||0)))-6)/3*100));

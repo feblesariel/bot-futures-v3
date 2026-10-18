@@ -17,14 +17,6 @@ import {
   NumericInput,
 } from "./ui";
 const optionLabels = {
-  PERSISTENCE: "Evaluación continua",
-  CANDLE_CLOSE: "Evaluación con vela 5m cerrada",
-  STRUCTURAL: "Evaluación estructural del setup",
-  HARD_TARGET: "Objetivo fijo",
-  PARTIAL_RUNNER: "Parcial y gestión del remanente",
-  SWING: "Estructura del precio",
-  ATR: "Volatilidad ATR",
-  R_BASED: "Múltiplos del riesgo",
   OFF: "Desactivado",
   AUTOMATIC: "Reinversión automática",
   ISOLATED: "Aislado",
@@ -164,6 +156,7 @@ export function FuturesSettings({ connections }) {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(null),
     [saved, setSaved] = useState(false),
+    [confirmStrategies, setConfirmStrategies] = useState(false),
     [switchTo, setSwitchTo] = useState(null),
     [accepted, setAccepted] = useState(false),
     [reset, setReset] = useState(false),
@@ -176,7 +169,7 @@ export function FuturesSettings({ connections }) {
     if (['allocatedCapital','riskProfile','maxRiskPerTradePct'].every(key => r.data?.policy?.[key]!=null)) {
       const context=JSON.stringify([r.data.mode,r.data.revision,r.data.settlementAsset,r.data.policy]);
       if (loadedContext.current!==context) {
-        setDraft(structuredClone(r.data.policy));
+        setDraft(structuredClone({...r.data.policy,...(r.data.strategyConfiguration?.values || {})}));
         setAsset(r.data.settlementAsset);
         loadedContext.current=context;
       }
@@ -235,16 +228,18 @@ export function FuturesSettings({ connections }) {
       setCapitalAvailable(available);set('allocatedCapital',available.maxAssignableCapital);
     } catch(e){setError(e);}finally{setBusy(false);}
   }
-  async function save() {
+  async function save(confirmed = false) {
+    if(c.strategyConfiguration?.updateRequired && confirmed !== true){setConfirmStrategies(true);return;}
     setBusy(true);
     setError(null);
     try {
       const patch = policyPatch(draft, c.policy);
       await api.put("/config", {
         revision: c.revision,
-        settlementAsset: asset,
+        ...(c.strategyConfiguration?.updateRequired ? {updateStrategies:true,confirmation:'UPDATE STRATEGIES',mode:c.mode} : {settlementAsset:asset}),
         policy: patch,
       });
+      setConfirmStrategies(false);
       setConfirmCapitalBase(false);
       await r.reload();
       await refresh();
@@ -462,16 +457,22 @@ export function FuturesSettings({ connections }) {
         description="Activá las estrategias y revisá sus parámetros."
         className="strategy-settings-card"
       >
-        <p className="strategy-model-note">Modelo: <strong>{draft.strategyModel === 'LOCAL_SCALP_V1' ? 'Scalping local experimental' : 'Intradía anterior'}</strong>. Los cambios se aplican sólo al guardar y a nuevas entradas.</p>
-        {draft.strategyModel !== 'LOCAL_SCALP_V1' && <Button disabled={disabled} onClick={()=>setDraft(p=>({...p,strategyModel:c.factoryPolicy.strategyModel,marginReservePct:c.factoryPolicy.marginReservePct,positionMarginTargetPct:c.factoryPolicy.positionMarginTargetPct,strategyPolicies:structuredClone(c.factoryPolicy.strategyPolicies)}))}>Preparar configuración scalping</Button>}
-        {draft.strategyModel === 'LOCAL_SCALP_V1' && <section className="strategy-margin" aria-labelledby="strategy-margin-title">
+        <section className="strategy-model" aria-labelledby="strategy-model-title">
+          <div className="strategy-model-copy">
+            <h3 id="strategy-model-title">Scalping intradía</h3>
+            <p className="strategy-model-description">Tres estrategias con estructura local, confirmación 1m cerrada y controles económicos antes de cada entrada.</p>
+            <p className="strategy-model-note">Los cambios del formulario se aplican sólo al guardar y a nuevas entradas.</p>
+            {c.strategyConfiguration?.updateRequired && <p className="strategy-update-note" role="status">Actualización estratégica pendiente de guardar. Las nuevas entradas requieren confirmar esta configuración con el motor detenido. Las posiciones existentes conservan sus reglas originales.</p>}
+          </div>
+        </section>
+        <section className="strategy-margin" aria-labelledby="strategy-margin-title">
           <h3 id="strategy-margin-title">Gestión del margen</h3>
-          <p className="strategy-margin-intro">Distribuyen el margen disponible. No son porcentajes de pérdida aceptada ni obligan a reservar o consumir ese margen por operación.</p>
+          <p className="strategy-margin-intro">Estos porcentajes distribuyen el margen; no fijan el riesgo de pérdida ni obligan a consumir capital.</p>
           <div className="form-grid">{[
-            ['marginReservePct','Reserva libre prudencial',15,30,'Porcentaje del capital que el sistema intenta mantener disponible.'],
-            ['positionMarginTargetPct','Objetivo de margen por posición',20,35,'Techo objetivo del margen reservado para cada posición, sujeto a Risk, leverage y capacidad de la cuenta.'],
+            ['marginReservePct','Reserva libre prudencial',15,30,'Porcentaje del capital que el sistema intenta mantener libre para próximas oportunidades.'],
+            ['positionMarginTargetPct','Objetivo de margen por posición',20,35,'Techo objetivo de margen reservado por posición, sujeto a Risk, apalancamiento y capacidad de la cuenta.'],
           ].map(([key,label,min,max,description])=><PolicyField key={key} name={key} value={draft[key]} set={v=>set(key,v)} defaults={c.factoryPolicy[key]} meta={{label,description,unit:'%'}} limits={{min,max}} disabled={disabled}/>)}</div>
-        </section>}
+        </section>
         <div className="strategy-list">
           {Object.entries(draft.strategyPolicies).map(([name, policy]) => (
             <AdvancedSection
@@ -493,23 +494,10 @@ export function FuturesSettings({ connections }) {
                         })
                       }
                       defaults={strategicDefaults.strategyPolicies[name][key]}
-                      meta={strategyField(key, value, name, draft.strategyModel === 'LOCAL_SCALP_V1')}
-                      limits={{...c.strategyLimits?.[key],...(policy.maxHoldingMinutes&&key==="minPullbackDurationSeconds"?{min:90}:{}),...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),...(policy.exitMode==="PARTIAL_RUNNER"?c.strategyRunnerLimits?.[key]:{})}}
+                      meta={strategyField(key, value, name)}
+                      limits={{...c.strategyLimits?.[key],...(policy.maxHoldingMinutes&&key==="minPullbackDurationSeconds"?{min:90}:{}),...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),}}
                       values={policy}
-                      disabled={disabled || strategyField(key, value, name).readOnly || key === "trailingAtr" && policy.trailingMode !== "ATR" || key === "safetyTargetR" && policy.exitMode !== "PARTIAL_RUNNER"}
-                      options={
-                        typeof value === "string"
-                          ? key === "trailingTimeframe" ? ["5m"] : key === "confirmationMode"
-                            ? name === "TREND_PULLBACK"
-                              ? ["PERSISTENCE", "CANDLE_CLOSE", "STRUCTURAL"]
-                              : ["PERSISTENCE", "CANDLE_CLOSE"]
-                            : key === "exitMode"
-                              ? name === "MEAN_REVERSION"
-                                ? ["HARD_TARGET"]
-                                : ["HARD_TARGET", "PARTIAL_RUNNER"]
-                              : ["SWING", "ATR", "R_BASED"]
-                          : undefined
-                      }
+                      disabled={disabled || strategyField(key, value, name).readOnly}
                     />
                   ))}
               </div></section>)}
@@ -522,7 +510,7 @@ export function FuturesSettings({ connections }) {
         description="Calidad mínima y evidencia histórica"
       >
         <div className="form-grid">
-          {rootSections.learning.filter(key=>draft.strategyModel!=='LOCAL_SCALP_V1'||!['regimeMinSeparationAtr','regimeMinEfficiency','regimeMinTimeframeEfficiency'].includes(key)).map(field)}
+          {rootSections.learning.map(field)}
         </div>
         {c.factoryPolicy.scoreWeights && <p>Pesos de calidad: {Object.entries(c.factoryPolicy.scoreWeights).map(([name,weight]) => `${name} ${weight}`).join(" · ")}. Total 100.</p>}
       </AdvancedSection>
@@ -558,16 +546,22 @@ export function FuturesSettings({ connections }) {
       {error && !confirmCapitalBase && <ErrorState error={error} />}{" "}
       {saved && <Saved>Configuración Futuros guardada.</Saved>}
       <div className="save-bar">
-        <span>Guardar no inicia el motor.</span>
+        <span>{Object.keys(policyPatch(draft,c.policy)).length ? 'Cambios pendientes de guardar. ' : ''}Guardar no inicia el motor.</span>
         <Button
           variant="primary"
           disabled={disabled}
           loading={busy}
-          onClick={save}
+          onClick={() => save()}
         >
           Guardar cambios
         </Button>
       </div>
+      {confirmStrategies && <ConfirmModal title="Actualizar configuración estratégica" close={()=>!busy && setConfirmStrategies(false)}
+        loading={busy} disabled={disabled || busy} confirmLabel="Guardar configuración vigente" onConfirm={()=>save(true)}>
+        <p>Se guardarán los parámetros estratégicos mostrados. Risk, capital, contabilidad y snapshots de posiciones abiertas se conservan. Esta acción no inicia el motor ni una nueva medición.</p>
+        <p>Guardá esta actualización separada de cambios de capital, Risk, entorno o moneda.</p>
+        {error && <ErrorState error={error} />}
+      </ConfirmModal>}
       {confirmCapitalBase && <ConfirmModal title="Resetear saldo inicial" close={()=>!busy && setConfirmCapitalBase(false)}
         loading={busy} disabled={busy || !(Number(resetCapital)>0) || Number(resetCapital)>resetQuote?.capitalAvailability?.maxAssignableCapital} onConfirm={resetInitialBalance} confirmLabel="Comenzar desde este saldo">
         <p>Resultado, costos, estadísticas y contadores de esta medición comenzarán desde cero. El historial y los bloqueos financieros se conservan.</p>

@@ -55,7 +55,7 @@ require('./helpers').runIsolatedSuites({
       const result=Learning.summarize('test',items,50,90);assert.equal(result.count,2);assert.ok(result.effectiveSampleSize<=2);assert.ok(result.effectiveSampleSize>result.weightSum);assert.equal(result.eligibleForAdjustment,false);
     });
     test('overlapping Learning groups do not triple the sample or expand hard risk',()=>{
-      const op={strategy:'TREND_PULLBACK',regime:'TREND_UP',direction:'LONG'},stats=['strategy:TREND_PULLBACK','strategy_regime:TREND_PULLBACK:TREND_UP','strategy_regime_direction:TREND_PULLBACK:TREND_UP:LONG'].map(key=>({confidenceAware:false,key,count:50,eligibleForAdjustment:true,weightedExpectancyR:100}));
+      const op={localSetup:{model:'LOCAL_SCALP_V1'},strategy:'TREND_PULLBACK',regime:'TREND_UP',direction:'LONG'},stats=['strategy:TREND_PULLBACK','strategy_regime:TREND_PULLBACK:TREND_UP','strategy_regime_direction:TREND_PULLBACK:TREND_UP:LONG'].map(key=>({confidenceAware:false,key,count:50,eligibleForAdjustment:true,weightedExpectancyR:100}));
       const a=new Learning().adjustment(stats,op);assert.equal(a.sample,50);assert.equal(a.overlappingContextCount,3);assert.equal(a.points,5);assert.equal(a.multiplier,1.05);assert.equal(a.independentSamples,false);
     });
 
@@ -73,7 +73,7 @@ require('./helpers').runIsolatedSuites({
         {...decisions[0],opportunityId:5,createdAt:new Date(0)});
       const selected=where=>decisions.filter(d=>d.mode===where.mode&&d.settlementAsset===where.settlementAsset&&d.createdAt>=where.createdAt[Op.gte]&&(!where.opportunityId||d.opportunityId!==null));
       resetModels({Configuration:{findOne:async()=>({settlementAsset:'USDT'})},sequelize:{fn,col},
-        Position:{findAll:async()=>[],count:async()=>0},Decision:{
+        Position:{max:async()=>0,findAll:async()=>[],count:async()=>0},Decision:{
           findAll:async({where})=>{const counts=new Map();for(const d of selected(where))counts.set(d.status,(counts.get(d.status)||0)+1);return [...counts].map(([status,count])=>({status,count}));},
           count:async options=>options.distinct?new Set(selected(options.where).map(d=>d[options.col])).size:selected(options.where).length,
         }});
@@ -91,8 +91,8 @@ require('./helpers').runIsolatedSuites({
     const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-9,`${actual} vs ${expected}`);
     const now=new Date('2026-10-10T12:00:00Z');
     function fixture(){
-      const bot=row({mode:'PAPER',state:'RUNNING',settlementAsset:'USDT',paperGeneration:1,paperInitialEquity:1000,paperBalance:990,
-        policy:{allocatedCapital:1000,reinvestmentMode:'AUTOMATIC',maxDailyLossPct:100,maxWeeklyLossPct:100}});
+      const bot=row({policy:require('./helpers').currentPolicy(),mode:'PAPER',state:'RUNNING',settlementAsset:'USDT',paperGeneration:1,paperInitialEquity:1000,paperBalance:990,
+        policy:{...require('./helpers').currentPolicy(),allocatedCapital:1000,reinvestmentMode:'AUTOMATIC',maxDailyLossPct:100,maxWeeklyLossPct:100}});
       const ledger=(accountKey,initialEquity,peakEquity)=>{
         const result=row({accountKey,initialEquity,peakEquity,lastEquity:initialEquity,dailyStartEquity:initialEquity,
           weeklyStartEquity:initialEquity,manualReinvestedProfit:0,...periodKeys(now)});
@@ -155,14 +155,14 @@ require('./helpers').runIsolatedSuites({
     const { AccountingService, positionMetrics, periodKeys } = service('accounting');
     const { assertAccountingInvariants } = service('accounting-invariants');
     const { PortfolioRiskEngine } = service('portfolio');
-    const { mergePolicy } = service('policy');
+    const { mergePolicy } = ({...service('policy'),mergePolicy:require('./helpers').currentPolicy});
     const Execution = service('execution'), ExitManager = service('exit'), Engine = service('engine');
     const events = { async add() {} };
     const near = (actual, expected) => assert.ok(Math.abs(Number(actual)-expected)<1e-7,`${actual} vs ${expected}`);
 
     function fixture() {
       const policy = mergePolicy({ allocatedCapital:1000,paperFeePct:.04,paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0 });
-      const bot = row({ mode:'PAPER',state:'RUNNING',settlementAsset:'USDT',paperGeneration:1,paperInitialEquity:1000,paperBalance:1000,policy });
+      const bot=row({policy:require('./helpers').currentPolicy(), mode:'PAPER',state:'RUNNING',settlementAsset:'USDT',paperGeneration:1,paperInitialEquity:1000,paperBalance:1000,policy });
       const ledger = row({ initialEquity:1000,peakEquity:1000,lastEquity:1000,dailyStartEquity:1000,weeklyStartEquity:1000,...periodKeys() });
       ledger.reload = async () => ledger;
       const positions = [], orders = [], fills = [], accounting = new AccountingService(), risk = new PortfolioRiskEngine();
@@ -178,7 +178,7 @@ require('./helpers').runIsolatedSuites({
       const execution = new Execution(noNetwork,events,{async send() {}}), exits = new ExitManager(execution,events);
       // Accounting fixture mocks admission; parity suite exercises the real guard.
       execution.entryAdmission=async()=>Object.assign(()=>({}),{prepare:async()=>{}});exits.marks.set('TESTUSDT',{price:105,eventTime:Date.now(),receivedAt:Date.now()});exits.marks.set('OTHERUSDT',{price:95,eventTime:Date.now(),receivedAt:Date.now()});
-      const open = async (symbol='TESTUSDT', side='LONG') => execution.open({symbol,strategy:'TREND_PULLBACK',settlementAsset:'USDT',direction:side,entryReference:100,stopPrice:side==='LONG'?98:102,targetCandidates:[side==='LONG'?110:90],funding:0}, { quantity:2,notional:200,margin:100,leverage:2,riskUsd:4 }, policy,'PAPER',{tick:'0.01',step:'0.001'});
+      const open = async (symbol='TESTUSDT', side='LONG') => execution.open({localSetup:{model:'LOCAL_SCALP_V1'},symbol,strategy:'TREND_PULLBACK',settlementAsset:'USDT',direction:side,entryReference:100,stopPrice:side==='LONG'?98:102,targetCandidates:[side==='LONG'?110:90],funding:0}, { quantity:2,notional:200,margin:100,leverage:2,riskUsd:4 }, policy,'PAPER',{tick:'0.01',step:'0.001'});
       const snapshot = async (price=100, now=new Date()) => {
         const active=positions.filter(p=>p.status==='OPEN_PROTECTED'), views=active.map(p=>positionMetrics(p,price,true));
         const floating=views.reduce((s,p)=>s+p.unrealizedPnl,0),margin=active.reduce((s,p)=>s+Number(p.margin),0);
@@ -272,7 +272,7 @@ require('./helpers').runIsolatedSuites({
     const Engine = service('engine');
     const { AccountingService, periodKeys, startCapitalBase,capitalAvailability,validateCapitalAllocation,allocationMargin } = service('accounting');
     const { PortfolioRiskEngine } = service('portfolio');
-    const { mergePolicy } = service('policy');
+    const { mergePolicy } = ({...service('policy'),mergePolicy:require('./helpers').currentPolicy});
     const cfg = require('../src/config');
     const near = (actual, expected) => assert.ok(Math.abs(Number(actual) - expected) < 1e-9, `${actual} vs ${expected}`);
 
@@ -281,7 +281,7 @@ require('./helpers').runIsolatedSuites({
     function fixture({ net = 0, reinvestmentMode = 'AUTOMATIC', wallet = 200, dailyStart = 98 + net, margin = 0 } = {}) {
       cfg.liveEnabled = true; cfg.databaseLeaseReady = true;
       const policy = mergePolicy({ allocatedCapital: 98, reinvestmentMode });
-      const bot = row({ singletonKey: 1, mode: 'LIVE', state: 'STOPPED', settlementAsset: 'USDT', policy, revision: 3, paperGeneration: 1 });
+      const bot=row({policy:require('./helpers').currentPolicy(), singletonKey: 1, mode: 'LIVE', state: 'STOPPED', settlementAsset: 'USDT', policy, revision: 3, paperGeneration: 1 });
       const ledger = row({ id: 1, accountKey: 'LIVE:USDT', initialEquity: 98, lastEquity: 98 + net,
         peakEquity: Math.max(98, 98 + net), dailyStartEquity: dailyStart, weeklyStartEquity: 98,
         dailyLocked: false, weeklyLocked: false, manualReinvestedProfit: 0, ...periodKeys() });
@@ -562,7 +562,7 @@ require('./helpers').runIsolatedSuites({
       const f = fixture({ net: -3 }), e = f.engine();
       try {
         const { capital } = await e.snapshot(); near(capital.riskBasis, 95);
-        const op = { symbol: 'TESTUSDT', strategy: 'TREND_PULLBACK', direction: 'LONG', score: 90,
+        const op={localSetup:{model:'LOCAL_SCALP_V1'}, symbol: 'TESTUSDT', strategy: 'TREND_PULLBACK', direction: 'LONG', score: 90,
           entryReference: 100, stopPrice: 98, invalidationPrice: 98, targetCandidates: [104.4], expectedRR: 2.2,
           volatility: 1, spreadPct: .02, funding: 0, validUntil: 2000 };
         const plan = e.portfolio.plan(op, f.policy, capital, [], new Map(), { filters: [
@@ -676,7 +676,7 @@ require('./helpers').runIsolatedSuites({
       const f=fixture({wallet:.5}),e=f.engine();
       try {
         const capital=(await e.snapshot()).capital;near(capital.operatingCapital,.5);
-        const op={symbol:'TESTUSDT',strategy:'TREND_PULLBACK',direction:'LONG',score:90,entryReference:100,
+        const op={localSetup:{model:'LOCAL_SCALP_V1'},symbol:'TESTUSDT',strategy:'TREND_PULLBACK',direction:'LONG',score:90,entryReference:100,
           stopPrice:98,invalidationPrice:98,targetCandidates:[104.4],expectedRR:2.2,volatility:1,spreadPct:.02,funding:0,validUntil:2000};
         const plan=e.portfolio.plan(op,f.policy,capital,[],new Map(),{filters:[{filterType:'MARKET_LOT_SIZE',stepSize:'.000001',minQty:'.000001',maxQty:'100'},{filterType:'MIN_NOTIONAL',notional:'5'}]},1000);
         assert.equal(plan.accepted,false);assert.equal(plan.reason,'REJECTED_EXCHANGE_FILTER');
@@ -758,7 +758,7 @@ require('./helpers').runIsolatedSuites({
     const {valueCommissions,valuedFillCommission,pendingError,pendingMessage}=service('commissions');
     const {AccountingService}=service('accounting');
     const {projectPositionHistory}=service('position-history');
-    const {mergePolicy}=service('policy');
+    const {mergePolicy}=({...service('policy'),mergePolicy:require('./helpers').currentPolicy});
     const time=Date.parse('2026-09-30T13:01:58.102Z');
     const trade=(asset='BNB',amount='0.00002087')=>({id:413590511,orderId:14264412616,symbol:'SOLUSDC',side:'SELL',price:'121.6200',qty:'0.37',realizedPnl:'0',commission:amount,commissionAsset:asset,time});
     const quote=request=>({asset:request.asset,settlementAsset:request.settlementAsset,asOf:request.at,price:900,source:'VERIFIED_FILL_TIMESTAMP_RATE',reference:'fixture-rate-evidence'});
@@ -818,7 +818,7 @@ require('./helpers').runIsolatedSuites({
       const execution=new Execution(binance,{add:async(...args)=>records.push(args)},{send:async()=>{}},{validatePostFill:()=>({accepted:true,violations:[]})});
       execution.commissionResolver=resolver;
       execution.protectionWait=async()=>{};
-      const policy=mergePolicy({settlementAsset:'USDC',maxOpenPositions:3}),op={symbol:'SOLUSDC',settlementAsset:'USDC',direction:'SHORT',strategy:'MEAN_REVERSION',entryReference:121.59,stopPrice:122.26,targetCandidates:[120.23]},plan={quantity:0.37,notional:44.9883,margin:44.9883,leverage:1,riskUsd:0.2463};
+      const policy=mergePolicy({settlementAsset:'USDC',maxOpenPositions:3}),op={localSetup:{model:'LOCAL_SCALP_V1'},symbol:'SOLUSDC',settlementAsset:'USDC',direction:'SHORT',strategy:'MEAN_REVERSION',entryReference:121.59,stopPrice:122.26,targetCandidates:[120.23]},plan={quantity:0.37,notional:44.9883,margin:44.9883,leverage:1,riskUsd:0.2463};
       return{execution,positions,intents,fills,sent,records,remotes,open:(riskContext={})=>execution.open(op,plan,policy,'LIVE',{tick:'0.01',step:'0.01'},riskContext),params:{op,plan,policy}};
     }
     test('LIVE entry persists its accounting generation without changing financial execution or historical policy',async()=>{
@@ -877,7 +877,7 @@ require('./helpers').runIsolatedSuites({
       resetModels({Position:{findAll:async()=>p.status==='ENTRY_FAILED'?[]:[p]},Order:{findAll:async()=>intents},Event:{findAll:async()=>auditCode?[{id:18,metadata:{clientOrderId:'BOTV3_5_ENTRY',errorCode:String(auditCode)}}]:[]},Fill:{findOrCreate:async({where,defaults})=>{const found=persisted.find(f=>f.exchangeTradeId===where.exchangeTradeId);if(found)return[found,false];const f=row({...defaults});persisted.push(f);return[f,true];}}});
       const remote={symbol:'SOLUSDC',positionSide:'BOTH',positionAmt:'-0.37',entryPrice:'121.62',markPrice:'121.62',leverage:1};
       const orders=['SL','TP'].map((kind,i)=>({symbol:'SOLUSDC',orderId:String(99+i),clientOrderId:`BOTV3_5_${kind}`,side:'BUY',positionSide:'BOTH',closePosition:true,type:i?'TAKE_PROFIT_MARKET':'STOP_MARKET',stopPrice:i?'120.23':'122.26'}));
-      const bot=row({mode:'LIVE',state:'RUNNING'}),engine=Object.create(Engine.prototype);
+      const bot=row({policy:require('./helpers').currentPolicy(),mode:'LIVE',state:'RUNNING'}),engine=Object.create(Engine.prototype);
       Object.assign(engine,{binance:{account:async()=>({assets:[],positions:[]}),positions:async()=>remoteOpen?[remote]:[],openOrders:async()=>remoteOpen?orders:[],allOrders:async()=>[],trades:async()=>trades,income:async()=>[],exchange:async()=>({marginAsset:'USDC',step:'0.01'}),orderByClientId:async()=>missingEntry?null:{status:entryStatus,orderId:'14264412616',executedQty:trades.length?'0.37':'0'}},events:{add:async(...args)=>records.push(args)},execution:{commissionResolver:resolver},config:async()=>bot,positionClosed:async()=>records.push(['CLOSED']),degrade:async(...args)=>{transitions.push(args);bot.state='DEGRADED';},setState:async state=>{bot.state=state;}});
       return{engine,p,intents,persisted,records,transitions,bot};
     }

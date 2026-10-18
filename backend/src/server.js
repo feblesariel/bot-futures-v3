@@ -317,14 +317,14 @@ async function main() {
         configured: Number(bot.policy.allocatedCapital)>0 && (bot.mode==='LIVE'||Number(bot.paperInitialEquity)>0),
         ...(bot.mode === "PAPER" ? { paperBalance: bot.paperBalance, paperInitialEquity: bot.paperInitialEquity } : {}),
         policy: mergePolicy(bot.policy),
+        strategyConfiguration: {...require('./services/strategy-policy-update').readiness(bot.policy), values:require('./services/strategy-policy-update').configuration(bot.policy)},
         riskProfiles: require('./services/risk-profiles').presets,
         riskProfileLabels: require('./services/risk-profiles').labels,
         factoryPolicy: require('./services/policy').factoryPolicy(),
         policyFields: require('./services/policy-context').fields,
         strategyRsiLimits: require("./services/policy-validation").rsiBounds,
-        strategyRunnerLimits: require("./services/policy-validation").runnerLimits,
         strategyLimits: require("./services/policy-validation").strategyLimits,
-        policyLimits: { regimeMinSeparationAtr:require("./services/policy-validation").contextBounds,regimeMinEfficiency:require("./services/policy-validation").contextBounds,regimeMinTimeframeEfficiency:{min:.1,max:1}, ...require('./services/policy-validation').policyLimits, ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0,...(capitalAvailability ? {max:capitalAvailability.maxAssignableCapital} : {}) } } : {}) },
+        policyLimits: { ...require('./services/policy-validation').policyLimits, ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0,...(capitalAvailability ? {max:capitalAvailability.maxAssignableCapital} : {}) } } : {}) },
         binance: require('./services/credential-status').credentialView(credential,'binance'),
         telegram: {...require('./services/credential-status').credentialView(tg,'telegram'),chatIdMasked:tg?.chatIdCiphertext?(() => {try {return '••••'+require('./utils/crypto').decrypt({ciphertext:tg.chatIdCiphertext,iv:tg.chatIdIv,tag:tg.chatIdTag}).slice(-4);}catch{return null;}})():null},
         liveAvailable: cfg.liveEnabled,
@@ -335,11 +335,13 @@ async function main() {
   app.put(
     "/api/config",
     wrap(async (req, res) => {
+      if(req.body.updateStrategies===true)return res.json(await require('./services/strategy-policy-update').updateStrategies(engine,req.body));
       if (engine.contextBusy || engine.starting || engine.stopping || engine.closeAll.busy) throw fault('Espere a que termine la operación del motor.', 'CONTEXT_BUSY', 409);
       engine.contextBusy = true;
       try {
       const bot = await engine.config();
       const resetInitialBalance=req.body.resetInitialBalance===true;
+      if(!req.body.mode&&!resetInitialBalance)require('./services/strategy-policy-update').assertCurrent(bot.policy);
       if(req.body.revision!=null&&Number(req.body.revision)!==Number(bot.revision))throw fault('La configuracion cambio. Recargue antes de guardar.','CONFIG_CONTEXT_CHANGED',409);
       const requestedSettlement = String(
         req.body.settlementAsset || (req.body.mode && req.body.mode !== bot.mode ? bot.environmentPolicies?.[req.body.mode]?.settlementAsset : null) || bot.settlementAsset || "USDT",
@@ -381,7 +383,12 @@ async function main() {
       if (req.body.applyRiskProfile) policy = profiles.applyPreset(policy,req.body.applyRiskProfile);
       if(!modeChanged)policy.riskProfile = profiles.profileName(policy);
       policy=mergePolicy(policy);
-      engine.validatePolicy(policy, { allowUnallocatedCapital: true });
+      // Selecting an existing STOPPED environment must not convert its policy.
+      // Validate financial fields using a pure current strategic preview; persist
+      // the original obsolete policy below, still blocked for new entries.
+      const obsoleteSelection=modeChanged&&saved?.policy&&!require('./services/strategy-policy-update').readiness(saved.policy).ready;
+      const validationPolicy=obsoleteSelection?{...policy,...require('./services/strategy-policy-update').configuration(saved.policy),strategyModel:require('./services/scalping').MODEL}:policy;
+      engine.validatePolicy(validationPolicy, { allowUnallocatedCapital: true });
       const nextSettlement = requestedSettlement;
       if (!["USDT", "USDC"].includes(nextSettlement))
         throw fault(
@@ -465,7 +472,7 @@ async function main() {
         await require('./services/accounting').validateCapitalBaseReset(bot,capitalBaseEvidence,capitalBaseSafety,transaction);
       }
       await bot.update({
-        policy,
+        policy:obsoleteSelection?structuredClone(saved.policy):policy,
         environmentPolicies,
         mode: nextMode,
         settlementAsset: nextSettlement,
@@ -488,7 +495,7 @@ async function main() {
       else if (settlementChanged) await engine.changeSettlement(nextSettlement);
       res.json({
         success: true,
-        policy,
+        policy:bot.policy,
         mode: bot.mode,
         settlementAsset: bot.settlementAsset,
         configured: Number(bot.policy.allocatedCapital)>0,

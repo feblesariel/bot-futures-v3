@@ -47,7 +47,7 @@ test('compact SQL metadata preserves authority and excludes resets after the ter
   assert.deepEqual(f.affectedByCause,{ttl:1,momentum:1});
 });
 for(const reason of ['TAKE_PROFIT','TRAILING_STOP','PROTECTED_STOP','BREAK_EVEN','BREAK_EVEN_CLOSE','STOP_LOSS'])test('cooldown '+reason+' uses the same rule for runtime and restart, retaining snapshots',()=>{
-  const p=mergePolicy(),saved=structuredClone(p),at=Date.UTC(2026,9,14),position={closeReason:reason,closedAt:new Date(at),policySnapshot:p};
+  const p=require('../test-support/historical-position-snapshot.cjs')(),saved=structuredClone(p),at=Date.UTC(2026,9,14),position={closeReason:reason,closedAt:new Date(at),policySnapshot:p};
   const expected=reason==='STOP_LOSS'?20:10;
   assert.equal(cooldownMinutes(position),expected);assert.equal(cooldownUntil(position,p),at+expected*60000);
   assert.deepEqual(p,saved);

@@ -1,7 +1,7 @@
 // Pure synthetic markets; no server, credentials, sockets or persistence.
-const {mergePolicy}=require('../src/services/policy'),scalp=require('../src/services/scalping');
+const {mergePolicy,factoryPolicy}=require('../src/services/policy'),scalp=require('../src/services/scalping');
 const now=Date.UTC(2026,9,1,12),market={settlementAsset:'USDT',quoteVolume:1e8,spreadPct:.01,funding:0};
-const policy=()=>mergePolicy(scalp.adopt({...mergePolicy({}),...require('../src/services/risk-profiles').presets.AGGRESSIVE,riskProfile:'AGGRESSIVE',allocatedCapital:300}));
+const policy=()=>mergePolicy({...factoryPolicy(),...require('../src/services/risk-profiles').presets.AGGRESSIVE,riskProfile:'AGGRESSIVE',allocatedCapital:300});
 function frames(strategy='TREND_PULLBACK',side='LONG',at=now){
  const x={close:100.4,open:100,high:100.5,low:100,ema20:100,ema50:99,ema20Slope:.2,emaSeparationAtr:.5,directionalEfficiency:.6,
   atr:1,atrPct:1,rsi:58,roc5:.5,volumeRatio:1,volumeRatioRaw:1,volumePaceNormalized:1,volumePaceReliable:true,averageVolume:100,

@@ -18,8 +18,8 @@ test('local strategy form exposes effective minute/micro controls and adopts onl
   for(const key of ['timeStopHours','maxHoldingHours','stopAtrBuffer','confirmationSeconds','trailingMode','recoveryRsiLong','partialFraction','breakEvenAfterPartial','trailingTimeframe'])assert.ok(!keys.includes(key),key);
   assert.equal(schema.strategyField('trailingAtr',1,'TREND_PULLBACK',true).unit,'ATR5m');
   assert.equal(schema.strategyField('maxHoldingMinutes',30).unit,'min');
-  const draft={...old,strategyModel:p.strategyModel,marginReservePct:p.marginReservePct,positionMarginTargetPct:p.positionMarginTargetPct,strategyPolicies:p.strategyPolicies};
-  assert.deepEqual(Object.keys(schema.policyPatch(draft,old)).sort(),['marginReservePct','positionMarginTargetPct','strategyModel','strategyPolicies']);
+  const draft={...old,...require('../../backend/src/services/strategy-policy-update').configuration(old)};
+  assert.equal(Object.hasOwn(schema.policyPatch(draft,old),'strategyModel'),false,'audit marker is never editable');
   assert.equal(draft.riskProfile,old.riskProfile);assert.equal(draft.allocatedCapital,old.allocatedCapital);
 });
 
@@ -155,8 +155,8 @@ test('configuration copy and units describe the current algorithms without expos
   assert.match(s.strategyField('dynamicEnabled',true).description,/No cambia sobrecompra\/sobreventa/);
   assert.match(s.strategyField('trailMax',9).description,/no exige/);
   assert.equal(s.strategyEntries('MEAN_REVERSION',{...p.strategyPolicies.MEAN_REVERSION,targetR:1.6}).some(([key])=>['targetR','safetyTargetR'].includes(key)),false);
-  for(const key of ['stopAtrBuffer','pullbackAtr','minPullbackDepthAtr','trailingAtr'])assert.equal(s.strategyField(key,1).unit,'ATR15m',key);
-  for(const key of ['minExtensionAtr','maxExtensionAtr'])assert.equal(s.strategyField(key,1).unit,'ATR5m',key);
+  for(const key of ['stopAtrBuffer','pullbackAtr','minPullbackDepthAtr'])assert.equal(s.strategyField(key,1).unit,'ATR15m',key);
+  for(const key of ['minExtensionAtr','maxExtensionAtr','trailingAtr'])assert.equal(s.strategyField(key,1).unit,'ATR5m',key);
   for(const key of ['partialAtR','breakEvenAtR','trailingAtR','targetR','safetyTargetR'])assert.equal(s.strategyField(key,1).unit,'R',key);
   assert.equal(s.strategyField('minRangePositionShort',.65).unit,'fracción del rango');assert.equal(s.strategyField('trailMax',9).unit,'puntos RSI');
   assert.equal(s.strategyField('partialFraction',.33).scale,100);assert.equal(s.futuresFields.maxFundingAbs.scale,100);

@@ -365,14 +365,14 @@ export const strategyFlowHelp = {
 };
 export function strategyEntries(name, policy, include = () => true) {
   return Object.entries(policy)
-    .filter(([key])=>!Object.hasOwn(policy,'maxHoldingMinutes')||(!["timeStopHours","maxHoldingHours","stopAtrBuffer","minPullbackDepthAtr","pullbackAtr","viabilityCloseLocation","minBodyToRange","minCloseLocation","recoveryRsiLong","recoveryRsiShort","confirmationMode","exitMode","safetyTargetR","trailingMode","trailingTimeframe"].includes(key)&&!(policy.partialAtR===0&&['partialFraction','breakEvenAfterPartial'].includes(key))))
+    .filter(([key])=>(!["timeStopHours","maxHoldingHours","stopAtrBuffer","minPullbackDepthAtr","pullbackAtr","viabilityCloseLocation","minBodyToRange","minCloseLocation","recoveryRsiLong","recoveryRsiShort","confirmationMode","exitMode","safetyTargetR","trailingMode","trailingTimeframe"].includes(key)&&!(policy.partialAtR===0&&['partialFraction','breakEvenAfterPartial'].includes(key))))
     .filter(([key]) => !["requireStructuralSwing", "requireLocalMomentumAlignment", "requireUnambiguousStructure", "allowEma50StructureFallback", "confirmationSeconds", "cooldownMinutes"].includes(key) && !(name === "MEAN_REVERSION" && ["targetR", "safetyTargetR", "weakTrendAllowed"].includes(key)) && include(key))
     .sort(([ka, a], [kb, b]) => ka === "enabled" ? -1 : kb === "enabled" ? 1 : Number(typeof b === "boolean") - Number(typeof a === "boolean"));
 }
-export function strategyField(key, value, name, local = false) {
+export function strategyField(key, value, name) {
   const definition = strategyMetadata[key];
   if (!definition) return {label: `Parámetro no reconocido (${key})`, description: "Campo inesperado sin metadata verificada. No se puede editar desde esta pantalla.", unit: "—", type: typeof value, explicit: false, readOnly: true};
-  const [label, description, type, baseUnit] = definition, unit=local&&key==='trailingAtr'?'ATR5m':baseUnit;
+  const [label, description, type, baseUnit] = definition, unit=key==='trailingAtr'?'ATR5m':baseUnit;
   return {...field(label, description, unit, "", "", key === "partialFraction" ? 100 : 1), type,
     readOnly: ["requireStructuralSwing", "requireLocalMomentumAlignment", "requireUnambiguousStructure", "allowEma50StructureFallback", "confirmationSeconds", "cooldownMinutes"].includes(key)};
 }
@@ -380,7 +380,7 @@ export const rootSections = {
   risk: ["maxRiskPerTradePct", "maxTotalOpenRiskPct", "maxOpenPositions", "maxLeverage"],
   riskAdvanced: ["maxDailyLossPct", "maxWeeklyLossPct", "maxDrawdownPct", "maxDirectionalRiskPct", "maxStrategyRiskPct", "maxCorrelatedRiskPct", "maxSymbolRiskPct", "minimumEffectiveRiskFraction", "correlationThreshold", "liquidationSafetyMultiple"],
   scanner: ["topN", "watchN", "minQuoteVolume", "maxSpreadPct", "maxFundingAbs", "scanMinutes", "watchMinResidenceMinutes", "symbolCooldownMinutes", "opportunityTtlMinutes"],
-  learning: ["minScore", "minimumSampleSize", "learningWindowTrades", "learningHalfLifeDays", "regimeMinSeparationAtr", "regimeMinEfficiency", "regimeMinTimeframeEfficiency", "dynamicScoreEnabled", "useRelativeAtr", "learningConfidenceAware"],
+  learning: ["minScore", "minimumSampleSize", "learningWindowTrades", "learningHalfLifeDays", "dynamicScoreEnabled", "useRelativeAtr", "learningConfidenceAware"],
   paper: ["paperFeePct", "paperSlippagePct", "paperAdaptiveSlippageMaxPct"],
   live: ["liveFeeEstimatePct"],
 };
@@ -392,6 +392,6 @@ export const generalFields = {
   settlementAsset: {label: "Moneda de liquidación", description: "Moneda del capital y resultados de Futuros. Cambiarla requiere no tener posiciones propias abiertas.", type: "enum", unit: "moneda", explicit: true},
 };
 export function policyPatch(draft, current) {
-  const paths = ["allocatedCapital", "reinvestmentMode", "riskProfile", "whitelist", "blacklist", ...Object.values(rootSections).flat(), "strategyPolicies","strategyModel","marginReservePct","positionMarginTargetPct"];
+  const paths = ["allocatedCapital", "reinvestmentMode", "riskProfile", "whitelist", "blacklist", ...Object.values(rootSections).flat(), "strategyPolicies","marginReservePct","positionMarginTargetPct"];
   return Object.fromEntries(paths.filter(key => JSON.stringify(draft[key]) !== JSON.stringify(current[key])).map(key => [key, draft[key]]));
 }

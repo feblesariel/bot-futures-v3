@@ -26,7 +26,7 @@ class LearningEngine {
     if (policy.settlementAsset) where.settlementAsset = policy.settlementAsset;
     // A new execution/strategy design cannot inherit a historical edge from
     // trades sized and exited under a different model, even in one generation.
-    const cohort=filters.strategyCohort===true&&require('./scalping').enabled(policy);
+    const cohort=filters.strategyCohort===true;
     const requested=attributes?[...new Set([...attributes,'thesis','closeReason','fundingState'])]:attributes;
     // Score learning consumes these scalars, never the full entry/market/order
     // snapshots repeated in thesis. Keep the same nested shape for consumers.
@@ -35,7 +35,9 @@ class LearningEngine {
     // Cohort filtering belongs to Learning, never to financial accounting.
     // Project one scalar and read a bounded PK window: no JSON predicate plus
     // filesort, and no full policySnapshot in the learning sort buffer.
-    const cohortProjection=cohort?[...(projection||['id','strategy','side','symbol','settlementAsset','closedAt','netPnl','realizedR','thesis','closeReason','fundingState']),[require('sequelize').literal("JSON_UNQUOTE(JSON_EXTRACT(`policySnapshot`, '$.strategyModel'))"),'strategyModel']]:projection;
+    const cohortProjection=cohort?[...(projection||['id','strategy','side','symbol','settlementAsset','closedAt','netPnl','realizedR','thesis','closeReason','fundingState']),
+      [require('sequelize').literal("JSON_UNQUOTE(JSON_EXTRACT(`policySnapshot`, '$.strategyModel'))"),'strategyModel'],
+      [require('sequelize').literal("JSON_UNQUOTE(JSON_EXTRACT(`policySnapshot`, '$.algorithmContract.operatingStrategyContract'))"),'strategyContract']]:projection;
     let rows;
     if(cohort){
       // A JSON generation predicate can make even ORDER BY id choose filesort.
@@ -44,7 +46,8 @@ class LearningEngine {
       const ceiling=Number(await db.Position.max('id')),span=Math.min(5000,window*4);
       rows=ceiling>0?await db.Position.findAll({where:{...where,id:{[Op.between]:[Math.max(1,ceiling-span+1),ceiling]}},attributes:cohortProjection,limit:span}):[];
     }else rows=await db.Position.findAll({where,attributes:projection,order:[['closedAt','DESC']],limit:window});
-    if(cohort)rows=rows.filter(p=>(p.get?.('strategyModel')??p.strategyModel)===require('./scalping').MODEL).sort((a,b)=>new Date(b.closedAt)-new Date(a.closedAt)).slice(0,window);
+    if(cohort)rows=rows.filter(p=>(p.get?.('strategyModel')??p.strategyModel)===require('./scalping').MODEL&&
+      (p.get?.('strategyContract')??p.strategyContract)===require('./algorithm-contract').operatingStrategyContract).sort((a,b)=>new Date(b.closedAt)-new Date(a.closedAt)).slice(0,window);
     return rows.filter(p=>!['PENDING','FILL_UNKNOWN','UNKNOWN','INCONSISTENT'].includes(p.thesis?.commissionAccounting?.status)&&
       !['UNKNOWN','PENDING','INCONSISTENT'].includes(p.fundingState?.accountingStatus)&&
       !/^(SAFETY_|POST_FILL_RISK$|ENTRY_NOT_SENT$|PAPER_RECOVERY_MANUAL$)/.test(p.closeReason||''));

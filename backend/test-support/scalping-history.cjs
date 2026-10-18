@@ -19,12 +19,14 @@ function causalFrames(data,at){
 function screen(data,{start,end,stepMs=300000}){
  if(!(end>start)||end-start>86400000||stepMs<60000||data['1m'].length>1500)throw Error('Bounded screening requires <=1 day and <=1500 minute candles.');
  const {mergePolicy}=require('../src/services/policy'),scalp=require('../src/services/scalping'),{classify}=require('../src/services/regime'),Selector=require('../src/services/selector');
- const a=mergePolicy({}),b=mergePolicy(scalp.adopt(structuredClone(a))),c=structuredClone(b);
+ const b=require('../src/services/policy').factoryPolicy(),a=structuredClone(b),c=structuredClone(b);
+ // Offline shape comparison only; no executable legacy strategy authority.
+ for(const rules of Object.values(a.strategyPolicies)){rules.microMinBodyRatio=0;rules.microMinVolumeRatio=0;}
  for(const rules of Object.values(c.strategyPolicies)){rules.microMinBodyRatio=.4;rules.microMinVolumeRatio=.65;}
- const selector=new Selector(),out=Object.fromEntries(['A_LEGACY','B_LOCAL','C_STRICT_MICRO'].map(k=>[k,{snapshots:0,regimes:{},eligible:{},microShapePass:{}}]));
+ const selector=new Selector(),out=Object.fromEntries(['A_DIRECTION_ONLY_SHAPE','B_LOCAL','C_STRICT_MICRO'].map(k=>[k,{snapshots:0,regimes:{},eligible:{},microShapePass:{}}]));
  for(let at=start+stepMs;at<=end;at+=stepMs){
   const f=causalFrames(data,at),last=data['1m'].filter(r=>r.openTime+60000<=at).at(-1);
-  for(const [key,p]of [['A_LEGACY',a],['B_LOCAL',b],['C_STRICT_MICRO',c]]){
+  for(const [key,p]of [['A_DIRECTION_ONLY_SHAPE',a],['B_LOCAL',b],['C_STRICT_MICRO',c]]){
    const r=classify(f,p),v=out[key];v.snapshots++;v.regimes[r.name]=(v.regimes[r.name]||0)+1;
    for(const s of selector.select({regime:r,features:f,policy:p}).filter(s=>s.eligible)){
     v.eligible[s.strategy]=(v.eligible[s.strategy]||0)+1;
@@ -34,7 +36,7 @@ function screen(data,{start,end,stepMs=300000}){
     }
     const directions=s.direction?[s.direction]:['LONG','SHORT'];
     // This is a candle-shape screen, NOT a CLOSED certificate or a trigger.
-    if(last&&directions.some(d=>(last.close-last.open)*(d==='LONG'?1:-1)>0&&(key==='A_LEGACY'||scalp.microQuality(last,f,p.strategyPolicies[s.strategy],s.strategy).valid)))v.microShapePass[s.strategy]=(v.microShapePass[s.strategy]||0)+1;
+    if(last&&directions.some(d=>(last.close-last.open)*(d==='LONG'?1:-1)>0&&(key==='A_DIRECTION_ONLY_SHAPE'||scalp.microQuality(last,f,p.strategyPolicies[s.strategy],s.strategy).valid)))v.microShapePass[s.strategy]=(v.microShapePass[s.strategy]||0)+1;
    }
   }
  }

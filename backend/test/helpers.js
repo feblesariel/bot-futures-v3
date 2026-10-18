@@ -18,6 +18,14 @@ function service(name) { return require(path.join(__dirname,'../src/services',na
 function row(values) { return {...values,async update(next){Object.assign(this,next);return this;},set(next){Object.assign(this,next);},toJSON(){const copy={...this};delete copy.update;delete copy.set;delete copy.toJSON;return copy;}}; }
 const noNetwork = new Proxy({}, {get(target,key){throw Error(`Network/account access forbidden in unit test: ${String(key)}`);}});
 module.exports={service,resetModels,row,noNetwork};
+// Fixtures for NEW entries must explicitly use today's complete configuration.
+// Historical positions use their own immutable snapshot data instead.
+function currentPolicy(patch={}) {
+  const {factoryPolicy,mergePolicy}=require('../src/services/policy'),base=factoryPolicy();
+  const strategyPolicies=Object.fromEntries(Object.entries(base.strategyPolicies).map(([name,rules])=>[name,{...rules,...patch.strategyPolicies?.[name]}]));
+  return mergePolicy({...base,...patch,strategyPolicies});
+}
+module.exports.currentPolicy=currentPolicy;
 
 // Use the same domain file in the child, selecting one case group before registration.
 // Keep individual assertions in their domain; no generated tests or result files.

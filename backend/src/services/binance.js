@@ -234,7 +234,7 @@ class BinanceService{
         check();
       };
       guarded.prepare=async()=>{await check.prepare?.();return sign();};
-      guarded.captureTiming=context.policySnapshot?.strategyModel===require('./scalping').MODEL;
+      guarded.captureTiming=true;
       const query=await guarded.prepare();
       return this.dispatchEntry(query, keys.apiKey, guarded);
     } catch (error) {
