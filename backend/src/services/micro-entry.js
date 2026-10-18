@@ -15,17 +15,19 @@ function knownRange(f) {
   const m = f?.['5m'];
   return Number.isFinite(m?.atr) && m.atr > 0 && Number.isFinite(m.high) && Number.isFinite(m.low) && m.high>=m.low ? (m.high-m.low)/m.atr : null;
 }
-function closedCandles(f, after, now) {
-  return (f?.microCandles || []).filter(c => c.closed === true && c.openTime >= after && c.closeTime === c.openTime+MINUTE && c.closeTime <= now &&
-    c.eventTime >= c.closeTime && c.eventTime <= now && c.receivedAt <= now && now-c.receivedAt <= MINUTE*2 &&
+function closedCandles(f, after, now, closeAfter=false,maxAge=MINUTE*2) {
+  return (f?.microCandles || []).filter(c => c.closed === true && (closeAfter?c.closeTime>after:c.openTime>=after) && c.closeTime === c.openTime+MINUTE && c.closeTime <= now &&
+    c.eventTime >= c.closeTime && c.eventTime <= now && c.receivedAt>=c.closeTime && c.receivedAt <= now && now-c.receivedAt <= maxAge &&
     [c.open,c.high,c.low,c.close].every(v=>Number.isFinite(v)&&v>0) && c.high>=Math.max(c.open,c.close) && c.low<=Math.min(c.open,c.close));
 }
 function advance(op, f, policy, now) {
   const sign=signOf(op),price=f['5m'].close,range=knownRange(f),c=policy.strategyPolicies[op.strategy];
   const scalp=require('./scalping'),local=scalp.enabled(policy),maxAge=local?c.microMaxAgeSeconds*1000:MINUTE*2;
-  const eligible=(data,after)=>closedCandles(data,after,now).filter(candle=>!local||(now-candle.receivedAt<=maxAge&&now-candle.closeTime<=maxAge&&scalp.microQuality(candle,f,c,op.strategy).valid));
-  const start=op.strategy==='TREND_PULLBACK'?op.setupTrace.recoveryEventAt:op.strategy==='MEAN_REVERSION'?op.meanReversionEvidence.at:op.timestamp;
+  const postClosePrice=candle=>!local||(Number.isFinite(f['5m'].lastUpdated)&&f['5m'].lastUpdated>candle.closeTime&&f['5m'].lastUpdated<=now&&now-f['5m'].lastUpdated<=MINUTE);
+  const eligible=(data,after)=>closedCandles(data,after,now,local&&!state.rearmAt&&!state.retestAt).filter(candle=>!local||(now-candle.receivedAt<=maxAge&&now-candle.closeTime<=maxAge&&scalp.microQuality(candle,f,c,op.strategy).valid));
+  const start=op.strategy==='TREND_PULLBACK'?Math.max(op.setupTrace.recoveryEventAt,local?op.localSetup?.structureClosedAt||0:0):op.strategy==='MEAN_REVERSION'?op.meanReversionEvidence.at:op.timestamp;
   const state=structuredClone(op.microEntry || {version:1,startedAt:start,stage:op.strategy==='BREAKOUT'?'WAITING_ACCEPTANCE':op.strategy==='TREND_PULLBACK'?'WAITING_MICRO_CONTINUATION':'WAITING_REVERSAL',events:[]});
+  state.certificateBoundary=local&&!state.rearmAt&&!state.retestAt?'CLOSE_AFTER_CAUSAL_MILESTONE':'OPEN_AFTER_REARM_OR_RETEST';
   if(!op.microEntry)state.events.push({stage:state.stage,at:now});
   const event=(stage,evidence={})=>{if(state.stage!==stage){state.stage=stage;state.events.push({stage,at:now,...evidence});}};
   // Re-select a newly observed close after an expired certificate, in this episode.
@@ -45,16 +47,17 @@ function advance(op, f, policy, now) {
       else if(!state.retestRequired){if(local)state.triggerLevel=sign>0?candle.high:candle.low;event('ACCEPTANCE_CONFIRMED');}
       else delete state.candle;
     }
-    state.ready=Boolean(state.candle && (!state.retestRequired||state.retestAt) && (state.retestAt||local?(price-state.triggerLevel)*sign>0:(price-level)*sign>0));
-    if(state.ready&&(state.retestAt||local))state.triggerCrossAt ||= now;
+    state.ready=Boolean(state.candle && postClosePrice(state.candle) && (!local||now>state.candle.closeTime) && (!state.retestRequired||state.retestAt) && (state.retestAt||local?(price-state.triggerLevel)*sign>0:(price-level)*sign>0));
+    if(state.ready&&(state.retestAt||local))state.triggerCrossAt ||= local?f['5m'].lastUpdated:now;
   } else {
     for(const candle of eligible(f,certificateAfter(state))) {
       if(!state.candle&&(candle.close-candle.open)*sign>0){state.candle={...candle};state.triggerLevel=sign>0?candle.high:candle.low;event(op.strategy==='TREND_PULLBACK'?'MICRO_CONTINUATION_SELECTED':'PRICE_REJECTION_CONFIRMED');break;}
     }
-    state.ready=Boolean(state.candle&&(price-state.triggerLevel)*sign>0);
-    if(state.ready){state.triggerCrossAt ||= now;event(op.strategy==='TREND_PULLBACK'?'MICRO_CONTINUATION_CONFIRMED':'REVERSAL_CONFIRMED');}
+    state.ready=Boolean(state.candle&&postClosePrice(state.candle)&&(!local||now>state.candle.closeTime)&&(price-state.triggerLevel)*sign>0);
+    if(state.ready){state.triggerCrossAt ||= local?f['5m'].lastUpdated:now;event(op.strategy==='TREND_PULLBACK'?'MICRO_CONTINUATION_CONFIRMED':'REVERSAL_CONFIRMED');}
   }
   state.observedAt=now;state.freshnessMs=state.candle?now-state.candle.receivedAt:null;
+  if(local&&state.candle&&now<=state.candle.closeTime)state.ready=false;
   if(f.microQuality?.fresh===false){state.ready=false;state.reason='MICRO_STREAM_STALE';}
   // A previously selected certificate must remain fresh, even after restart.
   if(state.candle && (state.candle.closeTime>now || now-state.candle.receivedAt>maxAge || state.candle.receivedAt>now)) {state.ready=false;state.reason='MICRO_CANDLE_STALE';}
@@ -66,13 +69,14 @@ function validate(op,f,policy,now) {
   state.observedAt=now;state.freshnessMs=candle?now-candle.receivedAt:null;
   const range=knownRange(f);state.knownCurrent5mRangeAtr=range;
   if(op.strategy==='BREAKOUT'&&range>breakoutOverexpansionAtr&&!state.retestAt){requireRetest(state,range,now);op.microEntry=state;if(op.featuresSnapshot)op.featuresSnapshot.microEntry=state;return {valid:false,reason:state.reason,state};}
-  if(!candle||!closedCandles({microCandles:[candle]},certificateAfter(state),now).length||f.microQuality?.fresh===false)return {valid:false,reason:'MICRO_CANDLE_STALE_OR_MISSING',state};
+  if(!candle||!closedCandles({microCandles:[candle]},certificateAfter(state),now,require('./scalping').enabled(policy)&&!state.rearmAt&&!state.retestAt).length||f.microQuality?.fresh===false)return {valid:false,reason:'MICRO_CANDLE_STALE_OR_MISSING',state};
   if(require('./scalping').enabled(policy)&&(now-candle.receivedAt>policy.strategyPolicies[op.strategy].microMaxAgeSeconds*1000||now-candle.closeTime>policy.strategyPolicies[op.strategy].microMaxAgeSeconds*1000||!(state.triggerCrossAt>candle.closeTime&&state.triggerCrossAt<=now)||!require('./scalping').microQuality(candle,f,policy.strategyPolicies[op.strategy],op.strategy).valid))return {valid:false,reason:'SCALP_MICRO_QUALITY_OR_AGE',state};
   if((candle.close-candle.open)*sign<=0)return {valid:false,reason:'MICRO_CANDLE_DIRECTION_INVALID',state};
   if(op.strategy==='BREAKOUT'&&range===null)return {valid:false,reason:'KNOWN_CURRENT_5M_RANGE_UNAVAILABLE',state};
   if(op.strategy==='BREAKOUT'&&state.retestRequired&&!state.retestAt)return {valid:false,reason:'BREAKOUT_OVEREXPANDED_RETEST_REQUIRED',state};
   if(op.strategy==='BREAKOUT'&&(candle.close-op.breakoutEvidence.level)*sign<=0)return {valid:false,reason:'MICRO_ACCEPTANCE_INVALID',state};
   const local=require('./scalping').enabled(policy);
+  if(local&&(!Number.isFinite(f['5m'].lastUpdated)||f['5m'].lastUpdated<=candle.closeTime||f['5m'].lastUpdated>now||now-f['5m'].lastUpdated>MINUTE))return {valid:false,reason:'SCALP_TRIGGER_PRICE_NOT_POST_CLOSE',state};
   if((local||!(op.strategy==='BREAKOUT'&&!state.retestAt))&&state.triggerLevel!==(sign>0?candle.high:candle.low))return {valid:false,reason:'MICRO_TRIGGER_INVALID',state};
   const crossed=op.strategy==='BREAKOUT'&&!state.retestAt&&!local?(price-op.breakoutEvidence.level)*sign>0:(price-state.triggerLevel)*sign>0;
   return {valid:crossed,reason:'MICRO_TRIGGER_NOT_CROSSED',state};

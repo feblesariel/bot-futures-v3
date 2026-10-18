@@ -66,8 +66,13 @@ const transientCodes = new Set(['MOMENTUM_LOST', 'VOLUME_CONDITION_LOST', 'PRICE
 transientCodes.add('PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED');transientCodes.add('PULLBACK_STRUCTURE_AMBIGUOUS');
 transientCodes.add('BREAKOUT_CLOSE_QUALITY_LOST');
 for(const code of ['BREAKOUT_OVEREXPANDED_RETEST_REQUIRED','KNOWN_CURRENT_5M_RANGE_UNAVAILABLE','MICRO_TRIGGER_NOT_CROSSED','MICRO_CANDLE_STALE_OR_MISSING'])transientCodes.add(code);
-function transientReset(event) {
-  return (event.evidence?.failures || [{ code: event.code }]).every(item => transientCodes.has(item.code));
+const localTransientCodes=new Set(['SCALP_CONTEXT_INCOMPLETE','SCALP_CONTEXT_STALE','SCALP_CLOSED_LOCAL_WINDOW_STALE','SCALP_GEOMETRY_INVALID','SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON','SCALP_TARGET_TOO_DISTANT','SCALP_PARTICIPATION_INSUFFICIENT','SCALP_RECOVERY_OR_EXTENSION_INVALID','SCALP_RANGE_EXTREME_LOST','SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID','SCALP_MICRO_QUALITY_OR_AGE','SCALP_REGIME_UNCERTAIN','MICRO_CONFIRMATION_MISSING','MICRO_STREAM_STALE','SCALP_FEE_ONLY_INSUFFICIENT']);
+function localTransient(reasons,op){
+  return reasons.length>0&&reasons.every(code=>localTransientCodes.has(code)||transientCodes.has(code)||code==='SCALP_TRIGGER_PRICE_NOT_POST_CLOSE'||code==='SCALP_LOCAL_DIRECTION_INVALID'&&op?.strategy==='BREAKOUT');
+}
+function transientReset(event,op) {
+  const codes=(event.evidence?.failures || [{ code: event.code }]).map(item=>item.code);
+  return op?.localSetup?.model===require('./scalping').MODEL?localTransient(codes,op):codes.every(code=>transientCodes.has(code));
 }
 function transientRejection(reason, op) {
   // A batch may outlive the detector's confirmation certificate. Reject that
@@ -78,6 +83,7 @@ function transientRejection(reason, op) {
   const codes = require('./decision-observability').reasonCodes;
   const matched = Object.keys(codes).filter(text => String(reason || '').includes(text));
   const remainder = matched.reduce((text, item) => text.replace(item, ''), String(reason || '')).replace(/[;\s]/g, '');
+  if(op?.localSetup?.model===require('./scalping').MODEL&&matched.length&&!remainder)return localTransient(matched.map(text=>codes[text]),op);
   return matched.length > 0 && !remainder && matched.every(text => transientCodes.has(codes[text]) && (codes[text] !== 'BREAKOUT_EXTENSION_INVALID' || op?.strategy === 'BREAKOUT'));
 }
 function episodeResetReason(record, strategies, result, features, now = Date.now()) {
@@ -102,6 +108,10 @@ function isTerminal(op) { return !!op && !isActiveOpportunity(op); }
 function appendLifecycle(history = {}, events = []) {
   const lifecycle = [...(history.lifecycle || [])];
   for (const event of events) {
+    if(['ADMISSION_DEFERRED','CONFIRMATION_RESET'].includes(event.type)){
+      const previous=lifecycle.filter(item=>item.instance===event.instance&&item.type===event.type);
+      if(previous.length>=16)continue;
+    }
     const sampled=['SCORE_CALCULATED','SCORE_RECALCULATED','SCORE_BELOW_THRESHOLD'].includes(event.type);
     if(sampled && event.evidence?.phase!=='FINAL_REVALIDATION') {
       const previous=lifecycle.filter(item=>item.instance===event.instance&&['SCORE_CALCULATED','SCORE_RECALCULATED','SCORE_BELOW_THRESHOLD'].includes(item.type));
@@ -124,4 +134,4 @@ function policyEvidence(policy, strategy) {
   const keys = ['strategyModel','marginReservePct','positionMarginTargetPct','minScore','minRiskReward','liveFeeEstimatePct','paperFeePct', 'opportunityTtlMinutes', 'maxSpreadPct', 'maxFundingAbs', 'symbolCooldownMinutes', 'maxOpenPositions', 'maxRiskPerTradePct', 'maxTotalOpenRiskPct', 'maxDirectionalRiskPct', 'maxStrategyRiskPct', 'maxCorrelatedRiskPct', 'correlationThreshold', 'minimumEffectiveRiskFraction', 'maxLeverage'];
   return { ...Object.fromEntries(keys.filter(key => policy[key] !== undefined).map(key => [key, policy[key]])), minScore:require('./policy').strategyMinScore(policy,strategy), globalMinScore:policy.minScore,policyFingerprint:policy.policyFingerprint,scoreWeights:policy.scoreWeights,strategy: { ...(policy.strategyPolicies?.[strategy] || {}) } };
 }
-module.exports = { ACTIVE_OPPORTUNITY_STATUSES, isActiveOpportunity, subscriptionSymbols, activeOpportunityWhere, appendLifecycle, appendStatus, policyEvidence, identity, isTerminal, episodeStructure, canonicalStructure, episodeKey, permitsNewEpisode, sameEpisodeStructure, transientReset, transientRejection, episodeResetReason };
+module.exports = { ACTIVE_OPPORTUNITY_STATUSES, isActiveOpportunity, subscriptionSymbols, activeOpportunityWhere, appendLifecycle, appendStatus, policyEvidence, identity, isTerminal, episodeStructure, canonicalStructure, episodeKey, permitsNewEpisode, sameEpisodeStructure, transientReset, transientRejection, episodeResetReason,localTransient };

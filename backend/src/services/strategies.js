@@ -16,6 +16,17 @@ class StrategyEngine{
   context(symbol){if(!this.contexts.has(symbol))this.contexts.set(symbol,new RsiState());return this.contexts.get(symbol);}
   reset(symbol){if(this.alphaPending){for(const key of this.alphaPending.keys())if(!symbol||key.startsWith(symbol+':'))this.alphaPending.delete(key);}if(symbol){this.contexts.delete(symbol);this.pullbackTrace.states.delete(symbol);this.regimeHistory.delete(symbol);}else {this.contexts.clear();this.pullbackTrace.clear();this.regimeHistory.clear();}}
   invalidate(symbol){if(this.alphaPending){for(const key of this.alphaPending.keys())if(!symbol||key.startsWith(symbol+':'))this.alphaPending.delete(key);}if(symbol){this.context(symbol).invalidate();this.pullbackTrace.states.delete(symbol);this.regimeHistory.delete(symbol);}else{for(const state of this.contexts.values())state.invalidate();this.pullbackTrace.clear();this.regimeHistory.clear();}}
+  suspend(symbol,now=Date.now()){
+    const saved=[...this.alphaPending||[]].filter(([,v])=>(!symbol||v.raw.symbol===symbol)&&v.raw.localSetup?.model===require('./scalping').MODEL&&v.raw.validUntil>now);
+    const contexts=new Map(saved.map(([,v])=>[v.raw.symbol,{state:this.contexts.has(v.raw.symbol)?structuredClone({...this.contexts.get(v.raw.symbol)}):null,trace:this.pullbackTrace.states.get(v.raw.symbol),regime:this.regimeHistory.get(v.raw.symbol)}]));
+    this.invalidate(symbol);
+    for(const [name,v]of contexts){if(v.state)Object.assign(this.context(name),v.state);if(v.trace)this.pullbackTrace.states.set(name,v.trace);if(v.regime)this.regimeHistory.set(name,v.regime);}
+    for(const [key,v]of saved){
+      const op=v.raw;op.signalStage='DETECTED';op.confirmation={...op.confirmation,confirmationAt:null};
+      if(op.microEntry){Object.assign(op.microEntry,{ready:false,rearmAt:now,reason:'POST_GAP_NEW_MICRO_CERTIFICATE_REQUIRED'});delete op.microEntry.candle;delete op.microEntry.triggerLevel;delete op.microEntry.triggerCrossAt;}
+      this.alphaPending.set(key,v);
+    }
+  }
   setCooldown(symbol,closedAt,minutes){const until=new Date(closedAt).getTime()+n(minutes)*60000;if(until>Date.now())this.context(symbol).setCooldown(until);}
   selectorResult(regime,features,policy){return this.selector.select({regime,features,policy});}
   preview(symbol,regime,f,market,policy={}){return require('./alpha').preview(this,symbol,regime,f,mergePolicy(policy));}

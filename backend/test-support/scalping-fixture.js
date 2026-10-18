@@ -14,9 +14,11 @@ function frames(strategy='TREND_PULLBACK',side='LONG',at=now){
   for(const k of ['5m','5mClosed','15m','1h','4h'])Object.assign(f[k],{ema20:100,ema50:100,ema20Slope:0,emaSeparationAtr:0,directionalEfficiency:.1,rsi:28});
   f['5m'].close=98.5;Object.assign(f['5mClosed'].local,{efficiency:.1,higherLow:false,swingLow:98.1});
  }
- f.microCandles=Array.from({length:8},(_,i)=>({openTime:at-(10-i)*60000,closeTime:at-(9-i)*60000,eventTime:at-(9-i)*60000,receivedAt:at-(9-i)*60000,closed:true,open:100,close:100.1,high:100.2,low:99.9,volume:20}));
+ const microPrices=strategy==='BREAKOUT'?{open:100.1,close:100.2,high:100.25,low:100.05}:strategy==='MEAN_REVERSION'?{open:98.4,close:98.45,high:98.55,low:98.3}:{open:100,close:100.1,high:100.2,low:99.9};
+ f.microCandles=Array.from({length:8},(_,i)=>({openTime:at-(10-i)*60000,closeTime:at-(9-i)*60000,eventTime:at-(9-i)*60000,receivedAt:at-(9-i)*60000,closed:true,...microPrices,volume:20}));
  f.microQuality={fresh:true};
  if(side==='SHORT'){
+  for(const candle of f.microCandles){const old={...candle};Object.assign(candle,{open:200-old.open,close:200-old.close,high:200-old.low,low:200-old.high});}
   for(const k of ['1h','4h','15m','5m','5mClosed']){const a=f[k],old={...a};for(const p of ['close','open','ema20','ema50'])a[p]=200-old[p];a.high=200-old.low;a.low=200-old.high;a.ema20Slope=-old.ema20Slope;a.roc5=-old.roc5;a.rsi=100-old.rsi;
    if(a.local){const l={...a.local};Object.assign(a.local,{rangeLow:200-l.rangeHigh,rangeHigh:200-l.rangeLow,swingLow:200-l.swingHigh,swingHigh:200-l.swingLow,higherLow:l.lowerHigh,lowerHigh:l.higherLow});}}
  }

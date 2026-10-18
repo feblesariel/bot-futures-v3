@@ -229,7 +229,7 @@ Profundidad≥**0,50 ATR5m**, recovery≥**90s** después de iniciar corrección
 
 Estructura favorable: HL sin LH LONG / LH sin HL SHORT en cierres5m, o dos grupos de3 cierres1m consecutivos post-corrección con extremos crecientes/decrecientes. Cierres futuros/no observados no cuentan. Estructura15m ambigua es admisible si5m/1m resulta convincente; combinación débil rechaza antes de Score. Slope15m claramente contrario veta.
 
-Stop detrás del extremo real observado ±**0,15 ATR5m**; para entradas nuevas reemplaza swing15m y mínimo1 ATR15m. Distancia permitida0,35–1,25 ATR5m: fuera se rechaza sin mover stop. Target = referencia más próxima entre **2R** y extremo previo del rango8×5m. Si queda detrás, supera3 ATR5m o no paga1,5 bruto/neto: NO TRADE.
+Stop detrás del extremo real observado ±**0,15 ATR5m**; para entradas nuevas reemplaza swing15m y mínimo1 ATR15m. Distancia permitida0,35–1,25 ATR5m: fuera se bloquea la entrada sin mover stop. Target de fábrica = referencia más próxima entre **2,25R**, extremo previo del rango8×5m y **3 ATR5m**. Una policy explícita con targetR=2 conserva2R. El target se congela al crear el episodio. Si no paga1,5 bruto/neto, no se ejecuta; llegar al target antes de entrar agota la tesis.
 
 Score62. Revisión12min, estancamiento20min, máximo45min. Una corrección44s y cuerpo1m8,3% no pasan, independientemente del símbolo o RR nominal. El fixture sintético similar a TRUTH también usa eficiencia local0,1846; ese valor del fixture no certifica una medición local de la operación real.
 
@@ -241,7 +241,7 @@ Extensión **0,15–0,80 ATR5m**, ROC a favor, expansión ATR/referencia≥**1,0
 
 Acceptance o retest/reclaim requieren CLOSED1m direccional de calidad **y cruce posterior de su high/low** actual. Si amplitud5m conocida>2 ATR, mismo episodio exige retest sticky. No entra al cierre histórico ni elimina revalidaciones.
 
-Stop = nivel roto ±**0,15 ATR5m**. Target más próximo entre2R y proyección de amplitud del rango desde nivel roto; máximo3 ATR5m, stop0,35–1,25 ATR5m. Si confirmación consume RR, rechaza. Score62. Revisión10min, estancamiento15min, máximo30min.
+Stop = nivel roto ±**0,15 ATR5m**. Target de fábrica más próximo entre2,25R, proyección de amplitud del rango desde nivel roto y3 ATR5m; stop0,35–1,25 ATR5m. Conserva targetR=2 explícitamente guardado. Si confirmación consume RR, bloquea esa admisión y conserva el episodio sólo mientras su estructura, nivel y TTL sigan vigentes. No recalcula el target para recuperar RR. Score62. Revisión10min, estancamiento15min, máximo30min.
 
 ## 10. Opportunity / episodio
 
@@ -258,16 +258,24 @@ En Breakout la estructura canónica es **régimen + dirección + nivel roto + l�
 | Estado activo | Significado |
 | --- | --- |
 | DETECTED | Setup observado o confirmación reiniciada |
-| WATCHING | Evaluación, incluso con score insuficiente mientras siga vigente |
+| WATCHING | Seguimiento local desde persistencia; puede esperar micro, precio o economics, sin permiso de entrada |
 | READY | Riesgo/sizing aprobados para avanzar a ejecución |
 
 Termina por ejecución, expiración real, invalidación estructural, contexto incompatible o reset real de estrategia. Rechazos definitivos de admisión/riesgo también pueden dejar resultado terminal. Una fila terminal no se reactiva ni se duplica por el mismo setup: **sólo un episodio nuevo permite otra Opportunity**.
 
 Una ejecución en vuelo conserva ownership del episodio; una observación tardía no reemplaza su señal ni borra el vínculo con la posición.
 
+LOCAL_SCALP_V1 separa **tesis vigente** de **admisión aprobada**. Variaciones de RR, distancia al stop/EMA, participación, expansión/extensión, extremo del rango, datos incompletos/stale o certificado faltante/caducado suspenden admisión. También economics, spread/funding y liquidez rechazados antes del handoff pueden conservar WATCHING. Todos vuelven a validarse antes de ejecutar. El rechazo de una evaluación no autoriza ENTRY ni implica que otra evaluación vaya a aprobar.
+
+Son definitivos: stop original atravesado, objetivo ya alcanzado antes de entrar, cambio de rango/identidad/dirección, pérdida de estructura o impulso, oposición macro fuerte, vencimiento de recovery/candidato y TTL original de8min. Risk/safety conservan sus bloqueos y rechazos. Un episodio caducado no se recrea en el mismo tick con otros8min. Persistencia conserva SL, invalidación, TP, detección y TTL originales; no reactiva filas terminales. Profundidad ya observada de Pullback usa su ATR de origen, sin convertir una corrección probada en otra distinta por variar ATR.
+
+Diagnóstico temprano escalar `earlyEconomics`: R bruto y neto después de fees conservadoras del plan ponderado, por unidad, sin sizing, REST ni SQL adicional. Si ni omitiendo slippage alcanza1,5R, espera sin avanzar a confirmación/admisión. No es una aprobación ni expectativa; falta slippage de entrada, reserva de salida, funding, profundidad y Risk. No elimina una tesis que aún puede recuperar un precio admisible. `ADMISSION_DEFERRED` y `CONFIRMATION_RESET` se deduplican y limitan a16 evidencias por tipo/instancia; los eventos terminales no se recortan. Los snapshots actuales siguen usando la persistencia existente: no se agrega escritura por tick.
+
+Antes de crear Opportunity, Mean Reversion expone `strategyState`: estado/reset RSI, rango/posición, candidato y reloj originales, precios del plan, RR y diagnóstico de costos cuando existen. `MR_CANDIDATE_DIAGNOSTIC` guarda hasta4 cambios por candidato o ventana5m sin candidato, cache de100 símbolos, sin consultas nuevas. Fallar esta observación opcional no autoriza ni interrumpe una entrada. Los umbrales RSI, Score y participación permanecen iguales.
+
 ## 11. Confirmación
 
-Certificado1m del stream compartido: apertura posterior al milestone/retest/rearm, closeTime=openTime+60s, cierre observado, eventTime posterior al cierre, recepción sin viajar al futuro y OHLC válido. En local, cierre y recepción de edad**≤90s**. REST histórico no certifica; stream debe seguir fresco.
+Certificado1m del stream compartido: closeTime=openTime+60s, cierre observado, eventTime y recepción no anteriores al cierre ni posteriores a la evaluación y OHLC válido. En local, **cierre estrictamente posterior al milestone causal**: Pullback usa el mayor entre recovery observado y cierre que acredita la estructura local; MR usa su extremo observado más reciente; BO su primera detección de ruptura. La vela puede haber abierto antes de ese milestone, nunca haber cerrado antes o en él. No se inventa un milestone anterior para rescatar una señal. En **retest, restart o recuperación de datos** se mantiene apertura en/después del rearm/retest, descartando el certificado previo y cualquier cruce inferido durante el gap. Legacy conserva el límite por apertura. Cierre y recepción locales deben tener edad**≤90s**. REST histórico no certifica; stream debe seguir fresco.
 
 | Calidad1m | Local |
 | --- | --- |
@@ -854,6 +862,8 @@ Con cobertura de entrada conocida y sin legacyExtrema, el primer R positivo regi
 
 ## Informe de implementación experimental LOCAL_SCALP_V1
 
+Registro histórico del rediseño inicial, anterior a la corrección focalizada del lifecycle. Los parámetros operativos actuales están en las secciones7–13; los targets2R y resultados de tests de este informe describen aquella versión, sin sobrescribir policies guardadas.
+
 Este informe corresponde al cambio en disco. Las secciones1–27 anteriores son la referencia operativa. No se acumulan los informes de implementaciones anteriores: permanecen en Git.
 
 ### A. Diagnóstico de arquitectura
@@ -1176,6 +1186,8 @@ Principal incertidumbre: distribución real de resultados netos y tiempo de avan
 
 ## Auditoría READ ONLY de cero entradas y revisión de interfaz — 2026-10-18
 
+Registro de la auditoría anterior sobre d0f19ee. Las alternativas de lifecycle/certificado/target que entonces estaban pendientes se implementan o delimitan en la corrección focalizada al final. Las métricas históricas de aquel corte no son resultados del código corregido.
+
 Este apartado es un corte histórico de diagnóstico, separado de los defaults operativos. No adopta parámetros nuevos ni autoriza despliegue. Las correcciones de esta auditoría son de evidencia y presentación: no cambian elegibilidad, Score, geometría, economics, sizing, Risk, órdenes ni configuración productiva.
 
 ### Alcance y reloj
@@ -1317,3 +1329,53 @@ Validación final de esta auditoría: backend456/456 entradas del runner (64,09s
 Ejemplos de gates efectivamente medidos: los25 TP iniciales tenían profundidad0,529–1,766 ATR5m y duración90,419–390,861s; esos requisitos sí encontraron setups en esta muestra. ETHFI#21 entró en observación con extensión0,797954 ATR5m y la perdió en0,827508, frente al máximo0,80. No se atribuye a ese episodio un fallo de expansión ATR específico que no quedó separado en el motivo compuesto.
 
 Acoplamientos matemáticos verificados sin cambiar reglas: en BO, stop/ATR=extensión+0,15 al crear señal; mínimo de stop0,35 convierte extensión mínima efectiva en0,20 aunque el campo diga0,15. Con target2R y fees0,12% ida/vuelta, stop debe rondar al menos0,24% para neto1,5 aun sin slippage; con reserva base0,02%, el piso aproximado sube a0,28% (más spread/volatilidad/entrada adversa). La mediana de stop inicial fue0,165257%. Además7 planes iniciales (#6,18,19,25,27,28,32) estaban bajo el mínimo financiero existente0,1%: es un bloqueo downstream deducido de los precios, no un Risk ejecutado. La auditoría no baja ese mínimo ni aumenta distancia artificialmente.
+
+## Corrección focalizada del lifecycle LOCAL_SCALP_V1 — 2026-10-18
+
+Implementación en disco, posterior a d0f19ee. La referencia operativa actual está en las secciones7–13. No cambia Score62/60/62, participación0,50/0,35/0,40, RSI68/32, Risk, fees, reservas, cooldown, tiempos de salida ni posiciones anteriores. Cambia contrato/fingerprint para identificar la semántica nueva. No adopta parámetros en policies guardadas.
+
+Antes, Alpha eliminaba alphaPending por SCALP_GEOMETRY_INVALID, distancia local, recovery/extensión u otros gates variables; opportunity-lifecycle no los reconocía como transitorios y observeDetection terminaba la fila. Retest/confirmación quedaban sin episodio antes del próximo cierre1m. Ahora una tesis local conserva WATCHING/identidad/reloj/niveles originales y sigue recibiendo mercado; sólo entra después de aprobar otra vez todos los gates. Un stop atravesado también puede demostrarse por una vela1m CLOSED observada cuya apertura sea posterior/en la creación: si su wick cruza el stop, no se rescata por recuperación del precio actual. No se atribuyen al episodio wicks de velas que abrieron antes; un período sin observaciones sigue siendo desconocido.
+
+El trigger local exige además **precio observado después del cierre** (`5m.lastUpdated > candle.closeTime`, no futuro y fresco), y guarda esa hora en triggerCrossAt. La hora de evaluación por sí sola no acredita cruce. Una señal que sólo espere confirmación sigue activa, pero no obtiene permiso financiero. Restart/gap exige certificado nuevo por apertura, conserva candidato RSI/TTL y no infiere cruces durante downtime.
+
+Para evitar convertir un rechazo transitorio caro en un loop REST/DB, una admisión rechazada por economics/liquidez/spread/funding/stale espera hasta3s antes de repetir Score/admisión; los ticks siguen invalidando estructura/stop/TTL y observando micro durante esa pausa. No afecta la primera admisión ni el batch local500ms, no renueva el episodio y se descarta en restart junto con el certificado. Risk/safety no se vuelven permisos temporales. Diagnóstico MR opcional tiene dos escrituras simultáneas como máximo, sin await en el detector, además de su deduplicación/cache; no se agrega un pool ni una tabla.
+
+### Comparación de los33 episodios históricos
+
+Lectura READ ONLY por PK1–33, sin modificar filas ni fabricar ticks posteriores. Ventana de detección00:35:48.491–01:27:53.067 UTC; último terminal01:28:12.187 UTC del18oct2026.25 TP,8 BO,0 MR; mediana de vida3,019s. Causas exclusivas17 geometría,14 distancia local,1 recovery/extensión y1 extensión/expansión BO; todos sin confirmación seleccionada. En la columna de seguimiento corregido sólo se reclasifica el fallo observado: no prueba conservación durante todo el TTL.
+
+| Comparación | Terminados por esos fallos observados | Fallo observado que permitiría seguir vigilando | Plan inicial bajo1,5R sólo con fees | Certificados/ejecuciones históricas demostrables |
+| --- | ---: | ---: | ---: | --- |
+| A: código anterior, target2R | 33 | 0 | 29/33 | 0/0 observados |
+| B: lifecycle corregido, niveles originales | 0 por esos códigos aislados | 33/33 condicionados a tesis/TTL | 29/33 | NO DETERMINABLE después del antiguo cierre |
+| C: lifecycle y target inicial hasta2,25R acotado | 0 por esos códigos aislados | 33/33 condicionados a tesis/TTL | 21/33 | NO DETERMINABLE |
+
+La comparación económica conserva entrada/stop registrados y estructura previa congelada; C recalcula una propuesta **antes de crear un episodio nuevo**, nunca modifica los episodios existentes. Omite slippage/reserva/funding/depth: es un filtro analítico, no admisión ni replay. A/B superan la cota de fees en IDs3,12,20,33. C lo hace en3,5,9,12,15,17,20,23,26,29,30,33. Son12 planes que todavía pueden fallar todos los controles restantes.21 siguen bajo mínimo incluso antes de slippage. La tabla de8 casos de la auditoría previa incluía reserva: no mide lo mismo que estos12 casos con fees solamente. Un rechazo al precio inicial no demuestra imposibilidad para cualquier precio futuro admisible.
+
+Con sólo fees0,06% por lado, un plan completo2R necesita stop cercano a0,24%;2,25R cercano a0,16%, antes de reservas/entrada adversa. No se transforma el stop técnico para alcanzar esa distancia. El límite3 ATR5m no pronostica que se recorrerá en5–30min. Rentabilidad, frecuencia y duraciones del código corregido: **NO DEMOSTRADAS**.
+
+### Evidencia causal independiente
+
+`node backend/test-support/lifecycle-comparison.cjs` carga en memoria Alpha/scalping/micro/lifecycle de d0f19ee para A y código actual para B/C. Usa cuatro mercados sintéticos TP/BO LONG/SHORT, mismo tropiezo de precio a+3s y cierre/trigger posteriores a+65/+66s. No consulta DB, mercado ni credenciales; requiere ese commit local como referencia.
+
+| Escenario sintético | Episodios que sobreviven | Confirmados | Pasa cálculos estrategia/Risk/economics PAPER | LIVE con mismos inputs sintéticos |
+| --- | ---: | ---: | ---: | ---: |
+| A anterior2R | 0/4 | 0/4 | 0/4 | 0/4 |
+| B lifecycle2R | 4/4 | 4/4 | 2/4 | 2/4 |
+| C lifecycle2,25R estructural | 4/4 | 4/4 | 4/4 | 4/4 |
+
+Es diagnóstico causal sintético, no backtest ni prueba de ejecución completa: excluye ownership/conciliación reales, transporte, libro/fills reales y PnL. Las regresiones de despacho simulado y paridad se ejecutan por separado. No se usa esta pequeña muestra para calibrar Score, volumen o rentabilidad.
+
+### Mean Reversion y delimitación LIVE
+
+Event50 acredita armado KAVA SHORT01:25:58 UTC, RSI68,32, precio0,07025, rango0,06998–0,07027 y midpoint0,070125. Puede armar y perderse por validación en la misma llamada sin que el observador anterior vea candidato previo: faltó diagnóstico del gate. Los snapshots amplios guardaron features vacías y no reconstruyen ATR/participación/stop de ese instante. No se afirma un motivo terminal exacto ausente. A ese precio, target0,177936% menos fees0,119893% deja0,058043%; aun con el mínimo financiero0,1% de stop, neto máximo≈0,580427R: no era ejecutable económicamente en ese instante. Event61 HYPE01:41:24 está fuera del primer corte33 y tampoco basta para reconstruir todo su setup. El nuevo diagnóstico deja estado/precios/requisitos del punto de salida; no cambia RSI ni calidad.
+
+Consulta02:37:39.343 UTC: FinancialAccount2 LIVE:USDT, initialEquity296,45, startedAt=NULL; no existe cuenta LIVE:USDT:STAGE:* ni evidencia de nueva etapa en las filas observadas. ENGINE_RUNNING Event13 a00:33:37 UTC acredita inicio operativo, **no** acción de crear etapa. NULL es admisible para la cuenta base; impide certificar una nueva delimitación estadística explícita. El mecanismo existente startCapitalBase crea STAGE:generation y startedAt no nulo, preservando ledger/safety. No se lo ejecutó ni se reseteó nada. Antes de otra etapa LIVE se requiere autorización, STOP de entradas, Binance FLAT/intents resueltos, conciliación financiera y adopción explícita; no reiniciar pérdidas, locks ni drawdown. PAPER y LIVE conservan su separación y se debe revisar la cohorte antes de comparar políticas.
+
+### Validación y límites de despliegue
+
+Backend completo510/510 entradas del runner, cero fallos, sin skips (60,15s); incluye grupos aislados. Subconjunto dirigido285/285:54 lifecycle,69 scalping y162 paridad. Se agregan cinco abortos durante TLS: geometría, stop, TTL, certificado stale y Risk cambiado; ZERO POST, intent NOT_SENT y exposición cero. Se conservan parciales/BE/trailing/time stops/snapshots/recovery/accounting/idempotencia/SQL MAX sin nuevo sort JSON. Los fixtures de micro historia se corrigieron para representar precios coherentes con stops LONG/SHORT; un cruce real sigue invalidando.
+
+Frontend55/55 (201,57s), sin cambios productivos en frontend. Build Vite110 módulos en TEMP externo, retirado; hash de frontend/dist idéntico antes/después. Sintaxis JS/CJS, docs:check y git diff --check aprobados. No hay script lint configurado. Comandos: npm --prefix backend test; npm --prefix frontend test; node --test backend/test/scalp-lifecycle.test.js backend/test/scalping.test.js backend/test/parity.test.js; node backend/test-support/lifecycle-comparison.cjs; Vite build con outDir TEMP externo; node --check de archivos modificados; npm run docs:check; git diff --check.
+
+Todo quedó en disco. Se conservó PID17068 en3003, iniciado02:32:14.158 UTC y sin modo watch; no se reinició/interrumpió, no se llamó API de mantenimiento/preflight, no hubo Binance real, escrituras productivas, policy guardada, migraciones, cambios contables, commit ni push. No se crearon reportes permanentes ni se editaron pantallas. **APTO PARA PRUEBA PAPER aislada**, sin autorización de despliegue LIVE ni evidencia de rentabilidad.

@@ -310,6 +310,19 @@ class AutonomousEngine {
           { symbol, ...outcome.expired },
         );
       }
+      // Optional, compact evidence: at most four changed observations per
+      // candidate (or one no-candidate observation per closed 5m slot).
+      if(require('./scalping').enabled(policy)&&outcome.strategyState){
+        this.rsiDiagnosticKeys ||= new Map();
+        const state=outcome.strategyState,period=state.candidateId||Math.floor(Date.now()/300000),previous=this.rsiDiagnosticKeys.get(symbol),key=JSON.stringify([period,state.status,outcome.reason]);
+        const count=previous?.period===period?previous.count:0;
+        this.rsiDiagnosticPending ||= new Set();
+        if(previous?.key!==key&&count<4&&this.rsiDiagnosticPending.size<2){
+          this.rsiDiagnosticKeys.set(symbol,{key,period,count:count+1});
+          if(this.rsiDiagnosticKeys.size>100)this.rsiDiagnosticKeys.delete(this.rsiDiagnosticKeys.keys().next().value);
+          try{const job=Promise.resolve(this.events.add('MR_CANDIDATE_DIAGNOSTIC',`${symbol}: ${outcome.reason||outcome.status}`,'INFO',{symbol,strategy:'MEAN_REVERSION',reason:outcome.reason||outcome.status,...state,blockers:outcome.viabilityEvidence?.earlyEconomics,observedAt:new Date().toISOString()})).catch(()=>{}).finally(()=>this.rsiDiagnosticPending.delete(job));this.rsiDiagnosticPending.add(job);}catch{}
+        }
+      }
     }
   }
   async setState(value, message, metadata = {}) {
@@ -799,7 +812,7 @@ class AutonomousEngine {
     if (['SYMBOL_STALE','SYMBOL_RECOVERED','SYMBOL_RECONNECTING','CONTEXT_REFRESHING','SYMBOL_RECOVERY_FAILED'].includes(state)) {
       if (state === 'SYMBOL_STALE') {
         this.observePendingReset('FRESHNESS_LOST', details.cause || reason, reason);
-        this.strategies.invalidate(reason);
+        (this.strategies.suspend||this.strategies.invalidate).call(this.strategies,reason);
         for (const [id, op] of this.opportunities) if (op.symbol === reason) {
           this.opportunities.delete(id);
           void this.trackShutdownJob(this.rejectOpportunity(op, 'REJECTED_STALE', `Datos no utilizables: ${details.cause || 'SYMBOL_STALE'}.`).catch(error => this.fail(error, 'DECISION')));
@@ -817,7 +830,7 @@ class AutonomousEngine {
     if (["STALE", "ERROR", "RECONNECTING", "GLOBAL_MARKET_STALE"].includes(state)) {
       this.entryAdmissionEpoch=(this.entryAdmissionEpoch||0)+1;
       this.observePendingReset('FRESHNESS_LOST', reason || state);
-      this.strategies.invalidate();
+      (this.strategies.suspend||this.strategies.invalidate).call(this.strategies);
       this.marketRecoveryPending = true;
       void this.trackShutdownJob(this.events
         .add(
@@ -1487,7 +1500,7 @@ class AutonomousEngine {
         this.regimes.set(symbol, regime);
         await this.strategyTransitions(symbol, result.outcomes, policy);
         if (await this.observeDetection(observationBefore, result, symbol, features, policy, observedAt, bot) === false) continue;
-        for(const detected of result.detected||[])await this.persistOpportunity(detected,"DETECTED");
+        for(const detected of result.detected||[])await this.persistOpportunity(detected,detected.localSetup?.model===require('./scalping').MODEL?'WATCHING':"DETECTED");
         const diagnostic = result.outcomes.find(item => item.strategy === 'TREND_PULLBACK' && item.setupTrace);
         const diagnosticSlot = features['5m']?.openTime;
         if (diagnostic && !result.opportunities.length && this.diagnosticSlots.get(symbol) !== diagnosticSlot) {
@@ -1496,6 +1509,7 @@ class AutonomousEngine {
         }
         await this.learningStatistics(bot, policy);
         for (const raw of result.opportunities) {
+          if(raw.nextAdmissionAt>Date.now())continue;
           const historical = this.learning.adjustment(
               this.cachedLearning.stats,
               raw,
@@ -1559,6 +1573,12 @@ class AutonomousEngine {
         status: "INVALIDATED",
         reason: "El contrato dejó de ser elegible.",
       };
+    if(price&&op.localSetup?.model===require('./scalping').MODEL&&(price-Number(op.invalidationPrice))*(op.direction==='LONG'?1:-1)<=0)return {valid:false,status:'INVALIDATED',reason:'SCALP_STOP_INVALIDATED'};
+    if(op.localSetup?.model===require('./scalping').MODEL&&require('./scalping').context(features,policy,op.direction).code==='LOCAL_CONTEXT_INCOMPLETE')return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'SCALP_CONTEXT_INCOMPLETE'};
+    if(regime?.name==='UNCERTAIN'&&op.strategy==='BREAKOUT'&&op.localSetup?.model===require('./scalping').MODEL){
+      const context=require('./scalping').context(features,policy,op.direction);
+      if(!context.stronglyOpposed&&!context.macroOpposed)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'SCALP_REGIME_UNCERTAIN'};
+    }
     if (regime?.name !== op.regime)
       return {
         valid: false,
@@ -1886,7 +1906,8 @@ class AutonomousEngine {
         const key = op.dbId || `${op.symbol}:${op.strategy}:${op.direction}`;
         if (!latest.has(key) || n(op.timestamp) >= n(latest.get(key).timestamp)) latest.set(key,op);
       }
-      const candidates = [...latest.values()];
+      const candidates = [...latest.values()].filter(op=>!(op.nextAdmissionAt>Date.now()));
+      if(!candidates.length)return;
       let positions = await db.Position.findAll({
         where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
       });
@@ -2284,6 +2305,7 @@ class AutonomousEngine {
         if (current.decisionHistory?.activeInstance !== op.id) initial.push({ key: `rearm:${op.id}`, instance: op.id, type: 'SIGNAL_REARMED', at, evidence: { signalId: op.id } });
         return { ...values, opportunityKey: current.opportunityKey,
           detectedAt: current.detectedAt, validUntil: current.validUntil, cycleId: current.cycleId,
+          ...(op.localSetup?.model===require('./scalping').MODEL?{stopPrice:current.stopPrice,invalidationPrice:current.invalidationPrice,targetPrice:current.targetPrice}:{}),
           score: op.score ?? current.score, scoreBreakdown: op.scoreBreakdown || current.scoreBreakdown,
           decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ ...current.decisionHistory, episode: current.decisionHistory?.episode || values.decisionHistory.episode, policySnapshot: current.decisionHistory?.policySnapshot || policySnapshot, activeInstance: op.id, ...(current.decisionHistory?.activeInstance !== op.id ? { lastEvaluation: null } : {}), ...(opportunityLifecycle.isActiveOpportunity({ status }) ? { terminal: null } : {}) }, persistedStatus, at), initial) };
       });
@@ -2292,6 +2314,7 @@ class AutonomousEngine {
     op.validUntil = new Date(record.validUntil).getTime();
     op.createdAt = new Date(record.detectedAt).toISOString();
     op.timestamp = new Date(record.detectedAt).getTime();
+    if(op.localSetup?.model===require('./scalping').MODEL&&[record.stopPrice,record.invalidationPrice,record.targetPrice].every(value=>value!=null&&Number.isFinite(Number(value))))Object.assign(op,{stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),referenceTarget:Number(record.targetPrice),targetCandidates:[Number(record.targetPrice)]});
     op.lifecycleTerminal = opportunityLifecycle.isTerminal(record);
     this.opportunityEpisodeRecords.set(thesisKey, record);
     if (!op.lifecycleTerminal && this.market?.desiredSymbols instanceof Set && !this.market.desiredSymbols.has(record.symbol)) this.requestMarketSubscriptionSync();
@@ -2314,9 +2337,9 @@ class AutonomousEngine {
 
       return record;
     }
-    if (opportunityLifecycle.isActiveOpportunity(record) && (observation.transient || status === 'REJECTED_SETUP_NO_LONGER_VALID' && opportunityLifecycle.transientRejection(reason, op))) {
+    if (opportunityLifecycle.isActiveOpportunity(record) && new Date(record.validUntil).getTime()>Date.now() && (observation.transient || status === 'REJECTED_SETUP_NO_LONGER_VALID' && opportunityLifecycle.transientRejection(reason, op))) {
       await this.updateOpportunityRecord(record, current => opportunityLifecycle.isActiveOpportunity(current) && current.decisionHistory?.activeInstance === op.id ? {
-        ...(reason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'||!this.opportunityHandoffs?.has(op.id)?{status:'DETECTED'}:{}),features:{...current.features,...(op.featuresSnapshot?.viabilityEvidence?{viabilityEvidence:op.featuresSnapshot.viabilityEvidence}:{}),...(op.microEntry?{microEntry:op.microEntry}:{})}, decisionHistory: { ...(observation.origin === 'DETECTION_RESET' ? current.decisionHistory : opportunityLifecycle.appendLifecycle(current.decisionHistory, [{ key: `confirmation-lost:${op.id}:${reason}`, instance: op.id, type: 'CONFIRMATION_RESET', at, code: status, reason }])), lastEvaluation: null },
+        ...(reason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'||!this.opportunityHandoffs?.has(op.id)?{status:op.localSetup?'WATCHING':'DETECTED'}:{}),features:{...current.features,...(op.featuresSnapshot?.viabilityEvidence?{viabilityEvidence:op.featuresSnapshot.viabilityEvidence}:{}),...(op.microEntry?{microEntry:op.microEntry}:{})}, decisionHistory: { ...(observation.origin === 'DETECTION_RESET' ? current.decisionHistory : opportunityLifecycle.appendLifecycle(current.decisionHistory, [{ key: `confirmation-lost:${op.id}:${reason}`, instance: op.id, type: 'CONFIRMATION_RESET', at, code: status, reason }])), lastEvaluation: null },
       } : null);
       this.opportunities?.delete(op.id);
       return record;
@@ -2353,6 +2376,13 @@ class AutonomousEngine {
     return record;
   }
   async rejectOpportunity(op, status, reason, portfolio = {}) {
+    const pending=this.strategies?.alphaPending?.get(`${op.symbol}:${op.strategy}`)?.raw;
+    const admissionOnly=op.localSetup?.model===require('./scalping').MODEL&&pending?.id===op.id&&pending.validUntil>Date.now()&&!this.opportunityHandoffs?.has(op.id)&&['NET_RISK_REWARD_INSUFFICIENT','REJECTED_LOW_RR','REJECTED_EXECUTION_LIQUIDITY','REJECTED_STALE','REJECTED_SPREAD','REJECTED_FUNDING'].includes(status);
+    if(admissionOnly){
+      pending.nextAdmissionAt=Math.min(pending.validUntil,Date.now()+require('./algorithm-contract').localAdmissionRetryMs);
+      const record=await this.finalizeOpportunity(op,status,portfolio,null,reason,{transient:true});
+      return record;
+    }
     if(op.strategy==='BREAKOUT'&&reason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'){
       if(op.validUntil<=Date.now()){status='EXPIRED';reason='Señal vencida';}
       else{
@@ -2447,7 +2477,7 @@ class AutonomousEngine {
         this.observationJobs ||= new Set();
         const expired = now >= opportunity.validUntil;
         const observationContext = { mode: context.mode, settlementAsset: context.settlementAsset, symbol, strategy: opportunity.strategy, opportunityId: opportunity.dbId, operation: 'CONFIRMATION_RESET' };
-        const task = this.persistenceHealth().run(observationContext, () => this.finalizeOpportunity(opportunity, expired ? 'EXPIRED' : 'INVALIDATED', {}, null, expired ? 'La oportunidad alcanzó su vencimiento.' : `Confirmación perdida: ${event.reason}`, { origin: 'DETECTION_RESET', transient: !expired && opportunityLifecycle.transientReset(event), viabilityEvidence:event.evidence?.viabilityEvidence,rejectionEvidence: event.evidence?.rejectionEvidence })).then(() => true, () => false).finally(() => this.observationJobs.delete(task));
+        const task = this.persistenceHealth().run(observationContext, () => this.finalizeOpportunity(opportunity, expired ? 'EXPIRED' : 'INVALIDATED', {}, null, expired ? 'La oportunidad alcanzó su vencimiento.' : `Confirmación perdida: ${event.reason}`, { origin: 'DETECTION_RESET', transient: !expired && opportunityLifecycle.transientReset(event,opportunity), viabilityEvidence:event.evidence?.viabilityEvidence,rejectionEvidence: event.evidence?.rejectionEvidence })).then(() => true, () => false).finally(() => this.observationJobs.delete(task));
         this.observationJobs.add(task);
         if (!await task) return false;
       }

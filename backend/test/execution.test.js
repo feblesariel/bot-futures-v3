@@ -59,7 +59,7 @@ require('./helpers').runIsolatedSuites({
       const audit=f.events.find(([type,,,meta])=>type==='BINANCE_REQUEST_AUDIT'&&meta.timing);
       assert.ok(audit);assert.ok(Number.isFinite(audit[3].timing.postSentAt));assert.ok(audit[3].timing.ackAt>=audit[3].timing.postSentAt);
     });
-    for(const failure of ['DOJI','LOCAL_STRUCTURE','PARTICIPATION'])test(`scalping quality changes during TLS: ${failure} causes ZERO POST`,async t=>{
+    for(const failure of ['DOJI','LOCAL_STRUCTURE','PARTICIPATION','GEOMETRY','STOP_CROSSED','EXPIRED','CERTIFICATE_STALE','RISK_RECHECK'])test(`scalping quality changes during TLS: ${failure} causes ZERO POST`,async t=>{
       const f=fixture(t),x=require('../test-support/scalping-fixture').opportunity('TREND_PULLBACK','LONG',Date.now()),id=f.op.id,symbol=f.op.symbol;
       Object.assign(f.op,x.op,{id,symbol,score:75,signalStage:'CONFIRMED',confirmation:{confirmationAt:Date.now()-1000},executionLiquidity:{accepted:true,at:Date.now(),worstPrice:x.op.entryReference,expectedPrice:x.op.entryReference,maxSlippagePct:.1,quantity:2}});
       f.op.microEntry=service('micro-entry').advance(f.op,x.f,x.p,Date.now());
@@ -72,6 +72,11 @@ require('./helpers').runIsolatedSuites({
         if(failure==='DOJI')f.op.microEntry.candle.close=f.op.microEntry.candle.open;
         if(failure==='LOCAL_STRUCTURE')x.f['5mClosed'].local.higherLow=false;
         if(failure==='PARTICIPATION')x.f['5m'].volumeRatioRaw=.001;
+        if(failure==='GEOMETRY')x.f['5m'].close=(f.op.referenceTarget+1.2*f.op.stopPrice)/2.2;
+        if(failure==='STOP_CROSSED')x.f['5m'].close=f.op.stopPrice-.01;
+        if(failure==='EXPIRED')f.op.validUntil=Date.now()-1;
+        if(failure==='CERTIFICATE_STALE')f.op.microEntry.candle.receivedAt=Date.now()-91000;
+        if(failure==='RISK_RECHECK')f.risk(false);
       });
       let rejection;await assert.rejects(f.open(x.p),error=>{rejection=error;return error.postNotSent===true;});
       assert.equal(reachedTls,true,JSON.stringify({message:rejection?.message,reason:rejection?.admissionReason,code:rejection?.code}));assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');assert.equal(f.positions[0].remainingQuantity,0);

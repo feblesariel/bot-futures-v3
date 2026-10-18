@@ -171,7 +171,11 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
  const prior=engine.regimeHistory.get(symbol);if(!prior||prior.name!==regime.name)engine.regimeHistory.set(symbol,{name:regime.name,from:prior?.name||null,at:now});
  for(const selected of selections){
   const key=`${symbol}:${selected.strategy}`,previous=engine.alphaPending.get(key);
-  if(!selected.eligible){engine.alphaPending.delete(key);if(selected.strategy==='TREND_PULLBACK')engine.pullbackTrace.states.delete(symbol);if(selected.strategy==='MEAN_REVERSION'&&engine.contexts.has(symbol))engine.context(symbol).invalidate('REGIME_INCOMPATIBLE');outcomes.push({...selected,status:'DISABLED'});continue;}
+  if(previous&&now>=previous.raw.validUntil){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:'OPPORTUNITY_TTL_REACHED'});continue;}
+  const local=require('./scalping').enabled(policy),ctx=local&&previous?require('./scalping').context(f,policy,previous.raw.direction):null;
+  const waitingExpansion=local&&previous&&selected.strategy==='BREAKOUT'&&policy.strategyPolicies.BREAKOUT.enabled&&regime.name==='UNCERTAIN'&&!ctx.stronglyOpposed&&!ctx.macroOpposed;
+  const waitingData=local&&previous&&policy.strategyPolicies[selected.strategy].enabled&&ctx.code==='LOCAL_CONTEXT_INCOMPLETE';
+  if(!selected.eligible&&!waitingExpansion&&!waitingData){engine.alphaPending.delete(key);if(selected.strategy==='TREND_PULLBACK')engine.pullbackTrace.states.delete(symbol);if(selected.strategy==='MEAN_REVERSION'&&engine.contexts.has(symbol))engine.context(symbol).invalidate('REGIME_INCOMPATIBLE');outcomes.push({...selected,status:'DISABLED'});continue;}
   const c=policy.strategyPolicies[selected.strategy],signalFeatures=c.confirmationMode==='CANDLE_CLOSE'?{...f,'5m':f['5mClosed']}:f;
   if(!signalFeatures['5m']){outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:'Falta vela 5m cerrada'});continue;}
   const beforeCandidate=selected.strategy==='MEAN_REVERSION'?{...engine.contexts.get(symbol)?.candidate}:null;
@@ -190,18 +194,32 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   const valid=checks(op,regime,signalFeatures,policy,now);
   const strategyObservation=observation();
   if(!valid.valid||now>=op.validUntil){
+   if(local&&now<op.validUntil&&require('./opportunity-lifecycle').localTransient(valid.reasons,op)){
+    // Admission is blocked, not the frozen thesis. No certificate may authorize
+    // execution while these gates fail. Preserve its causal clock and levels.
+    op.signalStage='DETECTED';op.confirmation={mode:'CLOSED_1M_STRUCTURE',conditionValidSince:previous?.since??op.timestamp,...op.confirmation,confirmationAt:null};
+    op.microEntry=require('./micro-entry').advance(op,signalFeatures,policy,now);op.microEntry.ready=false;
+    op.featuresSnapshot={...op.featuresSnapshot,...signalFeatures,localSetup:op.localSetup,setupTrace:op.setupTrace,breakoutEvidence:op.breakoutEvidence,meanReversionEvidence:op.meanReversionEvidence,microEntry:op.microEntry,signalConfirmation:op.confirmation,viabilityEvidence:valid.viabilityEvidence};
+    op.admissionBlocked=true;op.admissionBlockers=[...valid.reasons];engine.alphaPending.set(key,{since:previous?.since??op.timestamp,raw:op});detected.push(op);
+    outcomes.push({strategy:op.strategy,direction:op.direction,eligible:true,status:'WATCHING',reason:valid.reasons.join('; '),viabilityEvidence:valid.viabilityEvidence,...strategyObservation});continue;
+   }
    const breakoutTransient=previous&&op.strategy==='BREAKOUT'&&now<op.validUntil&&valid.reasons.length&&valid.reasons.every(reason=>['Momentum de ruptura contrario','Volumen de ruptura insuficiente','Cierre de ruptura fuera del minimo viable'].includes(reason));
    if(breakoutTransient){op.microEntry=require('./micro-entry').advance(op,signalFeatures,policy,now);op.microEntry.ready=false;op.signalStage='DETECTED';op.confirmation={...op.confirmation,confirmationAt:null};op.featuresSnapshot={...signalFeatures,microEntry:op.microEntry,breakoutEvidence:op.breakoutEvidence,signalConfirmation:op.confirmation};engine.alphaPending.set(key,{since:now,raw:op});detected.push(op);outcomes.push({strategy:op.strategy,status:'DETECTED',reason:valid.reasons.join('; ')});continue;}
    const localOnly=now<op.validUntil&&valid.reasons.length&&valid.reasons.every(reason=>reason.startsWith('PULLBACK_'));
    if(localOnly&&previous)engine.alphaPending.set(key,{since:null,raw:{...previous.raw,signalStage:'DETECTED',confirmation:{...previous.raw.confirmation,conditionValidSince:null,confirmationAt:null},featuresSnapshot:{...signalFeatures,setupTrace:op.setupTrace,viabilityEvidence:valid.viabilityEvidence}}});
    else engine.alphaPending.delete(key);
-   if(op.strategy==='MEAN_REVERSION')engine.context(symbol).invalidate('MR_SETUP_INVALIDATED');
-   outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:valid.reasons.join('; '),setupTrace:op.setupTrace,viabilityEvidence:valid.viabilityEvidence,...strategyObservation});continue;
+   if(op.strategy==='MEAN_REVERSION'){
+    engine.context(symbol).invalidate('MR_SETUP_INVALIDATED');
+    if(strategyObservation.strategyState)strategyObservation.strategyState={...strategyObservation.strategyState,status:engine.context(symbol).status,candidateResetReason:'MR_SETUP_INVALIDATED'};
+   }
+   outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:now>=op.validUntil?'OPPORTUNITY_TTL_REACHED':valid.reasons.join('; '),setupTrace:op.setupTrace,viabilityEvidence:valid.viabilityEvidence,...strategyObservation});continue;
   }
   const same=previous&&now<previous.raw.validUntil&&previous.raw.direction===op.direction&&previous.raw.breakoutEvidence?.level===op.breakoutEvidence?.level;
   const since=same&&previous.since!=null?previous.since:now,raw={...op,dbId:same?previous.raw.dbId:undefined,id:same?previous.raw.id:op.id,createdAt:same?previous.raw.createdAt:op.createdAt,validUntil:same?previous.raw.validUntil:op.validUntil};
   if(valid.viabilityEvidence&&raw.meanReversionEvidence)raw.meanReversionEvidence={...raw.meanReversionEvidence,rangePosition:valid.viabilityEvidence.setup.rangePosition,currentRangeObservedAt:now};
   raw.microEntry=require('./micro-entry').advance(raw,signalFeatures,policy,now);
+  raw.admissionBlocked=false;
+  raw.admissionBlockers=[];
   const confirmed=raw.microEntry.ready===true;
   raw.policyFingerprint=policy.policyFingerprint;raw.signalStage=confirmed?'CONFIRMED':'DETECTED';
   raw.confirmation={mode:'CLOSED_1M_STRUCTURE',conditionValidSince:since,confirmationAt:confirmed?(same&&previous.raw.confirmation?.confirmationAt||now):null,requiredMs:0,candleClosedAt:raw.microEntry.candle?.closeTime??null};

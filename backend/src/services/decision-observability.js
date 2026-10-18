@@ -27,6 +27,7 @@ const reasonCodes = {
   'Recovery RSI perdió su trail': 'RSI_RECOVERY_LOST', 'Extremo escapó del rango': 'PRICE_OUTSIDE_RANGE',
 };
 for(const code of ['SCALP_CONTEXT_INCOMPLETE','SCALP_CONTEXT_STALE','SCALP_CLOSED_LOCAL_WINDOW_STALE','SCALP_REGIME_CHANGED','SCALP_GEOMETRY_INVALID','SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON','SCALP_TARGET_TOO_DISTANT','SCALP_PARTICIPATION_INSUFFICIENT','SCALP_LOCAL_TREND_REQUIRED','SCALP_LOCAL_STRUCTURE_MISSING','SCALP_PRIOR_IMPULSE_MISSING','SCALP_PULLBACK_NOT_MATURE','SCALP_RECOVERY_EXPIRED','SCALP_RECOVERY_OR_EXTENSION_INVALID','SCALP_RANGE_CONTEXT_INVALID','MR_EXTREME_BREACHED_LOCAL_ANCHOR','MR_RANGE_CHANGED','SCALP_RANGE_EXTREME_LOST','SCALP_LOCAL_DIRECTION_INVALID','SCALP_COMPRESSION_CHANGED','SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID','SCALP_MICRO_QUALITY_OR_AGE'])reasonCodes[code]=code;
+for(const code of ['SCALP_STOP_INVALIDATED','SCALP_TARGET_ALREADY_REACHED','SCALP_REGIME_UNCERTAIN','SCALP_FEE_ONLY_INSUFFICIENT','SCALP_TRIGGER_PRICE_NOT_POST_CLOSE','MACRO_EXPANSION_OPPOSED','LOCAL_DIRECTION_INVALID','LOCAL_CONTEXT_INCOMPLETE','MICRO_CONFIRMATION_MISSING','MICRO_STREAM_STALE'])reasonCodes[code]=code;
 function grossRrRejection(op, input, stage) {
   return JSON.parse(JSON.stringify({
     stage, reason: 'REWARD_RISK_LOST', observedAt: new Date(input.observedAt).toISOString(),
@@ -94,6 +95,7 @@ function initialEvents(op, at) {
   // A later revalidation must not be labelled as the original detection.
   const detectionRisk = rewardRisk?.observedAt === op.timestamp ? rewardRisk : null;
   const events = [{ key: `created:${instance}`, type: 'OPPORTUNITY_CREATED', at: new Date(op.timestamp || at).toISOString(), evidence: { strategy: op.strategy, regime: op.regime, regimeConfidence: op.regimeConfidence, depthAtr: op.setupTrace?.depthAtr, durationMs: op.setupTrace?.pullbackDurationMs, meanReversion: op.meanReversionEvidence, ...(detectionRisk ? { rewardRisk: { ...detectionRisk, stage: 'DETECTION' } } : {}) } }];
+  if(op.admissionBlockers?.length)events.push({key:`blocked:${instance}:${[...op.admissionBlockers].sort().join(',')}`,type:'ADMISSION_DEFERRED',at:new Date(at).toISOString(),evidence:{codes:op.admissionBlockers,earlyEconomics:op.featuresSnapshot?.viabilityEvidence?.earlyEconomics}});
   for(const item of op.microEntry?.events||[])events.push({key:'micro:'+item.stage+':'+item.at,type:item.stage,at:new Date(item.at).toISOString(),evidence:{...op.microEntry},instance});
   if (op.confirmation) {
     events.push({ key: `started:${op.confirmation.conditionValidSince}`, type: 'CONFIRMATION_STARTED', at: new Date(op.confirmation.conditionValidSince).toISOString(), evidence: { mode: op.confirmation.mode, requiredMs: op.confirmation.requiredMs }, checks: ['regime', 'setup', 'recovery', ...(op.strategy === 'TREND_PULLBACK' ? ['momentum', 'volume', 'structure'] : op.strategy === 'BREAKOUT' ? ['volume', 'momentum'] : [])] });

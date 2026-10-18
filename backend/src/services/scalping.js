@@ -10,11 +10,11 @@ const common={minScore:62,partialAtR:0,breakEvenAtR:1,breakEvenAfterPartial:fals
   microMaxRangeAtr:1.2,microMinVolumeRatio:.5,microMaxAgeSeconds:90,continuationMinMfeR:.5};
 const overrides={
   TREND_PULLBACK:{...common,minLocalPullbackAtr:.5,minPullbackDurationSeconds:90,minParticipationRatio:.5,recoveryFreshnessMinutes:4,
-    targetR:2,timeStopMinutes:20,maxHoldingMinutes:45,continuationReviewMinutes:12},
+    targetR:2.25,timeStopMinutes:20,maxHoldingMinutes:45,continuationReviewMinutes:12},
   MEAN_REVERSION:{...common,minScore:60,minParticipationRatio:.35,extremeValidityMinutes:8,maxRangePositionLong:.3,minRangePositionShort:.7,
     timeStopMinutes:15,maxHoldingMinutes:30,continuationReviewMinutes:8},
   BREAKOUT:{...common,minParticipationRatio:.4,maxCompression:.9,minExtensionAtr:.15,maxExtensionAtr:.8,minAtrExpansionRatio:1.05,
-    targetR:2,timeStopMinutes:15,maxHoldingMinutes:30,continuationReviewMinutes:10},
+    targetR:2.25,timeStopMinutes:15,maxHoldingMinutes:30,continuationReviewMinutes:10},
 };
 function adopt(policy){return {...policy,strategyModel:MODEL,marginReservePct:20,positionMarginTargetPct:30,
   strategyPolicies:Object.fromEntries(Object.entries(policy.strategyPolicies).map(([name,c])=>[name,{...c,...overrides[name]}]))};}
@@ -102,10 +102,10 @@ function createSignal(engine,symbol,selected,regime,f,market,p,now){
   }else if(name==='MEAN_REVERSION'){
     const state=engine.context(symbol),span=l.rangeHigh-l.rangeLow,position=(m.close-l.rangeLow)/span;
     const signal=state.evaluate({symbol,rsi:m.rsi,triggerAllowed:false},{...c,maxExtremeTimeMs:c.extremeValidityMinutes*60000,allowLong:position>0&&position<=c.maxRangePositionLong,allowShort:position<1&&position>=c.minRangePositionShort},now);
-    const candidate=state.candidate;if(!candidate)return {reason:'MR_WAITING_RSI_EXTREME',transition:signal.transition,armed:signal.armed,expired:signal.expired};
+    const candidate=state.candidate;if(!candidate)return {reason:'MR_WAITING_RSI_EXTREME',transition:signal.transition,armed:signal.armed,expired:signal.expired,strategyState:{status:state.status,rsi:m.rsi,rangePosition:position,allowLong:position>0&&position<=c.maxRangePositionLong,allowShort:position<1&&position>=c.minRangePositionShort}};
     if(signal.armed){Object.assign(candidate,{extremePrice:m.close,rangeLow:l.rangeLow,rangeHigh:l.rangeHigh,rangeMid:(l.rangeLow+l.rangeHigh)/2,rangeSource:'PRIOR_8_CLOSED_5M',rangeObservedAt:now});signal.armed={...candidate};}
-    if(candidate.rangeLow!==l.rangeLow||candidate.rangeHigh!==l.rangeHigh){state.invalidate('MR_RANGE_CHANGED');return {reason:'MR_RANGE_CHANGED',transition:state.lastTransition};}
-    observation={transition:signal.transition,armed:signal.armed,expired:signal.expired};
+    if(candidate.rangeLow!==l.rangeLow||candidate.rangeHigh!==l.rangeHigh){state.invalidate('MR_RANGE_CHANGED');return {reason:'MR_RANGE_CHANGED',transition:state.lastTransition,strategyState:{status:state.status,candidateId:candidate.candidateId,rangeLow:candidate.rangeLow,rangeHigh:candidate.rangeHigh,currentRangeLow:l.rangeLow,currentRangeHigh:l.rangeHigh,rsi:m.rsi}};}
+    observation={transition:signal.transition,armed:signal.armed,expired:signal.expired,strategyState:{status:state.status,candidateId:candidate.candidateId,enteredAt:candidate.enteredAt,rsi:m.rsi,extremeRsi:candidate.extremeValue,rangePosition:position,rangeLow:candidate.rangeLow,rangeHigh:candidate.rangeHigh,midpoint:candidate.rangeMid}};
     direction=candidate.direction;anchor=direction==='LONG'?Math.min(candidate.extremePrice,l.swingLow):Math.max(candidate.extremePrice,l.swingHigh);target=candidate.rangeMid;
     meanReversionEvidence={...candidate,at:candidate.extremeUpdatedAt,extremeRsi:candidate.extremeValue,trail:state.trail(candidate.extremeValue,direction,c),rangePosition:position};
   }else{
@@ -116,9 +116,14 @@ function createSignal(engine,symbol,selected,regime,f,market,p,now){
   const sign=direction==='LONG'?1:-1,stop=anchor-sign*m.atr*c.localStopBufferAtr;
   if(name==='TREND_PULLBACK')target=sign>0?Math.min(m.close+c.targetR*(m.close-stop),l.rangeHigh):Math.max(m.close-c.targetR*(stop-m.close),l.rangeLow);
   if(name==='BREAKOUT'){const measured=anchor+sign*(l.rangeHigh-l.rangeLow),risk=Math.abs(m.close-stop);target=sign>0?Math.min(m.close+c.targetR*risk,measured):Math.max(m.close-c.targetR*risk,measured);}
+  // The target is frozen once. Additional nominal R never exceeds known
+  // structure or the existing travel limit, and never moves with admission.
+  if(name!=='MEAN_REVERSION')target=sign>0?Math.min(target,m.close+c.maxTargetAtr5m*m.atr):Math.max(target,m.close-c.maxTargetAtr5m*m.atr);
+  if(observation.strategyState)Object.assign(observation.strategyState,{entry:m.close,stop,target,grossRR:(target-m.close)*sign/((m.close-stop)*sign),earlyEconomics:earlyEconomics({strategy:name,direction,entryReference:m.close,stopPrice:stop,referenceTarget:target},p,now)});
   const op=require('./strategies').opportunity({symbol,strategy:name,direction,regime,features:f,market,entry:m.close,stop,target,policy:p,now});
   if(!op)return {reason:'SCALP_INVALID_GEOMETRY',...observation};
   const localSetup={model:MODEL,at:now,structureSource:structureSource||'LOCAL_RANGE',invalidationLevel:anchor,rangeLow:l.rangeLow,rangeHigh:l.rangeHigh,rangeSource:'PRIOR_8_CLOSED_5M',rangeClosedAt:l.lastCloseAt,
+    structureClosedAt:structureSource==='CLOSED_5M_SWING'?l.lastCloseAt:structureSource==='CLOSED_1M_SWINGS'?Math.max(0,...(f.microCandles||[]).filter(c=>c.closed&&c.closeTime<=now&&c.receivedAt<=now).map(c=>c.closeTime)):null,
     stopBufferAtr:c.localStopBufferAtr,atr5m:m.atr,expectedHorizonMinutes:Math.abs(target-m.close)/m.atr*5,horizonModel:'ATR_TRAVEL_PROXY_NOT_A_FORECAST'};
   Object.assign(op,{setupTrace:trace,meanReversionEvidence,breakoutEvidence,localSetup,referenceTarget:target,scoreExpectedRR:Math.abs(target-m.close)/Math.abs(m.close-stop),exitPolicy:require('./alpha').exitPolicy(c,name)});
   op.featuresSnapshot.localSetup=localSetup;
@@ -127,12 +132,18 @@ function createSignal(engine,symbol,selected,regime,f,market,p,now){
 function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
   const c=p.strategyPolicies[op.strategy],m=f?.['5m'],s=f?.['15m'],l=f?.['5mClosed']?.local,e=op.localSetup||op.featuresSnapshot?.localSetup,sign=op.direction==='LONG'?1:-1,reasons=[];
   const reject=x=>reasons.push(x);
+  if(Number.isFinite(m?.close)&&Number.isFinite(op.stopPrice)&&(m.close-op.stopPrice)*sign<=0)return {valid:false,reasons:['SCALP_STOP_INVALIDATED'],volume:v};
+  // An observed CLOSED minute wholly after creation can prove a missed stop
+  // touch, even if the current quote has recovered. Never use a pre-thesis wick.
+  const crossed=require('./micro-entry').closedCandles(f,op.timestamp,now,false,480000).find(c=>(sign>0?c.low<=op.stopPrice:c.high>=op.stopPrice));
+  if(crossed)return {valid:false,reasons:['SCALP_STOP_INVALIDATED'],volume:v,viabilityEvidence:{at:now,stopInvalidation:{source:'OBSERVED_CLOSED_1M_AFTER_CREATION',openTime:crossed.openTime,closeTime:crossed.closeTime,receivedAt:crossed.receivedAt,low:crossed.low,high:crossed.high,stop:op.stopPrice}}};
   if(!c?.enabled||!l||!e||![m?.close,m?.atr,s?.atr,op.stopPrice,op.referenceTarget].every(Number.isFinite)||!(m.atr>0))return {valid:false,reasons:['SCALP_CONTEXT_INCOMPLETE'],volume:v};
   if(!Number.isFinite(m.lastUpdated)||now-m.lastUpdated<0||now-m.lastUpdated>60000||!Number.isFinite(s.lastUpdated)||now-s.lastUpdated<0||now-s.lastUpdated>300000)reject('SCALP_CONTEXT_STALE');
   if(!Number.isFinite(l.lastCloseAt)||l.lastCloseAt>now||now-l.lastCloseAt>360000)reject('SCALP_CLOSED_LOCAL_WINDOW_STALE');
-  if(regime.name!==op.regime)reject('SCALP_REGIME_CHANGED');
+  if(regime.name!==op.regime)reject(regime.name==='UNCERTAIN'&&op.strategy==='BREAKOUT'?'SCALP_REGIME_UNCERTAIN':'SCALP_REGIME_CHANGED');
   const rr=(op.referenceTarget-m.close)*sign/((m.close-op.stopPrice)*sign),stopAtr=Math.abs(m.close-op.stopPrice)/m.atr,targetAtr=Math.abs(op.referenceTarget-m.close)/m.atr;
-  if((m.close-op.stopPrice)*sign<=0||rr<p.minRiskReward||!Number.isFinite(rr))reject('SCALP_GEOMETRY_INVALID');
+  if((op.referenceTarget-m.close)*sign<=0)reject('SCALP_TARGET_ALREADY_REACHED');
+  if(rr<p.minRiskReward||!Number.isFinite(rr))reject('SCALP_GEOMETRY_INVALID');
   if(stopAtr<c.minLocalStopAtr||stopAtr>c.maxLocalStopAtr)reject('SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON');
   if(targetAtr>c.maxTargetAtr5m)reject('SCALP_TARGET_TOO_DISTANT');
   if(!v.reliable||v.pace<c.minParticipationRatio)reject('SCALP_PARTICIPATION_INSUFFICIENT');
@@ -141,7 +152,8 @@ function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
     if(!ctx.valid||ctx.kind!=='TREND')reject(ctx.code==='PASS'?'SCALP_LOCAL_TREND_REQUIRED':ctx.code);
     if(!structure(f,op.direction,t?.pullbackStartedAt,now))reject('SCALP_LOCAL_STRUCTURE_MISSING');
     if((sign>0?l.impulseLongAtr:l.impulseShortAtr)<1.5)reject('SCALP_PRIOR_IMPULSE_MISSING');
-    if(!t||t.maxPullbackDepth/m.atr<c.minLocalPullbackAtr||t.pullbackDurationMs<c.minPullbackDurationSeconds*1000||!(t.recoveryEventAt>t.pullbackStartedAt)||now-t.recoveryEventAt>c.recoveryFreshnessMinutes*60000||t.recoveryEventAt>now)reject('SCALP_PULLBACK_NOT_MATURE');
+    if(!t||t.maxPullbackDepth/(e.atr5m??m.atr)<c.minLocalPullbackAtr||t.pullbackDurationMs<c.minPullbackDurationSeconds*1000||!(t.recoveryEventAt>t.pullbackStartedAt)||t.recoveryEventAt>now)reject('SCALP_PULLBACK_NOT_MATURE');
+    if(t&&now-t.recoveryEventAt>c.recoveryFreshnessMinutes*60000)reject('SCALP_RECOVERY_EXPIRED');
     if((m.close-m.ema20)*sign<=0||m.roc5*sign<=0||Math.abs(m.close-m.ema20)/m.atr>1)reject('SCALP_RECOVERY_OR_EXTENSION_INVALID');
   }else if(op.strategy==='MEAN_REVERSION'){
     const r=op.meanReversionEvidence,position=(m.close-e.rangeLow)/(e.rangeHigh-e.rangeLow);
@@ -151,7 +163,8 @@ function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
     if(!(position>0&&position<1)||(sign>0?position>c.maxRangePositionLong:position<c.minRangePositionShort))reject('SCALP_RANGE_EXTREME_LOST');
   }else{
     const b=op.breakoutEvidence,ext=(m.close-b.level)*sign/m.atr;
-    if(!context(f,p,op.direction).valid)reject('SCALP_LOCAL_DIRECTION_INVALID');
+    const ctx=context(f,p,op.direction);
+    if(!ctx.valid)reject(ctx.stronglyOpposed?'HTF_STRONGLY_OPPOSED':ctx.macroOpposed?'MACRO_EXPANSION_OPPOSED':'SCALP_LOCAL_DIRECTION_INVALID');
     if(l.rangeHigh!==e.rangeHigh||l.rangeLow!==e.rangeLow||l.compression>c.maxCompression)reject('SCALP_COMPRESSION_CHANGED');
     if(ext<c.minExtensionAtr||ext>c.maxExtensionAtr||m.roc5*sign<=0||m.atrExpansionRatio<c.minAtrExpansionRatio)reject('SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID');
   }
@@ -159,7 +172,18 @@ function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
   // Preserve the actual failed observation, not the last passing tick. This
   // evidence is diagnostic only; all admission thresholds above stay intact.
   if(reasons.includes('SCALP_GEOMETRY_INVALID'))viabilityEvidence.rejectionEvidence=require('./decision-observability').grossRrRejection(op,viabilityEvidence.rewardRisk,stage);
+  viabilityEvidence.earlyEconomics=earlyEconomics({...op,entryReference:m.close},p,now);
+  if(viabilityEvidence.earlyEconomics.status==='FEE_ONLY_INSUFFICIENT_AT_REFERENCE')reject('SCALP_FEE_ONLY_INSUFFICIENT');
   return {valid:!reasons.length,reasons,rr,volume:v,viabilityEvidence};
+}
+// Scalar, quantity-independent diagnosis. No REST, DB, simulated fill or approval.
+// This upper bound omits adverse execution; the final full-plan gate remains.
+function earlyEconomics(op,p,now){
+  const sign=op.direction==='LONG'?1:-1,entry=Number(op.entryReference),stop=Number(op.stopPrice),target=Number(op.referenceTarget??op.targetCandidates?.[0]),unit=(entry-stop)*sign;
+  const c=p.strategyPolicies[op.strategy],fraction=c.partialAtR>0?Number(c.partialFraction):0,fee=Number(p.liveFeeEstimatePct)/100;
+  if(!(unit>0)||![entry,stop,target,fraction,fee].every(Number.isFinite))return {at:now,status:'INVALID_INPUT',admission:false};
+  const partial=entry+sign*unit*Number(c.partialAtR||0),exit=partial*fraction+target*(1-fraction),gross=(exit-entry)*sign/unit,cost=(entry+exit)*fee/unit,net=gross-cost;
+  return {at:now,status:net<p.minRiskReward?'FEE_ONLY_INSUFFICIENT_AT_REFERENCE':'REQUIRES_FULL_ADMISSION',grossR:gross,feeOnlyNetR:net,feeCostR:cost,shortfallR:Math.max(0,p.minRiskReward-net),stopPct:unit/entry*100,targetPct:(target-entry)*sign/entry*100,omits:'ENTRY_SLIPPAGE_EXIT_RESERVE_FUNDING_DEPTH_RISK',admission:false};
 }
 function qualities(op,f,regime,c,now,v){
   const structureGood=structure(f,op.direction,op.setupTrace?.pullbackStartedAt,now),pace=v.pace||0;
@@ -171,4 +195,4 @@ function qualities(op,f,regime,c,now,v){
     momentumQuality:micro?clamp(micro.bodyRatio*40+micro.closeLocation*20+Math.min(30,Math.abs(m.roc5)*30)+(op.microEntry.ready?10:0)):40,
     volumeQuality:clamp(pace/Math.max(c.minVolumeRatio||c.minParticipationRatio,1e-12)*55),volatilitySuitability:70};
 }
-module.exports={MODEL,enabled,weights,overrides,adopt,localFeatures,context,classify,microQuality,marginBudget,qualityMultiplier,structure,createSignal,checks,qualities};
+module.exports={MODEL,enabled,weights,overrides,adopt,localFeatures,context,classify,microQuality,marginBudget,qualityMultiplier,structure,createSignal,checks,qualities,earlyEconomics};
