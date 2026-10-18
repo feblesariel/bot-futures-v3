@@ -242,6 +242,7 @@ export function FieldHelp({ description }) {
   );
 }
 export function FormField({
+  controlId,
   label,
   help,
   children,
@@ -251,7 +252,7 @@ export function FormField({
   range,
   effect,
 }) {
-  const id = useId();
+  const generatedId = useId(), id = controlId || generatedId;
   return (
     <div className="form-field">
       <label htmlFor={id}>{label}</label>
@@ -288,7 +289,7 @@ export function AdvancedSection({
           {title}
           {description && <small>{description}</small>}
         </span>
-        <span aria-hidden="true">+</span>
+        <span className="advanced-toggle" aria-hidden="true">+</span>
       </summary>
       <div className="advanced-body">{children}</div>
     </details>

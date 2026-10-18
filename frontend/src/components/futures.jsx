@@ -30,6 +30,7 @@ import {
   ConfirmModal,
   Pagination,
   EventTimestamp,
+  EmptyState,
   DataTimestamp,
 } from "./ui";
 import PositionDetail, { ManagementBadges } from "./position-detail";
@@ -476,6 +477,7 @@ export function FuturesOpportunities() {
     }
   }
   const rows = r.data?.rows || [];
+  const selectFilter = key => { setFilter(key); setPage(1); };
   return (
     <>
       <PageHeader
@@ -497,8 +499,7 @@ export function FuturesOpportunities() {
                 className={filter === key ? "active" : ""}
                 aria-pressed={filter === key}
                 onClick={() => {
-                  setFilter(key);
-                  setPage(1);
+                  selectFilter(key);
                 }}
               >
                 <span>{label}</span> <span className="opportunity-tab-count">({counts.data?.[key] ?? "—"})</span>
@@ -507,7 +508,10 @@ export function FuturesOpportunities() {
           </div>
         }
       >
-        <DataTable
+        {!r.loading && !r.error && !rows.length ? <EmptyState
+          title={filter === 'active' ? 'Sin oportunidades activas' : filter === 'executed' ? 'Sin entradas ejecutadas' : 'Sin oportunidades descartadas'}
+          action={filter === 'active' && Number(counts.data?.notExecuted)>0 ? <Button variant="ghost small" className="opportunity-empty-action" onClick={()=>selectFilter('notExecuted')}>Ver no ejecutadas ({counts.data.notExecuted})</Button> : undefined}
+        >{filter === 'active' ? 'Todavía no hay señales listas para entrar. Las observaciones NO SETUP no se cuentan; las oportunidades descartadas y sus motivos están en No ejecutadas.' : filter === 'executed' ? 'Las entradas ejecutadas aparecerán aquí. Una señal descartada no representa una operación ni una pérdida.' : 'Aquí aparecen episodios creados que finalizaron sin entrada; las observaciones NO SETUP no se cuentan como oportunidades.'}</EmptyState> : <DataTable
           headers={[
             "Contrato / estrategia",
             "Dirección",
@@ -532,7 +536,7 @@ export function FuturesOpportunities() {
               <td>
                 {opportunityScore(o)}
               </td>
-              <td>{o.statusLabel || status(o.status)}</td>
+              <td>{o.statusLabel || status(o.status)}{o.humanReason && o.humanReason !== o.statusLabel && <small className="opportunity-reason">{o.humanReason}</small>}</td>
               <td><EventTimestamp timestamp={o.detectedAt} /></td>
               <td className="opportunity-actions-cell">
                 <Button variant="ghost small" onClick={() => open(o.id)}>
@@ -542,7 +546,7 @@ export function FuturesOpportunities() {
             </tr>
           ))}
           empty="No hay oportunidades en este estado. El sistema espera señales que cumplan sus reglas y límites."
-        />
+        />}
         <Pagination page={page} pages={r.data?.pages || 1} setPage={setPage} />
       </Card>
       {positionId && <PositionView id={positionId} close={() => setPositionId(null)} />}

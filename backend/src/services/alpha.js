@@ -39,7 +39,7 @@ function pullbackDistanceEvidence(m,s,c,now,entryRevalidation){
 }
 function checks(op,regime,f,rawPolicy,now,entryRevalidation=false){
  const policy=mergePolicy(rawPolicy),c=policy.strategyPolicies[op.strategy],m=f?.['5m'],s=f?.['15m'],long=op.direction==='LONG',sign=long?1:-1,reasons=[];
- if(require('./scalping').enabled(policy))return require('./scalping').checks(op,regime,f,policy,now,triggerVolume(f,c,now));
+ if(require('./scalping').enabled(policy))return require('./scalping').checks(op,regime,f,policy,now,triggerVolume(f,c,now),entryRevalidation?'FINAL_REVALIDATION':'DETECTION_REVALIDATION');
  const viabilityEvidence={at:now,policyFingerprint:policy.policyFingerprint,strategy:op.strategy,direction:op.direction,context:{applies:op.strategy!=='MEAN_REVERSION',efficiency1h:f?.['1h']?.directionalEfficiency,efficiency4h:f?.['4h']?.directionalEfficiency,minimumPrimaryEfficiency:Math.max(policy.regimeMinEfficiency,policy.regimeMinTimeframeEfficiency)},setup:op.strategy==='TREND_PULLBACK'?pullbackDistanceEvidence(m,s,c,now,entryRevalidation):{}};
  if(!c?.enabled||!m||!s)return {valid:false,reasons:['Features incompletas'],viabilityEvidence};
  if(![m.close,m.atr,m.rsi,m.roc5,m.ema20,s.atr,s.close,s.ema20,s.ema50,s.recentLow,s.recentHigh].every(Number.isFinite)||m.atr<=0||s.atr<=0||m.rsi<0||m.rsi>100)return {valid:false,reasons:['Features numéricas inválidas'],viabilityEvidence};

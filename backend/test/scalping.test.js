@@ -264,3 +264,50 @@ test('a failed local trailing attempt cannot repeat every tick and retains its c
  at+=1000;await f.tick(101.6,at);assert.equal(attempts,1);assert.equal(f.p.currentStop,confirmed);
  at+=15000;await f.tick(101.7,at);assert.equal(attempts,2);assert.equal(f.p.currentStop,confirmed);
 });
+for(const side of ['LONG','SHORT'])test(`local ${side} RR failure freezes rejection inputs through terminal persistence and presentation`,async()=>{
+ const {op,f,p,regime}=x.opportunity('BREAKOUT',side),events=service('decision-observability'),sign=side==='LONG'?1:-1;
+ const detection=structuredClone(op.featuresSnapshot),entry=op.entryReference;
+ f['5m'].close=(op.referenceTarget+1.2*op.stopPrice)/2.2;
+ const result=scalp.checks(op,regime,f,p,x.now+1,alpha.triggerVolume(f,p.strategyPolicies.BREAKOUT,x.now+1));
+ assert.equal(result.valid,false);assert.ok(result.reasons.includes('SCALP_GEOMETRY_INVALID'));
+ assert.ok(Math.abs(result.rr-1.2)<1e-10);
+ const evidence=result.viabilityEvidence.rejectionEvidence;
+ assert.equal(evidence.stage,'DETECTION_REVALIDATION');assert.equal(evidence.projectedFillAtRejection,null);
+ assert.equal(evidence.entryReferenceAtRejection,f['5m'].close);assert.equal(evidence.initialRiskPerUnit,(f['5m'].close-op.stopPrice)*sign);
+ const before={pending:new Map([['TESTUSDT:BREAKOUT',op]])},strategy={alphaPending:new Map()};
+ const changes=events.confirmationChanges(before,strategy,{outcomes:[{strategy:'BREAKOUT',status:'NO_SETUP',reason:result.reasons.join('; '),viabilityEvidence:result.viabilityEvidence}]},'TESTUSDT',f,p,x.now+1);
+ assert.equal(changes[0].event.evidence.failures[0].code,'SCALP_GEOMETRY_INVALID');assert.deepEqual(changes[0].event.evidence.rejectionEvidence,evidence);
+ assert.equal(service('opportunity-lifecycle').transientReset(changes[0].event),false,'audit changes do not relax episode admission');
+ const record=row({id:93,mode:'LIVE',symbol:'TESTUSDT',strategy:'BREAKOUT',direction:side,status:'DETECTED',features:detection,decisionHistory:{activeInstance:op.id,lifecycle:[]}});
+ resetModels({Opportunity:{findByPk:async()=>record}});const runtime=Object.create(service('engine').prototype);
+ await runtime.finalizeOpportunity({...op,dbId:93},'INVALIDATED',{},null,'Confirmación perdida: SCALP_GEOMETRY_INVALID',{origin:'DETECTION_RESET',viabilityEvidence:result.viabilityEvidence,rejectionEvidence:evidence});
+ assert.equal(record.decisionHistory.lifecycle[0].evidence.viabilityEvidence.rewardRisk.entryReference,f['5m'].close);
+ assert.ok(Math.abs(record.decisionHistory.terminal.rejectionEvidence.grossRRAtRejection-1.2)<1e-10);
+ assert.equal(record.decisionHistory.terminal.rejectionEvidence.opportunityId,93);
+ assert.deepEqual(record.features,detection);assert.equal(op.entryReference,entry);
+ const detail=service('decision-view').detail(record);
+ assert.equal(detail.technical.viabilityEvidence.rewardRisk.entryReference,f['5m'].close);
+ assert.equal(detail.technical.viabilityEvidenceSource,'REJECTION_OBSERVATION');assert.deepEqual(detail.missingEvidence,[]);
+ assert.equal(detail.humanReason,'R:R bruto insuficiente o invalidación atravesada');
+ const saved=structuredClone(record.decisionHistory);await runtime.finalizeOpportunity({...op,dbId:93},'INVALIDATED',{},null,'later');assert.deepEqual(record.decisionHistory,saved);
+});
+test('local stop reset records thresholds and final validation uses its real stage without weakening gates',()=>{
+ const {op,f,p,regime}=x.opportunity('TREND_PULLBACK','LONG');f['5m'].close=op.stopPrice+.30*f['5m'].atr;
+ const checked=alpha.revalidate(op,regime,f,p,x.now+1);assert.equal(checked.valid,false);assert.match(checked.reason,/SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON/);
+ const failure=service('decision-observability').failureEvidence('SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON',op,f,p,x.now+1,checked.viabilityEvidence);
+ assert.ok(Math.abs(failure.currentValue-.30)<1e-10);assert.deepEqual(failure.requiredValue,{minimum:.35,maximum:1.25});assert.equal(failure.unit,'ATR5m');
+ f['5m'].close=(op.referenceTarget+1.2*op.stopPrice)/2.2;
+ const failed=alpha.revalidate(op,regime,f,p,x.now+1);assert.equal(failed.viabilityEvidence.rejectionEvidence.stage,'FINAL_REVALIDATION');
+});
+test('legacy terminal detail selects latest pre-terminal failure and excludes future or other instances',()=>{
+ const v=service('decision-view'),op={id:7,status:'INVALIDATED',strategy:'TREND_PULLBACK',features:{viabilityEvidence:{at:10,rewardRisk:{grossRR:2}}},decisionHistory:{activeInstance:'a',terminal:{at:new Date(100).toISOString(),reason:'Confirmación perdida: SCALP_GEOMETRY_INVALID'},lifecycle:[
+  {instance:'a',type:'CONFIRMATION_RESET',at:new Date(80).toISOString(),evidence:{viabilityEvidence:{at:80,rewardRisk:{grossRR:1.2}}}},
+  {instance:'a',type:'OPPORTUNITY_INVALIDATED',at:new Date(100).toISOString(),evidence:{viabilityEvidence:{at:10,rewardRisk:{grossRR:2}}}},
+  {instance:'b',at:new Date(90).toISOString(),evidence:{viabilityEvidence:{at:90,rewardRisk:{grossRR:99}}}},
+  {instance:'a',at:new Date(101).toISOString(),evidence:{viabilityEvidence:{at:101,rewardRisk:{grossRR:99}}}},
+ ]}};
+ assert.equal(v.detail(op).technical.viabilityEvidence.rewardRisk.grossRR,1.2);assert.equal(v.detail(op).technical.viabilityEvidenceSource,'REJECTION_OBSERVATION');assert.equal(v.summary(op).humanReason,'R:R bruto insuficiente o invalidación atravesada');
+ assert.equal(op.features.viabilityEvidence.rewardRisk.grossRR,2);
+ const incomplete=structuredClone(op);incomplete.decisionHistory.lifecycle=incomplete.decisionHistory.lifecycle.filter(e=>e.type!=='CONFIRMATION_RESET');
+ assert.equal(v.detail(incomplete).technical.viabilityEvidenceSource,'LAST_AVAILABLE_SNAPSHOT');assert.ok(v.detail(incomplete).missingEvidence.some(s=>s.includes('valores exactos')));
+});

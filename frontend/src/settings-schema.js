@@ -355,8 +355,8 @@ const managementKeys = new Set(["stopAtrBuffer", "targetR", "partialAtR", "parti
 export const strategySections = [
   ["Entrada y setup", key => !managementKeys.has(key) && !key.startsWith("confirmation") && !key.startsWith("micro")],
   ["Confirmación", key => key.startsWith("confirmation") || key.startsWith("micro")],
-  ["Stop y target", key => ["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR"].includes(key)],
-  ["Gestión de posición", key => managementKeys.has(key) && !["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR"].includes(key)],
+  ["Stop y target", key => ["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR","localStopBufferAtr","minLocalStopAtr","maxLocalStopAtr","maxTargetAtr5m"].includes(key)],
+  ["Gestión de posición", key => managementKeys.has(key) && !["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR","localStopBufferAtr","minLocalStopAtr","maxLocalStopAtr","maxTargetAtr5m"].includes(key)],
 ];
 export const strategyFlowHelp = {
   TREND_PULLBACK: "Corrección observada → recovery con estructura válida → CLOSED 1m → ruptura de su high/low con precio actual → revalidación. El modelo local exige dirección 5m y calidad micro.",

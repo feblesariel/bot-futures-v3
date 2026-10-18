@@ -1172,3 +1172,148 @@ Principal incertidumbre: distribución real de resultados netos y tiempo de avan
 ### O. Veredicto
 
 **REDISEÑO IMPLEMENTADO Y APTO PARA VALIDACIÓN PAPER**. Los resultados de los checks se consignan en J. Rentabilidad y optimalidad **NO DEMOSTRADAS**. No autoriza desplegar ni iniciar LIVE. Antes de futuro piloto se requieren revisión conjunta, PAPER prospectivo suficiente, conciliación/FLAT, capital real/autorización, despliegue/policy explícitos, evaluación de costos/latencias/salidas y salud operativa. Los riesgos de almacenamiento/telemetría compartida y la dependencia backend de exits rápidos permanecen documentados.
+
+
+## Auditoría READ ONLY de cero entradas y revisión de interfaz — 2026-10-18
+
+Este apartado es un corte histórico de diagnóstico, separado de los defaults operativos. No adopta parámetros nuevos ni autoriza despliegue. Las correcciones de esta auditoría son de evidencia y presentación: no cambian elegibilidad, Score, geometría, economics, sizing, Risk, órdenes ni configuración productiva.
+
+### Alcance y reloj
+
+PID18140, inicio2026-10-18T00:27:26.496Z; ENGINE_RUNNING a00:33:37.186Z, commit9935e6b61c77db7d1e5aead8e4aa3b3ac8ac5ae5, limpio al arrancar. La nueva policy estaba efectivamente adoptada. Revisión4, LIVE/RUNNING, Agresivo, asignado296,45 USDT, reserva20% y objetivo30%. Fingerprint efectivo normalizado con settlementAsset=USDT: 5ff64df4a3ac77b87f55d44df1997cfde65ee5dd6fc9da0565ba05f30b401009. El fingerprint almacenado4789db73a7db1cf252af845ae7e3536650ab9e3c2e8571b1538846dc264c49c7 corresponde al objeto guardado; la normalización explica la diferencia, no otra estrategia.
+
+Consultas independientes READ ONLY, MAX_EXECUTION_TIME1500ms, PK acotadas y proyecciones; sin EXPLAIN ANALYZE ni DML. MySQL DATETIME se interpretó como UTC, sin convertirlo mediante la zona local del driver. No se llamó /health, /api/overview ni /api/dashboard: llegan a engine.snapshot/financial/accounting.snapshot y no cumplen la restricción de cero escrituras indirectas.
+
+El subconjunto solicitado es IDs1–33, todos LIVE/USDT, generación1 y mismo fingerprint, detectados00:35:48–01:27:53 UTC, último terminal01:28:12.181Z. Su ventana operativa comienza00:33:37.186Z. startedAt financiero era NULL: ese límite se demuestra por el evento RUNNING y la evidencia de cada episodio, no se inventa una nueva etapa financiera. Lectura01:49:48:44 episodios; actualización02:06:17.135Z:46, todos INVALIDATED. Los13 posteriores a los33 no se mezclan con la muestra pedida.
+
+A02:02:51.851–02:02:52.497Z, GET independientes Binance /fapi/v3/account, /fapi/v1/openOrders y /fapi/v1/openAlgoOrders confirmaron296,45571370 USDT de wallet/equity/disponible, margen de posiciones/órdenes0, cero posiciones y cero órdenes regulares/condicionales. Se comprobaron como endpoints de consulta antes de usarlos; no SDK de trading, no órdenes, no cambios de permisos o persistencia. Estado privado interno de reconciliación/event loop del motor al mismo instante: NO VERIFICADO; preflight de arranque sí persistido. No confundir concordancia FLAT con garantía futura.
+
+### Funnel y bloqueadores
+
+| Etapa | TP | MR | BO | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Episodios creados; viability inicial del detector | 25 | 0 | 8 | 33 |
+| Seguimiento iniciado | 25 | 0 | 8 | 33 |
+| Certificado1m seleccionado / confirmación conseguida | 0 | 0 | 0 | 0 |
+| Score evaluado / aprobado | 0 | 0 | 0 | 0 |
+| Viability final / economics / Risk / preparación ENTRY | 0 | 0 | 0 | 0 |
+| ENTRY enviado / Executed | 0 | 0 | 0 | 0 |
+
+18 SHORT y15 LONG; los contextos fueron TREND_DOWN/UP respectivamente. No hay Scores cero: los33 son NULL, mínimo62; no se evaluaron.1259 Decisions NO_SETUP hasta el corte33; muestra ampliada IDs1–1693:1693 NO_SETUP, ninguno vinculado a Opportunity. Son observaciones rutinarias, no otros1693 episodios.
+
+Causas terminales exclusivas: G17, S14, R1, B1. Bloqueadores acumulados explícitos: G17, S14, R2 (XRP#19 también), B1. El resto de categorías solicitadas no tiene rechazos explícitos entre estos33; en gates downstream significa NO EVALUADO, no superado. Las velas descartadas por calidad antes de tener certificado no se guardan individualmente: no se atribuyen rechazos de cuerpo/volumen que no estén registrados.
+
+G=SCALP_GEOMETRY_INVALID (R:R bruto insuficiente o invalidación atravesada); S=SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON; R=SCALP_RECOVERY_OR_EXTENSION_INVALID; B=SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID. Los20 resets con valores persistidos permiten reconstruir la observación fallida; en13 casos quedan motivo terminal y última observación válida, sin precio exacto del descarte. La corrección nueva no reescribe esos datos faltantes.
+
+| ID | Símbolo | Estrategia | Dirección | Creada →finalizada UTC (eventos) | Seguimiento s | Score/mínimo | Causa y secundarios | RR inicial | RR al descarte disponible |
+| --- | --- | --- | --- | --- | ---: | --- | --- | ---: | ---: |
+| 1 | FILUSDT | TP | SHORT | 00:35:48.491 →00:35:49.821 | 1.330 | — /62 | G | 1.565 | no medido |
+| 2 | MOVRUSDT | TP | LONG | 00:36:36.361 →00:36:36.731 | 0.370 | — /62 | G | 2.000 | no medido |
+| 3 | WUSDT | BO | SHORT | 00:36:59.481 →00:37:05.758 | 6.277 | — /62 | G | 2.000 | 1.353 |
+| 4 | DOTUSDT | TP | SHORT | 00:37:15.172 →00:37:16.581 | 1.409 | — /62 | S | 1.726 | 1.947 |
+| 5 | NMRUSDT | BO | SHORT | 00:37:30.708 →00:37:36.114 | 5.406 | — /62 | G | 2.000 | no medido |
+| 6 | AAVEUSDT | TP | SHORT | 00:38:46.529 →00:38:53.787 | 7.258 | — /62 | R | 2.000 | 1.569 |
+| 7 | OPUSDT | TP | SHORT | 00:40:33.025 →00:40:35.933 | 2.908 | — /62 | G | 2.000 | no medido |
+| 8 | WLDUSDT | TP | SHORT | 00:45:05.646 →00:45:10.991 | 5.345 | — /62 | S | 2.000 | no medido |
+| 9 | WALUSDT | TP | SHORT | 00:46:10.635 →00:46:11.877 | 1.242 | — /62 | S | 2.000 | no medido |
+| 10 | PENGUUSDT | TP | SHORT | 00:46:15.450 →00:46:19.767 | 4.317 | — /62 | G | 2.000 | 1.266 |
+| 11 | RLCUSDT | TP | SHORT | 00:47:33.129 →00:47:35.005 | 1.876 | — /62 | S | 2.000 | 2.529 |
+| 12 | PYTHUSDT | TP | SHORT | 00:47:34.971 →00:47:46.534 | 11.563 | — /62 | G | 2.000 | no medido |
+| 13 | OPUSDT | TP | SHORT | 00:48:02.575 →00:48:04.566 | 1.991 | — /62 | S | 2.000 | 2.204 |
+| 14 | ZKUSDT | TP | SHORT | 00:48:18.676 →00:48:23.857 | 5.181 | — /62 | G | 2.000 | 1.146 |
+| 15 | NMRUSDT | TP | SHORT | 00:48:26.907 →00:48:43.410 | 16.503 | — /62 | S | 2.000 | 2.391 |
+| 16 | KMNOUSDT | TP | SHORT | 00:49:18.908 →00:49:22.341 | 3.433 | — /62 | G | 1.567 | 1.389 |
+| 17 | WUSDT | TP | SHORT | 00:53:16.838 →00:53:26.592 | 9.754 | — /62 | G | 2.000 | no medido |
+| 18 | ZAMAUSDT | TP | LONG | 00:57:41.221 →00:57:41.931 | 0.710 | — /62 | G | 2.000 | 1.315 |
+| 19 | XRPUSDT | TP | LONG | 01:00:59.384 →01:01:00.272 | 0.888 | — /62 | G+R | 1.635 | 1.360 |
+| 20 | NILUSDT | BO | LONG | 01:02:12.054 →01:02:17.340 | 5.286 | — /62 | G | 2.000 | no medido |
+| 21 | ETHFIUSDT | BO | LONG | 01:04:03.092 →01:04:04.963 | 1.871 | — /62 | B | 1.621 | 1.542 |
+| 22 | XMRUSDT | BO | LONG | 01:04:14.350 →01:04:15.324 | 0.974 | — /62 | S | 2.000 | no medido |
+| 23 | XMRUSDT | BO | LONG | 01:05:16.691 →01:05:34.685 | 17.994 | — /62 | G | 2.000 | no medido |
+| 24 | NMRUSDT | TP | SHORT | 01:10:02.383 →01:10:05.402 | 3.019 | — /62 | G | 1.535 | no medido |
+| 25 | SOLUSDT | TP | LONG | 01:11:28.758 →01:11:29.349 | 0.591 | — /62 | S | 2.000 | 2.418 |
+| 26 | USELESSUSDT | TP | LONG | 01:11:31.340 →01:11:34.319 | 2.979 | — /62 | S | 2.000 | 2.555 |
+| 27 | ETHUSDT | TP | LONG | 01:11:55.856 →01:12:00.700 | 4.844 | — /62 | S | 2.000 | 2.223 |
+| 28 | BNBUSDT | TP | LONG | 01:12:59.446 →01:13:04.505 | 5.059 | — /62 | S | 2.000 | 2.586 |
+| 29 | MOVRUSDT | TP | LONG | 01:18:16.713 →01:18:17.772 | 1.059 | — /62 | S | 2.000 | 2.684 |
+| 30 | WALUSDT | BO | LONG | 01:22:25.029 →01:22:26.043 | 1.014 | — /62 | S | 2.000 | no medido |
+| 31 | PENDLEUSDT | TP | LONG | 01:23:33.349 →01:23:34.908 | 1.559 | — /62 | G | 2.000 | 1.453 |
+| 32 | ASTERUSDT | TP | LONG | 01:23:43.248 →01:24:04.994 | 21.746 | — /62 | S | 2.000 | 4.305 |
+| 33 | NMRUSDT | BO | SHORT | 01:27:53.067 →01:28:12.187 | 19.120 | — /62 | G | 2.000 | 1.358 |
+
+Todos terminaron INVALIDATED, con etapa máxima DETECTED/espera micro (ETHFI#21 pasó a WAITING_RETEST). Ninguno preparó ENTRY ni dejó intent NOT_SENT: Positions/Orders/Fills estaban vacías. El intento de entrada no fue enviado porque nunca existió una entrada preparada; no es un error de transporte.
+
+Vida media5,299s, mediana3,019s, mínimo0,370s y máximo21,746s.32/33 terminan antes del primer cierre1m aceptable por la regla openTime>=tesis; el menor tiempo restante posible era4,144s y el mayor117,617s. ETH#27 es la excepción temporal, sin certificado seleccionado igualmente. Es evidencia de fragilidad de las ventanas de admisión, no de WebSockets perdidos ni de velas que habrían sido rentables. No se elimina CLOSED ni se usa cierre futuro.
+
+MOVR#2/#29 y OP#7/#13 tienen correcciones identificadas distintas; NMR#5/#33 y XMR#22/#23 tienen niveles/rangos distintos. XMR cambia582,44→583,60. W y WAL alternan estrategias/direcciones. Son episodios sucesivos verificables, no duplicados de Decisions; esto no demuestra independencia estadística de sus señales.
+
+### Economía: medición disponible y cotas
+
+Ningún episodio llegó al gate económico de admisión; riesgo monetario solicitado/aprobado, cantidad y profundidad final NO MEDIDOS. El diagnóstico usa sólo entry/SL/target y proxies disponibles antes de ejecutar. Funding futuro desconocido. Sin sizing no se inventan riesgos autorizados.
+
+Con comisión conservadora0,06% por lado, incluso ignorando todo slippage,29/33 planes iniciales ya quedan bajo1,5R neto. Sobre los restantes, al incorporar la reserva mínima observable de salida, sólo#3 y#33 conservan una cota>=1,5. Esta cota asume entrada sin deslizamiento y volumen cotizado suficiente para no añadir penalización de baja liquidez; el quoteVolume real de esa evaluación/depth no quedó completo en estos episodios. El neto real puede ser peor. No son29 rechazos económicos ejecutados.
+
+Normalización exclusivamente explicativa a100 USDT nocionales, no planes de cartera ni fills. Reserva calculada con la fórmula productiva: base0,02%, spread observado×0,35 y componente de volatilidad5m; sin penalización adicional por bajo quoteVolume ni slippage de entrada. Los R no dependen de esta normalización.
+
+| ID/símbolo | Entrada | SL | TP | SL % /ATR5m | TP % /ATR5m | Riesgo normalizado USDT | Fees USDT | Reserva mínima USDT | RR bruto /neto máximo | Falta para1,5R |
+| --- | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | --- | ---: |
+| 1 FILUSDT | 1.0602 | 1.061925384248 | 1.0575 | 0.1627 /0.414 | 0.2547 /0.648 | 0.1627 | 0.1198 | 0.0272 | 1.565 /0.662 | 0.838 |
+| 3 WUSDT | 0.013688 | 0.013735281431 | 0.013593437138 | 0.3454 /0.629 | 0.6908 /1.257 | 0.3454 | 0.1196 | 0.0279 | 2.000 /1.573 | 0.000 |
+| 12 PYTHUSDT | 0.07888 | 0.079073640994 | 0.078492718012 | 0.2455 /0.394 | 0.4910 /0.789 | 0.2455 | 0.1197 | 0.0350 | 2.000 /1.370 | 0.130 |
+| 20 NILUSDT | 0.08259 | 0.082358105807 | 0.083053788387 | 0.2808 /0.562 | 0.5616 /1.124 | 0.2808 | 0.1203 | 0.0295 | 2.000 /1.467 | 0.033 |
+| 27 ETHUSDT | 2405.08 | 2403.779450077369 | 2407.681099845262 | 0.0541 /0.368 | 0.1082 /0.735 | 0.0541 | 0.1201 | 0.0216 | 2.000 /-0.621 | 2.121 |
+| 33 NMRUSDT | 11.857 | 11.893726457917 | 11.783547084167 | 0.3097 /0.566 | 0.6195 /1.133 | 0.3097 | 0.1196 | 0.0312 | 2.000 /1.513 | 0.000 |
+
+Ejemplo concreto: NIL#20 está cerca por costos (cota1,4665R, faltan0,0335R), pero además perdió geometría antes del cierre1m. PYTH#12 tiene1,5124R con fees solamente y cae a1,3700 con reserva. ETH#27 tiene stop0,0541%, insuficiente incluso antes de evaluar el piso financiero de stop0,1%; sus costos superan ampliamente el recorrido favorable2R.
+
+No se mejora un trade agrandando nocional/leverage: no reduce costos/R al mismo stop. Tampoco se mueve stop ni se inventa target para rescatarlo.
+
+### Escenarios sin aplicación ni hindsight
+
+A=policy efectiva. B=techo targetR2,25 para TP/BO, conservando el extremo/proyección estructural conocido y recorrido máximo3 ATR5m. C=techo2,50 con los mismos límites. MR no cambia: no hubo episodios para compararla. C también permite estudiar stop mínimo0,30 en lugar0,35, sin mover el stop, pero se mide separadamente de los cambios de target. No cambia ninguna de estas reglas en código.
+
+| Escenario | Planes iniciales con cota neta>=1,5 | IDs | Ejecuciones demostradas |
+| --- | ---: | --- | --- |
+| A actual2R | 2 | 3,33 | 0 |
+| B2,25R estructural | 8 | 3,5,12,15,17,20,30,33 | NO DETERMINABLE |
+| C2,50R estructural | 15 | 3,5,9,12,14,15,17,20,22,23,26,29,30,31,33 | NO DETERMINABLE |
+
+No se descartan por anticipado precio actual, calidad1m, spread, fees reales, profundidad, sizing o Risk. No equivale a replay: faltan ticks/recepciones/depth y evolución completa posterior. Tampoco se usan esas velas posteriores para aprobar entradas.
+
+| Propuesta pendiente | Actual → candidato | Evidencia afectada | Riesgo / test necesario |
+| --- | --- | --- | --- |
+| Techo TP/BO | 2→2,25R, siempre limitado por referencia real | Seis planes iniciales adicionales en cota económica | Mayor recorrido/giveback; tests de límite estructural y replay/PAPER causal antes de recomendar |
+| Stop mínimo local | 0,35→0,30 ATR5m | Diez resets numéricos disponibles por stop entrarían en intervalo | Más ruido y costos/R; no arregla por sí solo economics; probar ruptura real/ruido y filtro financiero0,1% |
+| Certificado1m | Estudiar cierre posterior a tesis frente a apertura posterior |32 vidas terminaron antes del primer cierre permitido; no cuantifica entradas | Puede incluir movimiento previo a la tesis; preservar restart/retest, observación real y trigger posterior, sin velas históricas |
+| Vida del episodio | Estudiar pérdida temporal de admisión separada de invalidación estructural |33 terminaciones rápidas; las19 pérdidas de gates G/R/B pueden seguir siendo válidas | No renovar TTL/recovery ni congelar precios; ZERO POST mientras falle cualquier gate |
+| RSI/Score/volumen/Risk | Sin cambios propuestos ahora | No hay Score ni muestra MR comparable | No hay evidencia suficiente para relajarlos |
+
+Conclusión: COMBINACIÓN DE FACTORES, principalmente diseño geométrico/económico restrictivo y ventanas demasiado frágiles para el certificado exigido. No hay prueba de un bloqueo universal por API, Score, Risk o de que el mercado ofreciera33 entradas ejecutables.
+
+### Scanner, recursos y límites de observación
+
+Corte01:48:47:927 contratos brutos→525 compatibles→165 elegibles→Top100 analizados→Watch25. De100:29 TREND_UP,5 TREND_DOWN,20 RANGE y46 UNCERTAIN. Watch incluye cuatro RANGE reales: LTC,ASTER,AKE,ETC; no hay bloqueo de acceso MR por cupo. KAVA armó candidato RSI a01:25:58.989Z y HYPE a01:41:24.712Z en muestra ampliada; no son Opportunities. No se persiste todo el ciclo pre-Opportunity MR, por lo que su ausencia posterior no se atribuye a un gate concreto sin evidencia.
+
+26 scans observados, aproximadamente3min,9,45–12,98s,404–405 requests públicos/ciclo, sin cambiar frecuencia. Promoción excepcional WAL a01:36:47, lag de última observación2,810s; no es tiempo desde aparición desconocida del setup. No se infieren trades perdidos fuera del Watch.
+
+MySQL:10 conexiones observadas de151 máximas,2 threads_running incluyendo el lector; pool productivo máximo8, lease dueño32845. Slow_queries0 es contador desde el arranque del servidor, no latencia garantizada ni configuración de slow log validada. No ER_OUT_OF_SORTMEMORY/ENGINE_ERROR ni eventos de ejecución observados en el corte1–67.IDs máximos2600 en MarketSnapshots y134 en TelemetrySnapshots al corte; no son conteos certificados de filas y no se añaden capturas por tick. RSS Node observado≈411–443MiB; no benchmark de CPU ni medición independiente de event loop/colas. Freshness verificada en snapshots aceptados de setup, no estado instantáneo completo de todos los WS. Archivo backend.jsonl observado217bytes, últimas líneas de apagado del proceso anterior; eso no certifica por sí solo salud del logging actual.
+
+No se cambian scanner, residencia, Watch, umbrales, capital, órdenes, esquema, retención, stage ni Learning. Los contadores y definiciones de Oportunidades permanecen intactos.
+
+### Correcciones implementadas e interfaz
+
+Backend: alpha transmite la etapa real a scalping.checks; el rechazo local captura entrada/SL/TP/ATR/RR exactos como ya hacía el camino anterior. decision-observability reconoce cada código local y conserva el valor/intervalo del stop. observeDetection pasa la observación actual a finalizeOpportunity, que distingue REJECTION_OBSERVATION de LAST_AVAILABLE_SNAPSHOT. decision-view traduce motivos y elige la evidencia previa al terminal más reciente de la misma instancia; excluye futuros/otras instancias y declara evidencia faltante. No cambia si una entrada es admitida ni cuándo termina el episodio. No repara datos históricos mediante escrituras.
+
+Frontend: el rediseño original tocó settings.jsx/settings-schema.js y sus tests; modelo es informativo y Preparar configuración scalping sólo edita borrador. marginReservePct y positionMarginTargetPct siguen20/30 y se guardan por PUT /api/config con revisión existente. strategyPolicies.<estrategia>.<campo> conserva el mismo contrato. RSI trail es descriptivo, almacenado; no se presenta como trigger. Campos locales de minutos/micro/stop son efectivos; horas/buffers/modos fijos legacy permanecen ocultos. Los tres controles raíz de régimen1h sin efecto local ahora se ocultan en ese modelo y siguen disponibles para policies anteriores. No se borran sus valores.
+
+Gestión del margen tiene subtítulo, explicación distinta para ambos porcentajes y aclara que no son riesgo ni consumo obligatorio. Se separan labels/inputs/límites/ayuda, bloque de margen, acordeones y subsecciones abiertas; buffers y distancias locales están en Stop y target. Cabecera entera sigue siendo summary nativo con teclado; iconos+/− alineados y sin rotación. FormField admite un ID explícito para que la etiqueta enfoque el NumericInput anidado. Estilos acotados a estos bloques, sin cambiar otras pantallas.
+
+Oportunidades reutiliza counts/listado existentes, estado vacío compacto por pestaña, acceso directo a No ejecutadas con su cantidad y motivo en fila; distingue NO SETUP de episodio y de entrada ejecutada. No agrega endpoints ni consultas, ni altera los contadores. Conserva Detalle.
+
+Inspección visual real en Edge/Chromium aislado antes y después;320/375/430/768/1366/1920px, cerrado/abierto y vacío, sin scroll horizontal. Enter/Espacio/Tab, etiqueta, borde derecho de cabecera, guardado/reload simulado y bloqueo RUNNING comprobados. Capturas y build sólo en TEMP propio externo y retirados al finalizar; no se reemplaza frontend/dist ni el proceso3003. No se crean reportes/datasets permanentes.
+
+Validación final de esta auditoría: backend456/456 entradas del runner (64,09s), frontend55/55 (219,32s), sin fallos ni skips. Incluye69 casos scalping,162 de paridad y cuatro regresiones nuevas de evidencia, más el nuevo test de navegador con seis anchos. Build Vite110 módulos en TEMP externo aprobado; docs:check, sintaxis y git diff --check aprobados. Una primera pasada de frontend detectó la expectativa obsoleta de tres controles legacy; se corrigió el test para comprobar su ausencia local, conservación en policy y el binding de los dos porcentajes. Los checks finales completos son los anteriores. No existe script lint configurado. Ningún benchmark de ejecución o rentabilidad se deriva de los tiempos de tests.
+
+Ejemplos de gates efectivamente medidos: los25 TP iniciales tenían profundidad0,529–1,766 ATR5m y duración90,419–390,861s; esos requisitos sí encontraron setups en esta muestra. ETHFI#21 entró en observación con extensión0,797954 ATR5m y la perdió en0,827508, frente al máximo0,80. No se atribuye a ese episodio un fallo de expansión ATR específico que no quedó separado en el motivo compuesto.
+
+Acoplamientos matemáticos verificados sin cambiar reglas: en BO, stop/ATR=extensión+0,15 al crear señal; mínimo de stop0,35 convierte extensión mínima efectiva en0,20 aunque el campo diga0,15. Con target2R y fees0,12% ida/vuelta, stop debe rondar al menos0,24% para neto1,5 aun sin slippage; con reserva base0,02%, el piso aproximado sube a0,28% (más spread/volatilidad/entrada adversa). La mediana de stop inicial fue0,165257%. Además7 planes iniciales (#6,18,19,25,27,28,32) estaban bajo el mínimo financiero existente0,1%: es un bloqueo downstream deducido de los precios, no un Risk ejecutado. La auditoría no baja ese mínimo ni aumenta distancia artificialmente.

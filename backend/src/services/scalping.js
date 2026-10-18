@@ -124,7 +124,7 @@ function createSignal(engine,symbol,selected,regime,f,market,p,now){
   op.featuresSnapshot.localSetup=localSetup;
   return {opportunity:op,setupTrace:trace,...observation};
 }
-function checks(op,regime,f,p,now,v){
+function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
   const c=p.strategyPolicies[op.strategy],m=f?.['5m'],s=f?.['15m'],l=f?.['5mClosed']?.local,e=op.localSetup||op.featuresSnapshot?.localSetup,sign=op.direction==='LONG'?1:-1,reasons=[];
   const reject=x=>reasons.push(x);
   if(!c?.enabled||!l||!e||![m?.close,m?.atr,s?.atr,op.stopPrice,op.referenceTarget].every(Number.isFinite)||!(m.atr>0))return {valid:false,reasons:['SCALP_CONTEXT_INCOMPLETE'],volume:v};
@@ -155,7 +155,11 @@ function checks(op,regime,f,p,now,v){
     if(l.rangeHigh!==e.rangeHigh||l.rangeLow!==e.rangeLow||l.compression>c.maxCompression)reject('SCALP_COMPRESSION_CHANGED');
     if(ext<c.minExtensionAtr||ext>c.maxExtensionAtr||m.roc5*sign<=0||m.atrExpansionRatio<c.minAtrExpansionRatio)reject('SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID');
   }
-  return {valid:!reasons.length,reasons,rr,volume:v,viabilityEvidence:{at:now,strategy:op.strategy,direction:op.direction,policyFingerprint:p.policyFingerprint,context:{...context(f,p,op.direction),applies:op.strategy!=='MEAN_REVERSION'},setup:{...e,stopAtr5m:stopAtr,targetAtr5m:targetAtr,volumePace:v.pace},rewardRisk:{grossRR:rr,entryReference:m.close,stopPrice:op.stopPrice,targetPrice:op.referenceTarget,ATR5m:m.atr,ATR15m:s.atr,observedAt:now}}};
+  const viabilityEvidence={at:now,strategy:op.strategy,direction:op.direction,policyFingerprint:p.policyFingerprint,context:{...context(f,p,op.direction),applies:op.strategy!=='MEAN_REVERSION'},setup:{...e,stopAtr5m:stopAtr,targetAtr5m:targetAtr,volumePace:v.pace},rewardRisk:{grossRR:rr,entryReference:m.close,stopPrice:op.stopPrice,targetPrice:op.referenceTarget,initialRiskPerUnit:(m.close-op.stopPrice)*sign,rrDenominator:(m.close-op.stopPrice)*sign,ATR5m:m.atr,ATR15m:s.atr,observedAt:now}};
+  // Preserve the actual failed observation, not the last passing tick. This
+  // evidence is diagnostic only; all admission thresholds above stay intact.
+  if(reasons.includes('SCALP_GEOMETRY_INVALID'))viabilityEvidence.rejectionEvidence=require('./decision-observability').grossRrRejection(op,viabilityEvidence.rewardRisk,stage);
+  return {valid:!reasons.length,reasons,rr,volume:v,viabilityEvidence};
 }
 function qualities(op,f,regime,c,now,v){
   const structureGood=structure(f,op.direction,op.setupTrace?.pullbackStartedAt,now),pace=v.pace||0;

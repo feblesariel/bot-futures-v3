@@ -1,5 +1,5 @@
 import {inputLimits,limitsText} from '../input-limits.mjs';
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
 import { useApiResource, useTrading } from "../trading-context";
 import { futuresFields, strategyField, strategyEntries, strategySections, strategyFlowHelp, rootSections, generalFields, policyPatch } from "../settings-schema";
@@ -53,6 +53,7 @@ export function PolicyField({
   limits,
   values,
 }) {
+  const controlId = useId();
   if (!meta) return null;
   const scale = meta.scale || 1,
     current =
@@ -61,6 +62,7 @@ export function PolicyField({
   const bounds=inputLimits(limits,values,scale),range=limitsText(bounds,meta.unit);
   return (
     <FormField
+      controlId={controlId}
       label={meta.label}
       description={meta.description}
       unit={meta.unit}
@@ -97,6 +99,7 @@ export function PolicyField({
       ) : (
         <div className="input-unit">
           <NumericInput
+            id={controlId}
             name={name}
             aria-label={meta.label}
             value={current ?? ""}
@@ -457,10 +460,18 @@ export function FuturesSettings({ connections }) {
       <Card
         title="Estrategias"
         description="Activá las estrategias y revisá sus parámetros."
+        className="strategy-settings-card"
       >
-        <p>Modelo: {draft.strategyModel === 'LOCAL_SCALP_V1' ? 'Scalping local experimental' : 'Intradía anterior'}. Los cambios se aplican sólo al guardar y a nuevas entradas.</p>
+        <p className="strategy-model-note">Modelo: <strong>{draft.strategyModel === 'LOCAL_SCALP_V1' ? 'Scalping local experimental' : 'Intradía anterior'}</strong>. Los cambios se aplican sólo al guardar y a nuevas entradas.</p>
         {draft.strategyModel !== 'LOCAL_SCALP_V1' && <Button disabled={disabled} onClick={()=>setDraft(p=>({...p,strategyModel:c.factoryPolicy.strategyModel,marginReservePct:c.factoryPolicy.marginReservePct,positionMarginTargetPct:c.factoryPolicy.positionMarginTargetPct,strategyPolicies:structuredClone(c.factoryPolicy.strategyPolicies)}))}>Preparar configuración scalping</Button>}
-        {draft.strategyModel === 'LOCAL_SCALP_V1' && <div className="form-grid">{[['marginReservePct','Reserva libre prudencial',15,30],['positionMarginTargetPct','Objetivo de margen por posición',20,35]].map(([key,label,min,max])=><PolicyField key={key} name={key} value={draft[key]} set={v=>set(key,v)} defaults={c.factoryPolicy[key]} meta={{label,description:'Selecciona leverage prudente sin aumentar riesgo ni nocional. Conserva los límites del perfil.',unit:'%'}} limits={{min,max}} disabled={disabled}/>)}</div>}
+        {draft.strategyModel === 'LOCAL_SCALP_V1' && <section className="strategy-margin" aria-labelledby="strategy-margin-title">
+          <h3 id="strategy-margin-title">Gestión del margen</h3>
+          <p className="strategy-margin-intro">Distribuyen el margen disponible. No son porcentajes de pérdida aceptada ni obligan a reservar o consumir ese margen por operación.</p>
+          <div className="form-grid">{[
+            ['marginReservePct','Reserva libre prudencial',15,30,'Porcentaje del capital que el sistema intenta mantener disponible.'],
+            ['positionMarginTargetPct','Objetivo de margen por posición',20,35,'Techo objetivo del margen reservado para cada posición, sujeto a Risk, leverage y capacidad de la cuenta.'],
+          ].map(([key,label,min,max,description])=><PolicyField key={key} name={key} value={draft[key]} set={v=>set(key,v)} defaults={c.factoryPolicy[key]} meta={{label,description,unit:'%'}} limits={{min,max}} disabled={disabled}/>)}</div>
+        </section>}
         <div className="strategy-list">
           {Object.entries(draft.strategyPolicies).map(([name, policy]) => (
             <AdvancedSection
@@ -468,7 +479,7 @@ export function FuturesSettings({ connections }) {
               description={policy.enabled ? "Habilitada" : "Desactivada"}
               key={name}
             >
-              {strategySections.map(([section, include]) => <section key={section}><h3>{section}</h3>{section === "Confirmación" && <p className="muted">{strategyFlowHelp[name]}</p>}{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Target: punto medio del rango. Se exige R:R bruto y neto mínimo de 1,5.</p>}<div className="form-grid">
+              {strategySections.map(([section, include]) => <section className="strategy-parameter-section" key={section}><h3>{section}</h3>{section === "Confirmación" && <p className="muted">{strategyFlowHelp[name]}</p>}{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Target: punto medio del rango. Se exige R:R bruto y neto mínimo de 1,5.</p>}<div className="form-grid">
                 {strategyEntries(name, policy, include)
                   .map(([key, value]) => (
                     <PolicyField
@@ -511,7 +522,7 @@ export function FuturesSettings({ connections }) {
         description="Calidad mínima y evidencia histórica"
       >
         <div className="form-grid">
-          {rootSections.learning.map(field)}
+          {rootSections.learning.filter(key=>draft.strategyModel!=='LOCAL_SCALP_V1'||!['regimeMinSeparationAtr','regimeMinEfficiency','regimeMinTimeframeEfficiency'].includes(key)).map(field)}
         </div>
         {c.factoryPolicy.scoreWeights && <p>Pesos de calidad: {Object.entries(c.factoryPolicy.scoreWeights).map(([name,weight]) => `${name} ${weight}`).join(" · ")}. Total 100.</p>}
       </AdvancedSection>

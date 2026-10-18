@@ -41,6 +41,24 @@ Object.assign(resultNames, {
   REJECTED_EXPOSURE: 'Límite de exposición',
   REJECTED_POST_FILL_RISK: 'Incidencia de riesgo después de la ejecución',
 });
+Object.assign(resultNames,{
+  SCALP_GEOMETRY_INVALID:'R:R bruto insuficiente o invalidación atravesada',
+  SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON:'Distancia del stop fuera del intervalo local',
+  SCALP_RECOVERY_OR_EXTENSION_INVALID:'Recuperación o distancia a EMA no vigente',
+  SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID:'Extensión o expansión de ruptura fuera del límite',
+  SCALP_PULLBACK_NOT_MATURE:'Corrección insuficiente o recuperación demasiado breve',
+  SCALP_LOCAL_STRUCTURE_MISSING:'Falta estructura local favorable',
+  SCALP_PRIOR_IMPULSE_MISSING:'Falta un impulso local previo suficiente',
+  SCALP_PARTICIPATION_INSUFFICIENT:'Participación insuficiente o todavía no fiable',
+  SCALP_TARGET_TOO_DISTANT:'Target demasiado distante para el horizonte local',
+  SCALP_CONTEXT_INCOMPLETE:'Datos locales incompletos',SCALP_CONTEXT_STALE:'Datos locales desactualizados',
+  SCALP_CLOSED_LOCAL_WINDOW_STALE:'Ventana de cierres locales desactualizada',SCALP_REGIME_CHANGED:'Cambió el régimen local',
+  SCALP_LOCAL_TREND_REQUIRED:'Falta una tendencia local operable',SCALP_LOCAL_DIRECTION_INVALID:'Dirección local incompatible',
+  SCALP_RECOVERY_EXPIRED:'Recuperación local vencida',SCALP_RANGE_CONTEXT_INVALID:'Contexto de reversión incompatible o vencido',
+  SCALP_RANGE_EXTREME_LOST:'El precio dejó la zona extrema del rango',SCALP_COMPRESSION_CHANGED:'Cambió el rango o su compresión',
+  MR_EXTREME_BREACHED_LOCAL_ANCHOR:'El extremo RSI atravesó la invalidación local',MR_RANGE_CHANGED:'Cambió el rango congelado',
+  SCALP_MICRO_QUALITY_OR_AGE:'Calidad o vigencia de la confirmación 1m insuficiente',
+});
 function stage(op) {
   if (op.status === 'EXECUTED') return 'ORDEN ENVIADA';
   if (op.status === 'EXPIRED') return 'EXPIRADA';
@@ -67,13 +85,14 @@ function evaluationPolicy(op) {
 }
 function summary(op, decisions = []) {
   const reason = terminalReason(op, decisions);
+  const localCode=String(reason||'').match(/\b(?:SCALP_[A-Z0-9_]+|MR_EXTREME_BREACHED_LOCAL_ANCHOR|MR_RANGE_CHANGED)\b/)?.[0];
   const confirmationLost = /confirmación vigente desapareció|Confirmación perdida/i.test(reason || '');
   const below = isActiveOpportunity(op) && op.decisionHistory?.lastEvaluation?.code === 'SCORE_BELOW_THRESHOLD' && observedScore(op) != null && number(evaluationPolicy(op)?.minScore) != null && observedScore(op) < number(evaluationPolicy(op)?.minScore);
   return { id: op.id, opportunityId: op.id, decisionId: decisions.at(-1)?.id || null, symbol: op.symbol, mode: op.mode, settlementAsset: op.settlementAsset, strategy: op.strategy, strategyName: strategyNames[op.strategy] || op.strategy, direction: op.direction,
     accountingGeneration: Number(op.decisionHistory?.accountingPeriod?.generation || 1),
     status: op.status, statusLabel: below ? 'En evaluación' : resultNames[op.status] || (isActiveOpportunity(op) ? 'En evaluación' : 'Descartada'), stage: stage(op), active: isActiveOpportunity(op), detectedAt: op.detectedAt, finalizedAt: isActiveOpportunity(op) ? null : op.finalizedAt, validUntil: op.validUntil, positionId: op.positionId,
     score: observedScore(op), scoreMin: number(evaluationPolicy(op)?.minScore),
-    humanReason: isActiveOpportunity(op) ? below ? 'Score insuficiente · continúa en evaluación' : 'En evaluación' : confirmationLost ? 'Confirmación perdida' : op.status === 'EXPIRED' && reason?.includes('no consiguió confirmación') ? 'No confirmó a tiempo' : resultNames[op.status] || reason || 'No disponible',
+    humanReason: isActiveOpportunity(op) ? below ? 'Score insuficiente · continúa en evaluación' : 'En evaluación' : resultNames[localCode] || (confirmationLost ? 'Confirmación perdida' : op.status === 'EXPIRED' && reason?.includes('no consiguió confirmación') ? 'No confirmó a tiempo' : resultNames[op.status] || reason || 'No disponible'),
   };
 }
 function checklist(op, timeline) {
@@ -115,6 +134,11 @@ function detail(op, decisions = [], candidateEvents = []) {
   }
   timeline.sort((a, b) => new Date(a.at) - new Date(b.at));
   const reason = terminalReason(op, decisions);
+  const terminalAt=history.terminal?.at?new Date(history.terminal.at).getTime():Infinity;
+  const observedEvent=stored.filter(event=>(!history.activeInstance||event.instance===history.activeInstance)&&event.evidence?.viabilityEvidence&&new Date(event.at).getTime()<=terminalAt)
+    .reduce((latest,event)=>!latest||Number(event.evidence.viabilityEvidence.at)>Number(latest.evidence.viabilityEvidence.at)?event:latest,null);
+  const failedObservation=observedEvent?.evidence.viabilityEvidence;
+  const rejectionObserved=observedEvent?.type==='CONFIRMATION_RESET'||observedEvent?.evidence.viabilityEvidenceSource==='REJECTION_OBSERVATION'||Boolean(failedObservation?.rejectionEvidence);
   data.conclusion = op.status === 'EXECUTED' ? 'La entrada se ejecutó y la oportunidad fue entregada a la gestión de la posición.'
     : data.active ? 'Futuros continúa evaluando esta oportunidad.'
     : op.status === 'EXPIRED' ? 'La oportunidad expiró sin abrir una posición.'
@@ -136,8 +160,8 @@ function detail(op, decisions = [], candidateEvents = []) {
     regime: { name: op.regime || null, confidence: number(op.features?.regimeEvidence?.quality ?? op.regimeConfidence), heuristic: true }, allocation: evaluatedAllocation ? op.portfolio : null,
     tickSize: op.features?.exchangeFilters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize || null,
     participation: number(op.features?.['5m']?.volumePaceNormalized),
-    technical: { code: history.terminal?.code || op.status, opportunityKey: op.opportunityKey, decisionIds: decisions.map(item => item.id), reasons: reason, candidateId: op.features?.meanReversionEvidence?.candidateId || null,viabilityEvidence:op.features?.viabilityEvidence||null,economicViability:op.features?.economicViability||null },
-    missingEvidence: stored.length ? [] : ['El historial anterior no registra todos los motivos de reset ni cada transición. No disponible la evidencia que no se persistió.'] };
+    technical: { code: history.terminal?.code || op.status, opportunityKey: op.opportunityKey, decisionIds: decisions.map(item => item.id), reasons: reason, candidateId: op.features?.meanReversionEvidence?.candidateId || null,viabilityEvidence:failedObservation||op.features?.viabilityEvidence||null,viabilityEvidenceSource:rejectionObserved?'REJECTION_OBSERVATION':'LAST_AVAILABLE_SNAPSHOT',economicViability:op.features?.economicViability||null },
+    missingEvidence: [...(stored.length ? [] : ['El historial anterior no registra todos los motivos de reset ni cada transición. No disponible la evidencia que no se persistió.']),...(!data.active&&/SCALP_/.test(reason||'')&&!rejectionObserved?['No se persistieron los valores exactos del descarte. La evidencia disponible corresponde a la última observación guardada.']:[])] };
 }
 function queryWhere(bot, query = {}) {
   const filter = query.status || 'active', scope = { mode: bot.mode, settlementAsset: bot.settlementAsset };

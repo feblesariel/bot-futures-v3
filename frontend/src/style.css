@@ -2146,6 +2146,40 @@ td:first-child {
 .opportunities-card th:last-child,.opportunity-actions-cell{text-align:right;width:100px}
 .opportunity-actions-cell .button{margin-left:auto}
 .opportunities-card .opportunity-tab-count{font-variant-numeric:tabular-nums}
+.strategy-settings-card .strategy-model-note{font-size:13px;line-height:1.7;margin:0 0 var(--space-5);color:#becddd}
+.strategy-settings-card .strategy-model-note strong{font-weight:500;color:var(--text)}
+.strategy-margin{padding:var(--space-4) 0 var(--space-5);margin-bottom:var(--space-5);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.strategy-margin h3{font-size:14px;line-height:1.5;margin:0 0 var(--space-2)}
+.strategy-margin-intro{max-width:80ch;margin:0 0 var(--space-5);font-size:12px;line-height:1.7;color:#becddd}
+.strategy-settings-card .form-grid{gap:28px var(--space-6)}
+.strategy-settings-card .form-field{gap:10px}
+.strategy-settings-card .form-field>label{line-height:1.5}
+.strategy-settings-card .field-help p,.strategy-settings-card .field-limits{margin:0}
+.strategy-settings-card .field-help p{color:#a8b8cd}
+.strategy-settings-card .strategy-list{gap:var(--space-4)}
+.strategy-list .advanced-section>summary{padding:20px 24px;min-height:80px}
+.strategy-list .advanced-section>summary>span:first-child{min-width:0;flex:1;line-height:1.5;overflow-wrap:anywhere}
+.strategy-list .advanced-section>summary small{margin-top:var(--space-2);line-height:1.5}
+.strategy-list .advanced-section>summary>.advanced-toggle{flex:0 0 24px;width:24px;height:24px;display:grid;place-items:center;font-size:0;transform:none}
+.strategy-list .advanced-section[open]>summary>.advanced-toggle{transform:none}
+.strategy-list .advanced-toggle:after{content:'+';font-size:20px;line-height:1;color:#a8b8cd}
+.strategy-list details[open]>summary>.advanced-toggle:after{content:'−'}
+.strategy-list .advanced-body{padding:var(--space-5);gap:28px;border-top:1px solid var(--border)}
+.strategy-parameter-section{min-width:0}
+.strategy-parameter-section+section{border-top:1px solid var(--border);padding-top:var(--space-5)}
+.strategy-parameter-section h3{font-size:13px;line-height:1.5;margin:0 0 var(--space-4)}
+.strategy-parameter-section>p{font-size:12px;line-height:1.7;margin:0 0 var(--space-4)}
+.opportunities-card .empty-state{padding:var(--space-4) var(--space-2);gap:var(--space-3)}
+.opportunities-card .empty-state h3{margin:0;font-size:14px;line-height:1.5}
+.opportunities-card .empty-state p{max-width:78ch;margin:0;line-height:1.7}
+.opportunities-card .empty-state .button{margin-top:var(--space-1)}
+.opportunities-card .opportunity-reason{display:block;max-width:38ch;line-height:1.6;margin-top:var(--space-1);white-space:normal;color:#a8b8cd}
+@media(max-width:600px){
+  .strategy-list .advanced-section>summary{padding:18px 16px}
+  .strategy-list .advanced-body{padding:20px 16px}
+  .strategy-settings-card .form-grid{gap:var(--space-5)}
+  .strategy-margin-intro{max-width:none}
+}
 @media(min-width:541px){
   .opportunities-card td{padding-top:var(--space-3);padding-bottom:var(--space-3)}
   .opportunities-card td:nth-child(4){white-space:normal}

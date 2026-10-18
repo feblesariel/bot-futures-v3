@@ -26,6 +26,7 @@ const reasonCodes = {
   'Reversión del precio no demostrada': 'PRICE_RECOVERY_LOST', 'Participación prácticamente ausente': 'VOLUME_CONDITION_LOST', 'Candidato RSI no vigente': 'RSI_CANDIDATE_NOT_VALID',
   'Recovery RSI perdió su trail': 'RSI_RECOVERY_LOST', 'Extremo escapó del rango': 'PRICE_OUTSIDE_RANGE',
 };
+for(const code of ['SCALP_CONTEXT_INCOMPLETE','SCALP_CONTEXT_STALE','SCALP_CLOSED_LOCAL_WINDOW_STALE','SCALP_REGIME_CHANGED','SCALP_GEOMETRY_INVALID','SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON','SCALP_TARGET_TOO_DISTANT','SCALP_PARTICIPATION_INSUFFICIENT','SCALP_LOCAL_TREND_REQUIRED','SCALP_LOCAL_STRUCTURE_MISSING','SCALP_PRIOR_IMPULSE_MISSING','SCALP_PULLBACK_NOT_MATURE','SCALP_RECOVERY_EXPIRED','SCALP_RECOVERY_OR_EXTENSION_INVALID','SCALP_RANGE_CONTEXT_INVALID','MR_EXTREME_BREACHED_LOCAL_ANCHOR','MR_RANGE_CHANGED','SCALP_RANGE_EXTREME_LOST','SCALP_LOCAL_DIRECTION_INVALID','SCALP_COMPRESSION_CHANGED','SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID','SCALP_MICRO_QUALITY_OR_AGE'])reasonCodes[code]=code;
 function grossRrRejection(op, input, stage) {
   return JSON.parse(JSON.stringify({
     stage, reason: 'REWARD_RISK_LOST', observedAt: new Date(input.observedAt).toISOString(),
@@ -54,7 +55,8 @@ function netEconomicsRejection(op, evidence, reason, stage = 'ENTRY_ADMISSION') 
 function failureEvidence(reason, previous, features, policy, now, viabilityEvidence) {
   const m = features?.['5m'], old = previous.featuresSnapshot?.['5m'], c = policy.strategyPolicies?.[previous.strategy] || {};
   const result = { code: reasonCodes[reason] || 'SETUP_CONDITION_LOST', reason };
-  if (result.code === 'REWARD_RISK_LOST' && viabilityEvidence?.rejectionEvidence) result.rejectionEvidence = viabilityEvidence.rejectionEvidence;
+  if (['REWARD_RISK_LOST','SCALP_GEOMETRY_INVALID'].includes(result.code) && viabilityEvidence?.rejectionEvidence) result.rejectionEvidence = viabilityEvidence.rejectionEvidence;
+  if(result.code==='SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON')Object.assign(result,{currentValue:viabilityEvidence?.setup?.stopAtr5m,requiredValue:{minimum:c.minLocalStopAtr,maximum:c.maxLocalStopAtr},unit:'ATR5m'});
   if(result.code.startsWith('PULLBACK_LOCAL_')||['PULLBACK_STRUCTURE_AMBIGUOUS','PULLBACK_STRUCTURE_CONTRARY'].includes(result.code))Object.assign(result,{currentValue:{ema20Slope15m:features?.['15m']?.ema20Slope,lowerHigh:features?.['15m']?.lowerHigh,higherLow:features?.['15m']?.higherLow},contextObservedAt:features?.['15m']?.observedAt??now});
   if (result.code === 'RSI_RECOVERY_LOST' && previous.meanReversionEvidence && m) {
     const e = previous.meanReversionEvidence;
