@@ -86,11 +86,11 @@ function episodeResetReason(record, strategies, result, features, now = Date.now
   if (outcome?.direction && outcome.direction !== record.direction) return 'CONTEXT_DIRECTION_LOST';
   if (outcome?.reason?.includes('Invalidación atravesada')) return 'STRUCTURE_INVALIDATED';
   if (record.strategy === 'TREND_PULLBACK') {
-    if(outcome?.reason?.includes('Recovery de pullback vencida o timestamp inválido'))return 'PULLBACK_RECOVERY_EXPIRED';
+    if(outcome?.reason?.includes('Recovery de pullback vencida o timestamp inválido')||outcome?.reason?.includes('SCALP_RECOVERY_EXPIRED'))return 'PULLBACK_RECOVERY_EXPIRED';
     const trace = strategies.pullbackTrace?.states.get(record.symbol), stored = record.decisionHistory?.episode?.structure || episodeStructure(record);
     if (!trace || trace.direction !== record.direction || trace.trendDetectedAt !== stored.trend || trace.pullbackStartedAt !== stored.pullback) return 'STRATEGY_EPISODE_RESET';
   } else if (record.strategy === 'BREAKOUT') {
-    const s = features?.['15m'];
+    const s = record.features?.localSetup?.model===require('./scalping').MODEL?features?.['5mClosed']?.local:features?.['15m'];
     if (s && !sameEpisodeStructure(record, { strategy: record.strategy, regime: record.regime, breakoutEvidence: { level: record.direction === 'LONG' ? s.rangeHigh : s.rangeLow, rangeHigh: s.rangeHigh, rangeLow: s.rangeLow }, featuresSnapshot: record.features })) return 'BREAKOUT_LEVEL_CHANGED';
   } else if (record.strategy === 'MEAN_REVERSION') {
     const state = strategies.contexts?.get(record.symbol), stored = record.decisionHistory?.episode?.structure || episodeStructure(record);
@@ -121,7 +121,7 @@ function appendStatus(history = {}, status, at, extra = {}) {
   return { ...history, items };
 }
 function policyEvidence(policy, strategy) {
-  const keys = ['minScore','minRiskReward','liveFeeEstimatePct','paperFeePct', 'opportunityTtlMinutes', 'maxSpreadPct', 'maxFundingAbs', 'symbolCooldownMinutes', 'maxOpenPositions', 'maxRiskPerTradePct', 'maxTotalOpenRiskPct', 'maxDirectionalRiskPct', 'maxStrategyRiskPct', 'maxCorrelatedRiskPct', 'correlationThreshold', 'minimumEffectiveRiskFraction', 'maxLeverage'];
+  const keys = ['strategyModel','marginReservePct','positionMarginTargetPct','minScore','minRiskReward','liveFeeEstimatePct','paperFeePct', 'opportunityTtlMinutes', 'maxSpreadPct', 'maxFundingAbs', 'symbolCooldownMinutes', 'maxOpenPositions', 'maxRiskPerTradePct', 'maxTotalOpenRiskPct', 'maxDirectionalRiskPct', 'maxStrategyRiskPct', 'maxCorrelatedRiskPct', 'correlationThreshold', 'minimumEffectiveRiskFraction', 'maxLeverage'];
   return { ...Object.fromEntries(keys.filter(key => policy[key] !== undefined).map(key => [key, policy[key]])), minScore:require('./policy').strategyMinScore(policy,strategy), globalMinScore:policy.minScore,policyFingerprint:policy.policyFingerprint,scoreWeights:policy.scoreWeights,strategy: { ...(policy.strategyPolicies?.[strategy] || {}) } };
 }
 module.exports = { ACTIVE_OPPORTUNITY_STATUSES, isActiveOpportunity, subscriptionSymbols, activeOpportunityWhere, appendLifecycle, appendStatus, policyEvidence, identity, isTerminal, episodeStructure, canonicalStructure, episodeKey, permitsNewEpisode, sameEpisodeStructure, transientReset, transientRejection, episodeResetReason };

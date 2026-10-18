@@ -37,6 +37,8 @@ const runnerLimits={safetyTargetR:{minField:'targetR',max:20},partialAtR:{exclus
 const strategyBounds = [['minScore',1,100],['recoveryFreshnessMinutes',1,60],['minParticipationRatio',.05,1],['confirmationSeconds',1,300],['minVolumePaceElapsedSeconds',30,300],['minPullbackDepthAtr',.1,5],['minPullbackDurationSeconds',1,3600],['minAtrExpansionRatio',.1,5],['minBodyToRange',.1,1],['minCloseLocation',.5,1]];
 const strategyExitLimits={targetR:{exclusiveMinimum:1},stopAtrBuffer:{exclusiveMinimum:0},partialFraction:{exclusiveMinimum:0,exclusiveMaximum:1},timeStopHours:{exclusiveMinimum:0},maxHoldingHours:{min:0,max:24}};
 const strategyLimits={...Object.fromEntries(strategyBounds.map(([field,min,max])=>[field,{min,max}])),...strategyExitLimits,viabilityCloseLocation:{min:.25,maxField:'minCloseLocation',maxFieldExclusive:true},minExtensionAtr:{min:.15,maxField:'maxExtensionAtr'},maxRangePositionLong:{exclusiveMinimum:0,max:.4},minRangePositionShort:{min:.6,exclusiveMaximum:1},pullbackAtr:{exclusiveMinimum:0},maxExtensionAtr:{exclusiveMinimum:0}};
+const scalpBounds=[['timeStopMinutes',5,45],['maxHoldingMinutes',10,60],['continuationReviewMinutes',5,20],['continuationMinMfeR',.25,1],['localStopBufferAtr',.05,.5],['minLocalStopAtr',.2,1],['maxLocalStopAtr',.5,2],['maxTargetAtr5m',1,4],['microMinBodyRatio',.2,.8],['microMinCloseLocation',.55,.95],['microMinRangeAtr',.05,.5],['microMaxRangeAtr',.5,2],['microMinVolumeRatio',.2,2],['microMaxAgeSeconds',15,120]];
+Object.assign(strategyLimits,Object.fromEntries(scalpBounds.map(([field,min,max])=>[field,{min,max}])),{minLocalPullbackAtr:{min:.4,max:1.5},partialAtR:{min:0}});
 function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
   const issues = [];
   const issue=(field,message)=>issues.push({field,message,rule:'STRATEGIC_POLICY'});
@@ -44,7 +46,23 @@ function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
   {
     for(const field of ['regimeMinSeparationAtr','regimeMinEfficiency'])if(!Number.isFinite(Number(policy[field]))||Number(policy[field])<contextBounds.min||Number(policy[field])>contextBounds.max)issue(field,'Calidad mínima de régimen fuera de rango 0–1.');
     if(typeof policy.learningConfidenceAware!=='boolean')issue('learningConfidenceAware','Debe ser booleano.');
+    if(policy.strategyModel!=null&&policy.strategyModel!==require('./scalping').MODEL)issue('strategyModel','Modelo experimental desconocido.');
+    const scalp=require('./scalping').enabled(policy);
+    if(scalp)for(const [field,min,max] of [['marginReservePct',15,30],['positionMarginTargetPct',20,35]])if(typeof policy[field]!=='number'||!Number.isFinite(policy[field])||policy[field]<min||policy[field]>max)issue(field,'Reserva/concentración prudencial inválida.');
     for(const [name,c] of Object.entries(policy.strategyPolicies||{})){
+      if(scalp){
+        for(const [field,min,max]of scalpBounds)if(typeof c[field]!=='number'||!Number.isFinite(c[field])||c[field]<min||c[field]>max)issue(name+'.'+field,`${field} fuera de rango ${min}–${max}.`);
+        if(c.timeStopMinutes>c.maxHoldingMinutes||c.continuationReviewMinutes>c.timeStopMinutes||c.minLocalStopAtr>c.maxLocalStopAtr||c.microMinRangeAtr>c.microMaxRangeAtr)issue(name,'Plazos o geometría local incompatibles.');
+        if(c.partialAtR<0||!Number.isFinite(c.partialAtR))issue(name+'.partialAtR','Use 0 para salida completa o un R positivo.');
+        if(c.trailingTimeframe!=='5m'||c.exitMode!=='HARD_TARGET')issue(name,'Scalping requiere trailing local 5m y target nativo final.');
+        if(c.trailingMode!=='ATR'||c.confirmationMode!=='PERSISTENCE')issue(name,'Scalping evalúa el precio actual, CLOSED 1m y trailing ATR5m.');
+        for(const field of ['targetR','partialFraction','breakEvenAtR','trailingAtR','trailingAtr'])if(c[field]!=null&&(!Number.isFinite(c[field])||c[field]<=0||(field==='partialFraction'&&c[field]>=1)))issue(name+'.'+field,'Parámetro de salida inválido.');
+        if(c.partialAtR===0&&c.breakEvenAfterPartial===true)issue(name+'.breakEvenAfterPartial','Sin parcial no puede exigirse su confirmación para BE.');
+        const specific=name==='BREAKOUT'?[['maxCompression',.3,1.2],['maxExtensionAtr',.15,1.5]]:name==='MEAN_REVERSION'?[['extremeValidityMinutes',1,30]]:[];
+        for(const [field,min,max]of specific)if(typeof c[field]!=='number'||!Number.isFinite(c[field])||c[field]<min||c[field]>max)issue(name+'.'+field,`${field} fuera de rango ${min}–${max}.`);
+        if(name==='TREND_PULLBACK'&&!(c.minLocalPullbackAtr>=.4&&c.minLocalPullbackAtr<=1.5))issue(name+'.minLocalPullbackAtr','Profundidad local fuera de rango 0.4–1.5.');
+        if(name==='TREND_PULLBACK'&&c.minPullbackDurationSeconds<90)issue(name+'.minPullbackDurationSeconds','Pullback local requiere al menos 90 segundos observados.');
+      }
       if(c.breakEvenAfterPartial!=null&&typeof c.breakEvenAfterPartial!=='boolean')issue(name+'.breakEvenAfterPartial','Debe ser booleano.');
       if(c.maxHoldingHours!=null&&(!Number.isFinite(Number(c.maxHoldingHours))||typeof c.maxHoldingHours==='boolean'||c.maxHoldingHours===''||Number(c.maxHoldingHours)<0||Number(c.maxHoldingHours)>24||Number(c.maxHoldingHours)>0&&Number(c.maxHoldingHours)<Number(c.timeStopHours)))issue(name+'.maxHoldingHours','El máximo debe ser 0 (sin límite) o estar entre timeStopHours y 24 horas.');
       if(name==='TREND_PULLBACK'&&c.recoveryFreshnessMinutes==null)issue(name+'.recoveryFreshnessMinutes','La recuperación requiere una vigencia máxima explícita.');

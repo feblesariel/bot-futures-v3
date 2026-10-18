@@ -1,6 +1,8 @@
 const db = require("../models");
 const { improvedStop, breakEvenApplied, breakEvenEligible } = require('./stop-improvement');
 const n = (value) => Number(value || 0);
+const holdingLimitMs=rules=>Object.hasOwn(rules,'maxHoldingMinutes')?n(rules.maxHoldingMinutes)*60000:n(rules.maxHoldingHours)*3600000;
+const entryAt=(position,rules)=>Object.hasOwn(rules,'maxHoldingMinutes')?Date.parse(position.thesis?.entryFilledAt||position.openedAt):new Date(position.openedAt).getTime();
 function stopCloseReason(position) {
   const last = position.exitState?.stopUpdates?.at(-1)?.reason || '';
   if (last.includes('TRAILING')) return 'TRAILING_STOP';
@@ -112,6 +114,7 @@ class ExitManager {
     for(const point of this.observedPositions.values()){
       const p=point.position;
       if(p.symbol!==symbol||p.status==='CLOSED'||p.exitState?.excursion?.frozenAt||at<=point.filledAt||observedAt<=point.filledAt||at<=point.lastAt)continue;
+      if(at-(point.lastAt||point.filledAt)>staleMs)point.continuationCoverageLost=true;
       point.lastAt=at;
       const unit=Math.abs(n(p.entryPrice)-n(p.stopPrice));
       if(!(unit>0))continue;
@@ -301,7 +304,17 @@ class ExitManager {
     );
     return true;
   }
-  trailingPrice(position, rules, high, low, r, currentFeatures = null) {
+  trailingPrice(position, rules, high, low, r, currentFeatures = null, now=Date.now()) {
+    if(rules.trailingTimeframe==='5m'){
+      const f=currentFeatures?.['5m'];if(!f||!Number.isFinite(f.atr)||!Number.isFinite(f.lastUpdated)||now-f.lastUpdated<0||now-f.lastUpdated>60000)return n(position.currentStop);
+      const contract=require('./algorithm-contract'),attempt=this.observedPositions.get(position.id)?.trailingAttemptAt,
+        confirmed=Date.parse(position.exitState?.stopUpdates?.at(-1)?.at||'');
+      if([attempt,confirmed].some(at=>Number.isFinite(at)&&(now<at||now-at<contract.localTrailingMinIntervalMs)))return n(position.currentStop);
+      const proposed=position.side==='LONG'?high-f.atr*n(rules.trailingAtr):low+f.atr*n(rules.trailingAtr);
+      const noise=Math.max(f.atr*.2,n(position.thesis?.opportunity?.spreadPct)/100*f.close*2);
+      const improvement=(proposed-n(position.currentStop))*(position.side==='LONG'?1:-1),minimum=Math.max(f.atr*contract.localTrailingMinImprovementAtr,2*Number(require('./stop-improvement').stopTick(position)));
+      return Math.abs(f.close-proposed)<noise||improvement<minimum?n(position.currentStop):proposed;
+    }
     const atr = n(
         currentFeatures?.['15m']?.atr || position.thesis?.opportunity?.featuresSnapshot?.["15m"]?.atr ||
           position.thesis?.opportunity?.features?.["15m"]?.atr,
@@ -337,7 +350,7 @@ class ExitManager {
     let reason=null;
     if(!this.runnerReady(position,rules))reason='NOT_RUNNER_READY';
     else if(rules.trailingMode==='SWING'&&!features?.['15m'])reason='STRUCTURE_UNAVAILABLE';
-    const next=reason?null:this.trailingPrice(position,rules,high,low,r,features);
+    const next=reason?null:this.trailingPrice(position,rules,high,low,r,features,now);
     if(!reason&&!Number.isFinite(next))reason='STRUCTURE_UNAVAILABLE';
     if(!reason&&improvedStop(position,next)===null)reason='NOT_IMPROVEMENT';
     const mark=this.markObservation(position.symbol,now);
@@ -408,12 +421,27 @@ class ExitManager {
       save(await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE}),{transaction}));
   }
   timeStopDue(position, rules, r, now) {
-    const age = now - new Date(position.openedAt).getTime();
+    const age = now - entryAt(position,rules),limit=holdingLimitMs(rules);
     // Read only this position's snapshot. Legacy rows have no absolute cap.
     return Number.isFinite(age) && age >= 0 && (
-      Number(rules.maxHoldingHours) > 0 && age > Number(rules.maxHoldingHours) * 3600000 ||
-      Number(rules.timeStopHours) > 0 && age > Number(rules.timeStopHours) * 3600000 && r < 0.25
+      limit > 0 && age > limit ||
+      (Object.hasOwn(rules,'timeStopMinutes')?n(rules.timeStopMinutes)*60000:n(rules.timeStopHours)*3600000)>0 &&
+      age > (Object.hasOwn(rules,'timeStopMinutes')?n(rules.timeStopMinutes)*60000:n(rules.timeStopHours)*3600000) && r < 0.25
     );
+  }
+  localExitReason(position,rules,r,excursion,features,now){
+    if(!Object.hasOwn(rules,'maxHoldingMinutes'))return null;
+    const filled=entryAt(position,rules),age=now-filled,m=features?.['5m'];
+    if(!Number.isFinite(filled)||age<0||!m||!Number.isFinite(m.lastUpdated)||now-m.lastUpdated<0||now-m.lastUpdated>60000)return null;
+    const candles=(features.microCandles||[]).filter(c=>c.closed===true&&c.openTime>=filled&&c.closeTime===c.openTime+60000&&c.closeTime<=now&&c.eventTime>=c.closeTime&&c.eventTime<=now&&c.receivedAt>=c.closeTime&&c.receivedAt<=now&&now-c.receivedAt<=120000&&Number.isFinite(c.close)).slice(-2);
+    const e=position.thesis?.opportunity?.localSetup||position.thesis?.opportunity?.featuresSnapshot?.localSetup,sign=position.side==='LONG'?1:-1;
+    if(e&&candles.length===2&&candles.every(c=>(c.close-e.invalidationLevel)*sign<0)&&(m.close-m.ema20)*sign<0&&m.roc5*sign<0)return 'THESIS_INVALIDATED';
+    // Recovery cannot prove absence of progress while the backend was offline.
+    // Only an observation session started near the confirmed fill can use MFE
+    // to exit early. The explicit stagnation/holding timers still use current R.
+    const observer=this.observedPositions.get(position.id),observedFromEntry=observer&&observer.filledAt-filled<=5000&&!observer.continuationCoverageLost;
+    if(observedFromEntry&&age>n(rules.continuationReviewMinutes)*60000&&(excursion.maxMfeR||0)<n(rules.continuationMinMfeR)&&r<0)return 'NO_CONTINUATION';
+    return null;
   }
   async onPrice(symbol, price, now = Date.now(), currentFeatures = null, executionContext = null, recoveryCandle = null) {
     if (this.busy.has(symbol)) return;
@@ -462,6 +490,7 @@ class ExitManager {
         position.set(values);
         const observed=this.observedPositions.get(position.id);
         const prior=observed?.excursion||cached?.excursion||position.exitState?.excursion;
+        if(observed&&now-(prior?.lastAt||observed.filledAt)>require('../config').staleMs)observed.continuationCoverageLost=true;
         const excursion=require('./trade-analytics').observeExcursion(prior,{price:n(price),entry,stop:n(position.stopPrice),openedAt:observed?.entryAt??new Date(position.openedAt).getTime(),at:Number(recoveryCandle?.eventTime??now),partial:position.partialTaken,target:n(position.targetPrice)});
         if(observed)observed.excursion=excursion;
         const acquiredR=Math.max(r,excursion.maxMfeR||0);
@@ -478,8 +507,8 @@ class ExitManager {
             {},
           stop = n(position.currentStop) || n(position.stopPrice),
           target = n(position.targetPrice);
-        const maxHoldingReached = Number(rules.maxHoldingHours) > 0 &&
-          now - new Date(position.openedAt).getTime() > Number(rules.maxHoldingHours) * 3600000;
+        const maxHoldingReached = holdingLimitMs(rules)>0&&now-entryAt(position,rules)>holdingLimitMs(rules);
+        const localExit=this.localExitReason(position,rules,r,excursion,currentFeatures,now);
         if (position.mode === "PAPER") {
           const mark=this.markObservation(symbol,now);
           if (position.exitState?.protectionTrigger || mark && mark.eventTime>observed.filledAt && (long ? mark.price <= stop : mark.price >= stop)) {
@@ -494,9 +523,9 @@ class ExitManager {
             await this.onClosed(position, new Date());
             continue;
           }
-          if (maxHoldingReached) {
+          if (maxHoldingReached||localExit) {
             await this.flush(position);
-            if (await this.execution.closePaper(position, price, "TIME_STOP", 1, executionContext))
+            if (await this.execution.closePaper(position, price, localExit||"TIME_STOP", 1, executionContext))
               await this.onClosed(position, new Date());
             continue;
           }
@@ -525,13 +554,16 @@ class ExitManager {
           }
           if(rules.trailingAtR&&acquiredR>=n(rules.trailingAtR))this.observeTrailingCandidate(position,rules,values.highestPrice,values.lowestPrice,r,currentFeatures,now);
           if (rules.trailingAtR && acquiredR >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
-            const next = this.trailingPrice(position, rules, values.highestPrice, values.lowestPrice, r, currentFeatures);
+            const next = this.trailingPrice(position, rules, values.highestPrice, values.lowestPrice, r, currentFeatures, now);
             if (Number.isFinite(next))
+            {
+              if(rules.trailingTimeframe==='5m'&&improvedStop(position,next)!==null&&observed)observed.trailingAttemptAt=now;
               await this.updatePaperStop(
                 position,
                 next,
                 `${rules.trailingMode || "ATR"}_TRAILING`,
               );
+            }
           }
           if (this.timeStopDue(position, rules, r, now)) {
             await this.flush(position);
@@ -541,9 +573,9 @@ class ExitManager {
         } else {
           // Binance owns hard SL/TP. Advanced exits modify only positions created
           // by V3 and every action is confirmed through ExecutionService REST.
-          if (maxHoldingReached) {
+          if (maxHoldingReached||localExit) {
             await this.flush(position);
-            await this.execution.closeLive(position, "TIME_STOP");
+            await this.execution.closeLive(position, localExit||"TIME_STOP");
             continue;
           }
           if (
@@ -581,9 +613,10 @@ class ExitManager {
           if (!position || position.status!=='OPEN_PROTECTED') continue;
           if(rules.trailingAtR&&acquiredR>=n(rules.trailingAtR))this.observeTrailingCandidate(position,rules,values.highestPrice,values.lowestPrice,r,currentFeatures,now);
           if (rules.trailingAtR && acquiredR >= n(rules.trailingAtR) && this.runnerReady(position,rules)) {
-            const next = this.trailingPrice(position, rules, values.highestPrice, values.lowestPrice, r, currentFeatures);
+            const next = this.trailingPrice(position, rules, values.highestPrice, values.lowestPrice, r, currentFeatures, now);
             const confirmedStop = n(position.currentStop);
             if (long ? next > confirmedStop : next < confirmedStop) {
+              if(rules.trailingTimeframe==='5m'&&observed)observed.trailingAttemptAt=now;
               try {await this.execution.replaceLiveStop(position, next, `${rules.trailingMode || 'ATR'}_TRAILING`);}
               catch(error){if(error.code!=='INVALID_STOP_IMPROVEMENT'||!error.retryableStopImprovement)throw error;}
             }

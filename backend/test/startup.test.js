@@ -201,7 +201,7 @@ require('./helpers').runIsolatedSuites({
         }
         assert.equal(futures.revision, 3);
         const {factoryPolicy,mergePolicy,policyFingerprint}=require('../src/services/policy'),factory=factoryPolicy();
-        const settingsPatch={topN:100,watchN:25,strategyPolicies:{...factory.strategyPolicies,TREND_PULLBACK:{...factory.strategyPolicies.TREND_PULLBACK,minScore:61}}};
+        const settingsPatch={strategyModel:factory.strategyModel,marginReservePct:factory.marginReservePct,positionMarginTargetPct:factory.positionMarginTargetPct,topN:100,watchN:25,strategyPolicies:{...factory.strategyPolicies,TREND_PULLBACK:{...factory.strategyPolicies.TREND_PULLBACK,minScore:61}}};
         for(const state of ['RUNNING','DEGRADED']){futures.state=state;const denied=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:settingsPatch})});assert.equal(denied.status,409);assert.equal(futures.policy.strategyPolicies.TREND_PULLBACK.minScore,54);}
         futures.state='STOPPED';const beforePolicy=structuredClone(futures.policy);
         const upgraded=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:settingsPatch})});assert.equal(upgraded.status,200);const savedPolicy=(await upgraded.json()).policy;
@@ -212,7 +212,7 @@ require('./helpers').runIsolatedSuites({
           assert.equal(futures.policy.topN,100);assert.equal(futures.policy.watchN,25);
         }
         for(const key of ['allocatedCapital','riskProfile','maxRiskPerTradePct','maxLeverage','maxOpenPositions','maxTotalOpenRiskPct','maxDailyLossPct','maxWeeklyLossPct','maxDrawdownPct','minimumSampleSize','learningWindowTrades','learningHalfLifeDays'])assert.equal(savedPolicy[key],beforePolicy[key],key);
-        assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,61);assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,10);assert.equal(futures.paperBalance,1000);
+        assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,61);assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,4);assert.equal(futures.paperBalance,1000);
         // Exercise the UI mapping through the real config route; persistence is synthetic.
         const settingsSource=fs.readFileSync(path.resolve(__dirname,'../../frontend/src/settings-schema.js'),'utf8');
         const {policyPatch}=await import(`data:text/javascript;base64,${Buffer.from(settingsSource).toString('base64')}`);

@@ -148,10 +148,11 @@ defaults.strategyPolicies=strategyDefaults;defaults.exitRules=strategyDefaults;d
 const strategyMinScore=(policy,strategy)=>Number(policy.strategyPolicies?.[strategy]?.minScore??policy.minScore);
 function policyFingerprint(policy,algorithmContract=require('./algorithm-contract')){const {policyFingerprint:ignored,algorithmContract:ignoredContract,shadowFlow:ignoredShadow,...values}=policy;return require('./score-snapshot').fingerprint({policy:values,algorithmContract});}
 function mergePolicy(policy={}){
-  const merged={...defaults,...policy,scoreWeights:SCORE_WEIGHTS,strategyPolicies:{}};
+  const scalp=require('./scalping'),isScalp=scalp.enabled(policy);
+  const merged={...defaults,...(isScalp?{marginReservePct:20,positionMarginTargetPct:30}:{}),...policy,scoreWeights:isScalp?scalp.weights:SCORE_WEIGHTS,strategyPolicies:{}};
   for(const [name,value] of Object.entries(strategyDefaults)){
     const saved=policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{};
-    merged.strategyPolicies[name]={...value,...saved};
+    merged.strategyPolicies[name]={...value,...(isScalp?scalp.overrides[name]:{}),...saved};
     // An explicitly stored exit policy predating these fields must opt in.
     // Factory defaults include both; raw position snapshots are never merged.
     if(Object.hasOwn(saved,'timeStopHours')&&!Object.hasOwn(saved,'maxHoldingHours'))merged.strategyPolicies[name].maxHoldingHours=0;
@@ -161,5 +162,5 @@ function mergePolicy(policy={}){
   delete merged.strategyPolicies.MEAN_REVERSION.weakTrendAllowed;delete merged.correlationScorePenalty;
   merged.exitRules=merged.strategyPolicies;merged.algorithmContract=require('./algorithm-contract');merged.policyFingerprint=policyFingerprint(merged);return merged;
 }
-function factoryPolicy(){return mergePolicy({...structuredClone(defaults),...require('./risk-profiles').presets[defaults.riskProfile],reinvestmentMode:defaults.autoCompound?'AUTOMATIC':'OFF'});}
+function factoryPolicy(){return mergePolicy(require('./scalping').adopt({...structuredClone(defaults),...require('./risk-profiles').presets[defaults.riskProfile],reinvestmentMode:defaults.autoCompound?'AUTOMATIC':'OFF'}));}
 module.exports={defaults,strategyDefaults,mergePolicy,factoryPolicy,SCORE_WEIGHTS,strategyMinScore,policyFingerprint};

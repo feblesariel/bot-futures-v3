@@ -22,13 +22,29 @@ function economicViability(op, policy, {mode='LIVE',quantity=1,liquidity,feeEsti
   let fee;try{fee=liveFeeEstimate(null,policy.liveFeeEstimatePct,now);if(feeEstimate?.ratePct>fee.ratePct)fee={...fee,...feeEstimate};}catch{return {accepted:false,reason:'ECONOMIC_COST_EVIDENCE_INVALID',evidence:{at:now,mode}};}
   const projection=mode==='PAPER'?require('./paper-costs').projectedPaperFill({...op,executionLiquidity:liquidity||op.executionLiquidity},policy):null;
   const entry=fillPrice??projection?.entry??(liquidity?.accepted&&Number.isFinite(liquidity.expectedPrice)&&liquidity.expectedPrice>0?liquidity.expectedPrice:reference);
-  const reserve=require('./paper-costs').exitSlippageReserve(op,policy,qty,now);
-  const initialRiskUsd=(entry-stop)*sign*qty,grossTargetProfitUsd=(target-entry)*sign*qty,grossRiskReward=grossTargetProfitUsd/initialRiskUsd;
-  const expectedEntryFeeUsd=entryCommission??entry*qty*n(fee.ratePct)/100,expectedExitFeeUsd=target*qty*n(fee.ratePct)/100;
+  let reserve=require('./paper-costs').exitSlippageReserve(op,policy,qty,now);
+  const rules=policy.strategyPolicies?.[op.strategy]||{},wholePlan=require('./scalping').enabled(policy),fraction=wholePlan&&Number(rules.partialAtR)>0?Number(rules.partialFraction):0;
+  if(wholePlan&&(!Number.isFinite(fraction)||fraction<0||fraction>=1))return {accepted:false,reason:'ECONOMIC_EXIT_PLAN_INVALID',evidence:{at:now,mode}};
+  const unit=(entry-stop)*sign,initialRiskUsd=unit*qty,partialPrice=entry+sign*unit*Number(rules.partialAtR||0);
+  if(wholePlan&&fraction>0&&(target-partialPrice)*sign<=0)return {accepted:false,reason:'ECONOMIC_EXIT_PLAN_INVALID',evidence:{at:now,mode}};
+  const finalGrossTargetProfitUsd=(target-entry)*sign*qty;
+  const exitLegs=wholePlan?[...(fraction>0?[{kind:'PARTIAL',price:partialPrice,quantity:qty*fraction}]:[]),{kind:'FINAL',price:target,quantity:qty*(1-fraction)}].map(leg=>({...leg,estimatedFeeUsd:leg.price*leg.quantity*n(fee.ratePct)/100,
+    slippage:require('./paper-costs').exitSlippageReserve({...op,referenceTarget:leg.price},policy,leg.quantity,now)})):null;
+  if(wholePlan)reserve={...reserve,value:exitLegs.reduce((s,leg)=>s+leg.slippage.value,0),allocation:'PER_LEG_PRICE_AND_QUANTITY'};
+  const grossTargetProfitUsd=wholePlan?((partialPrice-entry)*sign*qty*fraction+(target-entry)*sign*qty*(1-fraction)):finalGrossTargetProfitUsd,grossRiskReward=grossTargetProfitUsd/initialRiskUsd;
+  const expectedEntryFeeUsd=entryCommission??entry*qty*n(fee.ratePct)/100,expectedExitFeeUsd=(partialPrice*fraction+target*(1-fraction))*qty*n(fee.ratePct)/100;
   const expectedEntrySlippageUsd=Math.max(0,(entry-reference)*sign)*qty;
   const expectedRoundTripCostsUsd=expectedEntryFeeUsd+expectedExitFeeUsd+reserve.value;
   const expectedNetTargetProfitUsd=grossTargetProfitUsd-expectedRoundTripCostsUsd,expectedNetTargetR=expectedNetTargetProfitUsd/initialRiskUsd;
   const evidence={at:now,mode,entryReference:reference,priceReference:reference,projectedFill:projection?.entry??entry,finalFill:fillPrice??null,expectedEntryPrice:entry,targetPrice:target,quantity:qty,finalQuantity:qty,minRiskReward:minimum,grossRiskReward,grossTargetProfitUsd,initialRiskUsd,expectedEntryFeeUsd,expectedExitFeeUsd,expectedEntrySlippageUsd,entrySlippageAccounting:'INCLUDED_IN_PROJECTED_FILL_NOT_DEDUCTED_TWICE',projectedPaperCost:projection?.cost??null,exitSlippageReserve:reserve,expectedExitSlippageUsd:reserve.value,expectedFundingCostUsd:null,fundingStatus:'UNKNOWN',fundingReason:'FUTURE_FUNDING_NO_RELIABLE_ESTIMATOR',expectedRoundTripCostsUsd,expectedNetTargetProfitUsd,expectedNetTargetR,feeRatePct:fee.ratePct,feeSource:fee.source,entrySlippageSource:projection?.cost.model??liquidity?.source??'REFERENCE_ONLY',exitSlippageSource:reserve.method,liquidityAt:liquidity?.at??null,omittedComponents:['FUTURE_FUNDING_NO_RELIABLE_ESTIMATOR']};
+  if(wholePlan){
+    const stopReserve=require('./paper-costs').exitSlippageReserve({...op,referenceTarget:stop},policy,qty,now).value;
+    const entryExitReserve=require('./paper-costs').exitSlippageReserve({...op,referenceTarget:entry},policy,qty*(1-fraction),now).value;
+    evidence.exitPlan={model:'FAVORABLE_PATH_NOT_EXPECTANCY',legs:exitLegs,partialFraction:fraction,partialAtR:rules.partialAtR,partialPrice:fraction?partialPrice:null,finalFraction:1-fraction,finalTargetGrossR:finalGrossTargetProfitUsd/initialRiskUsd,
+      stopScenarioNetR:(-initialRiskUsd-expectedEntryFeeUsd-stop*qty*n(fee.ratePct)/100-stopReserve)/initialRiskUsd,
+      partialThenBreakEvenGrossR:fraction*Number(rules.partialAtR||0),partialThenEntryNetR:(fraction*Number(rules.partialAtR||0)*initialRiskUsd-expectedEntryFeeUsd-(partialPrice*fraction+entry*(1-fraction))*qty*n(fee.ratePct)/100-(exitLegs.find(leg=>leg.kind==='PARTIAL')?.slippage.value||0)-entryExitReserve)/initialRiskUsd,
+      alternativeScenario:'PARTIAL_THEN_EXIT_AT_ENTRY_NOT_GUARANTEED_BREAK_EVEN_FILL',stopChanges:'NO_FILL_FEE_UNTIL_EXECUTED',slippageAllocation:'PER_LEG_PRICE_AND_QUANTITY',funding:'UNKNOWN'};
+  }
   if(!sign||![reference,entry,stop,target,qty,minimum].every(v=>Number.isFinite(v)&&v>0)||!(initialRiskUsd>0)||![expectedRoundTripCostsUsd,expectedNetTargetR,grossRiskReward].every(Number.isFinite))return {accepted:false,reason:'ECONOMIC_COST_EVIDENCE_INVALID',evidence};
   if(grossRiskReward<minimum)return {accepted:false,reason:'REJECTED_LOW_RR',evidence};
   if(!(expectedNetTargetProfitUsd>0)||expectedNetTargetR<minimum)return {accepted:false,reason:'NET_RISK_REWARD_INSUFFICIENT',evidence};

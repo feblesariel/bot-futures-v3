@@ -203,7 +203,9 @@ class PortfolioRiskEngine {
     const external = portfolio.externalExposure;
     const accountDirectionRemaining = external?.count ? external.limits.directionalRisk - exposure.directionRisk - exposure.externalDirectionRisk : Infinity;
     const accountCorrelationRemaining = external?.count ? external.limits.correlatedRisk - exposure.correlatedRisk - exposure.externalCorrelatedRisk : Infinity;
-    const qualityMultiplier = Math.max(0.35, Math.min(1, (n(opportunity.score) - 55) / 35));
+    const scalp=require('./scalping'),isScalp=scalp.enabled(policy),minimumScore=require('./policy').strategyMinScore(policy,opportunity.strategy);
+    if(isScalp&&n(opportunity.score)<minimumScore)return reject('REJECTED_LOW_SCORE','Calidad inferior al mínimo estratégico.');
+    const qualityMultiplier = isScalp?scalp.qualityMultiplier(n(opportunity.score),minimumScore):Math.max(0.35, Math.min(1, (n(opportunity.score) - 55) / 35));
     const volatilityMultiplier = opportunity.volatility > 2 ? 0.7 : opportunity.volatility < 0.05 ? 0.75 : 1;
     const correlationMultiplier = exposure.maxCorrelation >= n(policy.correlationThreshold ?? 0.7) ? 0.65 : 1;
     const historicalMultiplier = Math.max(0.8, Math.min(1.1, n(opportunity.historicalMultiplier) || 1));
@@ -242,7 +244,7 @@ class PortfolioRiskEngine {
     if (riskUsd <= 0) return reject(sizing.bindingConstraint === 'MAX_DIRECTIONAL_RISK' ? 'REJECTED_DIRECTIONAL_RISK' : sizing.bindingConstraint === 'MAX_STRATEGY_RISK' ? 'REJECTED_STRATEGY_RISK' : sizing.bindingConstraint === 'MAX_CORRELATED_RISK' ? 'REJECTED_CORRELATION' : 'REJECTED_RISK_BUDGET', 'Presupuesto de riesgo agotado.', { exposure, sizing, riskLockReason: sizing.bindingConstraint });
     if (sizing.effectiveRiskFraction + 1e-10 < sizing.minimumEffectiveRiskFraction) return residual();
     let notional = riskUsd / stopPct;
-    const free = Math.max(0, portfolio.freeCapital);
+    const free = isScalp?scalp.marginBudget(policy,portfolio):Math.max(0, portfolio.freeCapital);
     let leverage = 1;
     while (notional / leverage > free && leverage < n(policy.maxLeverage)) leverage += 1;
     if (notional / leverage > free) {
@@ -314,6 +316,11 @@ class PortfolioRiskEngine {
     for (const [key,maximum] of bounds) if(maximum<qty){qty=maximum;constraint=key;}
     const capitalQty = Math.max(0,Math.min(n(portfolio.freeCapital),n(portfolio.capital)-n(portfolio.usedMargin))) / (fill/plan.leverage+debitPerQty);
     if(capitalQty<qty){qty=capitalQty;constraint='AVAILABLE_CAPITAL';}
+    if(require('./scalping').enabled(policy)){
+      const reserve=policy.marginReservePct/100,target=policy.positionMarginTargetPct/100;
+      const prudent=Math.min(Math.max(0,n(portfolio.freeCapital)-budgetBase*reserve)/(fill/plan.leverage+debitPerQty*(1-reserve)),budgetBase*target/(fill/plan.leverage+debitPerQty*target));
+      if(prudent<qty){qty=prudent;constraint='PRUDENT_MARGIN_RESERVE';}
+    }
     qty = exchangeQuantity(qty,limits.lot?.stepSize||exchange.step);
     const authorizedRiskUsd = (mode==='PAPER'?unit:Math.abs(op.entryReference-stop))*qty;
     const sizing = {...plan.sizing,bindingConstraint:constraint,authorizedRiskUsd,effectiveRiskPct:authorizedRiskUsd/portfolio.riskBasis*100,effectiveRiskFraction:authorizedRiskUsd/plan.sizing.requestedRiskUsd,
@@ -380,6 +387,7 @@ class PortfolioRiskEngine {
     if (exposure.strategyRisk + actualRisk > strategyCap + 1e-8) violations.push('MAX_STRATEGY_RISK');
     if (exposure.correlatedRisk + actualRisk > correlatedCap + 1e-8) violations.push('MAX_CORRELATED_RISK');
     if (margin > freeAfterFill + 1e-8 || margin > capitalAfterFill + 1e-8 || actualNotional > capitalAfterFill * n(policy.maxLeverage) + 1e-8) violations.push('OPERATING_CAPITAL');
+    if(require('./scalping').enabled(policy)&&margin>require('./scalping').marginBudget(policy,{...portfolio,capital:capitalAfterFill,freeCapital:freeAfterFill})+1e-8)violations.push('PRUDENT_MARGIN_RESERVE');
     if (n(leverage) > n(policy.maxLeverage) || limits.bracket && n(leverage) > n(limits.bracket.initialLeverage)) violations.push('MAX_LEVERAGE');
     if (limits.bracket && actualNotional >= n(limits.bracket.notionalCap)) violations.push('LEVERAGE_BRACKET_NOTIONAL');
     if (exchange.brackets?.length && !limits.bracket) violations.push('LEVERAGE_BRACKET_NOTIONAL');

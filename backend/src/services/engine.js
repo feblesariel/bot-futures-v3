@@ -1403,6 +1403,7 @@ class AutonomousEngine {
         "WATCHLIST_CHANGED",
         `Active Watch: ${chosen.map((x) => `${x.symbol} ${x.watchPriorityScore}`).join(", ")}.`,
         "INFO",
+        ...(require('./scalping').enabled(policy)?[{observedAt:now,promoted:chosen.filter(x=>!old.has(x.symbol)).map(x=>({symbol:x.symbol,eventPromotion:Boolean(x.eventPromotion),sourceObservedAt:x.features?.['5m']?.lastUpdated??null,selectionLagMs:Number.isFinite(x.features?.['5m']?.lastUpdated)?Math.max(0,now-x.features['5m'].lastUpdated):null})),lagMeaning:'LAST_OBSERVATION_TO_WATCH_NOT_SETUP_ONSET'}]:[]),
       );
     const open = await db.Position.findAll({
       where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: "OPEN_PROTECTED" },
@@ -1418,6 +1419,7 @@ class AutonomousEngine {
       activeWatch:chosen.length,wsSubscriptions:this.market.streams?.size??null,durationMs:Date.now()-scanStarted,cpuMs:(cpu.user+cpu.system)/1000,
       rssBytes:memory.rss,heapUsedBytes:memory.heapUsed,publicRequests:requestsStarted==null?null:this.binance.publicRequestCount-requestsStarted,
       estimatedKlineWeight:top.length*8,cycleId:this.cycleId};
+    if(require('./scalping').enabled(policy))this.scanDiagnostics.localScalping={model:policy.strategyModel,eventCandidates:ranked.filter(x=>x.eventPromotion).length,notPromoted:ranked.filter(x=>x.eventPromotion&&!chosen.some(c=>c.symbol===x.symbol)).slice(0,5).map(x=>x.symbol),lostProfitability:'NOT_INFERRED'};
     await this.events.add(
       "SCAN_COMPLETED",
       `${ranked.length} analizados; Active Watch ${chosen.length}.`,
@@ -1518,7 +1520,7 @@ class AutonomousEngine {
           );
         }
         if (result.opportunities.length && !this.decidePromise)
-          this.decidePromise = wait(3000)
+          this.decidePromise = wait(require('./scalping').enabled(policy)?require('./algorithm-contract').localScalpingBatchMs:3000)
             .then(() => this.decide())
             .catch((error) => this.fail(error, 'DECISION'))
             .finally(() => {
@@ -2432,7 +2434,7 @@ class AutonomousEngine {
       const pendingKey=symbol+':'+raw.strategy;if(this.strategies.alphaPending.has(pendingKey))continue;
       this.strategies.alphaPending.set(pendingKey,{since:Date.now(),raw});
       if(raw.setupTrace)this.strategies.pullbackTrace.states.set(symbol,{...raw.setupTrace,samples:[],alphaRecoveryEvent:{at:raw.setupTrace.recoveryEventAt}});
-      if(raw.meanReversionEvidence){const state=this.strategies.context(symbol),e=raw.meanReversionEvidence;state.status='EXTREME_ARMED';state.candidate={candidateId:e.candidateId,direction:raw.direction,enteredAt:e.at,extremeValue:e.extremeRsi,extremePrice:e.extremePrice,rangeLow:e.rangeLow,rangeHigh:e.rangeHigh,rangeMid:e.rangeMid,rangeObservedAt:e.rangeObservedAt,rangeSource:e.rangeSource,rangeFeatureObservedAt:e.rangeFeatureObservedAt,currentRequiredTrail:e.trail};}
+      if(raw.meanReversionEvidence){const state=this.strategies.context(symbol),e=raw.meanReversionEvidence;state.status='EXTREME_ARMED';state.candidate={candidateId:e.candidateId,direction:raw.direction,enteredAt:e.enteredAt??e.at,extremeUpdatedAt:e.extremeUpdatedAt??e.at,extremeValue:e.extremeRsi,extremePrice:e.extremePrice,rangeLow:e.rangeLow,rangeHigh:e.rangeHigh,rangeMid:e.rangeMid,rangeObservedAt:e.rangeObservedAt,rangeSource:e.rangeSource,rangeFeatureObservedAt:e.rangeFeatureObservedAt,currentRequiredTrail:e.trail};}
     }
     this.restoredEpisodeSymbols.add(key);
   }

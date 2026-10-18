@@ -9,6 +9,20 @@ import { positionTimelineEvents } from '../src/position-timeline.mjs';
 import { systemStatusRows, systemPresentation } from '../src/system-status.mjs';
 import { createRequire } from 'node:module';
 
+test('local strategy form exposes effective minute/micro controls and adopts only strategic fields',async()=>{
+  const require=createRequire(import.meta.url);require('../../backend/test/helpers');
+  const p=require('../../backend/src/services/policy').factoryPolicy(),old=require('../../backend/src/services/policy').mergePolicy({});
+  const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8'),schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const keys=schema.strategyEntries('TREND_PULLBACK',p.strategyPolicies.TREND_PULLBACK).map(([key])=>key);
+  for(const key of ['timeStopMinutes','maxHoldingMinutes','minLocalPullbackAtr','microMinBodyRatio'])assert.ok(keys.includes(key),key);
+  for(const key of ['timeStopHours','maxHoldingHours','stopAtrBuffer','confirmationSeconds','trailingMode','recoveryRsiLong','partialFraction','breakEvenAfterPartial','trailingTimeframe'])assert.ok(!keys.includes(key),key);
+  assert.equal(schema.strategyField('trailingAtr',1,'TREND_PULLBACK',true).unit,'ATR5m');
+  assert.equal(schema.strategyField('maxHoldingMinutes',30).unit,'min');
+  const draft={...old,strategyModel:p.strategyModel,marginReservePct:p.marginReservePct,positionMarginTargetPct:p.positionMarginTargetPct,strategyPolicies:p.strategyPolicies};
+  assert.deepEqual(Object.keys(schema.policyPatch(draft,old)).sort(),['marginReservePct','positionMarginTargetPct','strategyModel','strategyPolicies']);
+  assert.equal(draft.riskProfile,old.riskProfile);assert.equal(draft.allocatedCapital,old.allocatedCapital);
+});
+
 test('strategy timeline exposes structural confirmations without treating debounce as the trigger',()=>{
   const types=['WAITING_ACCEPTANCE','WAITING_RETEST','WAITING_RECLAIM','ACCEPTANCE_CONFIRMED','RECLAIM_CONFIRMED','MICRO_CONTINUATION_SELECTED','MICRO_CONTINUATION_CONFIRMED','PRICE_REJECTION_CONFIRMED','REVERSAL_CONFIRMED'];
   const result=opportunityPresentation({strategy:'BREAKOUT',active:true,timeline:types.map((type,i)=>({type,at:new Date(1000+i).toISOString()}))});
@@ -89,7 +103,7 @@ test('canonical strategy settings are editable without a load/restore preset',as
   const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
   const schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
   const require=createRequire(import.meta.url),{factoryPolicy}=require('../../backend/src/services/policy'),p=factoryPolicy();
-  assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,54);assert.equal(p.strategyPolicies.MEAN_REVERSION.minScore,53);assert.equal(p.strategyPolicies.BREAKOUT.minExtensionAtr,.15);
+  assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,62);assert.equal(p.strategyPolicies.MEAN_REVERSION.minScore,60);assert.equal(p.strategyPolicies.BREAKOUT.minExtensionAtr,.15);
   for(const key of ['viabilityCloseLocation','minExtensionAtr','maxRangePositionLong','minRangePositionShort'])assert.notEqual(schema.strategyField(key,.25).label,'Control de estrategia');
   assert.equal(Object.keys(schema).some(key=>/preset/i.test(key)),false);
 });

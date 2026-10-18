@@ -26,7 +26,25 @@ function mirror(f){for(const c of Object.values(f)){
   Object.assign(c,{high:200-old.low,low:200-old.high,rangeHigh:200-old.rangeLow,rangeLow:200-old.rangeHigh,
     recentHigh:200-old.recentLow,recentLow:200-old.recentHigh,rsi:100-old.rsi,roc5:-old.roc5,ema20Slope:-old.ema20Slope,
     higherLow:false,lowerHigh:true,closeLocation:1-old.closeLocation});}return f;}
-function signal(strategy='TREND_PULLBACK',side='LONG'){
+function localSignal(strategy,side){
+  const x=require('../test-support/scalping-fixture'),policy=x.policy(),strategies=new StrategyEngine(),sign=side==='LONG'?1:-1;
+  let f=x.frames(strategy,side,x.now),now=x.now,op;
+  const tick=(price,elapsed,rsi)=>{
+    now=x.now+elapsed;f['5m'].close=side==='LONG'?price:200-price;
+    if(rsi!=null)f['5m'].rsi=side==='LONG'?rsi:100-rsi;
+    for(const tf of ['5m','15m','1h','4h','5mClosed']){f[tf].lastUpdated=now;f[tf].observedAt=now;}f['5mClosed'].local.lastCloseAt=Math.floor(now/300000)*300000;
+    op=strategies.detect(symbol,classify(f,policy),f,marketRow,policy,now)[0];
+  };
+  if(strategy==='TREND_PULLBACK'){tick(101,0);tick(99.8,30000);tick(99.9,60000);tick(100.2,150000);}
+  else if(strategy==='MEAN_REVERSION'){tick(98.5,0,50);tick(98.5,1000,28);}
+  else tick(100.5,0);
+  now=x.now+300000;x.certificate(f,now,side);
+  tick(strategy==='MEAN_REVERSION'?98.5:strategy==='BREAKOUT'?100.5:100.2,300000);
+  assert.ok(op,`${strategy} ${side}: actual local detector must confirm`);
+  return {op:structuredClone(op),f,policy,strategies,now,capital:300};
+}
+function signal(strategy='TREND_PULLBACK',side='LONG',model='LEGACY'){
+  if(model==='SCALP')return localSignal(strategy,side);
   const policy=mergePolicy({paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0}),strategies=new StrategyEngine();let f=features(),op,now;
   if(strategy==='TREND_PULLBACK'){
     const tick=(price,elapsed,roc)=>{f=features(price);if(side==='SHORT')f=mirror(f);f['5m'].roc5=(side==='LONG'?1:-1)*roc;
@@ -52,6 +70,7 @@ function normalized(value){return JSON.parse(JSON.stringify(value,(key,v)=>['mod
 async function authority(mode,x,patch=()=>{}){
   const policy=x.policy,op=x.op,positions=[],orders=[],financial=structuredClone(state),exchange=structuredClone(metadata);
   exchange.mode=mode;financial.mode=mode;
+  if(x.capital)Object.assign(financial,{capital:x.capital,botEquity:x.capital,accountEquity:x.capital,riskBasis:x.capital,freeCapital:x.capital,availableRisk:x.capital*x.policy.maxTotalOpenRiskPct/100});
   const portfolio=new PortfolioRiskEngine(),engine=Object.create(Engine.prototype);
   let fresh=true;
   const market={books:new Map(),symbolRevision:new Map(),fresh:()=>fresh,timeframeFresh:()=>fresh,diagnose:()=>({fresh}),
@@ -90,8 +109,8 @@ async function authority(mode,x,patch=()=>{}){
       features:op.featuresSnapshot,regime:classify(x.f,policy),risk:result.risk,plan:result.plan}),fixture,check};
   }catch(error){if(!error.admissionReason&&!error.postNotSent)throw error;return {accepted:false,reason:error.admissionReason||error.code,fixture};}
 }
-async function pair(t,strategy,side,patch,expected){
-  const a=signal(strategy,side),b=signal(strategy,side);t.mock.method(Date,'now',()=>a.now);
+async function pair(t,strategy,side,patch,expected,model='LEGACY'){
+  const a=signal(strategy,side,model),b=signal(strategy,side,model);t.mock.method(Date,'now',()=>a.now);
   const paper=await authority('PAPER',a,patch),live=await authority('LIVE',b,patch);
   assert.equal(paper.accepted,expected,paper.reason);assert.equal(live.accepted,expected,live.reason);
   if(expected){
@@ -121,8 +140,12 @@ async function pair(t,strategy,side,patch,expected){
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
   test(`shared final strategy admission with mode-correct sizing: ${strategy} ${side}`,t=>pair(t,strategy,side,()=>{},true));
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
-  test(`${strategy} ${side}: canonical admission commits one PAPER fill and both hard protections`,async t=>{
-    const x=signal(strategy,side);t.mock.method(Date,'now',()=>x.now);const result=await authority('PAPER',x);assert.equal(result.accepted,true);
+  test(`SCALP 300 USDT: observed detection through actual PAPER/LIVE final authority: ${strategy} ${side}`,t=>pair(t,strategy,side,()=>{},true,'SCALP'));
+for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
+  test(`SCALP ${strategy} ${side}: both final gates reject insufficient executable liquidity`,t=>pair(t,strategy,side,f=>Object.assign(f.op.executionLiquidity,{accepted:false,reason:'REJECTED_EXECUTION_LIQUIDITY'}),false,'SCALP'));
+for(const model of ['LEGACY','SCALP'])for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
+  test(`${model} ${strategy} ${side}: canonical admission commits one PAPER fill and both hard protections`,async t=>{
+    const x=signal(strategy,side,model);t.mock.method(Date,'now',()=>x.now);const result=await authority('PAPER',x);assert.equal(result.accepted,true);
     const {p,intent,params,op,plan,bot,engine}=result.fixture,orders=[],fills=[];
     Object.assign(p,{side,stopPrice:op.stopPrice,currentStop:op.stopPrice,targetPrice:op.targetCandidates[0],settlementAsset:'USDT',
       exchangeSnapshot:metadata,openedAt:new Date(x.now),fundingState:{},exitState:{stopUpdates:[]}});

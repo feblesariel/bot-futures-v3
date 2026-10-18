@@ -24,7 +24,8 @@ class MarketScanner{
   priority(market,features,regime,preview){
     const spread=clamp(100-n(market.spreadPct)/WATCH_REFERENCE_SCALES.spreadPct*100,0,100),liquidity=liquiditySuitability(market.quoteVolume),volatility=features['5m'].atrPct>.08&&features['5m'].atrPct<3?90:features['5m'].atrPct<5?55:15,funding=clamp(100-Math.abs(n(market.funding))/WATCH_REFERENCE_SCALES.fundingAbs*100,0,100),activity=clamp(n(features['5m'].volumeRatio)*60,0,100),clarity=n(regime.confidence),proximity=n(preview.proximity);
     const breakdown={liquidity:liquidity*.2,spread:spread*.15,volatility:volatility*.15,regimeClarity:clarity*.2,setupProximity:proximity*.2,funding:funding*.05,volumeActivity:activity*.05};
-    return {watchPriorityScore:Number(Object.values(breakdown).reduce((a,b)=>a+b,0).toFixed(2)),watchPriorityBreakdown:Object.fromEntries(Object.entries(breakdown).map(([k,v])=>[k,Number(v.toFixed(2))]))};
+    const eventPromotion=regime.authority===require('./scalping').MODEL&&features['5mClosed']?.local?.compression<=.9&&features['5m'].atrExpansionRatio>=1.2&&features['5m'].volumePaceNormalized>=1.5&&preview.selections?.some(x=>x.strategy==='BREAKOUT'&&x.eligible);
+    return {eventPromotion,watchPriorityScore:Number(Object.values(breakdown).reduce((a,b)=>a+b,0).toFixed(2)),watchPriorityBreakdown:Object.fromEntries(Object.entries(breakdown).map(([k,v])=>[k,Number(v.toFixed(2))]))};
   }
   choose(rows,current,watchN,residenceMs,now=Date.now()){
     const capacity=Math.max(0,Math.min(25,Math.floor(watchN)||0));
@@ -35,7 +36,8 @@ class MarketScanner{
       if(count<=0)return [];
       const cutoff=pool[Math.min(count-1,pool.length-1)]?.watchPriorityScore||0;
       const residents=pool.filter(row=>current.has(row.symbol)&&now-current.get(row.symbol)<residenceMs&&row.watchPriorityScore>=cutoff-8);
-      const selected=residents.slice(0,count),symbols=new Set(selected.map(row=>row.symbol));
+      const fast=pool.filter(row=>row.eventPromotion&&!current.has(row.symbol)&&row.watchPriorityScore>=cutoff+4).slice(0,Math.min(2,count));
+      const selected=[...fast,...residents].slice(0,count),symbols=new Set(selected.map(row=>row.symbol));
       for(const row of pool)if(selected.length<count&&!symbols.has(row.symbol)){selected.push(row);symbols.add(row.symbol);}
       return selected;
     };

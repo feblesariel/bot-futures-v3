@@ -347,13 +347,13 @@ require('./helpers').runIsolatedSuites({
      assert.equal(p.policyFingerprint,policyFingerprint(p));assert.equal(policyIssues(p).length,0);
      assert.deepEqual(mergePolicy(JSON.parse(JSON.stringify(p))),p);
      const tp=p.strategyPolicies.TREND_PULLBACK,mr=p.strategyPolicies.MEAN_REVERSION,bo=p.strategyPolicies.BREAKOUT;
-     assert.deepEqual([tp.minScore,tp.confirmationSeconds,tp.minPullbackDepthAtr,tp.pullbackAtr,tp.minPullbackDurationSeconds,tp.recoveryRsiLong,tp.recoveryRsiShort,tp.minVolumeRatio],[54,15,.25,1,15,48,52,.35]);
-     assert.deepEqual([mr.minScore,mr.confirmationSeconds,mr.overbought,mr.oversold,mr.shortMediumThreshold,mr.shortExtremeThreshold,mr.longMediumThreshold,mr.longExtremeThreshold,mr.trailMin,mr.trailMed,mr.trailMax,mr.fixedTrail,mr.maxRangePositionLong,mr.minRangePositionShort],[53,15,68,32,74,80,26,20,5,7,9,5,.4,.6]);
-     assert.deepEqual([bo.minScore,bo.confirmationSeconds,bo.viabilityCloseLocation,bo.minExtensionAtr,bo.maxExtensionAtr,p.regimeMinTimeframeEfficiency],[53,10,.25,.15,1.5,.1]);
+     assert.deepEqual([tp.minScore,tp.confirmationSeconds,tp.minPullbackDepthAtr,tp.pullbackAtr,tp.minPullbackDurationSeconds,tp.recoveryRsiLong,tp.recoveryRsiShort,tp.minVolumeRatio],[62,15,.25,1,90,48,52,.35]);
+     assert.deepEqual([mr.minScore,mr.confirmationSeconds,mr.overbought,mr.oversold,mr.shortMediumThreshold,mr.shortExtremeThreshold,mr.longMediumThreshold,mr.longExtremeThreshold,mr.trailMin,mr.trailMed,mr.trailMax,mr.fixedTrail,mr.maxRangePositionLong,mr.minRangePositionShort],[60,15,68,32,74,80,26,20,5,7,9,5,.3,.7]);
+     assert.deepEqual([bo.minScore,bo.confirmationSeconds,bo.viabilityCloseLocation,bo.minExtensionAtr,bo.maxExtensionAtr,p.regimeMinTimeframeEfficiency],[62,10,.25,.15,.8,.1]);
     });
     test('strategy thresholds override fallback and are persisted as the actual decision threshold',()=>{
      const {factoryPolicy,strategyMinScore}=service('policy'),{policyEvidence}=service('opportunity-lifecycle'),p=factoryPolicy();
-     for(const [name,min]of [['TREND_PULLBACK',54],['MEAN_REVERSION',53],['BREAKOUT',53]]){assert.equal(strategyMinScore(p,name),min);assert.equal(policyEvidence(p,name).minScore,min);assert.equal(policyEvidence(p,name).globalMinScore,52);}
+     for(const [name,min]of [['TREND_PULLBACK',62],['MEAN_REVERSION',60],['BREAKOUT',62]]){assert.equal(strategyMinScore(p,name),min);assert.equal(policyEvidence(p,name).minScore,min);assert.equal(policyEvidence(p,name).globalMinScore,52);}
      delete p.strategyPolicies.TREND_PULLBACK.minScore;assert.equal(strategyMinScore(p,'TREND_PULLBACK'),52);
      assert.equal(strategyMinScore(policy(),'TREND_PULLBACK'),54);
      for(const value of [0,101,NaN])assert.ok(policyIssues(mergePolicy({strategyPolicies:{BREAKOUT:{minScore:value}}})).some(x=>x.field==='BREAKOUT.minScore'));
@@ -454,7 +454,7 @@ require('./helpers').runIsolatedSuites({
      const p=service('policy').factoryPolicy();assert.equal(policyIssues(p).length,0);
      for(const bad of [{regimeMinTimeframeEfficiency:.09},{strategyPolicies:{BREAKOUT:{minExtensionAtr:.14}}},{strategyPolicies:{MEAN_REVERSION:{maxRangePositionLong:.41}}},{strategyPolicies:{MEAN_REVERSION:{minRangePositionShort:.59}}}])assert.ok(policyIssues(mergePolicy({...p,...bad})).length);
      const modified=mergePolicy({...p,strategyPolicies:{...p.strategyPolicies,TREND_PULLBACK:{...p.strategyPolicies.TREND_PULLBACK,minScore:61}}});
-     assert.equal(modified.strategyPolicies.TREND_PULLBACK.minScore,61);assert.notEqual(modified.policyFingerprint,p.policyFingerprint);assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,54);
+     assert.equal(modified.strategyPolicies.TREND_PULLBACK.minScore,61);assert.notEqual(modified.policyFingerprint,p.policyFingerprint);assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,62);
     });
     for(const side of ['LONG','SHORT'])test(`TP ${side}: depth .249/.25, EMA 1 ATR, 15-second recovery and CLOSED 1m use fresh evidence`,()=>{
      const p=policy('TREND_PULLBACK',{}),x=tp(undefined,p,side),now=x.now;
@@ -942,7 +942,7 @@ require('./helpers').runIsolatedSuites({
      const {strategyLimits}=service('policy-validation');
      for(const [key,limit] of Object.entries(strategyLimits).filter(([,x])=>x.min!=null&&x.max!=null)){
       for(const [value,invalid] of [[limit.min,false],[limit.max,false],[limit.min-.001,true],[limit.max+.001,true]]){
-       const p=mergePolicy({strategyPolicies:{TREND_PULLBACK:{[key]:value}}});assert.equal(policyIssues(p).some(x=>x.field==='TREND_PULLBACK.'+key),invalid,key+' '+value);
+       const p=Object.hasOwn(service('policy').strategyDefaults.TREND_PULLBACK,key)?mergePolicy({}):service('policy').factoryPolicy();p.strategyPolicies.TREND_PULLBACK[key]=value;assert.equal(policyIssues(p).some(x=>x.field==='TREND_PULLBACK.'+key),invalid,key+' '+value);
       }
      }
     });
@@ -1066,7 +1066,7 @@ require('./helpers').runIsolatedSuites({
 
     test('changing settings preserves open position policySnapshot and new entries persist effective policy fingerprint',async()=>{
       const f=fixture('BALANCED',[20]),old=f.positions[0];old.policySnapshot=mergePolicy({strategyPolicies:{TREND_PULLBACK:{partialAtR:1.5,breakEvenAtR:1.5}}});
-      const original=structuredClone(old.policySnapshot);f.bot.policy=mergePolicy({...f.bot.policy,strategyPolicies:service('policy').factoryPolicy().strategyPolicies});
+      const original=structuredClone(old.policySnapshot);f.bot.policy=mergePolicy({...f.bot.policy,strategyPolicies:mergePolicy({}).strategyPolicies});
       await f.exits.onPrice(old.symbol,102.5,Date.now());assert.equal(f.closes.length,0);assert.equal(old.currentStop,98);
       const candidate={...op,targetCandidates:[104],expectedRR:2},plan=await f.plan(candidate);assert.equal(plan.accepted,true);
       const execution=new Execution(noNetwork,events,{async send(){}}),p=f.engine.policy(f.bot);

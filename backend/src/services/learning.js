@@ -24,11 +24,27 @@ class LearningEngine {
     const where = { ...measurement, mode, status: 'CLOSED', netPnl:{[Op.ne]:null}, realizedR:{[Op.ne]:null}, managedByBot: true, strategy: { [Op.in]: Object.keys(require('./policy').strategyDefaults) } };
     if (mode === 'PAPER') { const bot = await db.Configuration.findOne({ where: { singletonKey: 1 } }); where.paperGeneration = n(bot.paperGeneration); }
     if (policy.settlementAsset) where.settlementAsset = policy.settlementAsset;
+    // A new execution/strategy design cannot inherit a historical edge from
+    // trades sized and exited under a different model, even in one generation.
+    const cohort=filters.strategyCohort===true&&require('./scalping').enabled(policy);
     const requested=attributes?[...new Set([...attributes,'thesis','closeReason','fundingState'])]:attributes;
     // Score learning consumes these scalars, never the full entry/market/order
     // snapshots repeated in thesis. Keep the same nested shape for consumers.
     const projection=requested?.map(field=>field==='thesis'?[require('sequelize').literal("JSON_OBJECT('opportunity', JSON_OBJECT('regime', JSON_EXTRACT(`thesis`, '$.opportunity.regime'), 'score', JSON_EXTRACT(`thesis`, '$.opportunity.score'), 'volatility', JSON_EXTRACT(`thesis`, '$.opportunity.volatility')), 'commissionAccounting', JSON_OBJECT('status', JSON_EXTRACT(`thesis`, '$.commissionAccounting.status')))") ,'thesis']:field==='fundingState'?[require('sequelize').literal("JSON_OBJECT('accountingStatus', JSON_EXTRACT(`fundingState`, '$.accountingStatus'))"),'fundingState']:field);
-    const rows=await db.Position.findAll({where,attributes:projection,order:[['closedAt','DESC']],limit:n(policy.learningWindowTrades||500)});
+    const window=n(policy.learningWindowTrades||500);
+    // Cohort filtering belongs to Learning, never to financial accounting.
+    // Project one scalar and read a bounded PK window: no JSON predicate plus
+    // filesort, and no full policySnapshot in the learning sort buffer.
+    const cohortProjection=cohort?[...(projection||['id','strategy','side','symbol','settlementAsset','closedAt','netPnl','realizedR','thesis','closeReason','fundingState']),[require('sequelize').literal("JSON_UNQUOTE(JSON_EXTRACT(`policySnapshot`, '$.strategyModel'))"),'strategyModel']]:projection;
+    let rows;
+    if(cohort){
+      // A JSON generation predicate can make even ORDER BY id choose filesort.
+      // MAX on the unfiltered PK is cheap; the following unordered ID interval
+      // is bounded in rows independently of the optimizer's chosen access path.
+      const ceiling=Number(await db.Position.max('id')),span=Math.min(5000,window*4);
+      rows=ceiling>0?await db.Position.findAll({where:{...where,id:{[Op.between]:[Math.max(1,ceiling-span+1),ceiling]}},attributes:cohortProjection,limit:span}):[];
+    }else rows=await db.Position.findAll({where,attributes:projection,order:[['closedAt','DESC']],limit:window});
+    if(cohort)rows=rows.filter(p=>(p.get?.('strategyModel')??p.strategyModel)===require('./scalping').MODEL).sort((a,b)=>new Date(b.closedAt)-new Date(a.closedAt)).slice(0,window);
     return rows.filter(p=>!['PENDING','FILL_UNKNOWN','UNKNOWN','INCONSISTENT'].includes(p.thesis?.commissionAccounting?.status)&&
       !['UNKNOWN','PENDING','INCONSISTENT'].includes(p.fundingState?.accountingStatus)&&
       !/^(SAFETY_|POST_FILL_RISK$|ENTRY_NOT_SENT$|PAPER_RECOVERY_MANUAL$)/.test(p.closeReason||''));
@@ -43,7 +59,7 @@ class LearningEngine {
       const minimumSampleSize = Number(policy.minimumSampleSize ?? 50);
       return { state: !sampleCount ? 'NO_DATA' : groups.some(item => item.eligibleForAdjustment) ? 'ACTIVE' : 'COLLECTING', sampleCount, largestStrategySample, minimumSampleSize, windowTrades: n(policy.learningWindowTrades || 500), analyzedAt };
     }
-    const rows = await this.closedTrades(policy, {}, ['strategy']);
+    const rows = await this.closedTrades(policy, {strategyCohort:true}, ['strategy','closedAt']);
     const counts = new Map();
     for (const row of rows) counts.set(row.strategy, (counts.get(row.strategy) || 0) + 1);
     const largestStrategySample = Math.max(0, ...counts.values());
@@ -51,7 +67,7 @@ class LearningEngine {
     return { state: !rows.length ? 'NO_DATA' : largestStrategySample >= minimumSampleSize ? 'ACTIVE' : 'COLLECTING', sampleCount: rows.length, largestStrategySample, minimumSampleSize, windowTrades: n(policy.learningWindowTrades || 500) };
   }
   async stats(minimumSampleSize = 50, policy = {}, filters = {}) {
-    const rows = await this.closedTrades(policy, filters, ['strategy', 'side', 'symbol', 'settlementAsset', 'closedAt', 'netPnl', 'realizedR', 'thesis']);
+    const rows = await this.closedTrades(policy, {...filters,strategyCohort:true}, ['strategy', 'side', 'symbol', 'settlementAsset', 'closedAt', 'netPnl', 'realizedR', 'thesis']);
     return this.statistics(rows,minimumSampleSize,policy,filters);
   }
   statistics(rows, minimumSampleSize = 50, policy = {}, filters = {}, asOf = Date.now()) {

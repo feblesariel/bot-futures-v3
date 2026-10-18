@@ -458,6 +458,9 @@ export function FuturesSettings({ connections }) {
         title="Estrategias"
         description="Activá las estrategias y revisá sus parámetros."
       >
+        <p>Modelo: {draft.strategyModel === 'LOCAL_SCALP_V1' ? 'Scalping local experimental' : 'Intradía anterior'}. Los cambios se aplican sólo al guardar y a nuevas entradas.</p>
+        {draft.strategyModel !== 'LOCAL_SCALP_V1' && <Button disabled={disabled} onClick={()=>setDraft(p=>({...p,strategyModel:c.factoryPolicy.strategyModel,marginReservePct:c.factoryPolicy.marginReservePct,positionMarginTargetPct:c.factoryPolicy.positionMarginTargetPct,strategyPolicies:structuredClone(c.factoryPolicy.strategyPolicies)}))}>Preparar configuración scalping</Button>}
+        {draft.strategyModel === 'LOCAL_SCALP_V1' && <div className="form-grid">{[['marginReservePct','Reserva libre prudencial',15,30],['positionMarginTargetPct','Objetivo de margen por posición',20,35]].map(([key,label,min,max])=><PolicyField key={key} name={key} value={draft[key]} set={v=>set(key,v)} defaults={c.factoryPolicy[key]} meta={{label,description:'Selecciona leverage prudente sin aumentar riesgo ni nocional. Conserva los límites del perfil.',unit:'%'}} limits={{min,max}} disabled={disabled}/>)}</div>}
         <div className="strategy-list">
           {Object.entries(draft.strategyPolicies).map(([name, policy]) => (
             <AdvancedSection
@@ -479,13 +482,13 @@ export function FuturesSettings({ connections }) {
                         })
                       }
                       defaults={strategicDefaults.strategyPolicies[name][key]}
-                      meta={strategyField(key, value, name)}
-                      limits={{...c.strategyLimits?.[key],...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),...(policy.exitMode==="PARTIAL_RUNNER"?c.strategyRunnerLimits?.[key]:{})}}
+                      meta={strategyField(key, value, name, draft.strategyModel === 'LOCAL_SCALP_V1')}
+                      limits={{...c.strategyLimits?.[key],...(policy.maxHoldingMinutes&&key==="minPullbackDurationSeconds"?{min:90}:{}),...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),...(policy.exitMode==="PARTIAL_RUNNER"?c.strategyRunnerLimits?.[key]:{})}}
                       values={policy}
                       disabled={disabled || strategyField(key, value, name).readOnly || key === "trailingAtr" && policy.trailingMode !== "ATR" || key === "safetyTargetR" && policy.exitMode !== "PARTIAL_RUNNER"}
                       options={
                         typeof value === "string"
-                          ? key === "confirmationMode"
+                          ? key === "trailingTimeframe" ? ["5m"] : key === "confirmationMode"
                             ? name === "TREND_PULLBACK"
                               ? ["PERSISTENCE", "CANDLE_CLOSE", "STRUCTURAL"]
                               : ["PERSISTENCE", "CANDLE_CLOSE"]

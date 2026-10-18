@@ -6,6 +6,7 @@ function complete(f) {
 }
 // Shared authority for detection and final admission, including supplied regimes.
 function directionalContext(features, policy = {}, direction) {
+  if(require('./scalping').enabled(policy))return require('./scalping').context(features,policy,direction);
   const h = features?.['1h'], four = features?.['4h'];
   if (!complete(h) || !complete(four)) return { valid: false, code: 'CONTEXT_FEATURES_INCOMPLETE' };
   const sign = direction === 'LONG' ? 1 : direction === 'SHORT' ? -1 : 0;
@@ -22,6 +23,7 @@ function directionalContext(features, policy = {}, direction) {
     code: !primaryValid ? 'PRIMARY_DIRECTION_INVALID' : stronglyOpposed ? 'HTF_STRONGLY_OPPOSED' : 'PASS' };
 }
 function classify(f, policy = {}) {
+  if(require('./scalping').enabled(policy))return require('./scalping').classify(f,policy);
   const h = f?.['1h'], four = f?.['4h'];
   if (!complete(h) || !complete(four) || !Number.isFinite(h.relativeAtrPercentile) || !Number.isFinite(h.atrPct))
     return { name: 'UNCERTAIN', confidence: 0, regimeQuality: 0, evidence: ['Features incompletas.'] };

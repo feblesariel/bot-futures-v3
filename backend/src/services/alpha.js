@@ -39,6 +39,7 @@ function pullbackDistanceEvidence(m,s,c,now,entryRevalidation){
 }
 function checks(op,regime,f,rawPolicy,now,entryRevalidation=false){
  const policy=mergePolicy(rawPolicy),c=policy.strategyPolicies[op.strategy],m=f?.['5m'],s=f?.['15m'],long=op.direction==='LONG',sign=long?1:-1,reasons=[];
+ if(require('./scalping').enabled(policy))return require('./scalping').checks(op,regime,f,policy,now,triggerVolume(f,c,now));
  const viabilityEvidence={at:now,policyFingerprint:policy.policyFingerprint,strategy:op.strategy,direction:op.direction,context:{applies:op.strategy!=='MEAN_REVERSION',efficiency1h:f?.['1h']?.directionalEfficiency,efficiency4h:f?.['4h']?.directionalEfficiency,minimumPrimaryEfficiency:Math.max(policy.regimeMinEfficiency,policy.regimeMinTimeframeEfficiency)},setup:op.strategy==='TREND_PULLBACK'?pullbackDistanceEvidence(m,s,c,now,entryRevalidation):{}};
  if(!c?.enabled||!m||!s)return {valid:false,reasons:['Features incompletas'],viabilityEvidence};
  if(![m.close,m.atr,m.rsi,m.roc5,m.ema20,s.atr,s.close,s.ema20,s.ema50,s.recentLow,s.recentHigh].every(Number.isFinite)||m.atr<=0||s.atr<=0||m.rsi<0||m.rsi>100)return {valid:false,reasons:['Features numéricas inválidas'],viabilityEvidence};
@@ -103,6 +104,7 @@ function checks(op,regime,f,rawPolicy,now,entryRevalidation=false){
  return {valid:!reasons.length,reasons,rr,volume:v,distance,viabilityEvidence};
 }
 function qualities(op,f,regime,c,now){
+ if((op.localSetup||op.featuresSnapshot?.localSetup)?.model===require('./scalping').MODEL)return require('./scalping').qualities(op,f,regime,c,now,triggerVolume(f,c,now));
  const m=f['5m'],signal=c.confirmationMode==='CANDLE_CLOSE'?(f['5mClosed']||m):m,s=f['15m'],v=triggerVolume(f,c,now),long=op.direction==='LONG',sign=long?1:-1;
  const regimeQ=Number(regime.regimeQuality??regime.confidence),volume=saturation((v.pace??0)/Math.max(.1,c.minVolumeRatio||1)),volatility=clamp(100-Math.abs(Number(c.useRelativeAtr===false?m.atrPercentile:m.relativeAtrPercentile)-50));
  let setup,structure,momentum;
@@ -127,6 +129,7 @@ function qualities(op,f,regime,c,now){
 }
 function rawSignal(engine,symbol,selected,regime,f,market,policy,now,pending){
  const strategy=selected.strategy,c=policy.strategyPolicies[strategy],direction=selected.direction,m=f['5m'],s=f['15m'],long=direction==='LONG';
+ if(require('./scalping').enabled(policy))return require('./scalping').createSignal(engine,symbol,selected,regime,f,market,policy,now);
  if(strategy==='MEAN_REVERSION'){
   if(pending)return {opportunity:pending.raw};
   const result=engine.meanReversion(symbol,selected,regime,f,market,policy,now);
@@ -207,6 +210,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   const telemetry=strategyTelemetry(raw,signalFeatures,valid.volume,now),oldStages=raw.featuresSnapshot?.telemetryStages||{};
   raw.featuresSnapshot={...signalFeatures,microEntry:raw.microEntry,strategyTelemetry:telemetry,telemetryStages:{detection:oldStages.detection||telemetry,...(confirmed?{confirmation:telemetry}:oldStages.confirmation?{confirmation:oldStages.confirmation}:{})},exchangeFilters:market.filters||[],'5m':{...signalFeatures['5m'],volumePaceNormalized:valid.volume.pace,volumePaceReliable:valid.volume.reliable,volumePaceSource:valid.volume.source},policyFingerprint:policy.policyFingerprint,setupTrace:raw.setupTrace,signalConfirmation:{...raw.confirmation,stage:raw.signalStage},breakoutEvidence:raw.breakoutEvidence,meanReversionEvidence:raw.meanReversionEvidence,exitPolicy:raw.exitPolicy,...(valid.viabilityEvidence?{viabilityEvidence:valid.viabilityEvidence}: {})};
   Object.assign(raw,policy.dynamicScoreEnabled===false?{setupQuality:70,structureQuality:70,momentumQuality:70,volumeQuality:70,volatilitySuitability:70}:qualities(raw,signalFeatures,regime,{...c,useRelativeAtr:policy.useRelativeAtr},now));
+  if(raw.localSetup)raw.featuresSnapshot.localSetup=raw.localSetup;
   raw.reasons=entryReasons(raw,signalFeatures,valid.volume);
   raw.regimeTransition={...engine.regimeHistory.get(symbol),minutesSinceChange:(now-engine.regimeHistory.get(symbol).at)/60000};
   engine.alphaPending.set(key,{since,raw});outcomes.push({strategy:raw.strategy,direction:raw.direction,status:confirmed?'CONFIRMED':'DETECTED',reason:confirmed?'Confirmación completa':'Esperando persistencia de las condiciones',setupTrace:raw.setupTrace,...strategyObservation});
@@ -215,6 +219,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
  return {selections,outcomes,opportunities,detected};
 }
 function entryReasons(op,f,volume){
+ if((op.localSetup||op.featuresSnapshot?.localSetup)?.model===require('./scalping').MODEL)return ['Setup local 5m/1m validado; 1h/4h como contexto.',`Estructura ${op.localSetup?.structureSource||op.featuresSnapshot.localSetup.structureSource}; participación ${Number(volume.pace||0).toFixed(2)}x.`];
  if(op.strategy==='TREND_PULLBACK')return ['Pullback real confirmado.',(op.direction==='LONG'?f['15m'].higherLow&&!f['15m'].lowerHigh:f['15m'].lowerHigh&&!f['15m'].higherLow)?(op.direction==='LONG'?'Higher Low preservado.':'Lower High preservado.'):'Estructura 15m ambigua no contraria; calidad reducida.','Recuperación de momentum confirmada.',`Participación ${Number(volume.pace||0).toFixed(2)}x; volumen ponderado en calidad.`];
  if(op.strategy==='BREAKOUT')return ['Compresión y ruptura de rango confirmadas.',`Expansión ATR temporal ${f['5m'].atrExpansionRatio.toFixed(2)}x.`,`Cuerpo ${(f['5m'].bodyToRange*100).toFixed(0)}%; calidad de cierre ponderada en Score.`];
  return ['Extremo RSI observado; recuperación RSI descriptiva.','Rechazo 1m cerrado y ruptura del trigger de precio confirmados.','Régimen RANGE y target midpoint vigentes.'];
@@ -235,12 +240,13 @@ function revalidate(op,regime,f,policy,now=Date.now()){
   if(copy.meanReversionEvidence){copy.meanReversionEvidence={...copy.meanReversionEvidence,rangePosition:result.viabilityEvidence.setup.rangePosition,currentRangeObservedAt:now};copy.featuresSnapshot.meanReversionEvidence=copy.meanReversionEvidence;}
  }
  Object.assign(copy,policy.dynamicScoreEnabled===false?{setupQuality:70,structureQuality:70,momentumQuality:70,volumeQuality:70,volatilitySuitability:70}:qualities(copy,f,regime,{...mergePolicy(policy).strategyPolicies[op.strategy],useRelativeAtr:policy.useRelativeAtr},now));
+ if(op.localSetup||op.featuresSnapshot?.localSetup)copy.featuresSnapshot.localSetup=op.localSetup||op.featuresSnapshot.localSetup;
  const reasonFeatures=mergePolicy(policy).strategyPolicies[op.strategy].confirmationMode==='CANDLE_CLOSE'?{...f,'5m':f['5mClosed']||f['5m']}:f;
  copy.reasons=entryReasons(copy,reasonFeatures,result.volume);
  return {valid:true,opportunity:copy};
 }
 function preview(engine,symbol,regime,f,policy){
- const s=f['15m'],m=f['5m'],trace=engine.pullbackTrace.states.get(symbol),selections=engine.selectorResult(regime,f,policy);
+ const local=require('./scalping').enabled(policy),s=local?{...f['5mClosed'],...f['5mClosed']?.local}:f['15m'],m=f['5m'],trace=engine.pullbackTrace.states.get(symbol),selections=engine.selectorResult(regime,f,policy);
  let proximity=0;
  for(const item of selections.filter(x=>x.eligible)){
   if(item.strategy==='TREND_PULLBACK')proximity=Math.max(proximity,clamp((1-Math.min(1,Math.abs(s.close-s.ema20)/s.atr))*45+(trace?.pullbackStartedAt?30:0)+((item.direction==='LONG'?s.higherLow:s.lowerHigh)?25:0)));

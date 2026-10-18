@@ -19,7 +19,7 @@ function normalizeOrder(order,algo=false){
 
 class BinanceService{
   constructor(secrets,events){this.secrets=secrets;this.events=events;this.client=null;this.publicClient=Binance({wsFuturesMarket:'wss://fstream.binance.com/market/ws'});this.timeOffset=0;this.timeSyncedAt=0;this.timeSyncPromise=null;this.filters=new Map();this.cooldownUntil=0;this.publicRequestCount=0;this.shadowPublicStreams=process.env.TRADING_V3_SHADOW_FLOW!=='0';}
-  async auditWrite(operation,details){try{await this.events?.add('BINANCE_REQUEST_AUDIT',`${operation} ${details.symbol || ''} ${details.status}`,['ERROR','REJECTED'].includes(details.status)?'ERROR':'INFO',{operation,endpoint:details.endpoint,symbol:details.symbol,clientOrderId:details.clientOrderId,orderId:details.orderId||null,quantity:details.quantity||null,responseStatus:details.status,elapsedMs:details.elapsedMs||0,retryCount:details.retryCount||0,errorCode:details.errorCode||null});}catch{ /* Logging must never cause a second order or hide exchange evidence. */ }}
+  async auditWrite(operation,details){try{await this.events?.add('BINANCE_REQUEST_AUDIT',`${operation} ${details.symbol || ''} ${details.status}`,['ERROR','REJECTED'].includes(details.status)?'ERROR':'INFO',{operation,endpoint:details.endpoint,symbol:details.symbol,clientOrderId:details.clientOrderId,orderId:details.orderId||null,quantity:details.quantity||null,responseStatus:details.status,elapsedMs:details.elapsedMs||0,retryCount:details.retryCount||0,errorCode:details.errorCode||null,...(details.timing?{timing:details.timing}:{})});}catch{ /* Logging must never cause a second order or hide exchange evidence. */ }}
   async syncTime(){
     if(this.timeSyncPromise)return this.timeSyncPromise;
     this.timeSyncPromise=(async()=>{const start=Date.now();const server=Number(await observe('binance-rest','futuresTime','fapi.binance.com',()=>deadline(this.publicClient.futuresTime())));if(!Number.isFinite(server))throw fail('Hora Binance no disponible.','BINANCE_TIME',503);this.timeOffset=server-(start+Date.now())/2;this.timeSyncedAt=Date.now();})().finally(()=>{this.timeSyncPromise=null;});return this.timeSyncPromise;
@@ -234,6 +234,7 @@ class BinanceService{
         check();
       };
       guarded.prepare=async()=>{await check.prepare?.();return sign();};
+      guarded.captureTiming=context.policySnapshot?.strategyModel===require('./scalping').MODEL;
       const query=await guarded.prepare();
       return this.dispatchEntry(query, keys.apiKey, guarded);
     } catch (error) {
@@ -245,7 +246,7 @@ class BinanceService{
   dispatchEntry(query, apiKey, check) {
     let timer;
     return new Promise((resolve, reject) => {
-      let dispatched=false,finished=false;
+      let dispatched=false,finished=false,postSentAt=null;
       // Creating the request establishes DNS/TLS but does not send HTTP headers
       // until end(). Recheck on the ready TLS socket before releasing the POST.
       const request = require('node:https').request(`https://fapi.binance.com/fapi/v1/order?${query}`, {
@@ -258,7 +259,7 @@ class BinanceService{
           finished=true;
           try {
             const data=require('json-bigint')({storeAsString:true}).parse(body);
-            if(response.statusCode>=200&&response.statusCode<300)resolve(data);
+            if(response.statusCode>=200&&response.statusCode<300)resolve(check.captureTiming?{...data,_v3Timing:{postSentAt,ackAt:Date.now()}}:data);
             else reject(Object.assign(Error(data.msg || 'Binance rechazó la solicitud.'), {code:data.code,
               response:{status:response.statusCode,headers:response.headers}}));
           } catch(error) { reject(Object.assign(error,{response:{status:response.statusCode,headers:response.headers}})); }
@@ -274,7 +275,7 @@ class BinanceService{
           // before rebuilding the signed request path; then release it atomically.
           await require('./live-orders').settleFinalAdmission(check,()=>{
             if(finished)return;
-            dispatched=true;request.end(); // No await after this final coherent check.
+            dispatched=true;postSentAt=Date.now();request.end(); // No await after this final coherent check.
           },finalQuery=>{
             if(finished)throw Object.assign(fail('Transporte cerrado antes de autorizar.','REJECTED_ENTRY_ADMISSION'),{postNotSent:true});
             if(finalQuery){
@@ -307,7 +308,7 @@ class BinanceService{
     const started=Date.now();
     await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,status:'SUBMITTING'});
     const writeClient = await this.get(true); await this.assertWriteLease();
-    try{const response=normalizeOrder(await (purpose==='ENTRY'?this.sendEntry(orderParams,context,intent):deadline(writeClient.futuresOrder({...orderParams,...(algo?{clientAlgoId:id}:{}),recvWindow:5000}))),algo);await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,orderId:response.orderId,status:response.status,elapsedMs:Date.now()-started});return response;}
+    try{const response=normalizeOrder(await (purpose==='ENTRY'?this.sendEntry(orderParams,context,intent):deadline(writeClient.futuresOrder({...orderParams,...(algo?{clientAlgoId:id}:{}),recvWindow:5000}))),algo);await this.auditWrite(purpose,{endpoint:algo?'POST /fapi/v1/algoOrder':'POST /fapi/v1/order',symbol:params.symbol,clientOrderId:id,quantity:orderParams.quantity,orderId:response.orderId,status:response.status,elapsedMs:Date.now()-started,timing:response._v3Timing});return response;}
     catch(error){
       if(error.postNotSent){await this.auditWrite(purpose,{symbol:params.symbol,clientOrderId:id,status:'NOT_SENT',errorCode:error.admissionReason||error.code});throw error;}
       this.responseFailure(error);

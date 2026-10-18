@@ -609,8 +609,8 @@ test(
         if(route==='/configuration') {
           await until('document.querySelectorAll("details").length>0');
           await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');
-          assert.deepEqual(await evaluate('[...document.querySelectorAll("input")].filter(e=>e.getAttribute("aria-label")==="Score mínimo de la estrategia").map(e=>Number(e.value)).sort((a,b)=>a-b)'),[53,53,54]);
-          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").value'),'10');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll("input")].filter(e=>e.getAttribute("aria-label")==="Score mínimo de la estrategia").map(e=>Number(e.value)).sort((a,b)=>a-b)'),[60,62,62]);
+          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").value'),'4');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").max'),'60');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").value'),'5000000');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").min'),'5000000');
@@ -1140,10 +1140,11 @@ test(
         assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),true,'expanded settings responsive '+width);
       }
       async function changeSetting(name,value){
+        await until('[...document.querySelectorAll("[name]")].some(e=>e.name==='+JSON.stringify(name)+')');
         await evaluate(`(()=>{const e=[...document.querySelectorAll('[name]')].find(e=>e.name===${JSON.stringify(name)});if(e.type==='checkbox'){if(e.checked!==${JSON.stringify(value)})e.click();}else{Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));}})()`);
       }
       const beforeFingerprint=f.policy.policyFingerprint;
-      for(const [name,value] of [['strategyPolicies.BREAKOUT.enabled',false],['strategyPolicies.TREND_PULLBACK.minScore','61'],['strategyPolicies.TREND_PULLBACK.partialFraction','34'],['maxFundingAbs','0,123456789'],['dynamicScoreEnabled',false],['reinvestmentMode','OFF']])await changeSetting(name,value);
+      for(const [name,value] of [['strategyPolicies.BREAKOUT.enabled',false],['strategyPolicies.TREND_PULLBACK.minScore','61'],['strategyPolicies.TREND_PULLBACK.partialAtR','0,8'],['strategyPolicies.TREND_PULLBACK.partialFraction','34'],['maxFundingAbs','0,123456789'],['dynamicScoreEnabled',false],['reinvestmentMode','OFF']])await changeSetting(name,value);
       await evaluate('[...document.querySelectorAll("button")].find(e=>e.textContent.trim()==="Guardar cambios").click()');
       await until('document.body.innerText.includes("Configuración Futuros guardada.")');
       const uiSave=capitalBaseWrites.at(-1);assert.equal(uiSave.revision,1);
@@ -1152,7 +1153,7 @@ test(
       assert.equal('exitRules' in uiSave.policy,false);assert.equal('algorithmContract' in uiSave.policy,false);assert.equal('policyFingerprint' in uiSave.policy,false);
       assert.notEqual(f.policy.policyFingerprint,beforeFingerprint);
       await call('Page.navigate',{url:origin+'/configuration'});await until('!!document.querySelector("[name=allocatedCapital]")');
-      for(const [name,value] of [['strategyPolicies.BREAKOUT.enabled',false],['strategyPolicies.TREND_PULLBACK.minScore','61'],['strategyPolicies.TREND_PULLBACK.partialFraction','34'],['maxFundingAbs','0,123456789'],['dynamicScoreEnabled',false],['reinvestmentMode','OFF']]){
+      for(const [name,value] of [['strategyPolicies.BREAKOUT.enabled',false],['strategyPolicies.TREND_PULLBACK.minScore','61'],['strategyPolicies.TREND_PULLBACK.partialAtR','0,8'],['strategyPolicies.TREND_PULLBACK.partialFraction','34'],['maxFundingAbs','0,123456789'],['dynamicScoreEnabled',false],['reinvestmentMode','OFF']]){
         assert.equal(await evaluate(`(()=>{const e=[...document.querySelectorAll('[name]')].find(e=>e.name===${JSON.stringify(name)});return e.type==='checkbox'?e.checked:e.value;})()`),value,name+' round-trip');
       }
       Object.assign(f,settingsContext);

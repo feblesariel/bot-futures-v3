@@ -49,10 +49,33 @@ require('./helpers').runIsolatedSuites({
       });
       execution.openLive=async p=>{await execution.order(p,'ENTRY',{type:'MARKET',side:'BUY',quantity:'2'});await p.update({status:'OPEN_PROTECTED'});};
       b.poll=async(_,orderId,id)=>({orderId,clientOrderId:id,status:'FILLED',executedQty:'2',avgPrice:'2'});
-      const open=()=>execution.open(op,plan,{maxOpenPositions:15},'LIVE',{tick:'0.0001',step:'0.02'});
+      const open=(entryPolicy={maxOpenPositions:15})=>execution.open(op,plan,entryPolicy,'LIVE',{tick:'0.0001',step:'0.02'});
       return {b,e,execution,op,plan,bot,market,fresh,revisions,frames,events,orders,positions,posts,lookup,open,
         mutate:fn=>mutation=fn,transportMutate:fn=>transportMutation=fn,postFail:error=>postFailure=error,risk:value=>risk=value,persist:value=>persisted=value};
     }
+    test('scalping POST/ACK timing is attached to the existing audit with exactly one mocked POST',async t=>{
+      const f=fixture(t);await f.open({maxOpenPositions:15,strategyModel:service('scalping').MODEL});
+      assert.equal(f.posts.length,1);
+      const audit=f.events.find(([type,,,meta])=>type==='BINANCE_REQUEST_AUDIT'&&meta.timing);
+      assert.ok(audit);assert.ok(Number.isFinite(audit[3].timing.postSentAt));assert.ok(audit[3].timing.ackAt>=audit[3].timing.postSentAt);
+    });
+    for(const failure of ['DOJI','LOCAL_STRUCTURE','PARTICIPATION'])test(`scalping quality changes during TLS: ${failure} causes ZERO POST`,async t=>{
+      const f=fixture(t),x=require('../test-support/scalping-fixture').opportunity('TREND_PULLBACK','LONG',Date.now()),id=f.op.id,symbol=f.op.symbol;
+      Object.assign(f.op,x.op,{id,symbol,score:75,signalStage:'CONFIRMED',confirmation:{confirmationAt:Date.now()-1000},executionLiquidity:{accepted:true,at:Date.now(),worstPrice:x.op.entryReference,expectedPrice:x.op.entryReference,maxSlippagePct:.1,quantity:2}});
+      f.op.microEntry=service('micro-entry').advance(f.op,x.f,x.p,Date.now());
+      Object.assign(f.plan,{notional:2*f.op.entryReference,margin:2*f.op.entryReference/5,riskUsd:2*Math.abs(f.op.entryReference-f.op.stopPrice)});
+      Object.assign(f.e,{strategies:new(service('strategies').StrategyEngine)(),universe:new Map([[symbol,{eligible:true,spreadPct:.01,funding:0,quoteVolume:1e8,liquidityProxy:1e8}]]),validateOpportunity:Engine.prototype.validateOpportunity});
+      f.e.strategies.alphaPending=new Map([[symbol+':TREND_PULLBACK',{raw:structuredClone(f.op)}]]);
+      f.market.features=()=>x.f;f.e.entryAdmissions.get(id).policy=x.p;
+      const initial=f.e.validateOpportunity(f.op,x.p,'LIVE');assert.equal(initial.valid,true,JSON.stringify(initial));
+      let reachedTls=false;f.transportMutate(()=>{reachedTls=true;
+        if(failure==='DOJI')f.op.microEntry.candle.close=f.op.microEntry.candle.open;
+        if(failure==='LOCAL_STRUCTURE')x.f['5mClosed'].local.higherLow=false;
+        if(failure==='PARTICIPATION')x.f['5m'].volumeRatioRaw=.001;
+      });
+      let rejection;await assert.rejects(f.open(x.p),error=>{rejection=error;return error.postNotSent===true;});
+      assert.equal(reachedTls,true,JSON.stringify({message:rejection?.message,reason:rejection?.admissionReason,code:rejection?.code}));assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');assert.equal(f.positions[0].remainingQuantity,0);
+    });
     function pullbackFixture(t,direction){
       const f=fixture(t),now=Date.now(),sign=direction==='LONG'?1:-1;
       const context={close:2,open:2-sign*.01,ema20:2-sign*.09,ema50:2-sign*.2,ema20Slope:sign*.3,

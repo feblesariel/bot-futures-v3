@@ -1,6 +1,12 @@
 // Decision rules that are deliberately not user-configurable. Shadow settings
 // are excluded: they do not change strategy, sizing or execution decisions.
 module.exports = Object.freeze({
+  localScalpingModel: 'LOCAL_SCALP_V1',
+  localScalpingBatchMs: 500,
+  localScalpingAuthority: 'CLOSED_5M_SETUP_15M_COHERENCE_1H_4H_CONTEXT',
+  localScalpingEconomics: 'FULL_WEIGHTED_EXIT_PLAN_V1',
+  localTrailingMinIntervalMs: 15000,
+  localTrailingMinImprovementAtr: .10,
   directionalContextModel: 'PRIMARY_1H_STRONG_4H_VETO_V2',
   htfOppositionMinSlopePct: .25,
   htfOppositionMinSeparationAtr: .4,
