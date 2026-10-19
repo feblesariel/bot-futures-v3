@@ -1,4 +1,15 @@
 const n = value => Number(value);
+// Weighted exit cash flows are affine in the actual entry price. The interval
+// solver and full-quantity economics share these exact coefficients.
+function exitPlanCoefficients(rules, sign, stop, target, feeRate, exitRate) {
+  const partialR = n(rules.partialAtR || 0), fraction = partialR > 0 ? n(rules.partialFraction) : 0;
+  const valid = [partialR, fraction, stop, target, feeRate, exitRate].every(Number.isFinite) &&
+    partialR >= 0 && fraction >= 0 && fraction < 1 && [1, -1].includes(sign);
+  const exitA = fraction * (1 + partialR), exitB = (1 - fraction) * target - fraction * partialR * stop;
+  const grossA = sign * (exitA - 1), grossB = sign * exitB;
+  return { valid, fraction, partialR, exitA, exitB, grossA, grossB,
+    netA: grossA - feeRate - (feeRate + exitRate) * exitA, netB: grossB - (feeRate + exitRate) * exitB };
+}
 function liveFeeEstimate(rate, floorPct=0.06, at=Date.now()) {
   const floor=n(floorPct), taker=n(rate?.takerCommissionRate);
   if (!(Number.isFinite(floor) && floor > 0)) throw Object.assign(Error('Estimación de comisión LIVE inválida.'),{code:'LIVE_FEE_ESTIMATE_INVALID'});
@@ -31,7 +42,8 @@ function economicViability(op, policy, {mode='LIVE',quantity=1,liquidity,feeEsti
   const exitLegs=[...(fraction>0?[{kind:'PARTIAL',price:partialPrice,quantity:qty*fraction}]:[]),{kind:'FINAL',price:target,quantity:qty*(1-fraction)}].map(leg=>({...leg,estimatedFeeUsd:leg.price*leg.quantity*n(fee.ratePct)/100,
     slippage:require('./paper-costs').exitSlippageReserve({...op,referenceTarget:leg.price},policy,leg.quantity,now)}));
   reserve={...reserve,value:exitLegs.reduce((s,leg)=>s+leg.slippage.value,0),allocation:'PER_LEG_PRICE_AND_QUANTITY'};
-  const grossTargetProfitUsd=((partialPrice-entry)*sign*qty*fraction+(target-entry)*sign*qty*(1-fraction)),grossRiskReward=grossTargetProfitUsd/initialRiskUsd;
+  const coefficients=exitPlanCoefficients(rules,sign,stop,target,n(fee.ratePct)/100,reserve.ratePct/100);
+  const grossTargetProfitUsd=(coefficients.grossA*entry+coefficients.grossB)*qty,grossRiskReward=grossTargetProfitUsd/initialRiskUsd;
   const expectedEntryFeeUsd=entryCommission??entry*qty*n(fee.ratePct)/100,expectedExitFeeUsd=(partialPrice*fraction+target*(1-fraction))*qty*n(fee.ratePct)/100;
   const expectedEntrySlippageUsd=Math.max(0,(entry-reference)*sign)*qty;
   const expectedRoundTripCostsUsd=expectedEntryFeeUsd+expectedExitFeeUsd+reserve.value;
@@ -50,4 +62,4 @@ function economicViability(op, policy, {mode='LIVE',quantity=1,liquidity,feeEsti
   if(!(expectedNetTargetProfitUsd>0)||expectedNetTargetR<minimum)return {accepted:false,reason:'NET_RISK_REWARD_INSUFFICIENT',evidence};
   return {accepted:true,evidence};
 }
-module.exports={liveFeeEstimate,breakEvenBuffer,economicViability};
+module.exports={liveFeeEstimate,breakEvenBuffer,economicViability,exitPlanCoefficients};

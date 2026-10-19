@@ -7,6 +7,15 @@ const MicroMarket=service('micro-market'),ProspectiveTelemetry=service('prospect
 const start=Date.UTC(2026,9,12,0,0),policy=mergePolicy();
 const trend={name:'TREND_UP',confidence:85,regimeQuality:80,volatility:'NORMAL'},market={settlementAsset:'USDT',quoteVolume:1e9,spreadPct:.01};
 function frames(price=101.4){const f=require('../test-support/scalping-fixture').frames('TREND_PULLBACK','LONG',start);f['5m'].close=price;return f;}
+// Complete price plans for certificate tests; micro confirmation cannot assume
+// zero costs or select a trigger without frozen, financeable levels.
+function certificatePlan(strategy,side,entry=100){
+ const sign=side==='LONG'?1:-1;
+ return {localSetup:{model:require('../src/services/scalping').MODEL,rangeLow:side==='LONG'?entry-1.3:entry-8.02,rangeHigh:side==='LONG'?entry+8.02:entry+1.3},
+  strategy,direction:side,entryReference:entry,stopPrice:entry-sign*1.4,referenceTarget:entry+sign*3.36,
+  spreadPct:.01,quoteVolume:1e9,volatility:1,timestamp:start,validUntil:start+480000,
+  setupTrace:{recoveryEventAt:start},meanReversionEvidence:{at:start},breakoutEvidence:{level:entry-sign*.5}};
+}
 function bo(direction='LONG'){
  const f=require('../test-support/scalping-fixture').frames('BREAKOUT',direction,start),e=new StrategyEngine(),r=service('regime').classify(f,policy);
  const p=mergePolicy({strategyPolicies:{TREND_PULLBACK:{enabled:false},MEAN_REVERSION:{enabled:false}}});
@@ -214,7 +223,7 @@ for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])for(const s
   const restored=micro.restore(record,start+60001);assert.ok(restored);assert.equal(restored.id,'same-id');assert.equal(restored.microEntry.ready,false);assert.equal(restored.microEntry.triggerCrossAt,undefined);assert.equal(restored.microEntry.candle,undefined);assert.equal(restored.microEntry.rearmAt,start+60001);
   assert.equal(micro.validate(restored,f,policy,start+240001).valid,false,'old certificate cannot authorize after downtime');
 });
-for(const side of ['LONG','SHORT'])test(`TP ${side}: directional closed micro + break; adverse slope5 is telemetry only`,()=>{const sign=side==='LONG'?1:-1,f=frames(100),op={localSetup:{model:require('../src/services/scalping').MODEL},strategy:'TREND_PULLBACK',direction:side,setupTrace:{recoveryEventAt:start},timestamp:start};f['5m'].ema20Slope=-sign;assert.equal(micro.advance(op,f,policy,start+15000).ready,false);closed(f,start,start+60001,side,100+sign*.1);op.microEntry=micro.advance(op,f,policy,start+60001);assert.equal(op.microEntry.ready,false);f['5m'].close=100+sign*.2;assert.equal(micro.advance(op,f,policy,start+60001).ready,true);});
+for(const side of ['LONG','SHORT'])test(`TP ${side}: directional closed micro + break; adverse slope5 is telemetry only`,()=>{const sign=side==='LONG'?1:-1,f=frames(100),op=certificatePlan('TREND_PULLBACK',side);f['5m'].ema20Slope=-sign;assert.equal(micro.advance(op,f,policy,start+15000).ready,false);closed(f,start,start+60001,side,100+sign*.1);op.microEntry=micro.advance(op,f,policy,start+60001);assert.equal(op.microEntry.ready,false);f['5m'].close=100+sign*.2;assert.equal(micro.advance(op,f,policy,start+60001).ready,true);});
 for(const side of ['LONG','SHORT'])test(`MR ${side}: RSI arms, recovery alone cannot enter, closed price reversal crosses`,()=>{const e=new StrategyEngine(),f=require('../test-support/scalping-fixture').frames('MEAN_REVERSION',side,start),r={name:'RANGE',confidence:65,regimeQuality:60,volatility:'NORMAL'},p=mergePolicy({strategyPolicies:{TREND_PULLBACK:{enabled:false},BREAKOUT:{enabled:false}}});Object.assign(f['15m'],{rangeLow:90,rangeHigh:110,recentLow:96,recentHigh:104});f['5m'].rsi=50;e.detect('TESTUSDT',r,f,market,p,start);f['5m'].rsi=side==='LONG'?28:72;assert.equal(e.detect('TESTUSDT',r,f,market,p,start+1000).length,0);assert.equal(e.context('TESTUSDT').status,'EXTREME_ARMED');f['5m'].rsi=50;assert.equal(e.detect('TESTUSDT',r,f,market,p,start+20000).length,0);closed(f,start+1000,start+120001,side);const op=e.detect('TESTUSDT',r,f,market,p,start+120001)[0];assert.ok(op);assert.equal(op.targetCandidates[0],100);for(const name of ['TREND_UP','UNCERTAIN'])assert.equal(e.revalidateOpportunity(op,{...r,name},f,p,start+120001).valid,false);assert.equal(e.selectorResult({...r,volatility:'HIGH_VOLATILITY'},f,p).find(x=>x.strategy==='MEAN_REVERSION').eligible,false);});
 test('PAPER economics shares actual simulator projection, final quantity, fees and reserve exactly once',()=>{const op={localSetup:{model:require('../src/services/scalping').MODEL},direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104],spreadPct:.02,quoteVolume:1e9,volatility:1,executionLiquidity:{accepted:true,expectedPrice:100.03,at:start}};const e=new Execution(noNetwork,{},noNetwork),fill=e.paperFill(op,policy),result=economics(op,policy,{mode:'PAPER',quantity:7,liquidity:op.executionLiquidity,now:start});assert.equal(result.evidence.projectedFill,fill.entry);assert.equal(result.evidence.quantity,7);assert.ok(result.evidence.exitSlippageReserve.value>0);assert.equal(result.evidence.grossTargetProfitUsd,(104-fill.entry)*7);assert.equal(result.evidence.expectedNetTargetProfitUsd,result.evidence.grossTargetProfitUsd-result.evidence.expectedEntryFeeUsd-result.evidence.expectedExitFeeUsd-result.evidence.exitSlippageReserve.value);assert.equal(result.evidence.expectedFundingCostUsd,null);});
 test('economically degraded PAPER creates zero positions',async()=>{let created=0;resetModels({Position:{count:async()=>0,create:async()=>{created++;assert.fail('must never create');}}});const e=new Execution(noNetwork,{},noNetwork);await assert.rejects(e.open({localSetup:{model:require('../src/services/scalping').MODEL},symbol:'TESTUSDT',direction:'LONG',entryReference:100,stopPrice:99.8,targetCandidates:[100.45]}, {quantity:1},policy,'PAPER',{tick:'.0001'}),{code:'NET_RISK_REWARD_INSUFFICIENT'});assert.equal(created,0);});
@@ -242,7 +251,7 @@ test('shared 1m cache: one stream, current/closed separation, bounded history an
   m.check(start+1320001);assert.ok(reports.some(r=>r[0]==='MICRO_STALE_START'));m.accept('TESTUSDT',{...candle,openTime:start+1320000,closeTime:start+1380000,eventTime:start+1320002},start+1320002);assert.ok(reports.some(r=>r[0]==='MICRO_STALE_RECOVERY'));m.stop();assert.equal(m.rows.size,0);
 });
 test('final certificate refuses malformed duration, event before close and altered trigger',()=>{
-  const f=frames(),op={localSetup:{model:require('../src/services/scalping').MODEL},strategy:'TREND_PULLBACK',direction:'LONG',setupTrace:{recoveryEventAt:start}};closed(f,start,start+60001, 'LONG',101.3);op.microEntry=micro.advance(op,f,policy,start+60001);
+  const f=frames(100.4),op=certificatePlan('TREND_PULLBACK','LONG',100.4);closed(f,start,start+60001, 'LONG',100.3);op.microEntry=micro.advance(op,f,policy,start+60001);
   assert.equal(micro.validate(op,f,policy,start+60001).valid,true);
   for(const patch of [{closeTime:start+59000},{eventTime:start+59999},{closed:false}]){const copy=structuredClone(op);Object.assign(copy.microEntry.candle,patch);assert.equal(micro.validate(copy,f,policy,start+60001).valid,false);}
   const copy=structuredClone(op);copy.microEntry.triggerLevel=99;assert.equal(micro.validate(copy,f,policy,start+60001).valid,false);
@@ -302,10 +311,10 @@ test('late BO expansion requires retest without terminating or renewing its pers
 });
 
 for(const strategy of ['BREAKOUT','TREND_PULLBACK','MEAN_REVERSION'])for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: short downtime crossing needs a new post-restart candle`,()=>{
-  const sign=side==='LONG'?1:-1,f=frames(100),op={localSetup:{model:require('../src/services/scalping').MODEL},strategy,direction:side,timestamp:start,setupTrace:{recoveryEventAt:start},meanReversionEvidence:{at:start},breakoutEvidence:{level:100-sign*.5}};
+  const sign=side==='LONG'?1:-1,f=frames(100),op=certificatePlan(strategy,side);
   if(strategy==='BREAKOUT')op.microEntry={version:1,startedAt:start,retestAt:start+1000,retestRequired:true,stage:'WAITING_RECLAIM',events:[]};
   closed(f,start+1000,start+120001,side,100+sign*.1);op.microEntry=micro.advance(op,f,policy,start+120001);assert.ok(op.microEntry.candle);
-  const record={id:1,symbol:'TESTUSDT',strategy,direction:side,regime:'TREND_UP',detectedAt:new Date(start),validUntil:new Date(start+300000),entryReference:100,stopPrice:100-sign*2,targetPrice:100+sign*4,features:{localSetup:op.localSetup,microEntry:op.microEntry,setupTrace:op.setupTrace,meanReversionEvidence:op.meanReversionEvidence,breakoutEvidence:op.breakoutEvidence},decisionHistory:{activeInstance:'same-id'}};
+  const record={id:1,symbol:'TESTUSDT',strategy,direction:side,regime:'TREND_UP',detectedAt:new Date(start),validUntil:new Date(start+300000),entryReference:100,stopPrice:op.stopPrice,targetPrice:op.referenceTarget,spreadPct:op.spreadPct,liquidity:op.quoteVolume,volatility:op.volatility,features:{localSetup:op.localSetup,microEntry:op.microEntry,setupTrace:op.setupTrace,meanReversionEvidence:op.meanReversionEvidence,breakoutEvidence:op.breakoutEvidence},decisionHistory:{activeInstance:'same-id'}};
   const restored=micro.restore(record,start+125000);f['5m'].close=100+sign*.2;
   // The old certificate is still fresh. The first new price is beyond its
   // trigger, but that says nothing about a crossing after this restart.

@@ -141,7 +141,11 @@ function createSignal(engine,symbol,selected,regime,f,market,p,now){
   }else{
     const sign=long?1:-1,level=long?l.rangeHigh:l.rangeLow;
     if((m.close-level)*sign/m.atr<c.minExtensionAtr)return {reason:'SCALP_BREAKOUT_WAITING_LEVEL'};
-    anchor=level;breakoutEvidence={level,rangeHigh:l.rangeHigh,rangeLow:l.rangeLow,compression:l.compression,currentAtr:m.atr,referenceAtr:m.referenceAtr,atrExpansionRatio:m.atrExpansionRatio};
+    // Invalidation is behind the observed compression, not an arbitrary tiny
+    // distance from its broken edge. Never fall back to a tighter stop for RR.
+    anchor=long?l.swingLow:l.swingHigh;
+    if(!Number.isFinite(anchor)||(level-anchor)*sign<0)return {reason:'ENTRY_PLAN_STRUCTURAL_ANCHOR_MISSING'};
+    breakoutEvidence={level,rangeHigh:l.rangeHigh,rangeLow:l.rangeLow,compression:l.compression,currentAtr:m.atr,referenceAtr:m.referenceAtr,atrExpansionRatio:m.atrExpansionRatio,stopAnchor:anchor,stopSource:'PRIOR_3_CLOSED_5M_COMPRESSION_EXTREME'};
   }
   const sign=direction==='LONG'?1:-1,stop=anchor-sign*m.atr*c.localStopBufferAtr;
   if(name==='TREND_PULLBACK'){
@@ -149,19 +153,30 @@ function createSignal(engine,symbol,selected,regime,f,market,p,now){
     const reference=structuralTarget(f,direction,m.close,measured);
     target=sign>0?Math.min(m.close+c.targetR*(m.close-stop),reference):Math.max(m.close-c.targetR*(stop-m.close),reference);
   }
-  if(name==='BREAKOUT'){const measured=structuralTarget(f,direction,m.close,anchor+sign*(l.rangeHigh-l.rangeLow)),risk=Math.abs(m.close-stop);target=sign>0?Math.min(m.close+c.targetR*risk,measured):Math.max(m.close-c.targetR*risk,measured);}
+  if(name==='BREAKOUT'){const measured=structuralTarget(f,direction,m.close,breakoutEvidence.level+sign*(l.rangeHigh-l.rangeLow)),risk=Math.abs(m.close-stop);target=sign>0?Math.min(m.close+c.targetR*risk,measured):Math.max(m.close-c.targetR*risk,measured);}
   // The target is frozen once. Additional nominal R never exceeds known
   // structure or the existing travel limit, and never moves with admission.
   if(name!=='MEAN_REVERSION')target=sign>0?Math.min(target,m.close+c.maxTargetAtr5m*m.atr):Math.max(target,m.close-c.maxTargetAtr5m*m.atr);
   if(observation.strategyState)Object.assign(observation.strategyState,{entry:m.close,stop,target,grossRR:(target-m.close)*sign/((m.close-stop)*sign),earlyEconomics:earlyEconomics({strategy:name,direction,entryReference:m.close,stopPrice:stop,referenceTarget:target},p,now)});
-  const entryRegime=name==='MEAN_REVERSION'?{...regime,name:'RANGE',confidence:regime.rangeContext?.valid?regime.rangeContext.quality:regime.confidence}:regime;
-  const op=require('./strategies').opportunity({symbol,strategy:name,direction,regime:entryRegime,features:f,market,entry:m.close,stop,target,policy:p,now});
-  if(!op)return {reason:'SCALP_INVALID_GEOMETRY',...observation};
   const localSetup={model:MODEL,at:now,structureSource:structureSource||'LOCAL_RANGE',invalidationLevel:anchor,rangeLow:l.rangeLow,rangeHigh:l.rangeHigh,rangeSource:'PRIOR_12_CLOSED_5M',compression:l.compression,rangeClosedAt:l.lastCloseAt,
     structureClosedAt:structureSource==='CLOSED_5M_SWING'?l.lastCloseAt:['CLOSED_1M_SWINGS','CLOSED_1M_RECLAIM'].includes(structureSource)?Math.max(0,...(f.microCandles||[]).filter(c=>c.closed&&c.closeTime<=now&&c.receivedAt<=now).map(c=>c.closeTime)):null,
     contextRegime:regime.name,...(name==='MEAN_REVERSION'?{rangeContext:regime.rangeContext}:{}),stopBufferAtr:c.localStopBufferAtr,targetBasis:name==='MEAN_REVERSION'?'FROZEN_RANGE_MIDPOINT':'KNOWN_15M_REFERENCE_OR_PRIOR_MEASURED_MOVE',atr5m:m.atr,expectedHorizonMinutes:Math.abs(target-m.close)/m.atr*5,horizonModel:'ATR_TRAVEL_PROXY_NOT_A_FORECAST'};
+  if(name==='BREAKOUT')localSetup.breakoutLevel=breakoutEvidence.level;
+  localSetup.entryPlanVersion=require('./entry-window').VERSION;
+  const draft={strategy:name,direction,entryReference:m.close,stopPrice:stop,referenceTarget:target,localSetup,setupTrace:trace,meanReversionEvidence,breakoutEvidence,
+    timestamp:now,validUntil:now+p.opportunityTtlMinutes*60000,spreadPct:market.spreadPct,quoteVolume:market.quoteVolume,volatility:m.atrPct};
+  const entryWindow=require('./entry-window').evaluate(draft,f,p,now);
+  if(observation.strategyState)observation.strategyState.entryWindow=entryWindow;
+  // Do not manufacture a persisted Opportunity for a plan with no admissible
+  // price. RSI/trace observations remain available; an existing episode below
+  // is never rebuilt or retargeted when its current interval becomes empty.
+  if(!entryWindow.nonempty)return {reason:entryWindow.status==='INCOMPLETE'?entryWindow.reason:'ENTRY_PLAN_NO_FEASIBLE_WINDOW',entryWindow,setupTrace:trace,...observation};
+  const entryRegime=name==='MEAN_REVERSION'?{...regime,name:'RANGE',confidence:regime.rangeContext?.valid?regime.rangeContext.quality:regime.confidence}:regime;
+  const op=require('./strategies').opportunity({symbol,strategy:name,direction,regime:entryRegime,features:f,market,entry:m.close,stop,target,policy:p,now});
+  if(!op)return {reason:'SCALP_INVALID_GEOMETRY',entryWindow,...observation};
   Object.assign(op,{setupTrace:trace,meanReversionEvidence,breakoutEvidence,localSetup,referenceTarget:target,scoreExpectedRR:Math.abs(target-m.close)/Math.abs(m.close-stop),exitPolicy:require('./alpha').exitPolicy(c,name)});
   op.featuresSnapshot.localSetup=localSetup;
+  op.featuresSnapshot.entryWindow=entryWindow;
   return {opportunity:op,setupTrace:trace,...observation};
 }
 function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
@@ -179,10 +194,9 @@ function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
   if(regime.name!==op.regime&&!(op.strategy==='MEAN_REVERSION'&&meanReversionEligible(regime)))reject(['UNCERTAIN','RANGE'].includes(regime.name)&&op.strategy!=='MEAN_REVERSION'?'SCALP_REGIME_UNCERTAIN':'SCALP_REGIME_CHANGED');
   const rr=(op.referenceTarget-m.close)*sign/((m.close-op.stopPrice)*sign),stopAtr=Math.abs(m.close-op.stopPrice)/m.atr,targetAtr=Math.abs(op.referenceTarget-m.close)/m.atr;
   if((op.referenceTarget-m.close)*sign<=0)reject('SCALP_TARGET_ALREADY_REACHED');
-  if(rr<p.minRiskReward||!Number.isFinite(rr))reject('SCALP_GEOMETRY_INVALID');
-  if(Math.abs(m.close-op.stopPrice)/m.close<.001)reject('SCALP_STOP_BELOW_FINANCIAL_MINIMUM');
-  if(stopAtr<c.minLocalStopAtr||stopAtr>c.maxLocalStopAtr)reject('SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON');
-  if(targetAtr>c.maxTargetAtr5m)reject('SCALP_TARGET_TOO_DISTANT');
+  const entryWindow=require('./entry-window').evaluate(op,f,p,now);
+  for(const code of entryWindow.violations||[])reject(code);
+  if(!entryWindow.nonempty)reject(entryWindow.status==='INCOMPLETE'?entryWindow.reason:'ENTRY_WINDOW_EMPTY');
   if(!v.reliable||v.pace<c.minParticipationRatio)reject('SCALP_PARTICIPATION_INSUFFICIENT');
   if(op.strategy==='TREND_PULLBACK'){
     const ctx=context(f,p,op.direction),t=op.setupTrace;
@@ -192,27 +206,27 @@ function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
     if((sign>0?l.impulseLongAtr:l.impulseShortAtr)<c.minPriorImpulseAtr)reject('SCALP_PRIOR_IMPULSE_MISSING');
     if(!t||t.maxPullbackDepth/(e.atr5m??m.atr)<c.minLocalPullbackAtr||t.pullbackDurationMs<c.minPullbackDurationSeconds*1000||!(t.recoveryEventAt>t.pullbackStartedAt)||t.recoveryEventAt>now)reject('SCALP_PULLBACK_NOT_MATURE');
     if(t&&now-t.recoveryEventAt>c.recoveryFreshnessMinutes*60000)reject('SCALP_RECOVERY_EXPIRED');
-    if((m.close-m.ema20)*sign<=0||m.roc5*sign<=0||Math.abs(m.close-m.ema20)/m.atr>1)reject('SCALP_RECOVERY_OR_EXTENSION_INVALID');
+    if((m.close-m.ema20)*sign<=0||m.roc5*sign<=0)reject('SCALP_RECOVERY_OR_EXTENSION_INVALID');
   }else if(op.strategy==='MEAN_REVERSION'){
     const r=op.meanReversionEvidence,position=(m.close-e.rangeLow)/(e.rangeHigh-e.rangeLow);
     if(!meanReversionEligible(regime)||!r||!Number.isFinite(r.at)||r.at>now||now-(r.enteredAt??r.at)>=c.extremeValidityMinutes*60000)reject('SCALP_RANGE_CONTEXT_INVALID');
     if(!Number.isFinite(r?.extremePrice)||(r.extremePrice-e.invalidationLevel)*sign<0)reject('MR_EXTREME_BREACHED_LOCAL_ANCHOR');
     if(m.close<e.rangeLow||m.close>e.rangeHigh)reject('MR_RANGE_CHANGED');
-    if(!(position>0&&position<1)||(sign>0?position>c.maxRangePositionLong:position<c.minRangePositionShort))reject('SCALP_RANGE_EXTREME_LOST');
+    if(!(position>0&&position<1))reject('SCALP_RANGE_EXTREME_LOST');
   }else{
-    const b=op.breakoutEvidence,ext=(m.close-b.level)*sign/m.atr;
-    if(b.level!==e.invalidationLevel)reject('SCALP_SETUP_IDENTITY_CHANGED');
+    const b=op.breakoutEvidence;
+    if(b.level!==(e.breakoutLevel??e.invalidationLevel))reject('SCALP_SETUP_IDENTITY_CHANGED');
     const ctx=context(f,p,op.direction,b);
     if(!ctx.valid)reject(ctx.stronglyOpposed?'HTF_STRONGLY_OPPOSED':ctx.macroOpposed?'MACRO_EXPANSION_OPPOSED':'SCALP_LOCAL_DIRECTION_INVALID');
     if(!Number.isFinite(b.compression??e.compression)||(b.compression??e.compression)>c.maxCompression)reject('SCALP_COMPRESSION_CHANGED');
-    if(ext<c.minExtensionAtr||ext>c.maxExtensionAtr||m.roc5*sign<=0||m.atrExpansionRatio<c.minAtrExpansionRatio)reject('SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID');
+    if(m.roc5*sign<=0||m.atrExpansionRatio<c.minAtrExpansionRatio)reject('SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID');
   }
   const viabilityEvidence={at:now,strategy:op.strategy,direction:op.direction,policyFingerprint:p.policyFingerprint,context:{...context(f,p,op.direction,op.strategy==='BREAKOUT'?op.breakoutEvidence:undefined),applies:op.strategy!=='MEAN_REVERSION',marketRegime:regime.marketRegime??regime.name,reference:op.strategy==='BREAKOUT'?'FROZEN_LEVEL_AND_COMPRESSION':'CURRENT_CONTEXT'},setup:{...e,stopAtr5m:stopAtr,targetAtr5m:targetAtr,volumePace:v.pace},rewardRisk:{grossRR:rr,entryReference:m.close,stopPrice:op.stopPrice,targetPrice:op.referenceTarget,initialRiskPerUnit:(m.close-op.stopPrice)*sign,rrDenominator:(m.close-op.stopPrice)*sign,ATR5m:m.atr,ATR15m:s.atr,observedAt:now}};
   // Preserve the actual failed observation, not the last passing tick. This
   // evidence is diagnostic only; all admission thresholds above stay intact.
   if(reasons.includes('SCALP_GEOMETRY_INVALID'))viabilityEvidence.rejectionEvidence=require('./decision-observability').grossRrRejection(op,viabilityEvidence.rewardRisk,stage);
   viabilityEvidence.earlyEconomics=earlyEconomics({...op,entryReference:m.close},p,now);
-  if(viabilityEvidence.earlyEconomics.status==='FEE_ONLY_INSUFFICIENT_AT_REFERENCE')reject('SCALP_FEE_ONLY_INSUFFICIENT');
+  viabilityEvidence.entryWindow=entryWindow;
   return {valid:!reasons.length,reasons,rr,volume:v,viabilityEvidence};
 }
 // Scalar, quantity-independent diagnosis. No REST, DB, simulated fill or approval.

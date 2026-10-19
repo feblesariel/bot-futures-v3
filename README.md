@@ -271,13 +271,23 @@ Rango de **12 cierres5m (60min)** y referencias15m previas. Compresión máxima*
 
 Acceptance o retest/reclaim requieren CLOSED1m direccional de calidad y cruce posterior de su high/low con precio actual. Una amplitud5m conocida>2ATR hace obligatorio el retest sticky dentro del mismo episodio; no inventa una entrada al cierre anterior.
 
-Stop=nivel roto±0,20ATR5m. Target congelado=mínimo recorrido válido entre**2,40R**, proyección de amplitud del rango desde el nivel, referencia15m conocida por delante y**5ATR5m**. Distancia stop0,35–2ATR5m. Economics insuficiente bloquea admisión.
+Stop detrás del mínimo LONG/máximo SHORT de las **tres últimas velas5m cerradas de la compresión**, con buffer0,20ATR5m. Es una invalidación estructural observada; no se utiliza el borde roto más un buffer diminuto como sustituto ni se busca otro stop para aprobar economics. `breakoutEvidence.stopAnchor/stopSource` acredita ese extremo; `localSetup.breakoutLevel` conserva por separado el nivel roto. Target congelado=mínimo recorrido válido entre**2,40R**, proyección de amplitud del rango **desde el nivel roto**, referencia15m conocida por delante y**5ATR5m**. El nuevo anchor no desplaza la proyección estructural. Distancia stop0,35–2ATR5m; si la compresión exige más, no se admite. Economics insuficiente bloquea admisión.
 
 La compresión y los bordes se acreditan al formar la tesis. La misma autoridad contextual y la calidad del setup utilizan el nivel/compresión originales para su admisión posterior, sin exigir romper un rango móvil nuevo. EMA/ROC, participación, extensión, macro y precio siguen siendo actuales; una dirección principal explícitamente opuesta no se reemplaza. Que la ventana móvil incorpore otro cierre no reemplaza automáticamente la estructura congelada. Nivel/identidad originales, stop, target y TTL no se reanclan; stop atravesado, cambio real de identidad, oposición fuerte, target ya alcanzado o TTL vencido siguen invalidando. Extensión, participación, expansión y economics se revalidan en cada admisión: conservar WATCHING no autoriza perseguir precio.
 
 ## 10. Opportunity / episodio
 
 Una **Opportunity representa una tesis de trading**, separada de sus evaluaciones. Ejemplo: **NIGHTUSDT → Trend Pullback → LONG** en una misma tendencia y corrección observadas.
+
+### Ventana única de precio admisible
+
+[entry-window.js](backend/src/services/entry-window.js), contrato interno `STRUCTURAL_COST_ENTRY_WINDOW_V1`, intersecta restricciones sobre el precio de fill con SL/TP técnicos congelados: distancia0,35–2ATR5m y0,1–15%, recorrido máximo5ATR5m, R bruto/neto mínimo de policy (nunca menor a1,5), fees conservadoras, reserva de slippage de salida y proyección adversa de entrada. Añade extensión original BO, posición en rango MR o lado/distancia a EMA5m TP. Comparte con `live-fees.economicViability` los coeficientes de beneficios/costos del plan completo, incluidos parciales cuando estén habilitados; no calcula sólo el TP final.
+
+Es una solución escalar de restricciones lineales, sin búsqueda de stops, targets o cantidades, sin REST/SQL y sin nuevas tablas. Expone intervalo de fill y de referencia, estado y bloqueadores compactos. `PRICE_FEASIBLE` significa sólo precio admisible: **`admission=false` siempre**. Faltan certificado causal, calidad/Score, datos frescos, profundidad ejecutable, cantidad/filtros, Risk, ownership y protección. Funding futuro sigue desconocido; el proxy no demuestra la liquidez futura del TP.
+
+Detector y Alpha usan la misma autoridad antes de publicar una Opportunity. `INCOMPLETE` no presume costos cero. `NO_FEASIBLE_ENTRY` significa que ningún precio satisface las restricciones con esos niveles y los datos actuales: no se publica un plan vacío. Candidatos RSI y trazas mantienen sus relojes; una observación posterior puede volver a evaluar el setup. Esto no garantiza que el intervalo vaya a ser alcanzado. `WAITING_PRICE` con intervalo no vacío permite vigilancia aunque el precio actual no sea admisible, incluso si su R bruto actual es≤1: el constructor no añade un segundo mínimo de R para crear el objeto. Ninguna de esas condiciones autoriza ejecutar.
+
+Para una Opportunity ya creada, Alpha reutiliza el plan original. Lifecycle interpreta sus bloqueadores comunes como transitorios mientras siga la tesis; un intervalo que se vacía por ATR/costos no renueva identidad, SL, TP ni TTL. El cálculo se repite en admisión con el precio esperado de la evaluación completa y la fee disponible; un precio final fuera de ventana deja rechazo antes de exposición. El spread/volumen se actualizan desde las observaciones de mercado existentes, sin consultas nuevas. Recovery conserva los escalares de costos disponibles, vuelve a exigir datos actuales y descarta el certificado anterior; ausencia de datos nunca equivale a costos cero. La ventana temporal conserva milestone causal, estructura conocida, rearm/retest y TTL, y `micro-entry` mantiene la comprobación real de CLOSED y cruce posterior.
 
 Su identidad distingue entorno, stablecoin, contrato, estrategia y dirección. Su estructura distingue tendencia/retroceso en Pullback, candidato RSI en Mean Reversion y nivel/contexto en Breakout.
 
@@ -301,7 +311,7 @@ La configuración vigente separa **tesis vigente** de **admisión aprobada**. Va
 
 Son definitivos: stop original atravesado, objetivo ya alcanzado antes de entrar, ruptura del rango original/cambio real de identidad o dirección, pérdida de estructura o impulso, oposición macro fuerte, vencimiento de recovery/candidato y TTL original de8min. Risk/safety conservan sus bloqueos y rechazos. Un episodio caducado no se recrea en el mismo tick con otros8min. Persistencia conserva SL, invalidación, TP, detección y TTL originales; no reactiva filas terminales. Profundidad ya observada de Pullback usa su ATR de origen, sin convertir una corrección probada en otra distinta por variar ATR.
 
-El piso financiero de stop0,1% se diagnostica antes de preparar ENTRY: no se altera la invalidación técnica. Diagnóstico temprano escalar `earlyEconomics`: R bruto y neto después de fees conservadoras del plan ponderado, por unidad, sin sizing, REST ni SQL adicional. Si ni omitiendo slippage alcanza1,5R, espera sin avanzar a confirmación/admisión. No es una aprobación ni expectativa; falta slippage de entrada, reserva de salida, funding, profundidad y Risk. No elimina una tesis que aún puede recuperar un precio admisible. `ADMISSION_DEFERRED` y `CONFIRMATION_RESET` se deduplican y limitan a16 evidencias por tipo/instancia; los eventos terminales no se recortan. Los snapshots actuales siguen usando la persistencia existente: no se agrega escritura por tick.
+El piso financiero de stop0,1% se diagnostica antes de preparar ENTRY: no se altera la invalidación técnica. `earlyEconomics` permanece como diagnóstico de fees del plan ponderado, sin sizing, REST ni SQL; **ya no decide la viabilidad por separado**. La ventana común incorpora además slippage de entrada y reserva de salida y determina si existe un precio posible o si debe esperar. No es una aprobación ni expectativa; faltan funding conocido, profundidad y Risk. `ADMISSION_DEFERRED` y `CONFIRMATION_RESET` se deduplican y limitan a16 evidencias por tipo/instancia; los eventos terminales no se recortan. Los snapshots actuales siguen usando la persistencia existente: no se agrega escritura por tick.
 
 Antes de crear Opportunity, Mean Reversion expone `strategyState`: estado/reset RSI, rango/posición, candidato y reloj originales, precios del plan, RR y diagnóstico de costos cuando existen. `MR_CANDIDATE_DIAGNOSTIC` guarda hasta4 cambios por candidato o ventana5m sin candidato, cache de100 símbolos, sin consultas nuevas. Fallar esta observación opcional no autoriza ni interrumpe una entrada. Este diagnóstico no modifica los umbrales RSI, Score ni participación.
 
@@ -312,6 +322,8 @@ Una vela1m realmente **CLOSED**, observada por stream, con cierre/recepción no 
 Calidad común de fábrica: cuerpo/rango≥**0,25**, ubicación direccional del cierre≥**0,60**, volumen relativo≥**0,35**, rango de vela**0,10–1,50ATR5m**, edad máxima**90s**. MR puede admitir cuerpo≥0,20 con mecha de rechazo≥0,45 del rango; no admite cualquier doji. Volumen compara al menos5 minutos previos observados o tasa de volumen de5m cerrado. Participación del setup y calidad micro son controles distintos.
 
 El certificado debe cerrar **después** del milestone causal: recovery TP, extremo RSI MR o ruptura BO. Para TP debe cerrar además en o después del cierre que acreditó su estructura. La misma vela que prueba un reclaim puede certificar continuación si cumple ambos relojes y luego hay cruce actual; no se exige otra vela por duplicar esas funciones. No se retrodata recovery.
+
+La selección comprueba también que el high LONG/low SHORT del certificado permita un cruce hacia el intervalo de referencia admisible. Una vela de calidad cuyo trigger queda más allá del último precio financiable no habilita el episodio: puede seleccionarse otra vela realmente cerrada, causal y fresca. No se espera otro minuto por sistema ni se inventa un mejor trigger. El precio posterior sigue debiendo superar todos los gates actuales; un certificado elegible no garantiza economics.
 
 Restart/gap/rearm y retest exigen una vela nueva que abra después del límite correspondiente; conservan detección, tesis y TTL originales. Antes de ejecutar se vuelve a comprobar certificado, freshness, dirección, precio, estructura, economics, liquidez, Risk, ownership y autorización. Un cruce micro puede registrarse aunque otro gate bloquee la entrada: no equivale a CONFIRMATION_CONFIRMED global.
 
@@ -675,7 +687,7 @@ Planes LONG sintéticos generados por el detector vigente: node backend/test-sup
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | TREND_PULLBACK | 100.2 | 99.6 | 101.64 | 389.65776 | 77.931552 | 5 | 2.33328 | 0.470949 | 0.132411 | 2.4 / 2.141411 |
 | MEAN_REVERSION | 98.5 | 97.8 | 100 | 331.67905 | 82.919763 | 4 | 2.35711 | 0.401045 | 0.112805 | 2.142857 / 1.924857 |
-| BREAKOUT | 100.4 | 99.9 | 101.6 | 449.5912 | 89.91824 | 5 | 2.239 | 0.542734 | 0.152413 | 2.4 / 2.089528 |
+| BREAKOUT | 100.4 | 99.6 | 102.2 | 292.82664 | 73.20666 | 4 | 2.33328 | 0.354542 | 0.099856 | 2.25 / 2.055254 |
 
 El recorrido/ATR5m×5min es una escala del movimiento, no un tiempo de llegada validado. La duración15–90min requiere medición prospectiva; entradas válidas también pueden cerrar antes. PAPER incorpora fill adverso y puede rechazar un borde que LIVE autorice a su precio de referencia; con iguales precios/capacidades se conserva igualdad de sizing. En un límite entero puede variar también leverage por ese precio distinto, siempre bajo los mismos presupuestos.
 
@@ -899,7 +911,7 @@ Con cobertura de entrada conocida y sin legacyExtrema, el primer R positivo regi
 
 Valores de fábrica de la única configuración intradía activa. Fuente: [policy.js](backend/src/services/policy.js) y [scalping.js](backend/src/services/scalping.js). No son una lectura de la policy productiva. Los valores explícitamente guardados siguen siendo efectivos; su actualización requiere la acción controlada descrita en la sección 30. Ningún parámetro autoriza saltar los gates financieros.
 
-Los marcadores internos DYNAMIC_INTRADAY_V1 y SINGLE_DYNAMIC_INTRADAY_FROZEN_THESIS_V4 identifican reglas y cohortes, sin selector de modelos. La ventana estructural es de 12 cierres consecutivos 5m. Las fórmulas, HARD GATES y límites de interpretación están en las secciones 5–19.
+Los marcadores internos DYNAMIC_INTRADAY_V1 y SINGLE_DYNAMIC_INTRADAY_COST_WINDOW_V5 identifican reglas y cohortes, sin selector de modelos. El contrato de algoritmo cambia el fingerprint y la cohorte de Learning; no reescribe la policy guardada ni los snapshots históricos. La ventana estructural es de 12 cierres consecutivos 5m. Las fórmulas, HARD GATES y límites de interpretación están en las secciones 5–19.
 
 ### TREND_PULLBACK
 
@@ -1043,6 +1055,8 @@ Con salida completa y comisión estimada de 0,06% por lado, la aproximación LON
 
 El R:R nominal no demuestra expectativa estadística. La frecuencia operativa, duración y rentabilidad no están demostradas. Un screening OHLC no reproduce certificados WS, precio posterior al cierre, profundidad, latencia ni fills; no debe presentarse como un backtest completo. La validación prospectiva debe separar cohorte, modo, estrategia y contexto, sin atribuir a la entrada información observada después.
 
+`node backend/test-support/entry-plan-analysis.cjs` compara exclusivamente sensibilidad escalar de75 episodios auditados, con73 planes iniciales conocidos. Mantiene bruto≥1,5 y estudia neto1,5/1,35/1,25 **sólo offline**; ninguna opción de investigación entra por `entry-window.evaluate`. Faltan spread, volatilidad/volumen iniciales completos, EMA, certificados y ticks: utiliza una cota optimista con cero slippage de entrada y reserva mínima de salida, no supuestas observaciones. Sus intervalos son candidatos matemáticos, no operaciones, tasas de ejecución ni rentabilidad; tampoco reconstruye los nuevos anchors de compresión. El break-even de dos resultados netos +W/−L requiere p>L/(L+W), sin demostrar la probabilidad de esos resultados. Funding/gaps/otros caminos pueden empeorarlo.
+
 ## 29. Mantenimiento de archivos y herramientas
 
 ### Archivos que deben conservarse
@@ -1061,6 +1075,8 @@ El R:R nominal no demuestra expectativa estadística. La frecuencia operativa, d
 | [scalping-scenarios.cjs](backend/test-support/scalping-scenarios.cjs) | Escenarios sintéticos de sizing/margen/economics; sin órdenes, DB o resultado de mercado |
 | [scalping-history.cjs](backend/test-support/scalping-history.cjs) | Descarga pública acotada y construcción causal de ventanas; no reproduce fills |
 | [intraday-comparison.cjs](backend/test-support/intraday-comparison.cjs) | Investigación offline entre fuentes archivadas de Git y autoridad actual; requiere revisiones históricas presentes, no instala modelos alternativos |
+| [entry-plan-analysis.cjs](backend/test-support/entry-plan-analysis.cjs) y [audited-entry-plans.cjs](backend/test-support/audited-entry-plans.cjs) | Sensibilidad reproducible de niveles iniciales preservados; sin DB/red, sin replay ni fills, con ausencias y supuestos explícitos |
+| [entry-window.test.js](backend/test/entry-window.test.js) y [entry-window-fixture.js](backend/test-support/entry-window-fixture.js) | Escenarios causales independientes de precio/costos y compresión LONG/SHORT; paridad usa el guard final real con transportes simulados |
 | [mysql-sort-audit.cjs](backend/test-support/mysql-sort-audit.cjs) | Reproducción de planes SQL con MySQL propio y aislado; nunca apuntar a producción |
 | [crash-order-probe.js](backend/test-support/crash-order-probe.js) y [fault-injection.js](backend/test-support/fault-injection.js) | Pruebas de crash, ACK ambiguo e idempotencia con venue/estado simulados |
 | [historical-position-snapshot.cjs](backend/test-support/historical-position-snapshot.cjs) | Datos inmutables de posiciones anteriores para regresiones de exits y accounting |

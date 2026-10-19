@@ -33,7 +33,7 @@ function certificate(f,at=now,side='LONG',level){
 function opportunity(strategy='TREND_PULLBACK',side='LONG',at=now){
  const p=policy(),f=frames(strategy,side,at),sign=side==='LONG'?1:-1,entry=f['5m'].close;
  const anchor=strategy==='MEAN_REVERSION'?(side==='LONG'?98.1:101.9):strategy==='BREAKOUT'?(side==='LONG'?100.1:99.9):(side==='LONG'?99.8:100.2);
- const stop=anchor-sign*.15,target=strategy==='MEAN_REVERSION'?100:entry+sign*2*Math.abs(entry-stop),regime=require('../src/services/regime').classify(f,p);
+ const stop=anchor-sign*.15,target=strategy==='MEAN_REVERSION'?100:entry+sign*p.strategyPolicies[strategy].targetR*Math.abs(entry-stop),regime=require('../src/services/regime').classify(f,p);
  const op=require('../src/services/strategies').opportunity({symbol:'TESTUSDT',strategy,direction:side,regime,features:f,market,entry,stop,target,policy:p,now:at-180000});
  const l=f['5mClosed'].local;
  Object.assign(op,{regime:regime.name,localSetup:{model:scalp.MODEL,invalidationLevel:anchor,rangeLow:l.rangeLow,rangeHigh:l.rangeHigh,structureSource:'CLOSED_5M_SWING'},referenceTarget:target,

@@ -17,6 +17,8 @@ function cause(code = '', reason = '') {
   if (/HIGH_VOLATILITY|VOLATILITY_INCOMPATIBLE/.test(text)) return 'volatility';
   if (/REGIME|régimen|CONTEX[T_]|HTF_|PRIMARY_DIRECTION/i.test(text)) return 'regime';
   if (/STOP_BELOW_FINANCIAL|STOP_OUTSIDE_NOISE/.test(text)) return 'stopDistance';
+  if(/ENTRY_WINDOW_TRIGGER_OUTSIDE/.test(text))return 'microConfirmation';
+  if(/ENTRY_PLAN_NO_FEASIBLE_WINDOW|ENTRY_WINDOW_EMPTY|ENTRY_WINDOW_NET_INSUFFICIENT|ENTRY_WINDOW_FINAL_PRICE/.test(text))return 'economics';
   if (/SCALP_FEE_ONLY|NET_RISK_REWARD|ECONOMIC/.test(text)) return 'economics';
   if (/REWARD_RISK|LOW_RR|RR actual|R:R/.test(text)) return 'rewardRisk';
   if (/SCORE/.test(text)) return 'score';

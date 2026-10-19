@@ -1648,6 +1648,11 @@ class AutonomousEngine {
   }
   entryEconomics(op,policy,options={}) {
     const result=require('./live-fees').economicViability(op,policy,options);
+    if(op.localSetup?.entryPlanVersion===require('./entry-window').VERSION){
+      const window=require('./entry-window').evaluate(op,op.featuresSnapshot,policy,options.now??Date.now(),{fillPrice:result.evidence.expectedEntryPrice,feeEstimate:options.feeEstimate});
+      result.evidence.entryWindow=window;
+      if(result.accepted&&!window.current){result.accepted=false;result.reason='ENTRY_WINDOW_FINAL_PRICE_REJECTED';}
+    }
     op.featuresSnapshot={...op.featuresSnapshot,economicViability:result.evidence};
     op.revalidation={...op.revalidation,economicViability:result.evidence};
     if (!result.accepted) {

@@ -1,7 +1,8 @@
 // Decision rules that are deliberately not user-configurable. Shadow settings
 // are excluded: they do not change strategy, sizing or execution decisions.
 module.exports = Object.freeze({
-  operatingStrategyContract: 'SINGLE_DYNAMIC_INTRADAY_FROZEN_THESIS_V4',
+  operatingStrategyContract: 'SINGLE_DYNAMIC_INTRADAY_COST_WINDOW_V5',
+  entryPlanAuthority: 'STRUCTURAL_COST_ENTRY_WINDOW_V1',
   frozenBreakoutContext: 'ORIGINAL_LEVEL_COMPRESSION_SHARED_ADMISSION_V1',
   localScalpingModel: 'DYNAMIC_INTRADAY_V1',
   localSetupBars: 12,

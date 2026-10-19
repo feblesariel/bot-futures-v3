@@ -116,7 +116,7 @@ test('fee-only diagnostic is quantity free, never approves, agrees with the full
 for(const side of ['LONG','SHORT'])test(`${side}: target 2.4R stays inside prior structure and 5 ATR, explicit old target unchanged`,()=>{
  const p=x.policy(),f=x.frames('BREAKOUT',side),e=new(service('strategies').StrategyEngine)(),regime=scalp.classify(f,p),selected={strategy:'BREAKOUT',direction:side};
  const op=scalp.createSignal(e,'TESTUSDT',selected,regime,f,x.market,p,x.now).opportunity,sign=side==='LONG'?1:-1;
- assert.ok(Math.abs(op.expectedRR-2.4)<1e-10);assert.ok((op.referenceTarget-op.entryReference)*sign<=5*f['5m'].atr);
+ assert.ok(op.expectedRR<=2.400000001);assert.ok(op.expectedRR>=1.5);assert.ok((op.referenceTarget-op.entryReference)*sign<=5*f['5m'].atr);
  assert.ok((op.referenceTarget-(op.breakoutEvidence.level+sign*(op.localSetup.rangeHigh-op.localSetup.rangeLow)))*sign<=0);
  const saved=service('policy').mergePolicy({...p,strategyPolicies:{...p.strategyPolicies,BREAKOUT:{...p.strategyPolicies.BREAKOUT,targetR:2}}});
  assert.equal(saved.strategyPolicies.BREAKOUT.targetR,2);assert.equal(scalp.createSignal(e,'TESTUSDT',selected,regime,f,x.market,saved,x.now).opportunity.expectedRR<2.00000001,true);
@@ -159,9 +159,10 @@ test('slow optional MR telemetry has two in-flight slots and never blocks the de
 for(const side of ['LONG','SHORT'])test(`MR ${side}: pre-op geometry reports candidate and real prices without changing RSI requirements`,()=>{
  const p=x.policy(),f=x.frames('MEAN_REVERSION',side),e=new(service('strategies').StrategyEngine)(),selected={strategy:'MEAN_REVERSION',direction:null};
  f['5m'].rsi=50;scalp.createSignal(e,'TESTUSDT',selected,scalp.classify(f,p),f,x.market,p,x.now);
- // Broad local invalidation and close midpoint: factory cannot produce >1R.
+ // Current price cannot produce >1R, but a better price within the original
+ // range can. Construction must report WATCHING, never approve admission.
  f['5m'].close=side==='LONG'?99.2:100.8;f['5m'].rsi=side==='LONG'?28:72;
  const r=scalp.createSignal(e,'TESTUSDT',selected,scalp.classify(f,p),f,x.market,p,x.now+1000);
- assert.equal(r.opportunity,undefined);assert.equal(r.reason,'SCALP_INVALID_GEOMETRY');assert.ok(r.strategyState.candidateId);assert.ok(r.strategyState.grossRR<1);assert.equal(e.context('TESTUSDT').status,'EXTREME_ARMED');
+ assert.ok(r.opportunity);assert.equal(r.opportunity.featuresSnapshot.entryWindow.nonempty,true);assert.equal(r.opportunity.featuresSnapshot.entryWindow.current,false);assert.ok(r.strategyState.candidateId);assert.ok(r.strategyState.grossRR<1);assert.equal(e.context('TESTUSDT').status,'EXTREME_ARMED');
  assert.equal(p.strategyPolicies.MEAN_REVERSION.overbought,68);assert.equal(p.strategyPolicies.MEAN_REVERSION.oversold,32);
 });

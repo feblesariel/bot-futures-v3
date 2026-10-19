@@ -55,7 +55,10 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
    return {transition:result.transition,armed:result.armed,expired:result.expired,strategyState:result.strategyState,
     ...(selected.strategy==='MEAN_REVERSION'&&beforeCandidate?.candidateId&&candidate?.candidateId===beforeCandidate.candidateId&&candidate.extremeValue!==beforeCandidate.extremeValue?{extremeUpdated:{...candidate,extremePrice:signalFeatures['5m'].close}}:{})};
   };
-  if(!op){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:result.reason,setupTrace:result.setupTrace,...observation()});continue;}
+  if(!op){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:result.reason,entryWindow:result.entryWindow,setupTrace:result.setupTrace,...observation()});continue;}
+  // Cost inputs may change while a thesis waits or after restart. Reuse the
+  // existing market observation; never turn missing values into zero costs.
+  Object.assign(op,{spreadPct:market.spreadPct,quoteVolume:market.quoteVolume,liquidity:market.liquidityProxy??market.quoteVolume,volatility:signalFeatures['5m'].atrPct});
   if(previous&&op.strategy==='MEAN_REVERSION'){
    const state=engine.context(symbol),candidate=state.candidate,sign=op.direction==='LONG'?1:-1;
    if(candidate&&(signalFeatures['5m'].rsi-candidate.extremeValue)*sign<0){candidate.extremeValue=signalFeatures['5m'].rsi;candidate.extremeUpdatedAt=now;candidate.extremePrice=signalFeatures['5m'].close;op.meanReversionEvidence={...op.meanReversionEvidence,extremeRsi:candidate.extremeValue,extremePrice:candidate.extremePrice,extremeUpdatedAt:now};if(op.microEntry){op.microEntry.startedAt=now;op.microEntry.ready=false;delete op.microEntry.candle;delete op.microEntry.triggerLevel;delete op.microEntry.triggerCrossAt;}}

@@ -27,6 +27,7 @@ function mirror(f){for(const c of Object.values(f)){
     recentHigh:200-old.recentLow,recentLow:200-old.recentHigh,rsi:100-old.rsi,roc5:-old.roc5,ema20Slope:-old.ema20Slope,
     higherLow:false,lowerHigh:true,closeLocation:1-old.closeLocation});}return f;}
 function localSignal(strategy,side,options={}){
+  if(options.costCoherentBreakout)return require('../test-support/entry-window-fixture').breakout(side);
   const x=require('../test-support/scalping-fixture'),policy=x.policy(),strategies=new StrategyEngine(),sign=side==='LONG'?1:-1;
   let f=x.frames(strategy,side,x.now),now=x.now,op;
   if(options.rangeLeg){const m=f['5mClosed'];Object.assign(m,{ema20:100-sign,ema50:100+sign,ema20Slope:-sign*.1,emaSeparationAtr:.5});Object.assign(m.local,{efficiency:.55,upperTouches:3,lowerTouches:3});}
@@ -122,6 +123,9 @@ async function pair(t,strategy,side,patch,expected,options={}){
 }
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
   test(`shared final strategy admission with mode-correct sizing: ${strategy} ${side}`,t=>pair(t,strategy,side,()=>{},true));
+for(const side of ['LONG','SHORT'])test(`compression anchor admits the independently financed breakout in PAPER/LIVE ${side}`,t=>pair(t,'BREAKOUT',side,f=>{
+  const validate=f.engine.validateOpportunity.bind(f.engine);f.engine.validateOpportunity=(...args)=>{const result=validate(...args);assert.equal(result.valid,true,result.reason);return result;};
+},true,{costCoherentBreakout:true}));
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
   test(`SCALP 300 USDT: observed detection through actual PAPER/LIVE final authority: ${strategy} ${side}`,t=>pair(t,strategy,side,()=>{},true,'SCALP'));
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])

@@ -23,9 +23,10 @@ function closedCandles(f, after, now, closeAfter=false,maxAge=MINUTE*2) {
 function advance(op, f, policy, now) {
   const sign=signOf(op),price=f['5m'].close,range=knownRange(f),c=policy.strategyPolicies[op.strategy];
   const scalp=require('./scalping'),maxAge=c.microMaxAgeSeconds*1000;
+  const entryWindow=require('./entry-window'),window=entryWindow.evaluate(op,f,policy,now);
   const postClosePrice=candle=>Number.isFinite(f['5m'].lastUpdated)&&f['5m'].lastUpdated>candle.closeTime&&f['5m'].lastUpdated<=now&&now-f['5m'].lastUpdated<=MINUTE;
   const structureKnown=candle=>op.strategy!=='TREND_PULLBACK'||candle.closeTime>=Number(op.localSetup?.structureClosedAt||0);
-  const eligible=(data,after)=>closedCandles(data,after,now,!state.rearmAt&&!state.retestAt).filter(candle=>structureKnown(candle)&&now-candle.receivedAt<=maxAge&&now-candle.closeTime<=maxAge&&scalp.microQuality(candle,f,c,op.strategy).valid);
+  const eligible=(data,after)=>closedCandles(data,after,now,entryWindow.boundary(op,state).closeAfter).filter(candle=>structureKnown(candle)&&now-candle.receivedAt<=maxAge&&now-candle.closeTime<=maxAge&&scalp.microQuality(candle,f,c,op.strategy).valid&&entryWindow.triggerFits(candle,op.direction,window));
   const start=op.strategy==='TREND_PULLBACK'?op.setupTrace.recoveryEventAt:op.strategy==='MEAN_REVERSION'?op.meanReversionEvidence.at:op.timestamp;
   const state=structuredClone(op.microEntry || {version:1,startedAt:start,stage:op.strategy==='BREAKOUT'?'WAITING_ACCEPTANCE':op.strategy==='TREND_PULLBACK'?'WAITING_MICRO_CONTINUATION':'WAITING_REVERSAL',events:[]});
   state.certificateBoundary=!state.rearmAt&&!state.retestAt?'CLOSE_AFTER_CAUSAL_MILESTONE':'OPEN_AFTER_REARM_OR_RETEST';
@@ -84,6 +85,8 @@ function validate(op,f,policy,now) {
   if(!Number.isFinite(f['5m'].lastUpdated)||f['5m'].lastUpdated<=candle.closeTime||f['5m'].lastUpdated>now||now-f['5m'].lastUpdated>MINUTE)return {valid:false,reason:'SCALP_TRIGGER_PRICE_NOT_POST_CLOSE',state};
   if(state.triggerLevel!==(sign>0?candle.high:candle.low))return {valid:false,reason:'MICRO_TRIGGER_INVALID',state};
   const crossed=(price-state.triggerLevel)*sign>0;
+  const entryWindow=require('./entry-window'),window=entryWindow.evaluate(op,f,policy,now);
+  if(!entryWindow.triggerFits(candle,op.direction,window))return {valid:false,reason:'ENTRY_WINDOW_TRIGGER_OUTSIDE',state};
   return {valid:crossed,reason:'MICRO_TRIGGER_NOT_CROSSED',state};
 }
 function restore(record, now=Date.now()) {
@@ -99,6 +102,7 @@ function restore(record, now=Date.now()) {
   (state.events||=[]).push({stage:state.stage,at:now,reason:state.reason});
   return {id:record.decisionHistory.activeInstance,dbId:record.id,symbol:record.symbol,settlementAsset:record.settlementAsset,strategy:record.strategy,direction:record.direction,regime:record.regime,regimeConfidence:record.regimeConfidence,
     createdAt:new Date(record.detectedAt).toISOString(),timestamp:new Date(record.detectedAt).getTime(),validUntil:new Date(record.validUntil).getTime(),entryReference:Number(record.entryReference),stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),targetCandidates:[Number(record.targetPrice)],referenceTarget:Number(record.targetPrice),
+    spreadPct:record.spreadPct==null?undefined:Number(record.spreadPct),liquidity:record.liquidity==null?undefined:Number(record.liquidity),volatility:record.volatility==null?undefined:Number(record.volatility),
     featuresSnapshot:f,localSetup:f.localSetup,setupTrace:f.setupTrace,breakoutEvidence:f.breakoutEvidence,meanReversionEvidence:f.meanReversionEvidence,exitPolicy:f.exitPolicy,microEntry:state,signalStage:'DETECTED',confirmation:{...f.signalConfirmation,confirmationAt:null},reasons:record.reasons?.items||[],risks:record.risks?.items||[],warnings:record.warnings?.items||[]};
 }
 function fillEvidence(op,at){
