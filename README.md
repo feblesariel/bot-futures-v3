@@ -1,6 +1,6 @@
 # Trading Bot V3
 
-Bot exclusivo de Binance USD-M Futures con Trend Pullback, Mean Reversion y Breakout. La configuración vigente es intradía activa y experimental, identificada internamente como **DYNAMIC_INTRADAY_V1**: contexto 1h/4h, estructura 15m/5m y trigger 1m. El horizonte orientativo15–90min no predice duración ni rentabilidad. Una instalación nueva comienza PAPER/STOPPED sin capital autorizado.
+Bot exclusivo de Binance USD-M Futures con Trend Pullback, Mean Reversion y Breakout. La configuración vigente es intradía activa y experimental, identificada internamente como **DYNAMIC_INTRADAY_V1**: contexto 1h/4h, estructura 15m/5m y trigger 1m. El horizonte orientativo de 15–90 min no predice duración ni rentabilidad. Una instalación nueva comienza PAPER/STOPPED sin capital autorizado.
 
 Existe una sola configuración operativa vigente y tres estrategias. factoryPolicy crea esa configuración; mergePolicy no convierte una policy obsoleta ni habilita reglas anteriores. strategyModel y el contrato de algoritmo son identificadores internos de auditoría y cohorte, de sólo lectura. Actualizar archivos no actualiza la policy productiva. Posiciones anteriores conservan íntegro su policySnapshot; campos en horas se interpretan cuando faltan minutos.
 
@@ -17,6 +17,16 @@ La actualización autorizada utiliza el PUT /api/config existente con updateStra
 Se incrementa revisión y fingerprint y se registra STRATEGY_CONFIGURATION_UPDATED. Se invalidan oportunidades de entrada y caché de Learning conservando cooldowns; **no** se tocan FinancialAccounts, RiskStates, balances, posiciones, órdenes, credenciales, pérdidas, locks ni límites. El entorno no seleccionado conserva su configuración y requiere su propia actualización explícita si es obsoleta. Seleccionar un entorno existente STOPPED restaura íntegra su policy, sin convertirla: una vista estratégica actual se usa sólo para validar las condiciones financieras de esa selección. Sus nuevas entradas siguen bloqueadas hasta la actualización. Un entorno sin configuración guardada recibe la única configuración de fábrica, sin autorizar capital LIVE. Una nueva etapa estadística es una acción separada, no parte de Guardar estrategias.
 
 La compatibilidad histórica se limita a snapshots/gestión y registros de auditoría: ExitManager conserva horas, parciales, BE, trailing y niveles antiguos cuando esos son sus parámetros de entrada; historical-policy sólo evita aplicar una regla de margen nueva a validación post-fill de exposición ya persistida. No proporciona detección ni sizing de nuevas entradas alternativos.
+
+## Guía de lectura
+
+- Arquitectura y arranque: Inicio rápido y secciones 1–2.
+- Universo, Watch y datos: secciones 3–4.
+- Estrategias y admisión: secciones 5–13; parámetros completos en la sección 28.
+- Riesgo, sizing, margen y ejecución: secciones 14–20.
+- Contabilidad, recuperación y Learning: secciones 21–23.
+- Telemetría, esquema, diagnóstico y seguridad: mapa técnico y secciones 26–27.
+- Mantenimiento y despliegue: secciones 29–30.
 
 ## Inicio rápido
 
@@ -239,7 +249,7 @@ Arming en extremo: posición del precio>0 y≤0,35 LONG, o<1 y≥0,65 SHORT. La 
 
 Stop detrás del borde real del rango congelado±0,20ATR5m. Target=midpoint real, sin desplazarlo para pagar costos. Un extremo posterior que atraviesa el anchor invalida la tesis. El simple desplazamiento de la ventana de cierres no cambia la identidad ni el midpoint; salir del rango original invalida el candidato. Distancia0,35–2ATR5m y recorrido≤5ATR5m son controles de admisión, no ajustes del stop. Se mantiene además el mínimo financiero0,1% y RR bruto/neto≥1,5.
 
-No está demostrado que estos umbrales produzcan una frecuencia suficiente: el screening público descrito al final no produjo planes MR. Los casos sintéticos sí acreditan detección y admisión LONG/SHORT, incluido rangeContext y sus vetos.
+No está demostrado que estos umbrales produzcan una frecuencia suficiente. Los casos sintéticos acreditan detección y admisión LONG/SHORT, incluido rangeContext y sus vetos; la frecuencia y rentabilidad requieren medición prospectiva.
 
 ## 8. Trend Pullback
 
@@ -253,7 +263,7 @@ Stop técnico: extremo de corrección observado y, si corresponde por posición/
 
 Target congelado: máximo nominal**2,40R**, acotado por proyección del impulso previo desde el extremo observado, referencia15m conocida más cercana cuando está por delante y recorrido máximo**5ATR5m**. La proyección es una hipótesis de continuación, no garantía de romper cada extremo intermedio ni alcanzar beneficio en minutos. Referencias cortas/fees pueden volver inviable el trade: entonces no se ejecuta. No cambia TP durante el episodio.
 
-Una corrección44s con vela casi doji sigue rechazada. No se codifican símbolos ni se permite que Score o R:R rescaten contexto/estructura/certificado inválidos.
+Una corrección inferior a 60 s y una vela casi doji no cumplen el setup vigente. No se codifican símbolos ni se permite que Score o R:R rescaten contexto/estructura/certificado inválidos.
 
 ## 9. Breakout
 
@@ -293,7 +303,7 @@ Son definitivos: stop original atravesado, objetivo ya alcanzado antes de entrar
 
 El piso financiero de stop0,1% se diagnostica antes de preparar ENTRY: no se altera la invalidación técnica. Diagnóstico temprano escalar `earlyEconomics`: R bruto y neto después de fees conservadoras del plan ponderado, por unidad, sin sizing, REST ni SQL adicional. Si ni omitiendo slippage alcanza1,5R, espera sin avanzar a confirmación/admisión. No es una aprobación ni expectativa; falta slippage de entrada, reserva de salida, funding, profundidad y Risk. No elimina una tesis que aún puede recuperar un precio admisible. `ADMISSION_DEFERRED` y `CONFIRMATION_RESET` se deduplican y limitan a16 evidencias por tipo/instancia; los eventos terminales no se recortan. Los snapshots actuales siguen usando la persistencia existente: no se agrega escritura por tick.
 
-Antes de crear Opportunity, Mean Reversion expone `strategyState`: estado/reset RSI, rango/posición, candidato y reloj originales, precios del plan, RR y diagnóstico de costos cuando existen. `MR_CANDIDATE_DIAGNOSTIC` guarda hasta4 cambios por candidato o ventana5m sin candidato, cache de100 símbolos, sin consultas nuevas. Fallar esta observación opcional no autoriza ni interrumpe una entrada. Los umbrales RSI, Score y participación permanecen iguales.
+Antes de crear Opportunity, Mean Reversion expone `strategyState`: estado/reset RSI, rango/posición, candidato y reloj originales, precios del plan, RR y diagnóstico de costos cuando existen. `MR_CANDIDATE_DIAGNOSTIC` guarda hasta4 cambios por candidato o ventana5m sin candidato, cache de100 símbolos, sin consultas nuevas. Fallar esta observación opcional no autoriza ni interrumpe una entrada. Este diagnóstico no modifica los umbrales RSI, Score ni participación.
 
 ## 11. Confirmación
 
@@ -341,7 +351,7 @@ Antes de planificar y justo antes de ejecutar revalida frescura, elegibilidad, r
 
 ### Hard viability, calidad y frecuencia intradía
 
-Hard viability local exige dirección/estructura operativas5m, contexto1h/4h compatible, slope15m no claramente contrario, corrección/recovery reales, certificado de calidad, trigger actual, stop/target coherentes, RR bruto/neto≥1,5, economics, freshness, TTL, participación, spread/depth/filtros, ownership/conciliación y protecciones. Risk mantiene presets/caps. Score no evita gates. La autoridad1h anterior no admite nuevas entradas.
+Hard viability local exige dirección/estructura operativas5m, contexto1h/4h compatible, slope15m no claramente contrario, corrección/recovery reales, certificado de calidad, trigger actual, stop/target coherentes, RR bruto/neto≥1,5, economics, freshness, TTL, participación, spread/depth/filtros, ownership/conciliación y protecciones. Risk mantiene presets/caps. Score no evita gates. No existe una ruta alternativa de admisión basada sólo en la tendencia 1h.
 
 Calidad complementa estructura obligatoria con claridad, participación, momentum, RR y liquidez. El piso operativo es TP0,25/MR0,20/BO0,30;0,08 es un valor histórico, sin autoridad de entrada vigente. No hay cuota de trades ni promesa de beneficio por frecuencia.
 
@@ -699,7 +709,7 @@ package.json / package-lock.json
 
 Los grupos backend se ejecutan en procesos separados por dominio: reemplazan el cache CommonJS de modelos/config y necesitan aislamiento para impedir que los mocks financieros se mezclen. Las regresiones transversales de estabilidad están en `backend/test/stability-audit.test.js`; `backend/test-support/mysql-sort-audit.cjs` es un harness explícito para una instancia TEMP de MySQL propia y aislada. Frontend conserva core y navegador. Los tests reutilizables permanecen versionados; resultados, dumps y research temporal usan TEMP fuera del checkout y se eliminan al finalizar.
 
-## Referencia técnica opcional
+## Telemetría y mapa técnico
 
 ### Telemetría prospectiva e instalación limpia
 
@@ -719,7 +729,7 @@ Buffers: máximo 10000 eventos por buffer/símbolo y cinco minutos; corte/trunca
 
 `TRADING_V3_SHADOW_FLOW=0` desactiva streams/OI y también los INSERT de hitos Shadow; First Minutes sigue independiente, sin adjuntar el bloque Shadow a +60/+300s. La persistencia Shadow tiene cola 256, lotes 32 y dedup cache 4096; tras error descarta explícitamente el trabajo opcional afectado y espera 30s, sin rellenar precios antiguos. `milestoneAt` conserva el instante del evento, `snapshotObservedAt` el de captura y `captureLagMs` la diferencia: una captura retrasada no es una observación disponible en la decisión original. Los errores no escapan a los commits financieros, pero los observers comparten CPU/event loop/pool MySQL: fail-open no garantiza cero interferencia bajo saturación.
 
-Los streams 1m son compartidos entre estrategias, para Watch/posiciones/Opportunities activas, cache de diez velas cerradas y una actual, sin hidratación REST ni requests por Strategy×Symbol. Episodios anteriores sin evidencia de setup local no se restauran para nuevas entradas. Para episodios vigentes, todo restart descarta el certificado/trigger micro transitorio y exige una nueva vela cerrada que abra después del recovery del backend: TP conserva recovery fresca; MR conserva extreme/rango vigentes; BO conserva retest estructural y el requisito sticky, pero exige nueva acceptance/reclaim según su path. No infiere crosses durante downtime. BO >2 ATR en cualquier fase pre-entry cambia al mismo episodio WAITING_RETEST, conservando TTL/detección/level, sin rechazo terminal por ese único motivo. MR congela el rango desde el arming aun si todavía no puede crear Opportunity; cambios incompatibles usan `MR_RANGE_CHANGED`, sin reanclar midpoint. TP registra detection/confirmation/final telemetry con timestamps; FINAL_ADMISSION/ENTRY usan escalares actuales, no el snapshot de detección. Top100/Watch25/3m y presets de Risk se conservan; el modelo local cambia pesos, stops y salidas de fábrica según secciones5–19. Políticas guardadas no se adoptan automáticamente. Trailing añade candidatos rechazados (motivo/candidato/stop) como diagnóstico limitado a un evento por posición/motivo cada cinco minutos, sin Telegram. Market data añade evidencia de REST fallback, event time inválido, out-of-order, reconexión/stale micro y scan-analysis failure con motivo real.
+Los streams 1m son compartidos entre estrategias, para Watch/posiciones/Opportunities activas, cache de diez velas cerradas y una actual, sin hidratación REST ni requests por Strategy×Symbol. Episodios anteriores sin evidencia de setup local no se restauran para nuevas entradas. Para episodios vigentes, todo restart descarta el certificado/trigger micro transitorio y exige una nueva vela cerrada que abra después del recovery del backend: TP conserva recovery fresca; MR conserva extreme/rango vigentes; BO conserva retest estructural y el requisito sticky, pero exige nueva acceptance/reclaim según su path. No infiere crosses durante downtime. BO >2 ATR en cualquier fase pre-entry cambia al mismo episodio WAITING_RETEST, conservando TTL/detección/level, sin rechazo terminal por ese único motivo. MR congela el rango desde el arming aun si todavía no puede crear Opportunity; cambios incompatibles usan `MR_RANGE_CHANGED`, sin reanclar midpoint. TP registra detection/confirmation/final telemetry con timestamps; FINAL_ADMISSION/ENTRY usan escalares actuales, no el snapshot de detección. Top100/Watch25/3m y presets de Risk se conservan; la configuración intradía vigente define pesos, stops y salidas de fábrica según las secciones 5–19. Políticas guardadas no se adoptan automáticamente. Trailing añade candidatos rechazados (motivo/candidato/stop) como diagnóstico limitado a un evento por posición/motivo cada cinco minutos, sin Telegram. Market data añade evidencia de REST fallback, event time inválido, out-of-order, reconexión/stale micro y scan-analysis failure con motivo real.
 
 Sizing PAPER, economics y fill usan `projectedPaperFill`: stop distance, riesgo y margen se calculan con esa misma proyección adversa. Depth adquirido para una quantity mayor puede reutilizarse conservadoramente al bajar quantity; settlement final conserva hasta cuatro pasadas y nunca aumenta quantity después de autorización. La reserva economics conserva su fórmula y registra por separado timestamps/freshness de spread, liquidez, volatilidad y depth; un timestamp desconocido queda null.
 
@@ -746,7 +756,7 @@ Checks documentales: `npm run docs:check` y `git diff --check`. Las posiciones c
 
 Hay un único mecanismo canónico: **npm run db:init**. Crea las tablas e índices finales y una configuración PAPER detenida; ejecutarlo de nuevo es idempotente. No elimina datos ni transforma silenciosamente esquemas incompatibles. El arranque verifica el esquema: no lo altera. El usuario inicial se crea mediante **npm run setup**; si existe, conserva su acceso.
 
-Las **14 tablas** son: Users, ExchangeCredentials, TelegramConfigurations, Configurations, FinancialAccounts, RiskStates, MarketSnapshots, Opportunities, Decisions, Positions, Orders, Fills, Events y TelemetrySnapshots. Órdenes/fills tienen FK a Positions y Decisions a Opportunities. `positionId/opportunityId` de TelemetrySnapshots son vínculos lógicos, sin FK declarada. Una instalación limpia crea TelemetrySnapshots y sus índices; una DB anterior puede carecer de ella. El arranque actual exige las 14 tablas, aunque la telemetría no es una dependencia de las transacciones financieras: si falta, `SCHEMA_TABLE_MISSING` identifica `telemetryOnly=true` y bloquea el arranque sin hacer DDL. Una actualización debe revisarse y autorizarse por separado; esta auditoría no crea tablas en la DB existente.
+Las **14 tablas** son: Users, ExchangeCredentials, TelegramConfigurations, Configurations, FinancialAccounts, RiskStates, MarketSnapshots, Opportunities, Decisions, Positions, Orders, Fills, Events y TelemetrySnapshots. Órdenes/fills tienen FK a Positions y Decisions a Opportunities. `positionId/opportunityId` de TelemetrySnapshots son vínculos lógicos, sin FK declarada. Una instalación limpia crea TelemetrySnapshots y sus índices; una DB anterior puede carecer de ella. El arranque actual exige las 14 tablas, aunque la telemetría no es una dependencia de las transacciones financieras: si falta, `SCHEMA_TABLE_MISSING` identifica `telemetryOnly=true` y bloquea el arranque sin hacer DDL. Una actualización debe revisarse y autorizarse por separado; ninguna actualización de archivos crea esa tabla en una DB existente.
 
 Los importes financieros usan DECIMAL y la contabilidad modifica saldos en transacciones. No se guarda cada tick. MFE/MAE son extremos observados; pueden perder el último tramo antes de un fill nativo. Los timestamps de máximos no existen en registros antiguos y un crossing time no es el tiempo hasta el máximo. OHLC no demuestra orden intrabar. Cierres manuales y trades con incidentes deben separarse de outcomes autónomos al evaluar la estrategia, conservando todos en accounting.
 
@@ -881,285 +891,208 @@ El incidente ER_OUT_OF_SORTMEMORY conserva su corrección: MAX(id) con idéntico
 
 Persisten límites de escala: lifecycle JSON sin tope global de bytes, pool compartido8, consultas históricas/financieras crecientes, append síncrono, MarketSnapshots hasta48000/día con Top100/3min frente a purga máxima24000/día si se ejecuta cada hora, TelemetrySnapshots sin retención automática. Rotación existente: backend25MiB/incidentes5MiB, sin tope total de archivos archivados. Medir crecimiento, pool y lag antes de afirmar estabilidad de meses.
 
-Conservar Positions/Orders/Fills/FinancialAccounts/RiskStates y evidencia financiera/seguridad. Episodios/Decisions/telemetría son investigación útil: requieren archivo/retención autorizada, no borrado indiscriminado. Scanner redundante puede resumirse en una tarea posterior. Nada se purgó aquí. El esquema sigue siendo14 tablas; no hay migraciones nuevas. Shadow sigue SHADOW ONLY y First Minutes sus seis observaciones, fuera de transacciones financieras.
+Conservar Positions/Orders/Fills/FinancialAccounts/RiskStates y evidencia financiera/seguridad. Episodios/Decisions/telemetría son investigación útil: requieren archivo/retención autorizada, no borrado indiscriminado. Scanner redundante puede resumirse en una tarea posterior. El esquema sigue siendo14 tablas; no hay migraciones nuevas. Shadow sigue SHADOW ONLY y First Minutes sus seis observaciones, fuera de transacciones financieras.
 
 Con cobertura de entrada conocida y sin legacyExtrema, el primer R positivo registrado puede derivarse de la primera entrada post-fill de excursion.extrema.favorable, junto con su source/at; con cobertura incompleta sólo es el primer registro disponible y no una primera llegada certificada; no prueba primer toque intrabar ni beneficio neto tras costos. Los niveles0,5/0,8/1R y tiempo hasta parcial/cierre se derivan de reachedR/timings/fills ya persistidos. No se agregan ticks para reconstruir métricas ausentes. Nuevas métricas son escalares bounded en evidencia existente. Los tiempos POST/ACK enriquecen el Event de auditoría ya emitido, sin escribir cada tick. entry-latency.timeline/summarize deriva etapas y p50/p95/máximo; ausentes quedan null, DB no se mide separadamente. MFE/MAE y tiempos0,5/0,8/1R ya existen en trade-analytics. No se confunde captura posterior con información disponible al entrar.
 
-## 28. Auditoría nocturna y reformulación intradía — 2026-10-18
+## 28. Referencia de parámetros estratégicos vigentes
 
-### Evidencia de producción, sólo lectura
+Valores de fábrica de la única configuración intradía activa. Fuente: [policy.js](backend/src/services/policy.js) y [scalping.js](backend/src/services/scalping.js). No son una lectura de la policy productiva. Los valores explícitamente guardados siguen siendo efectivos; su actualización requiere la acción controlada descrita en la sección 30. Ningún parámetro autoriza saltar los gates financieros.
 
-Consultas READ ONLY por PK, páginas75/100, sin ORDER BY sobre JSON ni cambios de esquema. Corte inicial13:20–13:21 UTC. Ventana de detección03:47:07–13:13:03 UTC: **818 episodios LIVE** (444TP/371BO/3MR), un fingerprint ee09a5ee481421ccdb4f6e48df84dc044445c3cf02ae31d3ada8c328f4e6c962 y accountingPeriod generación1/startedAtNULL. Todos están dentro del mismo START observado; no se encontraron episodios más antiguos, pero **no hay evidencia de una nueva etapa estadística explícita**: FinancialAccount LIVE:USDT.startedAt=NULL. No se rellenó ni reseteó.
+Los marcadores internos DYNAMIC_INTRADAY_V1 y SINGLE_DYNAMIC_INTRADAY_FROZEN_THESIS_V4 identifican reglas y cohortes, sin selector de modelos. La ventana estructural es de 12 cierres consecutivos 5m. Las fórmulas, HARD GATES y límites de interpretación están en las secciones 5–19.
 
-RUNNING03:47:07–13:13:23 UTC, con cuatro DEGRADED de mercado y recuperación automática (20s acumulados). Al STOP ya había814 INVALIDATED y4 WATCHING; éstos expiraron después por su TTL original. Al corte posterior hay818 terminales. La pantalla814+4 coincide con ese corte; no son12148 operaciones: Decisions contiene12148 NO_SETUP rutinarios. Positions y Orders no tenían filas.
+### TREND_PULLBACK
 
-La traza de arranque Event7 identifica edcad689, gitDirty=true, MICRO_ENTRY_V1, sin operatingStrategyContract de la última unificación. No acredita esa última versión unificada durante la noche. No se puede reconstruir código dirty exacto sólo desde Git. El proceso observado posteriormente en3003, PID13464, inició13:16:06 UTC y estaba STOPPED en la configuración; esta auditoría no lo reinició ni detuvo. Policy revisión4, Agresivo, asignado296,45, margen20/30, Risk NORMAL, locks diarios/semanales falsos; preflight confirmado en Event11. La disponibilidad Binance y el estado interno actual no se certificaron mediante GET con posibles efectos contables.
+Campos bajo `strategyPolicies.TREND_PULLBACK`.
 
-Scanner:189 ciclos, universo927; último ciclo166 elegibles,100 analizados,Watch25,405 requests públicos contabilizados y25 suscripciones según su métrica. Watch observado14–25, con161–166 elegibles. Hubo21 observaciones de candidatos excepcionales,5 promociones excepcionales y3 observaciones no promovidas; no son21 setups únicos ni trades perdidos. Entre1344 promociones generales, lag desde observación del scanner: mediana5090ms,p958639ms; no mide aparición desconocida del setup. No se amplió esa capacidad. Conexiones MySQL observadas10, Threads_running2 incluyendo lector, Slow_queries0 (contador, no benchmark). Sin incidentes persistidos de MySQL/lease/ejecución en el alcance auditado; la ausencia no garantiza salud futura.
+| Campo | Valor de fábrica | Unidad |
+| --- | --- | --- |
+| `enabled` | true | booleano |
+| `minVolumePaceElapsedSeconds` | 60 | s |
+| `confirmationMode` | PERSISTENCE | opci?n |
+| `partialFraction` | 0.33 | razón/fracción |
+| `minVolumeRatio` | 0.35 | razón/fracción |
+| `minScore` | 58 | puntos |
+| `partialAtR` | 0 | R |
+| `breakEvenAtR` | 1 | R |
+| `breakEvenAfterPartial` | false | booleano |
+| `trailingAtR` | 1.5 | R |
+| `trailingAtr` | 1.2 | ATR5m |
+| `trailingMode` | ATR | opci?n |
+| `trailingTimeframe` | 5m | opci?n |
+| `exitMode` | HARD_TARGET | opci?n |
+| `localStopBufferAtr` | 0.2 | ATR5m |
+| `minLocalStopAtr` | 0.35 | ATR5m |
+| `maxLocalStopAtr` | 2 | ATR5m |
+| `maxTargetAtr5m` | 5 | ATR5m |
+| `microMinBodyRatio` | 0.25 | razón/fracción |
+| `microMinCloseLocation` | 0.6 | razón/fracción |
+| `microMinRangeAtr` | 0.1 | ATR5m |
+| `microMaxRangeAtr` | 1.5 | ATR5m |
+| `microMinVolumeRatio` | 0.35 | razón/fracción |
+| `microMaxAgeSeconds` | 90 | s |
+| `continuationMinMfeR` | 0.5 | opci?n |
+| `minPriorImpulseAtr` | 1.1 | ATR5m |
+| `minLocalPullbackAtr` | 0.4 | ATR5m |
+| `minPullbackDurationSeconds` | 60 | s |
+| `minParticipationRatio` | 0.25 | razón/fracción |
+| `recoveryFreshnessMinutes` | 8 | min |
+| `targetR` | 2.4 | R |
+| `timeStopMinutes` | 60 | min |
+| `maxHoldingMinutes` | 120 | min |
+| `continuationReviewMinutes` | 25 | min |
+| `continuationGraceMinutes` | 30 | min |
 
-### Funnel medido
+### MEAN_REVERSION
 
-| Etapa | Total | Pullback | MR | Breakout |
-| --- | --- | --- | --- | --- |
-| Opportunity única/WATCHING | 818 | 444 | 3 | 371 |
-| Certificado micro seleccionado | 176 | 72 | 1 | 103 |
-| Cruce micro con hito explícito | al menos47 | 46 | 1 | no reconstruible completamente |
-| Confirmación global / Score aprobado / viabilidad completa / economics completo / Risk / ENTRY preparado | 0 | 0 | 0 | 0 |
-| Ejecutadas | 0 | 0 | 0 | 0 |
+Campos bajo `strategyPolicies.MEAN_REVERSION`.
 
-Los certificados representan21,52% de episodios, no admisiones. Todos los Scores permanecieron NULL; no se atribuye el fracaso a Score bajo. Vida mediana64s,p95=241s (duraciones persistidas con resolución de segundos). El antiguo defecto de vida mediana3s no explica por sí solo esta noche.
+| Campo | Valor de fábrica | Unidad |
+| --- | --- | --- |
+| `enabled` | true | booleano |
+| `minVolumePaceElapsedSeconds` | 60 | s |
+| `confirmationMode` | PERSISTENCE | opci?n |
+| `partialFraction` | 0.5 | razón/fracción |
+| `overbought` | 68 | RSI |
+| `oversold` | 32 | RSI |
+| `dynamicEnabled` | true | booleano |
+| `fixedTrail` | 5 | RSI |
+| `shortMediumThreshold` | 74 | RSI |
+| `shortExtremeThreshold` | 80 | RSI |
+| `longMediumThreshold` | 26 | RSI |
+| `longExtremeThreshold` | 20 | RSI |
+| `trailMin` | 5 | RSI |
+| `trailMed` | 7 | RSI |
+| `trailMax` | 9 | RSI |
+| `minScore` | 57 | puntos |
+| `partialAtR` | 0 | R |
+| `breakEvenAtR` | 1 | R |
+| `breakEvenAfterPartial` | false | booleano |
+| `trailingAtR` | 1.5 | R |
+| `trailingAtr` | 1.2 | ATR5m |
+| `trailingMode` | ATR | opci?n |
+| `trailingTimeframe` | 5m | opci?n |
+| `exitMode` | HARD_TARGET | opci?n |
+| `localStopBufferAtr` | 0.2 | ATR5m |
+| `minLocalStopAtr` | 0.35 | ATR5m |
+| `maxLocalStopAtr` | 2 | ATR5m |
+| `maxTargetAtr5m` | 5 | ATR5m |
+| `microMinBodyRatio` | 0.25 | razón/fracción |
+| `microMinCloseLocation` | 0.6 | razón/fracción |
+| `microMinRangeAtr` | 0.1 | ATR5m |
+| `microMaxRangeAtr` | 1.5 | ATR5m |
+| `microMinVolumeRatio` | 0.35 | razón/fracción |
+| `microMaxAgeSeconds` | 90 | s |
+| `continuationMinMfeR` | 0.5 | opci?n |
+| `minParticipationRatio` | 0.2 | razón/fracción |
+| `extremeValidityMinutes` | 10 | min |
+| `maxRangePositionLong` | 0.35 | razón/fracción |
+| `minRangePositionShort` | 0.65 | razón/fracción |
+| `timeStopMinutes` | 40 | min |
+| `maxHoldingMinutes` | 90 | min |
+| `continuationReviewMinutes` | 20 | min |
+| `continuationGraceMinutes` | 15 | min |
 
-Clasificación terminal exclusiva por prioridad explícita: stop atravesado273; target alcanzado antes de entrar147; recovery vencida64; rango/compresión rodante159; régimen144; estructura/impulso25; anchorMR2; TTL4. La categoría se deriva de la causa efectiva, no del prefijo narrativo Confirmación perdida. Los bloqueadores acumulados se solapan y no deben sumarse como oportunidades diferentes.
+### BREAKOUT
 
-| Diagnóstico inicial | Pullback | MR | Breakout |
-| --- | --- | --- | --- |
-| No paga1,5R contando sólo fees | 413/444 | 0/3 | 273/371 |
-| Stop por debajo del mínimo financiero0,1% | 271/444 | 3/3 | 117/371 |
-| Stop mediano | 0,086452% | 0,026085% | 0,129623% |
-| Recorrido target mediano | 0,174246% | 0,204128% | 0,285942% |
+Campos bajo `strategyPolicies.BREAKOUT`.
 
-**686/818 (83,86%)** eran inviables al precio inicial antes de slippage. Fracciones calculadas desde OPPORTUNITY_CREATED.rewardRisk, sin usar precio futuro ni el primer rechazo tardío como si fuese detección. Economía y confirmación se acoplan: hubo cruces micro que no obtuvieron permiso global. Tres MR fueron HYPE LONG; hubo982 diagnósticos,979 esperando extremo/reset, no982 candidatos. No eran bloqueos por falta de Watch solamente.
+| Campo | Valor de fábrica | Unidad |
+| --- | --- | --- |
+| `enabled` | true | booleano |
+| `minVolumePaceElapsedSeconds` | 60 | s |
+| `confirmationMode` | PERSISTENCE | opci?n |
+| `partialFraction` | 0.33 | razón/fracción |
+| `minVolumeRatio` | 0.8 | razón/fracción |
+| `minScore` | 58 | puntos |
+| `partialAtR` | 0 | R |
+| `breakEvenAtR` | 1 | R |
+| `breakEvenAfterPartial` | false | booleano |
+| `trailingAtR` | 1.5 | R |
+| `trailingAtr` | 1.2 | ATR5m |
+| `trailingMode` | ATR | opci?n |
+| `trailingTimeframe` | 5m | opci?n |
+| `exitMode` | HARD_TARGET | opci?n |
+| `localStopBufferAtr` | 0.2 | ATR5m |
+| `minLocalStopAtr` | 0.35 | ATR5m |
+| `maxLocalStopAtr` | 2 | ATR5m |
+| `maxTargetAtr5m` | 5 | ATR5m |
+| `microMinBodyRatio` | 0.25 | razón/fracción |
+| `microMinCloseLocation` | 0.6 | razón/fracción |
+| `microMinRangeAtr` | 0.1 | ATR5m |
+| `microMaxRangeAtr` | 1.5 | ATR5m |
+| `microMinVolumeRatio` | 0.35 | razón/fracción |
+| `microMaxAgeSeconds` | 90 | s |
+| `continuationMinMfeR` | 0.5 | opci?n |
+| `minParticipationRatio` | 0.3 | razón/fracción |
+| `maxCompression` | 1.05 | razón/fracción |
+| `minExtensionAtr` | 0.15 | ATR5m |
+| `maxExtensionAtr` | 1.1 | ATR5m |
+| `minAtrExpansionRatio` | 1 | razón/fracción |
+| `targetR` | 2.4 | R |
+| `timeStopMinutes` | 40 | min |
+| `maxHoldingMinutes` | 90 | min |
+| `continuationReviewMinutes` | 20 | min |
+| `continuationGraceMinutes` | 15 | min |
 
-### Comparación A/B/C y límites
+`partialAtR=0` desactiva parciales; `partialFraction` queda inactivo mientras esa condición se mantenga. MR no tiene un targetR editable: su objetivo es el midpoint real del rango congelado. `confirmationMode=PERSISTENCE` no elimina el certificado CLOSED 1m ni su trigger posterior.
 
-A=referencia intradía anterior (contexto1h/stop15m, mínimos54/53/53,2R y parciales), B=scalping local nocturno con tesis congelada, C=configuración intradía vigente. A se reconstruye sólo como autoridad contextual offline desde9935e6b; B desde106c28c. No se restauran como configuraciones operativas. No se puede certificar que A encontrara mejores operaciones ejecutables en la misma muestra.
+### Viabilidad económica y límites de evidencia
 
-node backend/test-support/intraday-comparison.cjs evalúa OHLC público Binance Futures de BTC/ETH/BCH/SOL,15 y16octubre UTC, cada minuto, con120 barras de contexto por TF,40 GET públicos por corrida. No usa DB, credenciales ni sockets privados. Hay11520 observaciones por enfoque. Se inspeccionaron ambos días durante el diseño: el16 es distinto por fecha, **no un holdout fuera de muestra intacto**. Dos días/cuatro contratos no validan rentabilidad ni corrigen survivorship.
+Con salida completa y comisión estimada de 0,06% por lado, la aproximación LONG es `Rnet = q − 0,0006 × (2 + q × d) / d`, donde d es la distancia fraccional al stop y q el R bruto. A 2,4R, exige aproximadamente d ≥ 0,1335% sólo para conservar 1,5R tras fees, todavía sin slippage ni funding. El piso financiero de stop de 0,1% no garantiza economics. El stop responde a invalidación técnica y nunca se desplaza para cumplir esa fórmula. El gate completo incorpora cantidad, costos y reserva de ejecución.
 
-La comparación entrega ventanas elegibles, forma de vela y planes preliminares, **no** episodios independientes, certificados WS, admisiones ni trades. Faltan ticks posteriores al cierre, depth/spread históricos, latencia y fills. GlobalConfirmations/admissionPass/executions/PnL se dejan NULL. A sólo permite comparar contexto; no se simula su ejecución completa. La fuente pública OHLC no permite resolver intrabarSL/TP. Los hashes de cada entrada salen por stdout para reproducibilidad; no se guardan grandes datasets en el checkout.
+El R:R nominal no demuestra expectativa estadística. La frecuencia operativa, duración y rentabilidad no están demostradas. Un screening OHLC no reproduce certificados WS, precio posterior al cierre, profundidad, latencia ni fills; no debe presentarse como un backtest completo. La validación prospectiva debe separar cohorte, modo, estrategia y contexto, sin atribuir a la entrada información observada después.
 
-Los818 planes existentes no se retargetean bajo C. Sin sus12 velas previas y ticks completos no se cuantifica cuántos habrían ejecutado C ni se inventa expectativa/Profit Factor. Los umbrales numéricos se eligieron como hipótesis técnicas, sin optimizar PnL (no existe PnL simulado). Se corrigió después la elegibilidad MR al detectar su bloqueo contextual; por ello esta comparación es diagnóstico de diseño, no validación fuera de muestra. Hace falta un período no inspeccionado y medición PAPER prospectiva.
+## 29. Mantenimiento de archivos y herramientas
 
+### Archivos que deben conservarse
 
+- `backend/.env`, credenciales y secretos: privados, ignorados por Git; nunca limpiar ni regenerar como artefactos.
+- `frontend/dist`: build regenerable, pero puede estar sirviéndose. No eliminarlo ni reemplazarlo durante operación o una auditoría.
+- `backend/logs/backend.jsonl`, `backend/logs/process-incidents.jsonl` y sus archivos rotados: evidencia operativa privada. Rotación no equivale a autorización de borrado.
+- `node_modules` y lockfiles: las dependencias son regenerables; los manifests y locks son necesarios para instalación reproducible. No eliminarlos sólo por tamaño.
+- Tests, fixtures, mocks de órdenes y snapshots históricos: protegen recuperación, compatibilidad y contabilidad, aunque sus nombres mencionen intradía o scalping anteriores.
+- `historical-policy.js`: compatibilidad exclusivamente post-fill de exposición persistida; no selecciona estrategias antiguas para entradas nuevas.
 
-Resultados reproducidos del screening por minuto (cortes repetidos, no episodios/trades; el pass asume OHLC disponible al cierre y **no prueba freshness de transporte**):
+### Herramientas reproducibles
 
-| Métrica parcial | A contexto anterior | B local | C intradía |
-| --- | --- | --- | --- |
-| Ventanas direccionales TP/BO | 4009 | 3166 | 3236 |
-| Ventanas elegibles MR | 2377 | 1520 | 2380 |
-| Planes preliminares TP | no evaluado | 241 | 360 |
-| Planes preliminares BO | no evaluado | 304 | 298 |
-| Planes preliminares MR | no evaluado | 0 | 0 |
-| Cortes TP que pasan checks estratégicos/fee-only | no evaluado | 3 | 28 |
-| Cortes BO que pasan checks estratégicos/fee-only | no evaluado | 5 | 40 |
-| Admisión completa/ejecuciones/PnL | NO SIMULADO | NO SIMULADO | NO SIMULADO |
-
-No se concluye que C ejecute68 operaciones, ni que B sólo hubiera ejecutado8. No hay dataset suficiente para atribuir conversión o expectativa. **MR sigue sin planes públicos en esta muestra**, aunque pasa escenarios causales independientes LONG/SHORT y admisión final híbrida en ambos modos. No se bajó RSI para corregir ese resultado.
-
-### Matemática económica
-
-Con salida completa y fee0,06% por lado, aproximación para LONG: Rnet=q−0,0006×(2+q×d)/d, d=distancia fraccional al stop y q=R bruto. A2,25R se requiere aproximadamente d≥0,1603% sólo para pagar fees y conservar1,5R; a2,40R, d≥0,1335%. Falta además slippage/reserva y funding desconocido. El piso financiero0,1% no garantiza viabilidad económica. El stop nunca se desplaza para alcanzar ese umbral.
-
-Salida completa permanece por falta de evidencia favorable a parciales. Un RR nominal no es expectativa estadística. No se demostró rentabilidad ni se estimó cantidad diaria de operaciones.
-
-### Parámetros TREND_PULLBACK
-
-Campo completo: strategyPolicies.TREND_PULLBACK.<campo>. Antes=policy nocturna efectiva; nuevos=defaults adoptables explícitamente. Los valores conservados también se muestran.
-
-| Campo | Antes | Nuevo | Unidad | Justificación | Prueba |
-| --- | --- | --- | --- | --- | --- |
-| enabled | true | true | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| minVolumePaceElapsedSeconds | 60 | 60 | s | Conservado | dynamic-intraday / scalping / parity / policy |
-| confirmationMode | PERSISTENCE | PERSISTENCE | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| partialFraction | 0.33 | 0.33 | razón/fracción | Conservado | dynamic-intraday / scalping / parity / policy |
-| minVolumeRatio | 0.35 | 0.35 | razón/fracción | Conservado | dynamic-intraday / scalping / parity / policy |
-| minScore | 62 | 58 | puntos | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| partialAtR | 0 | 0 | R | Conservado | dynamic-intraday / scalping / parity / policy |
-| breakEvenAtR | 1 | 1 | R | Conservado | dynamic-intraday / scalping / parity / policy |
-| breakEvenAfterPartial | false | false | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| trailingAtR | 1.3 | 1.5 | R | Conservado; no se habilita una regla alternativa | dynamic-intraday / scalping / parity / policy |
-| trailingAtr | 1 | 1.2 | ATR5m | Conservado; no se habilita una regla alternativa | dynamic-intraday / scalping / parity / policy |
-| trailingMode | ATR | ATR | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| trailingTimeframe | 5m | 5m | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| exitMode | HARD_TARGET | HARD_TARGET | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| localStopBufferAtr | 0.15 | 0.2 | ATR5m | Invalidación observada; no desplaza stop por costos | dynamic-intraday / scalping / parity / policy |
-| minLocalStopAtr | 0.35 | 0.35 | ATR5m | Conservado | dynamic-intraday / scalping / parity / policy |
-| maxLocalStopAtr | 1.25 | 2 | ATR5m | Invalidación observada; no desplaza stop por costos | dynamic-intraday / scalping / parity / policy |
-| maxTargetAtr5m | 3 | 5 | ATR5m | Techo técnico, nunca rescate de economics | dynamic-intraday / scalping / parity / policy |
-| microMinBodyRatio | 0.35 | 0.25 | razón/fracción | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMinCloseLocation | 0.65 | 0.6 | razón/fracción | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMinRangeAtr | 0.1 | 0.1 | ATR5m | Conservado | dynamic-intraday / scalping / parity / policy |
-| microMaxRangeAtr | 1.2 | 1.5 | ATR5m | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMinVolumeRatio | 0.5 | 0.35 | razón/fracción | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMaxAgeSeconds | 90 | 90 | s | Conservado | dynamic-intraday / scalping / parity / policy |
-| continuationMinMfeR | 0.5 | 0.5 | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| minPriorImpulseAtr | 1,5 fijo en código | 1.1 | ATR5m | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| minLocalPullbackAtr | 0.5 | 0.4 | ATR5m | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| minPullbackDurationSeconds | 90 | 60 | s | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| minParticipationRatio | 0.5 | 0.25 | razón/fracción | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| recoveryFreshnessMinutes | 4 | 8 | min | Conservado; no se habilita una regla alternativa | dynamic-intraday / scalping / parity / policy |
-| targetR | 2.25 | 2.4 | R | Techo técnico, nunca rescate de economics | dynamic-intraday / scalping / parity / policy |
-| timeStopMinutes | 20 | 60 | min | Horizonte intradía, sin trasladar reglas a snapshots anteriores | dynamic-intraday / scalping / parity / policy |
-| maxHoldingMinutes | 45 | 120 | min | Horizonte intradía, sin trasladar reglas a snapshots anteriores | dynamic-intraday / scalping / parity / policy |
-| continuationReviewMinutes | 12 | 25 | min | Horizonte intradía, sin trasladar reglas a snapshots anteriores | dynamic-intraday / scalping / parity / policy |
-| continuationGraceMinutes | ausente (0) | 30 | min | Excepción limitada a continuidad y BE confirmado | dynamic-intraday / scalping / parity / policy |
-
-### Parámetros MEAN_REVERSION
-
-Campo completo: strategyPolicies.MEAN_REVERSION.<campo>. Antes=policy nocturna efectiva; nuevos=defaults adoptables explícitamente. Los valores conservados también se muestran.
-
-| Campo | Antes | Nuevo | Unidad | Justificación | Prueba |
-| --- | --- | --- | --- | --- | --- |
-| enabled | true | true | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| minVolumePaceElapsedSeconds | 60 | 60 | s | Conservado | dynamic-intraday / scalping / parity / policy |
-| confirmationMode | PERSISTENCE | PERSISTENCE | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| partialFraction | 0.5 | 0.5 | razón/fracción | Conservado | dynamic-intraday / scalping / parity / policy |
-| overbought | 68 | 68 | RSI | Conservado | dynamic-intraday / scalping / parity / policy |
-| oversold | 32 | 32 | RSI | Conservado | dynamic-intraday / scalping / parity / policy |
-| dynamicEnabled | true | true | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| fixedTrail | 5 | 5 | RSI | Conservado | dynamic-intraday / scalping / parity / policy |
-| shortMediumThreshold | 74 | 74 | RSI | Conservado | dynamic-intraday / scalping / parity / policy |
-| shortExtremeThreshold | 80 | 80 | RSI | Conservado | dynamic-intraday / scalping / parity / policy |
-| longMediumThreshold | 26 | 26 | RSI | Conservado | dynamic-intraday / scalping / parity / policy |
-| longExtremeThreshold | 20 | 20 | RSI | Conservado | dynamic-intraday / scalping / parity / policy |
-| trailMin | 5 | 5 | RSI | Conservado | dynamic-intraday / scalping / parity / policy |
-| trailMed | 7 | 7 | RSI | Conservado | dynamic-intraday / scalping / parity / policy |
-| trailMax | 9 | 9 | RSI | Conservado | dynamic-intraday / scalping / parity / policy |
-| minScore | 60 | 57 | puntos | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| partialAtR | 0 | 0 | R | Conservado | dynamic-intraday / scalping / parity / policy |
-| breakEvenAtR | 1 | 1 | R | Conservado | dynamic-intraday / scalping / parity / policy |
-| breakEvenAfterPartial | false | false | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| trailingAtR | 1.3 | 1.5 | R | Conservado; no se habilita una regla alternativa | dynamic-intraday / scalping / parity / policy |
-| trailingAtr | 1 | 1.2 | ATR5m | Conservado; no se habilita una regla alternativa | dynamic-intraday / scalping / parity / policy |
-| trailingMode | ATR | ATR | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| trailingTimeframe | 5m | 5m | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| exitMode | HARD_TARGET | HARD_TARGET | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| localStopBufferAtr | 0.15 | 0.2 | ATR5m | Invalidación observada; no desplaza stop por costos | dynamic-intraday / scalping / parity / policy |
-| minLocalStopAtr | 0.35 | 0.35 | ATR5m | Conservado | dynamic-intraday / scalping / parity / policy |
-| maxLocalStopAtr | 1.25 | 2 | ATR5m | Invalidación observada; no desplaza stop por costos | dynamic-intraday / scalping / parity / policy |
-| maxTargetAtr5m | 3 | 5 | ATR5m | Techo técnico, nunca rescate de economics | dynamic-intraday / scalping / parity / policy |
-| microMinBodyRatio | 0.35 | 0.25 | razón/fracción | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMinCloseLocation | 0.65 | 0.6 | razón/fracción | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMinRangeAtr | 0.1 | 0.1 | ATR5m | Conservado | dynamic-intraday / scalping / parity / policy |
-| microMaxRangeAtr | 1.2 | 1.5 | ATR5m | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMinVolumeRatio | 0.5 | 0.35 | razón/fracción | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMaxAgeSeconds | 90 | 90 | s | Conservado | dynamic-intraday / scalping / parity / policy |
-| continuationMinMfeR | 0.5 | 0.5 | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| minParticipationRatio | 0.35 | 0.2 | razón/fracción | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| extremeValidityMinutes | 8 | 10 | min | Conservado; no se habilita una regla alternativa | dynamic-intraday / scalping / parity / policy |
-| maxRangePositionLong | 0.3 | 0.35 | razón/fracción | Conservado; no se habilita una regla alternativa | dynamic-intraday / scalping / parity / policy |
-| minRangePositionShort | 0.7 | 0.65 | razón/fracción | Conservado; no se habilita una regla alternativa | dynamic-intraday / scalping / parity / policy |
-| timeStopMinutes | 15 | 40 | min | Horizonte intradía, sin trasladar reglas a snapshots anteriores | dynamic-intraday / scalping / parity / policy |
-| maxHoldingMinutes | 30 | 90 | min | Horizonte intradía, sin trasladar reglas a snapshots anteriores | dynamic-intraday / scalping / parity / policy |
-| continuationReviewMinutes | 8 | 20 | min | Horizonte intradía, sin trasladar reglas a snapshots anteriores | dynamic-intraday / scalping / parity / policy |
-| continuationGraceMinutes | ausente (0) | 15 | min | Excepción limitada a continuidad y BE confirmado | dynamic-intraday / scalping / parity / policy |
-
-### Parámetros BREAKOUT
-
-Campo completo: strategyPolicies.BREAKOUT.<campo>. Antes=policy nocturna efectiva; nuevos=defaults adoptables explícitamente. Los valores conservados también se muestran.
-
-| Campo | Antes | Nuevo | Unidad | Justificación | Prueba |
-| --- | --- | --- | --- | --- | --- |
-| enabled | true | true | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| minVolumePaceElapsedSeconds | 60 | 60 | s | Conservado | dynamic-intraday / scalping / parity / policy |
-| confirmationMode | PERSISTENCE | PERSISTENCE | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| partialFraction | 0.33 | 0.33 | razón/fracción | Conservado | dynamic-intraday / scalping / parity / policy |
-| minVolumeRatio | 0.8 | 0.8 | razón/fracción | Conservado | dynamic-intraday / scalping / parity / policy |
-| minScore | 62 | 58 | puntos | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| partialAtR | 0 | 0 | R | Conservado | dynamic-intraday / scalping / parity / policy |
-| breakEvenAtR | 1 | 1 | R | Conservado | dynamic-intraday / scalping / parity / policy |
-| breakEvenAfterPartial | false | false | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| trailingAtR | 1.3 | 1.5 | R | Conservado; no se habilita una regla alternativa | dynamic-intraday / scalping / parity / policy |
-| trailingAtr | 1 | 1.2 | ATR5m | Conservado; no se habilita una regla alternativa | dynamic-intraday / scalping / parity / policy |
-| trailingMode | ATR | ATR | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| trailingTimeframe | 5m | 5m | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| exitMode | HARD_TARGET | HARD_TARGET | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| localStopBufferAtr | 0.15 | 0.2 | ATR5m | Invalidación observada; no desplaza stop por costos | dynamic-intraday / scalping / parity / policy |
-| minLocalStopAtr | 0.35 | 0.35 | ATR5m | Conservado | dynamic-intraday / scalping / parity / policy |
-| maxLocalStopAtr | 1.25 | 2 | ATR5m | Invalidación observada; no desplaza stop por costos | dynamic-intraday / scalping / parity / policy |
-| maxTargetAtr5m | 3 | 5 | ATR5m | Techo técnico, nunca rescate de economics | dynamic-intraday / scalping / parity / policy |
-| microMinBodyRatio | 0.35 | 0.25 | razón/fracción | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMinCloseLocation | 0.65 | 0.6 | razón/fracción | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMinRangeAtr | 0.1 | 0.1 | ATR5m | Conservado | dynamic-intraday / scalping / parity / policy |
-| microMaxRangeAtr | 1.2 | 1.5 | ATR5m | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMinVolumeRatio | 0.5 | 0.35 | razón/fracción | Calidad moderada; CLOSED y cruce posterior obligatorios | dynamic-intraday / scalping / parity / policy |
-| microMaxAgeSeconds | 90 | 90 | s | Conservado | dynamic-intraday / scalping / parity / policy |
-| continuationMinMfeR | 0.5 | 0.5 | booleano/texto | Conservado | dynamic-intraday / scalping / parity / policy |
-| minParticipationRatio | 0.4 | 0.3 | razón/fracción | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| maxCompression | 0.9 | 1.05 | razón/fracción | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| minExtensionAtr | 0.15 | 0.15 | ATR5m | Conservado | dynamic-intraday / scalping / parity / policy |
-| maxExtensionAtr | 0.8 | 1.1 | ATR5m | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| minAtrExpansionRatio | 1.05 | 1 | razón/fracción | Hipótesis experimental con estructura y economics conservados | dynamic-intraday / scalping / parity / policy |
-| targetR | 2.25 | 2.4 | R | Techo técnico, nunca rescate de economics | dynamic-intraday / scalping / parity / policy |
-| timeStopMinutes | 15 | 40 | min | Horizonte intradía, sin trasladar reglas a snapshots anteriores | dynamic-intraday / scalping / parity / policy |
-| maxHoldingMinutes | 30 | 90 | min | Horizonte intradía, sin trasladar reglas a snapshots anteriores | dynamic-intraday / scalping / parity / policy |
-| continuationReviewMinutes | 10 | 20 | min | Horizonte intradía, sin trasladar reglas a snapshots anteriores | dynamic-intraday / scalping / parity / policy |
-| continuationGraceMinutes | ausente (0) | 15 | min | Excepción limitada a continuidad y BE confirmado | dynamic-intraday / scalping / parity / policy |
-
-### Validación técnica
-
-Backend completo:565/565 entradas del runner; frontend55/55. Incluye162 casos de paridad/admisión PAPER/LIVE y26 casos dedicados intradía dinámico. Sin fallos ni skips. Las pruebas usan DB/transportes simulados; no se validó una actualización productiva. Los tests antiguos se ajustaron a defaults actuales y a distinguir un desplazamiento de ventana de una invalidación real; los snapshots históricos permanecen separados. No se modificó la lógica de Risk para hacer pasar los tests.
-
-### Parámetros estructurales internos
-
-Ventana8→12 cierres5m (algorithmContract.localSetupBars); impulso1,5 fijo→minPriorImpulseAtr1,1; autoridad exclusivamente local→sesgo1h con evidencia5m; reclaim de dos cierres como estructura equivalente; la vela que acredita estructura puede certificar sin otro minuto si su cierre es posterior a recovery y el cruce es actual. Las expansiones peligrosas, el dato stale y los certificados anteriores/futuros siguen rechazados. Nuevos identificadores internos DYNAMIC_INTRADAY_V1 y SINGLE_DYNAMIC_INTRADAY_FROZEN_THESIS_V4 separan cohortes; no hay selector.
-
-### Aplicación posterior y seguridad
-
-Sólo se modificaron fuente, tests y README. No se modificaron Risk, fees/reservas, contabilidad, schema ni posiciones. Margin reserve20%, target30%, Agresivo1%/3%/4 posiciones/5× y presupuestos de dirección/estrategia/correlación permanecen. No se invocaron endpoints de preflight o mantenimiento, ni hubo órdenes, reset, migraciones, commit o push.
-
-Para desplegar, solicitar autorización operativa; STOP de nuevas entradas no cierra posiciones. Resolver exposición/intents con autorización y verificar Binance FLAT/protecciones/conciliación/fees/funding. Desplegar controladamente y, con STOPPED y revisión vigente, revisar el borrador actual en Estrategias, Guardar y confirmar. Preserva Risk/capital y snapshots. Crear una nueva etapa LIVE sólo mediante la acción explícita y sus precondiciones; verificar startedAt/generación, capital real disponible y continuidad de daily/weekly/drawdown/locks. Nada se ejecuta automáticamente en PLAY/restart.
-
-Antes de LIVE falta medición PAPER con datos en tiempo real, distribución de Score, conversiones reales, liquidez, latencia, costos/fills, duración y consumo de margen. Los tests funcionales no autorizan un piloto ni prueban rentabilidad.
-
-
-### Distribución de300 USDT: casos deterministas
-
-Score62, stop1%, pares mixtos y retornos correlacionados sintéticos conocidos. Cada fila añade la posición anterior; fees de entrada reducen la siguiente base. No hay fills, PnL ni profundidad reales.
-
-| Posición | Dirección | Nocional | Margen | Leverage | Riesgo SL | Máximo/trade | Libre restante | Resultado |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | LONG | 146.66 | 73.33 | 2 | 1.4666 | 3 | 226.582 | Admite plan |
-| 2 | SHORT | 146.62 | 73.31 | 2 | 1.4662 | 2.9991 | 153.184 | Admite plan |
-| 3 | LONG | 95.27 | 47.635 | 2 | 0.9527 | 2.9982 | 105.4919 | Admite plan |
-| 4 | SHORT | 95.25 | 31.75 | 3 | 0.9525 | 2.9977 | 73.6847 | Admite plan |
-| 5 | LONG | — | — | — | — | 2.9971 | 73.6847 | REJECTED_MAX_POSITIONS |
-
-Cuatro LONG correlacionadas aScore85: admite las dos primeras con riesgo2,9982 y1,9488, margen74,955 y64,96; rechaza tercera/cuarta por presupuesto residual insuficiente, aunque queden159,7882 libres. Cuatro posiciones son capacidad máxima, no una obligación. Riesgo al stop no equivale a margen ni a pérdida neta garantizada.
-
-### Verificación del cierre de tarea
-
-Build Vite110 módulos aprobado en TEMP externo, eliminado al terminar, sin escribir frontend/dist; hash del árbol servido conservado:271912e003f686451f57f5d90b75224c3adcc1be8953a545469758182a173ce1. Sintaxis32 archivos JS/CJS/MJS, JSX vía Vite, docs:check y git diff --check aprobados. No hay script lint configurado. Frontend verificado en navegador a320/375/430/768/1366/1920px, con inspección visual de capturas, validación y guardado simulado. No se modificó CSS, navegación ni diseño de acordeones. Se añadieron sólo minPriorImpulseAtr y continuationGraceMinutes como controles efectivos, más copy/unidades necesarios.
-
-Relectura READ ONLY2026-10-18T14:14:12.751Z: policy idéntica al corte inicial, LIVE/STOPPED/revisión4, capital296,45; named lease retenido (conexión37621), max_connections151. El proceso13464 conserva su inicio13:16:06 UTC y carece de --watch/nodemon. Esto no certifica un saldo/exposición Binance actual. No se inició ni reinició ningún motor, no se guardó policy productiva, no se crearon etapas ni se enviaron órdenes.
-
-
-### Inventario completo de cambios
-
-| Archivo | Función/motivo |
+| Herramienta | Propósito y condiciones |
 | --- | --- |
-| [README.md](README.md) | Documentación canónica; sustituye sucesión de informes obsoletos, sin borrar historial de DB/Git |
-| [backend/src/services/algorithm-contract.js](backend/src/services/algorithm-contract.js) | identidad/cohorte, ventana12 y semántica de certificado |
-| [backend/src/services/alpha.js](backend/src/services/alpha.js) | detect/revalidate: espera neutral y calidad contextual MR coherente |
-| [backend/src/services/decision-observability.js](backend/src/services/decision-observability.js) | reasonCodes: diagnóstico compacto de stop financiero/identidad |
-| [backend/src/services/decision-view.js](backend/src/services/decision-view.js) | traducción de los nuevos motivos |
-| [backend/src/services/engine.js](backend/src/services/engine.js) | validateOpportunity: misma autoridad MR y BO congelado, sin saltar gates finales |
-| [backend/src/services/exit.js](backend/src/services/exit.js) | holdingDue/timeStopDue/onPrice: extensión condicionada con snapshots |
-| [backend/src/services/micro-entry.js](backend/src/services/micro-entry.js) | advance/validate: certificado causal sin segundo minuto redundante y hito de cruce BO |
-| [backend/src/services/opportunity-funnel.js](backend/src/services/opportunity-funnel.js) | aggregate/cause: micro separado del global y motivos efectivos |
-| [backend/src/services/opportunity-lifecycle.js](backend/src/services/opportunity-lifecycle.js) | localTransient/episodeResetReason: preserva tesis ante neutralidad/ventana rodante |
-| [backend/src/services/policy-validation.js](backend/src/services/policy-validation.js) | límites y tipos actuales en minutos/ATR, sin tocar policyLimits financieros |
-| [backend/src/services/scalping.js](backend/src/services/scalping.js) | context/classify, localFeatures, structure, createSignal/checks: autoridad híbrida y geometría actual |
-| [backend/src/services/selector.js](backend/src/services/selector.js) | select: elegibilidad MR desde certificado de rango compartido |
-| [backend/test-support/scalping-fixture.js](backend/test-support/scalping-fixture.js) | Fixtures actuales con identidad interna y compresión congelada |
-| [backend/test-support/scalping-history.cjs](backend/test-support/scalping-history.cjs) | Export público acotado para comparación, sin DB ni fills |
-| [backend/test-support/scalping-scenarios.cjs](backend/test-support/scalping-scenarios.cjs) | Planes del detector actual y matriz de capital reproducible |
-| [backend/test/accounting-learning-history.test.js](backend/test/accounting-learning-history.test.js) | Regresiones financieras/estratégicas: defaults actuales, invariantes de seguridad e identidad; ningún skip |
-| [backend/test/alpha-engine.test.js](backend/test/alpha-engine.test.js) | Regresiones financieras/estratégicas: defaults actuales, invariantes de seguridad e identidad; ningún skip |
-| [backend/test/engine-recovery.test.js](backend/test/engine-recovery.test.js) | Regresiones financieras/estratégicas: defaults actuales, invariantes de seguridad e identidad; ningún skip |
-| [backend/test/execution.test.js](backend/test/execution.test.js) | Regresiones financieras/estratégicas: defaults actuales, invariantes de seguridad e identidad; ningún skip |
-| [backend/test/parity.test.js](backend/test/parity.test.js) | Regresiones financieras/estratégicas: defaults actuales, invariantes de seguridad e identidad; ningún skip |
-| [backend/test/scalp-lifecycle.test.js](backend/test/scalp-lifecycle.test.js) | Regresiones financieras/estratégicas: defaults actuales, invariantes de seguridad e identidad; ningún skip |
-| [backend/test/scalping.test.js](backend/test/scalping.test.js) | Regresiones financieras/estratégicas: defaults actuales, invariantes de seguridad e identidad; ningún skip |
-| [backend/test/single-strategy-configuration.test.js](backend/test/single-strategy-configuration.test.js) | Regresiones financieras/estratégicas: defaults actuales, invariantes de seguridad e identidad; ningún skip |
-| [backend/test/stability-audit.test.js](backend/test/stability-audit.test.js) | Regresiones financieras/estratégicas: defaults actuales, invariantes de seguridad e identidad; ningún skip |
-| [backend/test/startup.test.js](backend/test/startup.test.js) | Regresiones financieras/estratégicas: defaults actuales, invariantes de seguridad e identidad; ningún skip |
-| [backend/test/strategic-update.test.js](backend/test/strategic-update.test.js) | Regresiones financieras/estratégicas: defaults actuales, invariantes de seguridad e identidad; ningún skip |
-| [frontend/src/components/settings.jsx](frontend/src/components/settings.jsx) | Copy actual, controles funcionales y mínimo de duración: sin rediseño |
-| [frontend/src/settings-schema.js](frontend/src/settings-schema.js) | Metadata/unidades y ubicación de campos efectivos |
-| [frontend/test/browser-ui.test.mjs](frontend/test/browser-ui.test.mjs) | Regresiones de inputs/persistencia/validaciones y responsive en navegador |
-| [frontend/test/format.test.mjs](frontend/test/format.test.mjs) | Regresiones de inputs/persistencia/validaciones y responsive en navegador |
-| [frontend/test/strategy-layout.test.mjs](frontend/test/strategy-layout.test.mjs) | Regresiones de inputs/persistencia/validaciones y responsive en navegador |
-| [backend/test-support/intraday-comparison.cjs](backend/test-support/intraday-comparison.cjs) | Comparación A/B/C causal parcial, exclusivamente offline |
-| [backend/test/dynamic-intraday.test.js](backend/test/dynamic-intraday.test.js) | 26 regresiones nuevas independientes de los818 episodios |
+| [scalping-scenarios.cjs](backend/test-support/scalping-scenarios.cjs) | Escenarios sintéticos de sizing/margen/economics; sin órdenes, DB o resultado de mercado |
+| [scalping-history.cjs](backend/test-support/scalping-history.cjs) | Descarga pública acotada y construcción causal de ventanas; no reproduce fills |
+| [intraday-comparison.cjs](backend/test-support/intraday-comparison.cjs) | Investigación offline entre fuentes archivadas de Git y autoridad actual; requiere revisiones históricas presentes, no instala modelos alternativos |
+| [mysql-sort-audit.cjs](backend/test-support/mysql-sort-audit.cjs) | Reproducción de planes SQL con MySQL propio y aislado; nunca apuntar a producción |
+| [crash-order-probe.js](backend/test-support/crash-order-probe.js) y [fault-injection.js](backend/test-support/fault-injection.js) | Pruebas de crash, ACK ambiguo e idempotencia con venue/estado simulados |
+| [historical-position-snapshot.cjs](backend/test-support/historical-position-snapshot.cjs) | Datos inmutables de posiciones anteriores para regresiones de exits y accounting |
+| `scripts/setup.js`, `doctor.js`, `check-docs.js` | Instalación, diagnóstico y validación documental; respetar los efectos y precondiciones indicados en este README |
+
+Los nombres heredados de herramientas o módulos no representan variantes operativas. La autoridad actual reside en scalping.js; los imports productivos no cargan código archivado de Git. La comparación histórica es investigación parcial, no evidencia de rentabilidad ni una calibración fuera de muestra garantizada.
+
+### Temporales, pruebas y build aislado
+
+Los tests de backend sustituyen modelos/config y transportes; no deben cargar el .env o cuenta productivos. Las pruebas de navegador crean servidores, perfiles y cachés propios en TEMP y los cierran/eliminan en finally. Requieren Edge/Chromium disponible: su ausencia es un fallo de validación, no una prueba visual aprobada.
+
+Ejecutar `npm --prefix backend test`, `npm --prefix frontend test`, `npm run docs:check` y `git diff --check`. No hay script lint configurado. Para comprobar compilación sin reemplazar el frontend servido, crear una carpeta temporal propia fuera del checkout y ejecutar, desde frontend, `npm run build -- --outDir <carpeta-temporal-propia>`. Verificar y borrar únicamente esa carpeta una vez finalizada la comprobación. No iniciar el backend como parte del build.
+
+No se generan reportes permanentes por defecto. `QA_SCREENSHOT_DIR` es opt-in: si se usa, debe apuntar al TEMP propio y sus capturas requieren limpieza explícita al terminar. No apuntarlo al repositorio. Una terminación abrupta puede dejar perfiles/cachés: comprobar pertenencia y ausencia de procesos antes de retirar cada carpeta. Un prefijo v3- por sí solo no demuestra que un archivo sea prescindible; evidencias financieras, incidentes y backups se conservan.
+
+.gitignore cubre dependencias, dist, logs, cachés, temporales y carpetas usuales de reports/screenshots/artifacts. Ignorar un archivo no borra su contenido ni limita su crecimiento. Antes de limpiar, revisar `git status --short`, `git ls-files --others --exclude-standard` y `git ls-files --others --ignored --exclude-standard`; comprobar referencias estáticas, imports dinámicos, scripts npm y tests. No excluir globalmente JSON/CSV/TXT/Markdown: podrían ser fixtures o configuración necesarios.
+
+### Rotación y crecimiento pendiente
+
+La rotación implementada conserva archivos completos con nombres únicos: log normal 25 MiB e incidentes 5 MiB. Ante fallo de rename se conserva el append y se informa degradación. No hay borrado automático de archivos rotados ni límite total de archivo histórico. La política de archivo/retención de evidencia debe autorizarse por separado, cuidando concurrencia y Windows; no truncar ni borrar logs en uso. La escritura sigue siendo síncrona y un disco lento puede afectar el event loop.
+
+La retención MySQL actual se describe en Persistencia y límites operativos. TelemetrySnapshots no tiene retención automática; el volumen de MarketSnapshots puede superar el ritmo de purga, y lifecycle JSON no tiene un límite global de bytes. Son riesgos de crecimiento pendientes de medición y una tarea separada: limpiar archivos del checkout no los resuelve ni autoriza DELETE, TRUNCATE o migraciones. No existen dumps automáticos configurados por los scripts npm; cualquier exportación manual debe tratarse como evidencia privada.
+
+## 30. Despliegue controlado y nueva medición
+
+1. Revisar el diff, pruebas backend/frontend, paridad PAPER/LIVE, build aislado y documentación antes de autorizar el despliegue. Los tests no prueban rentabilidad ni habilitan LIVE.
+2. Coordinar autorización operativa. STOP sólo detiene nuevas entradas; no cierra posiciones. No apagar el backend ni cancelar protecciones mientras exista exposición sin un plan explícito de gestión.
+3. Esperar cierres normales o autorizar expresamente su resolución. Verificar Binance FLAT, ausencia de intents ambiguos/órdenes pendientes y conciliación de fills, comisiones, funding y contabilidad. No asumir el capital disponible de una medición anterior.
+4. Con exposición resuelta, desplegar código y build mediante una intervención controlada autorizada. Un proceso ya iniciado no adopta cambios de archivos. No usar setup/db:init como mecanismo de actualización ordinaria de la DB existente. Cualquier cambio de esquema requiere revisión y autorización separadas.
+5. Con STOPPED, modo/revisión vigentes y sin transiciones concurrentes, revisar Configuración → Estrategias y guardar explícitamente los valores actuales. Una policy obsoleta bloquea nuevas entradas hasta esta adopción; restart o PLAY no la convierten. Guardar estrategias no crea una etapa financiera ni cambia Risk/capital/snapshots.
+6. Verificar fingerprint, configuración efectiva, ownership, datos frescos, límites persistentes y capital real disponible. Realizar primero una validación PAPER prospectiva; cualquier paso LIVE requiere autorización independiente.
+7. Si se autoriza una nueva etapa LIVE, utilizar la acción explícita Resetear saldo inicial y todas sus precondiciones. Verificar FinancialAccount/startedAt y generación o delimitación de cohorte efectivamente persistidos; un startedAt NULL no demuestra una nueva etapa explícita. Conservar operaciones anteriores accesibles como historial.
+8. No resetear daily loss, weekly loss, drawdown, locks ni RiskStates para habilitar trading. Confirmar que la curva de seguridad y los límites financieros continúan desde su estado real. Sólo iniciar la nueva medición después de revisar preflight y sus efectos de persistencia, conciliación y autorización.
+
+La nueva medición y el despliegue son acciones operativas separadas de la edición de código o documentación. Conservar los snapshots originales de posiciones históricas y no reescribir sus stops, targets, parciales ni reglas temporales.
