@@ -123,9 +123,26 @@ async function pair(t,strategy,side,patch,expected,options={}){
 }
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
   test(`shared final strategy admission with mode-correct sizing: ${strategy} ${side}`,t=>pair(t,strategy,side,()=>{},true));
+for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
+  test(`depth-capped ${strategy} ${side}: shared final authority preserves parity and never regrows`,t=>pair(t,strategy,side,f=>{
+    const quantity=f.plan.quantity*.7/.1,ref=f.op.entryReference;
+    f.op.executionLiquidity=assessDepth({T:Date.now(),bids:[[ref-.0001,quantity]],asks:[[ref+.0001,quantity]]},
+      {direction:side,quantity:f.plan.quantity,referencePrice:ref,maxSpreadPct:f.bot.policy.maxSpreadPct,staleMs:60000,now:Date.now(),allowResize:true});
+    assert.equal(f.op.executionLiquidity.resized,true);
+    const plan=f.portfolio.plan(f.op,f.bot.policy,f.financial,[],f.engine.features,f.exchange);
+    assert.equal(plan.accepted,true,plan.reason);Object.assign(f.plan,plan);
+    Object.assign(f.p,{leverage:plan.leverage,quantity:plan.quantity,remainingQuantity:plan.quantity});
+  },true));
 for(const side of ['LONG','SHORT'])test(`compression anchor admits the independently financed breakout in PAPER/LIVE ${side}`,t=>pair(t,'BREAKOUT',side,f=>{
   const validate=f.engine.validateOpportunity.bind(f.engine);f.engine.validateOpportunity=(...args)=>{const result=validate(...args);assert.equal(result.valid,true,result.reason);return result;};
 },true,{costCoherentBreakout:true}));
+for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
+  test(`depth residual ${strategy} ${side}: both final authorities reject before transport`,t=>pair(t,strategy,side,f=>{
+    const ref=f.op.entryReference,visible=f.plan.quantity*.3/.1;
+    f.op.executionLiquidity=assessDepth({T:Date.now(),bids:[[ref-.0001,visible]],asks:[[ref+.0001,visible]]},
+      {direction:side,quantity:f.plan.quantity,referencePrice:ref,maxSpreadPct:f.bot.policy.maxSpreadPct,staleMs:60000,now:Date.now(),allowResize:true});
+    assert.equal(f.op.executionLiquidity.accepted,true);
+  },false));
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])
   test(`SCALP 300 USDT: observed detection through actual PAPER/LIVE final authority: ${strategy} ${side}`,t=>pair(t,strategy,side,()=>{},true,'SCALP'));
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])

@@ -2065,8 +2065,12 @@ class AutonomousEngine {
             if(!plan.accepted){await this.rejectOpportunity(op,plan.reason,plan.detail,{portfolio,plan});continue;}
           }
           {
-            const liquidity=await this.binance.executionLiquidity(op.symbol,op.direction,plan.quantity,policy,op.entryReference);
-            if(!liquidity.accepted){await this.rejectOpportunity(op,liquidity.reason,liquidity.detail,{portfolio,plan,executionLiquidity:liquidity});continue;}
+            const liquidity=await this.binance.executionLiquidity(op.symbol,op.direction,plan.quantity,policy,op.entryReference,{allowResize:true});
+            if(!liquidity.accepted){
+              this.observeOpportunity(op,{key:'execution:depth-sizing:LIQUIDITY_REJECTED',type:'DEPTH_SIZING',at:new Date().toISOString(),checks:['depth'],
+                evidence:{...liquidity,finalQuantity:0,finalReason:liquidity.reason}});
+              await this.rejectOpportunity(op,liquidity.reason,liquidity.detail,{portfolio,plan,executionLiquidity:liquidity});continue;
+            }
             const fresh=this.validateOpportunity(op,policy,bot.mode);
             if(!fresh.valid){await this.rejectOpportunity(op,fresh.status,fresh.reason);continue;}
             const adversePct=(liquidity.worstPrice-op.entryReference)*(op.direction==='LONG'?1:-1)/op.entryReference*100;
@@ -2074,6 +2078,14 @@ class AutonomousEngine {
               await this.rejectOpportunity(op,'REJECTED_EXECUTION_LIQUIDITY','La profundidad o el precio ejecutable dejaron de ser vigentes después de revalidar.',{portfolio,plan,executionLiquidity:liquidity});continue;
             }
             op.executionLiquidity=liquidity;
+            // One public book per existing preflight. Reuse its bounded proof
+            // through the shared planner and final synchronous admission gate.
+            plan=this.portfolio.plan(op,policy,portfolio,positions,this.features,exchange);
+            if(plan.accepted)plan=this.portfolio.prepareAdmissionPlan(op,plan,policy,portfolio,positions,this.features,exchange);
+            this.observeOpportunity(op,{key:`execution:depth-sizing:${plan.accepted?'APPROVED':plan.reason}`,type:'DEPTH_SIZING',at:new Date().toISOString(),checks:['depth','sizing'],
+              evidence:{...liquidity,finalQuantity:plan.accepted?plan.quantity:0,candidateQuantity:plan.quantity??plan.sizing?.quantity??null,
+                finalReason:plan.accepted?'APPROVED':plan.reason,depthSizing:plan.sizing?.depthSizing}});
+            if(!plan.accepted){await this.rejectOpportunity(op,plan.reason,plan.detail,{portfolio,plan,executionLiquidity:liquidity});continue;}
             this.observeOpportunity(op, {key:'execution:approved',type:'EXECUTION_APPROVED',at:new Date().toISOString(),checks:['execution'],evidence:{quantity:plan.quantity,observedAt:liquidity.at}});
           }
           const economic=this.entryEconomics(op,policy,{mode:bot.mode,quantity:plan.quantity,liquidity:op.executionLiquidity,entryCost:plan.sizing?.estimatedEntryCost});
@@ -2434,6 +2446,17 @@ class AutonomousEngine {
   observeOpportunity(op, event) {
     const instance = op.id;
     event = { ...event, instance, key: `${instance}:${event.key}` };
+    let depthKeys;
+    if(event.type==='DEPTH_SIZING'&&op.dbId){
+      // Retry proposals are copies of the active episode. Deduplicate before
+      // SQL too, so an unchanged rejection does not reload its JSON history.
+      const owner=this.opportunities?.get(op.id)||op;
+      this.depthSizingObservationKeys ||= new WeakMap();
+      depthKeys=this.depthSizingObservationKeys.get(owner);
+      if(!depthKeys){depthKeys=new Set();this.depthSizingObservationKeys.set(owner,depthKeys);}
+      if(depthKeys.has(event.key)||depthKeys.size>=9||depthKeys.size>=8&&event.evidence?.finalReason!=='APPROVED')return;
+      depthKeys.add(event.key);
+    }
     // Optional timeline writes do not change trading permission. Their health
     // is separate from financial integrity and authoritative lifecycle writes.
     const job = async () => {
@@ -2443,7 +2466,7 @@ class AutonomousEngine {
     };
     this.observationJobs ||= new Set();
     const context = { symbol: op.symbol, strategy: op.strategy, opportunityId: op.dbId, operation: 'APPEND_LIFECYCLE' };
-    const task = this.persistenceHealth().run(context, job, false).catch(() => {}).finally(() => this.observationJobs.delete(task));
+    const task = this.persistenceHealth().run(context, job, false).catch(() => {depthKeys?.delete(event.key);}).finally(() => this.observationJobs.delete(task));
     this.observationJobs.add(task);
   }
   observePendingReset(code, reason, symbol = null) {

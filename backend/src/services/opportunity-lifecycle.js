@@ -113,6 +113,12 @@ function isTerminal(op) { return !!op && !isActiveOpportunity(op); }
 function appendLifecycle(history = {}, events = []) {
   const lifecycle = [...(history.lifecycle || [])];
   for (const event of events) {
+    if(event.type==='DEPTH_SIZING'){
+      const previous=lifecycle.filter(item=>item.instance===event.instance&&item.type===event.type);
+      // Bound optional diagnostics, reserving a slot for eventual approval.
+      if(event.evidence?.finalReason==='APPROVED'&&previous.some(item=>item.evidence?.finalReason==='APPROVED'))continue;
+      if(previous.length>=8&&event.evidence?.finalReason!=='APPROVED')continue;
+    }
     if(['ADMISSION_DEFERRED','CONFIRMATION_RESET'].includes(event.type)){
       const previous=lifecycle.filter(item=>item.instance===event.instance&&item.type===event.type);
       if(previous.length>=16)continue;

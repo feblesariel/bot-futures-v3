@@ -39,4 +39,5 @@ module.exports = Object.freeze({
   restartMicroModel: 'NEW_POST_RESTART_CERTIFICATE_REQUIRED_V1',
   economicsReserveModel: 'CURRENT_ADVERSE_PROXY_RESERVE_V1',
   paperSizingModel: 'SHARED_ADVERSE_PROJECTION_MONOTONE_QUANTITY_V1',
+  depthSizingModel: 'PUBLIC_DEPTH_CAPPED_QUANTITY_V1',
 });

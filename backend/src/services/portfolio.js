@@ -237,13 +237,29 @@ class PortfolioRiskEngine {
     sizing.portfolioAuthorizedRiskUsd = riskUsd;
     sizing.bindingConstraints = Object.keys(budgets).filter(key => budgets[key] <= requestedRiskUsd && Math.abs(budgets[key] - riskUsd) < 1e-8);
     sizing.bindingConstraint = sizing.bindingConstraints[0] || 'REQUESTED_RISK';
-    const residual = () => reject('REJECTED_INSUFFICIENT_MEANINGFUL_RISK', `El portfolio concede ${(sizing.effectiveRiskFraction * 100).toFixed(2)}% del riesgo solicitado; mínimo ${(sizing.minimumEffectiveRiskFraction * 100).toFixed(0)}%. Limitante: ${sizing.bindingConstraint}.`, { riskLockReason: 'INSUFFICIENT_MEANINGFUL_RISK', exposure, sizing });
+    const residual = () => {
+      if(sizing.depthSizing)sizing.depthSizing.finalReason='REJECTED_INSUFFICIENT_MEANINGFUL_RISK';
+      return reject('REJECTED_INSUFFICIENT_MEANINGFUL_RISK', `El portfolio concede ${(sizing.effectiveRiskFraction * 100).toFixed(2)}% del riesgo solicitado; mínimo ${(sizing.minimumEffectiveRiskFraction * 100).toFixed(0)}%. Limitante: ${sizing.bindingConstraint}.`, { riskLockReason: 'INSUFFICIENT_MEANINGFUL_RISK', exposure, sizing });
+    };
     sizing.authorizedRiskUsd = riskUsd;
     sizing.effectiveRiskPct = riskUsd / portfolio.riskBasis * 100;
     sizing.effectiveRiskFraction = riskUsd / requestedRiskUsd;
     if (riskUsd <= 0) return reject(sizing.bindingConstraint === 'MAX_DIRECTIONAL_RISK' ? 'REJECTED_DIRECTIONAL_RISK' : sizing.bindingConstraint === 'MAX_STRATEGY_RISK' ? 'REJECTED_STRATEGY_RISK' : sizing.bindingConstraint === 'MAX_CORRELATED_RISK' ? 'REJECTED_CORRELATION' : 'REJECTED_RISK_BUDGET', 'Presupuesto de riesgo agotado.', { exposure, sizing, riskLockReason: sizing.bindingConstraint });
     if (sizing.effectiveRiskFraction + 1e-10 < sizing.minimumEffectiveRiskFraction) return residual();
     let notional = riskUsd / stopPct;
+    const depth=opportunity.executionLiquidity;
+    if(depth?.sizingModel==='PUBLIC_DEPTH_CAPPED_QUANTITY_V1'){
+      const {staleMs}=require('../config');
+      if(!depth.accepted||depth.direction!==opportunity.direction||![depth.at,depth.quantity,depth.maximumExecutableQuantity].every(Number.isFinite)||
+        now-depth.at>staleMs||depth.at>now+1000||!(depth.quantity>0)||depth.quantity>depth.maximumExecutableQuantity)
+        return reject('REJECTED_EXECUTION_LIQUIDITY','La autorización de profundidad no es vigente o coherente.',{exposure,sizing});
+      const requestedQuantity=notional/opportunity.entryReference;
+      notional=Math.min(notional,depth.quantity*opportunity.entryReference);
+      sizing.depthSizing={observedAt:depth.at,visibleDepthNotional:depth.visibleDepthNotional,visibleQuantity:depth.visibleQuantity,
+        requestedQuantity:depth.requestedQuantity,riskRequestedQuantity:requestedQuantity,maximumExecutableQuantity:depth.maximumExecutableQuantity,
+        authorizedDepthQuantity:depth.quantity,maxParticipation:depth.maxParticipation,maxSlippagePct:depth.maxSlippagePct};
+      if(notional<riskUsd/stopPct){sizing.bindingConstraint='EXECUTABLE_DEPTH';sizing.bindingConstraints.push('EXECUTABLE_DEPTH');}
+    }
     const free = scalp.marginBudget(policy,portfolio);
     let leverage = 1;
     while (notional / leverage > free && leverage < n(policy.maxLeverage)) leverage += 1;
@@ -271,7 +287,9 @@ class PortfolioRiskEngine {
     const step = n(limits.lot?.stepSize || 0.001);
     const minQty = n(limits.lot?.minQty);
     const maxQty = n(limits.lot?.maxQty || Number.MAX_VALUE);
-    const quantity = exchangeQuantity(notional / opportunity.entryReference, limits.lot?.stepSize || '0.001');
+    let quantity = exchangeQuantity(notional / opportunity.entryReference, limits.lot?.stepSize || '0.001');
+    // Decimal-step tolerance must never round above a public quantity proof.
+    if(sizing.depthSizing&&quantity>depth.quantity)quantity=exchangeQuantity(Math.max(0,quantity-step),limits.lot?.stepSize||'0.001');
     const actualNotional = quantity * opportunity.entryReference;
     const actualRisk = actualNotional * stopPct;
     // Quantization can make a lower leverage sufficient. Never keep a larger
@@ -279,6 +297,8 @@ class PortfolioRiskEngine {
     leverage = Math.max(1, Math.ceil(actualNotional / Math.max(free, 1e-12) - 1e-10));
     const margin = actualNotional / leverage;
     Object.assign(sizing, { authorizedRiskUsd: actualRisk, effectiveRiskPct: actualRisk / portfolio.riskBasis * 100, effectiveRiskFraction: actualRisk / requestedRiskUsd, authorizedNotional: actualNotional, quantity, leverage, margin, quantizationRiskReductionUsd: notional * stopPct - actualRisk });
+    if(sizing.depthSizing)Object.assign(sizing.depthSizing,{finalQuantity:quantity,reductionQuantity:Math.max(0,sizing.depthSizing.requestedQuantity-quantity),
+      reduced:quantity<sizing.depthSizing.requestedQuantity,finalReason:'RISK_SIZING_APPROVED'});
     if (sizing.bindingConstraint === 'REQUESTED_RISK' && sizing.quantizationRiskReductionUsd > 1e-8) sizing.bindingConstraint = 'EXCHANGE_STEP_SIZE';
     if (sizing.effectiveRiskFraction + 1e-10 < sizing.minimumEffectiveRiskFraction) return residual();
     if (stopPct * n(policy.liquidationSafetyMultiple ?? 1.5) >= Math.max(0, 1 / leverage - maintenance)) return reject('REJECTED_LIQUIDATION_SAFETY', 'El Stop Loss no conserva distancia segura respecto de liquidación aproximada.', { exposure, sizing });
@@ -327,6 +347,9 @@ class PortfolioRiskEngine {
       quantity:qty,authorizedNotional:qty*(mode==='PAPER'?fill:op.entryReference),estimatedEntryCost:cost,estimatedPostFillRiskUsd:qty*unit,estimatedEquityDebit:qty*debitPerQty,estimatedPostFillBudgetByConstraint:Object.fromEntries(bounds.map(([key,value])=>[key,value*unit])),
       executionCostRiskReductionUsd:plan.riskUsd-authorizedRiskUsd};
     sizing.bindingConstraints = [...new Set([...sizing.bindingConstraints,constraint])];
+    if(sizing.depthSizing)sizing.depthSizing={...sizing.depthSizing,finalQuantity:qty,
+      reductionQuantity:Math.max(0,sizing.depthSizing.requestedQuantity-qty),
+      finalReason:sizing.effectiveRiskFraction+1e-10<sizing.minimumEffectiveRiskFraction?'REJECTED_INSUFFICIENT_MEANINGFUL_RISK':'COST_RESERVED_SIZING_APPROVED'};
     if(sizing.effectiveRiskFraction+1e-10<sizing.minimumEffectiveRiskFraction) return {accepted:false,reason:'REJECTED_INSUFFICIENT_MEANINGFUL_RISK',riskLockReason:'INSUFFICIENT_MEANINGFUL_RISK',detail:'El riesgo restante después de reservar costos de admisión no conserva la fracción mínima solicitada.',exposure,sizing};
     const leverage=plan.leverage;
     const sizingPrice=mode==='PAPER'?fill:op.entryReference;

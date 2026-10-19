@@ -76,10 +76,10 @@ class BinanceService{
   }
   tickerBulk(){return this.publicRest('/fapi/v1/ticker/24hr');}
   bookBulk(){return this.publicRest('/fapi/v1/ticker/bookTicker');}
-  async executionLiquidity(symbol,direction,quantity,policy,referencePrice){
+  async executionLiquidity(symbol,direction,quantity,policy,referencePrice,{allowResize=false}={}){
     try{await this.exchange(symbol);}catch(error){if(error.code==='INVALID_SYMBOL')throw fail('Contrato inválido según metadata oficial de Binance Futures.','REJECTED_EXECUTION_LIQUIDITY');throw error;}
     const book=await this.publicRest(`/fapi/v1/depth?${new URLSearchParams({symbol,limit:'20'})}`);
-    return assessDepth(book,{direction,quantity,referencePrice,maxSpreadPct:Number(policy.maxSpreadPct),staleMs:require('../config').staleMs});
+    return assessDepth(book,{direction,quantity,referencePrice,maxSpreadPct:Number(policy.maxSpreadPct),staleMs:require('../config').staleMs,allowResize});
   }
   async fundingInfo(){if(this.fundingMetadata&&Date.now()-this.fundingMetadata.at<3600000)return this.fundingMetadata.rows;const rows=await this.publicRest('/fapi/v1/fundingInfo');this.fundingMetadata={at:Date.now(),rows};return rows;}
   fundingBulk(){return this.publicRest('/fapi/v1/premiumIndex');}
@@ -419,8 +419,9 @@ class BinanceService{
   async test(){const [account,mode]=await Promise.all([this.account(),this.positionMode()]);return {ok:true,positionMode:truth(mode.dualSidePosition)?'HEDGE':'ONE_WAY',assets:(account.assets||[]).filter(x=>Number(x.walletBalance)!==0)};}
 }
 function quantize(value,step,direction){if(!Number.isFinite(Number(value))||Number(value)<=0||!Number.isFinite(Number(step))||Number(step)<=0||!['floor','round'].includes(direction))throw fail('Precio o cantidad inválido para cuantización.','EXCHANGE_FILTER',400);const decimals=(String(step).split('.')[1]||'').replace(/0+$/,'').length;const units=Math[direction](Number(value)/Number(step)+(direction==='floor'?1e-9:0));return (units*Number(step)).toFixed(decimals);}
-function assessDepth(book,{direction,quantity,referencePrice,maxSpreadPct,staleMs,now=Date.now()}){
-  const reject=detail=>({accepted:false,reason:'REJECTED_EXECUTION_LIQUIDITY',detail});
+function assessDepth(book,{direction,quantity,referencePrice,maxSpreadPct,staleMs,now=Date.now(),allowResize=false}){
+  let capacity={requestedQuantity:Number(quantity)};
+  const reject=detail=>({accepted:false,reason:'REJECTED_EXECUTION_LIQUIDITY',detail,...capacity});
   const positive=v=>Number.isFinite(Number(v))&&Number(v)>0,at=Number(book?.T??book?.E);
   if(!['LONG','SHORT'].includes(direction)||![quantity,referencePrice,maxSpreadPct,staleMs].every(positive)||!positive(at)||now-at>staleMs||at>now+1000)return reject('Order book ausente, stale o parámetros de orden inválidos.');
   const parse=(rows,sign)=>{
@@ -433,15 +434,25 @@ function assessDepth(book,{direction,quantity,referencePrice,maxSpreadPct,staleM
   const mid=(bids[0][0]+asks[0][0])/2,spreadPct=(asks[0][0]-bids[0][0])/mid*100;
   if(spreadPct>maxSpreadPct)return reject('Spread actual superior al hard limit.');
   const long=direction==='LONG',side=long?asks:bids,best=side[0][0],maxSlippagePct=Math.min(.12,maxSpreadPct),maxParticipation=.10;
-  const within=side.filter(([price])=>(price-best)*(long?1:-1)/best*100<=maxSlippagePct),available=within.reduce((sum,[,qty])=>sum+qty,0);
-  if(Number(quantity)>available*maxParticipation)return reject('La orden supera 10% de la profundidad visible dentro del límite de deslizamiento.');
-  let left=Number(quantity),cost=0,worst=best;
-  for(const [price,qty]of within){const take=Math.min(left,qty);cost+=take*price;left-=take;worst=price;if(left<=Number(quantity)*1e-12)break;}
-  if(left>Number(quantity)*1e-12)return reject('Profundidad insuficiente para ejecutar toda la cantidad.');
-  const expectedPrice=cost/Number(quantity),slippagePct=Math.max(0,(expectedPrice-Number(referencePrice))*(long?1:-1)/Number(referencePrice)*100);
+  // The final gate checks the worst executable price too. Capacity must use
+  // that same bound, not a larger band that only passes an average-price test.
+  const within=side.filter(([price])=>(price-best)*(long?1:-1)/best*100<=maxSlippagePct&&
+    (price-Number(referencePrice))*(long?1:-1)/Number(referencePrice)*100<=maxSlippagePct);
+  const available=within.reduce((sum,[,qty])=>sum+qty,0),maximumExecutableQuantity=available*maxParticipation;
+  const executableQuantity=Math.min(Number(quantity),maximumExecutableQuantity);
+  capacity={...capacity,maximumExecutableQuantity,visibleQuantity:available,visibleDepthNotional:available*best,
+    maxParticipation,maxSlippagePct,at,checkedAt:now,spreadPct,direction,referencePrice:Number(referencePrice),
+    sizingModel:'PUBLIC_DEPTH_CAPPED_QUANTITY_V1'};
+  if(!(executableQuantity>0))return reject('No hay profundidad dentro del límite de deslizamiento.');
+  if(!allowResize&&Number(quantity)>maximumExecutableQuantity)return reject('La orden supera 10% de la profundidad visible dentro del límite de deslizamiento.');
+  let left=executableQuantity,cost=0,worst=best;
+  for(const [price,qty]of within){const take=Math.min(left,qty);cost+=take*price;left-=take;worst=price;if(left<=executableQuantity*1e-12)break;}
+  if(left>executableQuantity*1e-12)return reject('Profundidad insuficiente para ejecutar toda la cantidad.');
+  const expectedPrice=cost/executableQuantity,slippagePct=Math.max(0,(expectedPrice-Number(referencePrice))*(long?1:-1)/Number(referencePrice)*100);
   if(slippagePct>maxSlippagePct)return reject('Precio ejecutable se alejó de la referencia por encima del límite de deslizamiento.');
-  return {accepted:true,source:'PUBLIC_DEPTH_20',at,checkedAt:now,spreadPct,expectedPrice,slippagePct,maxSlippagePct,worstPrice:worst,
-    quantity:Number(quantity),plannedOrderNotional:Number(quantity)*Number(referencePrice),visibleDepthNotional:available*best,depthParticipation:Number(quantity)/available,maxParticipation};
+  return {...capacity,accepted:true,source:'PUBLIC_DEPTH_20',expectedPrice,slippagePct,worstPrice:worst,
+    quantity:executableQuantity,resized:executableQuantity<Number(quantity),reductionQuantity:Number(quantity)-executableQuantity,
+    plannedOrderNotional:executableQuantity*Number(referencePrice),depthParticipation:executableQuantity/available};
 }
 module.exports=BinanceService;module.exports.normalizeOrder=normalizeOrder;module.exports.quantize=quantize;
 module.exports.assessDepth=assessDepth;
