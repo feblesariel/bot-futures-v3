@@ -72,7 +72,10 @@ function advance(op, f, policy, now) {
     const level=op.breakoutEvidence.level,extension=(price-level)*sign/f['5m'].atr;
     if(range===null){state.ready=false;state.reason='KNOWN_CURRENT_5M_RANGE_UNAVAILABLE';return state;}
     if(range>breakoutOverexpansionAtr&&!state.retestAt)requireRetest(state,range,now);
-    if(extension<=c.minExtensionAtr&&!state.retestAt){state.retestAt=now;state.retestPrice=price;state.retestExtensionAtr=extension;delete state.candle;delete state.triggerLevel;delete state.triggerCrossAt;event('WAITING_RECLAIM',{price,extension});}
+    // The closing observation that publishes an acceptance is not a later
+    // return to the level. Only a subsequent observed quote can prove retest.
+    const laterQuote=f['5m'].lastUpdated>Math.max(op.timestamp,state.candle?.closeTime||0);
+    if(extension<=c.minExtensionAtr&&!state.retestAt&&laterQuote){state.retestAt=now;state.retestPrice=price;state.retestExtensionAtr=extension;delete state.candle;delete state.triggerLevel;delete state.triggerCrossAt;event('WAITING_RECLAIM',{price,extension});}
     const after=certificateAfter(state);
     for(const candle of eligible(f,after)) {
       if((candle.close-candle.open)*sign<=0 || (candle.close-level)*sign<=0)continue;

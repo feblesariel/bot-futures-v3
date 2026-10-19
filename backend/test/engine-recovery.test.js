@@ -1413,6 +1413,8 @@ require('./helpers').runIsolatedSuites({
       const regime = { name: 'TREND_UP', confidence: 85, regimeQuality: 80, volatility: 'NORMAL' };
       const context = { close: 101.4, open: 100, high: 102, low: 99, ema20: 101.1, ema50: 99, ema20Slope: .3, atr: 2, atrPct: 1, atrPercentile: 50, relativeAtrPercentile: 50, emaSeparationAtr: 1.05, directionalEfficiency: .8, rsi: 55, roc5: .3, volumeRatio: 1, volumeRatioRaw: 1, openTime: f.now - 60000, rangeHigh: 101, rangeLow: 95, recentLow: 99, recentHigh: 103, higherLow: true, lowerHigh: false, compression: .6, atrExpansionRatio: 1.3, currentAtr: 2, referenceAtr: 2 / 1.3, bodyToRange: .8, closeLocation: .9, returns: [] };
       const features=require('../test-support/scalping-fixture').frames('BREAKOUT','LONG',f.now);
+      const acceptedClose=Math.floor(f.now/60000)*60000;
+      features.microCandles=[{openTime:acceptedClose-60000,closeTime:acceptedClose,eventTime:acceptedClose,receivedAt:acceptedClose,closed:true,open:99.9,close:100.6,high:100.65,low:99.6,volume:30}];
       const market = { settlementAsset: 'USDT', quoteVolume: 1e9, liquidityProxy: 1e9, spreadPct: .01, funding: 0, filters: [{ filterType: 'PRICE_FILTER', tickSize: '.01' }] };
       const evaluate = async at => {
         const before = service('decision-observability').capture(e.strategies, 'TESTUSDT');

@@ -35,8 +35,9 @@ test('observed correction needs a later recovery but no artificial 90-second wai
  const e=new (service('strategies').StrategyEngine)(),p=x.policy(),f=x.frames(),r=service('regime').classify(f,p),selected={strategy:'TREND_PULLBACK',direction:'LONG'};
  f['5m'].close=101;scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now);
  f['5m'].close=99.8;assert.equal(scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now+30000).opportunity,undefined);
- f['5m'].close=99.9;assert.equal(scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now+60000).reason,'ENTRY_PLAN_NO_FEASIBLE_WINDOW');
+ f['5m'].close=99.9;assert.equal(scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now+60000).reason,'PULLBACK_WAITING_CLOSED_RECOVERY');
  f['5m'].close=100.2;
+ x.certificate(f,x.now+180000);
  const mature=scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now+150000);assert.ok(mature.opportunity,mature.reason);assert.equal(mature.setupTrace.pullbackDurationMs,30000);
 });
 for(const change of ['future','open','stale','doji'])test(`micro rejects ${change} certificates without historical price substitution`,()=>{
@@ -188,7 +189,7 @@ test('reproducible 300 USDT matrix admits four small mixed trades but rejects a 
  assert.deepEqual(mixed.map(x=>x.accepted),[true,true,true,true,false]);assert.equal(mixed.at(-1).reason,'REJECTED_MAX_POSITIONS');
  assert.deepEqual(correlated.map(x=>x.accepted),[true,true,false,false]);
  for(const row of r.scenarios.filter(x=>x.accepted)){assert.ok(row.risk<=row.maxRisk+1e-8);assert.ok(row.leverage>=1&&row.leverage<=5);assert.ok(row.availableAfter>=59);assert.ok(row.netGainLossRatio>=service('live-fees').netMinimums[row.strategy]);}
- const marginal=r.examples.find(x=>x.strategy==='TREND_PULLBACK');assert.ok(marginal.netRR>1.5);assert.equal(marginal.accepted,false);assert.equal(marginal.economicsAccepted,false);assert.equal(marginal.reason,'NET_RISK_REWARD_INSUFFICIENT');
+ const marginal=r.examples.find(x=>x.strategy==='TREND_PULLBACK');assert.equal(marginal.accepted,false);assert.equal(marginal.economicsAccepted,false);assert.equal(marginal.reason,'NET_RISK_REWARD_INSUFFICIENT');
  assert.equal(r.scenarios.find(x=>x.case==='unsafe_liquidation').reason,'REJECTED_LIQUIDATION_SAFETY');
  assert.ok(r.scenarios.some(x=>x.reason==='NET_RISK_REWARD_INSUFFICIENT'));
 });

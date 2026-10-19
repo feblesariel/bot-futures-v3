@@ -11,6 +11,12 @@ function baseline(root){
   };
 }
 const durations={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000};
+function sampledPoint(r){
+  // New captures explicitly record when the combined observation was known.
+  // Old files cannot infer that clock; retain their conservative rejection.
+  if(!Number.isFinite(r.sampledAt)||r.sampledAt<r.at||r.sampledAt<r.book?.at||r.sampledAt<r.mark?.receivedAt)return r;
+  return {...r,priceObservedAt:r.at,at:r.sampledAt};
+}
 function matches(row,where={}){
   const Op=require('sequelize').Op;
   return Reflect.ownKeys(where).every(key=>{
@@ -79,16 +85,19 @@ class Session{
     // write. Wait for a newer observed price, never attach later context to it.
     if(FRAMES.some(tf=>tf!=='5m'&&meta[tf]>r.at)){this.reject('CONTEXT_RECEIVED_AFTER_PRICE');return null;}
     const bars=frames['5m'].filter(c=>c.openTime!==r.bar.openTime);bars.push(r.bar);bars.sort((a,b)=>a.openTime-b.openTime);frames['5m']=bars.slice(-122);meta['5m']=r.at;
-    const f={};for(const tf of FRAMES){const duration=durations[tf],rows=frames[tf].filter(c=>c.openTime<=r.at&&(!['1h','4h'].includes(tf)||c.openTime+duration<=meta[tf]));f[tf]={...calculate(rows,{now:r.at,durationMs:duration}),lastUpdated:meta[tf]};}
+    const f={};for(const tf of FRAMES){const duration=durations[tf],rows=frames[tf].filter(c=>c.openTime<=r.at&&(!['1h','4h'].includes(tf)||c.openTime+duration<=meta[tf]));f[tf]={...calculate(rows,{now:r.at,durationMs:duration}),lastUpdated:tf==='5m'?(r.priceObservedAt??r.at):meta[tf]};}
     f['5mClosed']=calculate(frames['5m'].filter(c=>c.openTime+300000<=r.at),{now:r.at,durationMs:300000});f.microCandles=(this.micro.get(r.symbol)||[]).filter(c=>c.receivedAt<=r.at);f.microQuality={fresh:f.microCandles.length>0&&r.at-f.microCandles.at(-1).receivedAt<=90000};return f;
   }
   async point(r,f=this.build(r)){
     if(!f)return;this.now=r.at;this.counts.points++;this.features.set(r.symbol,f);this.last.set(r.symbol,f['5m'].close);this.financial();
     const metadata=this.metadata[r.symbol]||{},bid=r.book?.bid,ask=r.book?.ask;
     if(!(ask>=bid&&bid>0))return this.reject('PUBLIC_BOOK_UNAVAILABLE');
+    // Sampling may write a newer book beside an older kline event. That book
+    // was not available at the price's timestamp: do not use it retrospectively.
+    if(!Number.isFinite(r.book.at)||r.book.at>r.at||r.at-r.book.at>60000)return this.reject('PUBLIC_BOOK_NOT_CAUSAL_OR_STALE');
     const market={...metadata,eligible:true,settlementAsset:'USDT',spreadPct:(ask-bid)/((ask+bid)/2)*100,observedAt:r.book.at,liquidityProxy:metadata.quoteVolume};this.engine.universe.set(r.symbol,market);
     if(r.at<this.from)return;
-    if(this.execute){if(r.mark)await this.exits.onMarkPrice(r.symbol,r.mark);await this.exits.onPrice(r.symbol,f['5m'].close,r.at,f,{...market,volatility:f['5m'].atrPct},null);}
+    if(this.execute){if(r.mark&&r.mark.receivedAt<=r.at)await this.exits.onMarkPrice(r.symbol,r.mark);await this.exits.onPrice(r.symbol,f['5m'].close,r.at,f,{...market,volatility:f['5m'].atrPct},null);}
     if(this.positions.some(p=>p.symbol===r.symbol&&p.status==='OPEN_PROTECTED')||(this.cooldown.get(r.symbol)||0)>r.at)return;
     const regime=this.service('regime').classify(f,this.policy);
     this.counts.regimeObservations ||= {};const regimeKey=regime.name+':'+regime.volatility;
@@ -158,7 +167,7 @@ class Session{
 }
 async function follow(file,{baselineRoot,output,from=Date.now(),session:existingSession,...options}={}){
   baseline(baselineRoot);const session=existingSession||new Session({execute:true,from,...options});let offset=0,buffer='',ended=false,lastReport=Date.now();console.log(JSON.stringify({event:'PROSPECTIVE_STARTED',from:new Date(from).toISOString(),contract:session.policy.algorithmContract.operatingStrategyContract,file}));
-  while(!ended){const stat=fs.statSync(file);if(stat.size>offset){const fd=fs.openSync(file,'r'),bytes=Buffer.alloc(stat.size-offset);fs.readSync(fd,bytes,0,bytes.length,offset);fs.closeSync(fd);offset=stat.size;buffer+=bytes.toString();const lines=buffer.split('\n');buffer=lines.pop();for(const line of lines){const r=JSON.parse(line);if(r.kind==='header')session.initialize(r);if(r.kind==='context')session.context(r);if(r.kind==='closed1m')session.closed(r);if(r.kind==='gap')session.strategies.suspend(null,r.at);if(r.kind==='price'&&r.at>=from)await session.point(r);if(r.kind==='end'){ended=true;break;}}}
+  while(!ended){const stat=fs.statSync(file);if(stat.size>offset){const fd=fs.openSync(file,'r'),bytes=Buffer.alloc(stat.size-offset);fs.readSync(fd,bytes,0,bytes.length,offset);fs.closeSync(fd);offset=stat.size;buffer+=bytes.toString();const lines=buffer.split('\n');buffer=lines.pop();for(const line of lines){const r=JSON.parse(line);if(r.kind==='header')session.initialize(r);if(r.kind==='context')session.context(r);if(r.kind==='closed1m')session.closed(r);if(r.kind==='gap')session.strategies.suspend(null,r.at);if(r.kind==='price'&&r.at>=from)await session.point(sampledPoint(r));if(r.kind==='end'){ended=true;break;}}}
     if(Date.now()-lastReport>60000){const s=session.summary();console.log(JSON.stringify({event:'PROSPECTIVE_PROGRESS',at:new Date().toISOString(),points:s.points,stages:s.strategies}));lastReport=Date.now();if(output)fs.writeFileSync(output,JSON.stringify({from,through:Date.now(),...s}));}if(!ended)await new Promise(resolve=>setTimeout(resolve,250));}
   const result={from,through:Date.now(),durationSeconds:(Date.now()-from)/1000,...session.summary()};if(output)fs.writeFileSync(output,JSON.stringify(result));return result;
 }
@@ -173,7 +182,7 @@ async function replay(file,{onAdmissionCandidate,...options}={}){
     return {kind:'CAUSAL_BAR_MODEL_NOT_EXECUTION_BACKTEST',symbol:source.symbol,day:source.day,...session.summary(),executions:null,pnl:null,assumptions:['MODELED_1S_CLOSE_AVAILABILITY_NOT_WS','ONLY_SUBSEQUENT_MINUTE_PRICE_CAN_CROSS','SPREAD_0.02_PERCENT_AND_VOLUME_50M_SCENARIO_NOT_OBSERVED','NO_HISTORICAL_DEPTH_FILTERS_OR_FILLS','MACRO_CLOSED_ONLY','NO_INTRABAR_SEQUENCE_OR_RETURN_ESTIMATE']};
   }finally{global.Date=RealDate;}
 }
-module.exports={Session,baseline,matches,follow,replay};
+module.exports={Session,baseline,matches,follow,replay,sampledPoint};
 if(require.main===module){const [mode,input,output,baselineRoot,fromArg,capitalArg]=process.argv.slice(2);baseline(baselineRoot==='current'?null:baselineRoot);
   const options={capital:capitalArg?Number(capitalArg):300};
   const job=mode==='follow'?follow(input,{output,...options,...(fromArg?{from:Date.parse(fromArg)}:{})}):mode==='replay'?replay(input,options):Promise.reject(Error('Use follow or replay'));

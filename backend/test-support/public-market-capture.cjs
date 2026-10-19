@@ -56,7 +56,7 @@ async function capture({symbols,minutes=25,outputDir}){
     console.log(JSON.stringify({finishedAt:new Date().toISOString(),reason,stats,captureDir:dir}));resolveDone({dir,stats});};
   connect();connectBooks();
   tickTimer=setInterval(()=>{try{for(const symbol of symbols){const point=points.get(symbol);if(!point||point.at<=(lastSaved.get(symbol)||0))continue;lastSaved.set(symbol,point.at);
-      write({kind:'price',symbol,at:point.at,eventTime:point.eventTime,bar:point.bar,book:book.get(symbol),mark:marks.get(symbol)});stats.points++;}}catch(e){void finish(e.message);}},1000);
+      write({kind:'price',symbol,at:point.at,sampledAt:Date.now(),eventTime:point.eventTime,bar:point.bar,book:book.get(symbol),mark:marks.get(symbol)});stats.points++;}}catch(e){void finish(e.message);}},1000);
   refreshTimer=setInterval(async()=>{if(refreshing||stopping)return;refreshing=true;try{for(const symbol of symbols)for(const interval of FRAMES){const rows=(await get('klines',{symbol,interval,limit:120})).map(candle);if(!stopping)write({kind:'context',symbol,interval,at:Date.now(),rows});}}catch(e){if(!stopping)write({kind:'contextError',at:Date.now(),reason:e.message});}finally{refreshing=false;}},180000);
   endTimer=setTimeout(()=>void finish('DURATION_REACHED'),minutes*60000);process.once('SIGINT',()=>void finish('INTERRUPTED'));
   return done;

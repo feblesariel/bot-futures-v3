@@ -20,7 +20,8 @@ for(const side of ['LONG','SHORT'])test(`${side}: observed 60s correction with l
  const selected={strategy:'TREND_PULLBACK',direction:side},at=x.now,price=n=>{f['5m'].close=100+sign*n;};
  price(1);s.createSignal(e,'INDEPENDENTUSDT',selected,s.classify(f,p),f,x.market,p,at);
  price(-.1);assert.equal(s.createSignal(e,'INDEPENDENTUSDT',selected,s.classify(f,p),f,x.market,p,at+30000).opportunity,undefined);
- price(.7);const r=s.createSignal(e,'INDEPENDENTUSDT',selected,s.classify(f,p),f,x.market,p,at+90000);
+ x.certificate(f,at+120000,side,100+sign*.55);
+ price(.501);const r=s.createSignal(e,'INDEPENDENTUSDT',selected,s.classify(f,p),f,x.market,p,at+90000);
  assert.ok(r.opportunity,r.reason);assert.equal(r.setupTrace.pullbackDurationMs,60000);assert.ok(r.setupTrace.depthAtr>=.4);
  assert.ok(r.setupTrace.pullbackDurationMs<90000);assert.ok(r.setupTrace.depthAtr<=1.4);assert.ok(1.2<1.5);
  assert.equal(r.opportunity.localSetup.invalidationLevel,100-sign*.1);
@@ -40,14 +41,14 @@ for(const name of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])test(`${name}: 
  assert.equal(s.microQuality({...bar,close:100.001},f,c,name).valid,false);
 });
 for(const side of ['LONG','SHORT'])test(`${side}: credible recent breakout passes moderate participation/compression; old scalping thresholds reject`,()=>{
- const f=x.frames('BREAKOUT',side),p=x.policy(),e=strategy();Object.assign(f['5mClosed'].local,{compression:1.02});
+ const mature=require('../test-support/entry-window-fixture').breakout(side),f=mature.f,p=mature.policy,e=strategy(),now=mature.now;Object.assign(f['5mClosed'].local,{compression:1.02});
  f['5m'].atrExpansionRatio=1;f['5m'].volumeRatioRaw=.21;f['5m'].volumePaceNormalized=.35;
- const op=s.createSignal(e,'COMPRESSEDUSDT',{strategy:'BREAKOUT',direction:side},s.classify(f,p),f,x.market,p,x.now).opportunity;assert.ok(op);
- const volume=service('alpha').triggerVolume(f,p.strategyPolicies.BREAKOUT,x.now),r=s.checks(op,s.classify(f,p),f,p,x.now,volume);assert.equal(r.valid,true,r.reasons.join(','));
+ const op=s.createSignal(e,'COMPRESSEDUSDT',{strategy:'BREAKOUT',direction:side},s.classify(f,p),f,x.market,p,now).opportunity;assert.ok(op);
+ const volume=service('alpha').triggerVolume(f,p.strategyPolicies.BREAKOUT,now),r=s.checks(op,s.classify(f,p),f,p,now,volume);assert.equal(r.valid,true,r.reasons.join(','));
  const old=structuredClone(p);Object.assign(old.strategyPolicies.BREAKOUT,{maxCompression:.9,minParticipationRatio:.4,minAtrExpansionRatio:1.05,maxExtensionAtr:.8});
- assert.equal(s.checks(op,s.classify(f,old),f,old,x.now,volume).valid,false);
+ assert.equal(s.checks(op,s.classify(f,old),f,old,now,volume).valid,false);
  const levels=[op.stopPrice,op.referenceTarget,op.validUntil,op.id];f['5mClosed'].local.rangeHigh+=.1;f['5mClosed'].local.compression=1.4;
- assert.equal(s.checks(op,s.classify(f,p),f,p,x.now,volume).valid,true,'rolling window is not a replacement of the frozen plan');assert.deepEqual([op.stopPrice,op.referenceTarget,op.validUntil,op.id],levels);
+ assert.equal(s.checks(op,s.classify(f,p),f,p,now,volume).valid,true,'rolling window is not a replacement of the frozen plan');assert.deepEqual([op.stopPrice,op.referenceTarget,op.validUntil,op.id],levels);
  f['5m'].close=op.stopPrice-(side==='LONG'?.01:-.01);assert.deepEqual(s.checks(op,s.classify(f,p),f,p,x.now,volume).reasons,['SCALP_STOP_INVALIDATED']);
 });
 for(const side of ['LONG','SHORT'])test(`${side}: mean reversion uses the frozen genuine range edge, with sufficient economics`,()=>{

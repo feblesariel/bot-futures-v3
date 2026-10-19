@@ -113,13 +113,13 @@ test('fee-only diagnostic is quantity free, never approves, agrees with the full
  assert.equal(v.op.stopPrice,entry-.05);assert.equal(v.op.referenceTarget,entry+.1);
  const full=service('live-fees').economicViability(v.op,v.p,{quantity:7});assert.ok(full.evidence.netOutcomes.netGainLossRatio<=d.netGainLossRatio);
 });
-for(const side of ['LONG','SHORT'])test(`${side}: target 2.4R stays inside prior structure and 5 ATR, explicit old target unchanged`,()=>{
- const p=x.policy(),f=x.frames('BREAKOUT',side),e=new(service('strategies').StrategyEngine)(),regime=scalp.classify(f,p),selected={strategy:'BREAKOUT',direction:side};
- const op=scalp.createSignal(e,'TESTUSDT',selected,regime,f,x.market,p,x.now).opportunity,sign=side==='LONG'?1:-1;
+for(const side of ['LONG','SHORT'])test(`${side}: mature target stays inside prior structure and 5 ATR, explicit target unchanged`,()=>{
+ const mature=require('../test-support/entry-window-fixture').breakout(side),p=mature.policy,f=mature.f,now=mature.now,e=new(service('strategies').StrategyEngine)(),regime=scalp.classify(f,p),selected={strategy:'BREAKOUT',direction:side};
+ const op=scalp.createSignal(e,'TESTUSDT',selected,regime,f,x.market,p,now).opportunity,sign=side==='LONG'?1:-1;
  assert.ok(op.expectedRR<=2.400000001);assert.ok(op.expectedRR>=1.5);assert.ok((op.referenceTarget-op.entryReference)*sign<=5*f['5m'].atr);
  assert.ok((op.referenceTarget-(op.breakoutEvidence.level+sign*(op.localSetup.rangeHigh-op.localSetup.rangeLow)))*sign<=0);
  const saved=service('policy').mergePolicy({...p,strategyPolicies:{...p.strategyPolicies,BREAKOUT:{...p.strategyPolicies.BREAKOUT,targetR:2}}});
- assert.equal(saved.strategyPolicies.BREAKOUT.targetR,2);assert.equal(scalp.createSignal(e,'TESTUSDT',selected,regime,f,x.market,saved,x.now).opportunity.expectedRR<2.00000001,true);
+ assert.equal(saved.strategyPolicies.BREAKOUT.targetR,2);assert.equal(scalp.createSignal(new(service('strategies').StrategyEngine)(),'TESTUSDT',selected,regime,f,x.market,saved,now).opportunity.expectedRR<2.00000001,true);
 });
 test('transient persistence holds WATCHING, same instance, original levels and TTL; a terminal row cannot resurrect',async t=>{
  t.mock.method(Date,'now',()=>x.now);const v=pending(),r=row({id:44,status:'WATCHING',validUntil:new Date(v.op.validUntil),features:{},decisionHistory:{activeInstance:v.op.id,lifecycle:[]}}),e=Object.create(service('engine').prototype);

@@ -27,7 +27,11 @@ function mirror(f){for(const c of Object.values(f)){
     recentHigh:200-old.recentLow,recentLow:200-old.recentHigh,rsi:100-old.rsi,roc5:-old.roc5,ema20Slope:-old.ema20Slope,
     higherLow:false,lowerHigh:true,closeLocation:1-old.closeLocation});}return f;}
 function localSignal(strategy,side,options={}){
-  if(options.costCoherentBreakout)return require('../test-support/entry-window-fixture').breakout(side);
+  if(strategy==='BREAKOUT'){
+    const value=require('../test-support/entry-window-fixture').breakout(side);
+    if(options.rollBreakout){Object.assign(value.f['5mClosed'],{ema20:100,ema50:100,ema20Slope:0,emaSeparationAtr:0});Object.assign(value.f['5mClosed'].local,{efficiency:.1,compression:1.4,rangeHigh:105,rangeLow:95});value.f['1h'].ema20Slope=0;value.f['1h'].directionalEfficiency=.1;value.f['15m'].directionalEfficiency=.1;}
+    return value;
+  }
   const x=require('../test-support/scalping-fixture'),policy=x.policy(),strategies=new StrategyEngine(),sign=side==='LONG'?1:-1;
   let f=x.frames(strategy,side,x.now),now=x.now,op;
   if(options.rangeLeg){const m=f['5mClosed'];Object.assign(m,{ema20:100-sign,ema50:100+sign,ema20Slope:-sign*.1,emaSeparationAtr:.5});Object.assign(m.local,{efficiency:.55,upperTouches:3,lowerTouches:3});f['15m'].closedRange={valid:true,rangeLow:98,rangeHigh:102,rangeSource:'CORROBORATED_8_CLOSED_15M',efficiency:.1,lowerTouches:3,upperTouches:3,lastCloseAt:x.now};}
@@ -41,8 +45,8 @@ function localSignal(strategy,side,options={}){
   else if(strategy==='MEAN_REVERSION'){tick(98.5,0,50);tick(98.5,1000,28);}
   else tick(100.5,0);
   if(options.rollBreakout){Object.assign(f['5mClosed'],{ema20:100,ema50:100,ema20Slope:0,emaSeparationAtr:0});Object.assign(f['5mClosed'].local,{efficiency:.1,compression:1.4,rangeHigh:105,rangeLow:95});f['1h'].ema20Slope=0;f['1h'].directionalEfficiency=.1;f['15m'].directionalEfficiency=.1;}
-  now=x.now+300000;x.certificate(f,now,side);
-  tick(strategy==='MEAN_REVERSION'?98.5:strategy==='BREAKOUT'?100.5:100.1,300000);
+  now=x.now+300000;x.certificate(f,now,side,strategy==='TREND_PULLBACK'?100+sign*.45:undefined);
+  tick(strategy==='MEAN_REVERSION'?98.5:100.401,300000);
   assert.ok(op,`${strategy} ${side}: actual local detector must confirm`);
   return {op:structuredClone(op),f,policy,strategies,now,capital:300};
 }
@@ -159,7 +163,7 @@ for(const model of ['SCALP'])for(const strategy of ['TREND_PULLBACK','MEAN_REVER
     await engine.execution.commitPaperFill(p,op,plan,x.policy,intent,params,result.check);
     assert.equal(p.status,'OPEN_PROTECTED');assert.equal(intent.status,'FILLED');assert.equal(fills.length,1);
     assert.deepEqual(orders.map(o=>[o.kind,o.status,o.workingType]),[['SL','ACTIVE','MARK_PRICE'],['TP','ACTIVE','MARK_PRICE']]);
-    assert.equal(p.quantity,Number(params.quantity));assert.ok(p.thesis.economicViability.expectedNetTargetR>=1.5);
+    assert.equal(p.quantity,Number(params.quantity));assert.ok(p.thesis.economicViability.netOutcomes.netGainLossRatio>=service('live-fees').criterion(x.policy,strategy).minimum);
     assert.ok(p.entryFee>0);assert.equal(bot.paperBalance,1000-p.entryFee);
     await assert.rejects(engine.execution.commitPaperFill(p,op,plan,x.policy,intent,params,result.check),{admissionReason:'OWNERSHIP_OR_ADMISSION_LOST'});
     assert.equal(fills.length,1,'replayed execution cannot fill again');
@@ -447,8 +451,8 @@ for(const changed of ['VALID_DOWNSIZE','STALE','EXPIRED','EXPIRED_AT_FILL','DOWN
     // Reclaim stays near the frozen level and inside this original eight-minute TTL.
     const retryAt=x.now,level=op.breakoutEvidence.level;
     x.f['5m'].high=101;x.now=retryAt+1000;let waiting=x.strategies.detectDetailed(symbol,classify(x.f,x.policy),x.f,marketRow,x.policy,x.now);assert.equal(waiting.opportunities.length,0);
-    x.f['5m'].close=level+.1;x.f['5m'].lastUpdated=x.now=retryAt+2000;x.strategies.detectDetailed(symbol,classify(x.f,x.policy),x.f,marketRow,x.policy,x.now);
-    x.now=retryAt+120001;require('./micro-fixture').micro(x.f,retryAt+2000,x.now,'LONG',level+.19);x.f['5m'].close=level+.21;
+    x.f['5m'].close=level+.02;x.f['5m'].lastUpdated=x.now=retryAt+2000;x.strategies.detectDetailed(symbol,classify(x.f,x.policy),x.f,marketRow,x.policy,x.now);
+    x.now=retryAt+120001;require('./micro-fixture').micro(x.f,retryAt+2000,x.now,'LONG',level+.065);x.f['5m'].close=level+.07;
     x.f['15m'].lastUpdated=x.now;x.f['5mClosed'].local.lastCloseAt=Math.floor(x.now/300000)*300000;
     const reclaimed=x.strategies.detectDetailed(symbol,classify(x.f,x.policy),x.f,marketRow,x.policy,x.now).opportunities[0];assert.ok(reclaimed);assert.equal(reclaimed.id,op.id);assert.equal(reclaimed.validUntil,originalExpiry);assert.equal(reclaimed.timestamp,originalTimestamp);assert.equal(reclaimed.microEntry.stage,'RECLAIM_CONFIRMED');
     Object.assign(op,structuredClone(reclaimed));op.dbId=7;const price=x.f['5m'].close;op.executionLiquidity=assessDepth({T:x.now,bids:[[price-.0001,10000]],asks:[[price+.0001,10000]]},{direction:'LONG',quantity:plan.quantity,referencePrice:price,maxSpreadPct:x.policy.maxSpreadPct,staleMs:60000,now:x.now});

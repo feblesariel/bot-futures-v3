@@ -13,13 +13,14 @@ for(const side of ['LONG','SHORT'])for(const fraction of [0,.33,.5])test(`${side
     assert.ok(Math.abs(r.netR-actual.evidence.expectedNetTargetR)<1e-10);
   }
 });
-for(const side of ['LONG','SHORT'])test(`${side}: structural compression replaces the unfinanceable edge-only breakout`,()=>{
+for(const side of ['LONG','SHORT'])test(`${side}: a closed acceptance supplies its own structural invalidation`,()=>{
   const a=require('../test-support/entry-window-fixture').breakout(side),sign=side==='LONG'?1:-1;
+  assert.equal(a.detected.detected.some(o=>o.strategy==='BREAKOUT'),false,'the first quote cannot freeze a plan');
   assert.ok(a.original,JSON.stringify(a.detected.outcomes));assert.ok(a.op,'a real closed candle and later price must confirm');
   assert.equal(a.original.id,a.op.id);assert.equal(a.original.stopPrice,a.op.stopPrice);assert.equal(a.original.referenceTarget,a.op.referenceTarget);
-  assert.equal(a.op.localSetup.invalidationLevel,side==='LONG'?99.4:100.6);
+  assert.equal(a.op.localSetup.invalidationLevel,side==='LONG'?99.55:100.45);
   assert.equal(a.op.breakoutEvidence.level,side==='LONG'?100.09:99.91);
-  assert.equal(a.op.breakoutEvidence.stopSource,'PRIOR_3_CLOSED_5M_COMPRESSION_EXTREME');
+  assert.equal(a.op.breakoutEvidence.stopSource,'CLOSED_ACCEPTANCE_EXTREME');
   assert.ok((a.op.entryReference-a.op.stopPrice)*sign/a.f['5m'].atr<=2);
   assert.ok(a.op.microEntry.triggerCrossAt>a.candle.closeTime);
   assert.ok(window.evaluate(a.op,a.f,a.policy,a.now).current);
@@ -29,10 +30,10 @@ for(const side of ['LONG','SHORT'])test(`${side}: structural compression replace
   assert.equal(a.policy.minRiskReward,1.5);assert.equal(a.policy.maxRiskPerTradePct,1);
 });
 for(const side of ['LONG','SHORT'])test(`${side}: empty origin plan does not create a phantom Opportunity`,()=>{
-  const f=x.frames('BREAKOUT',side),p=x.policy(),engine=new(service('strategies').StrategyEngine)(),sign=side==='LONG'?1:-1;
+  const a=require('../test-support/entry-window-fixture').breakout(side),f=a.f,p=a.policy,engine=new(service('strategies').StrategyEngine)(),sign=side==='LONG'?1:-1;
   // A nearby genuine 15m opposing reference, not a target invented from R.
   f['15m'].structuralReferences=[{side:side==='LONG'?'RESISTANCE':'SUPPORT',price:f['5m'].close+sign*.05,knownAt:x.now-1,tests:2,prominenceAtr:1}];
-  const r=s.createSignal(engine,'TESTUSDT',{strategy:'BREAKOUT',direction:side},s.classify(f,p),f,x.market,p,x.now);
+  const r=s.createSignal(engine,'TESTUSDT',{strategy:'BREAKOUT',direction:side},s.classify(f,p),f,x.market,p,a.now);
   assert.equal(r.opportunity,undefined);assert.equal(r.reason,'ENTRY_PLAN_NO_FEASIBLE_WINDOW');assert.equal(r.entryWindow.nonempty,false);
 });
 for(const side of ['LONG','SHORT'])test(`${side}: a previously valid thesis survives a temporary empty interval without new levels or TTL`,()=>{
@@ -66,7 +67,7 @@ test('valid intervals never manufacture a certificate, freshness or a future tri
 test('production cannot adopt a sensitivity override or a lower policy economic minimum',()=>{
   const {op,f,p}=x.opportunity();const before=JSON.stringify(p),normal=window.evaluate(op,f,p,x.now),override=window.evaluate(op,f,p,x.now,{analysisNetMinimum:1.25,analysisCostFloor:true,analysisPartial:true});
   assert.deepEqual(normal,override);assert.equal(JSON.stringify(p),before);
-  assert.equal(window.evaluate(op,f,{...p,minRiskReward:1.25},x.now).status,'INCOMPLETE');
+  assert.deepEqual(window.evaluate(op,f,{...p,minRiskReward:1.25},x.now),normal,'a legacy geometric field cannot veto V8 W/L');
   const variants=window.sensitivity(op,f,p,x.now);assert.deepEqual(variants.map(v=>v.minimumNetGainLossRatio),[1.5,1.35,1.25]);
   for(const v of variants){assert.equal(v.analysisOnly,true);assert.equal(v.admission,false);assert.equal(v.minimumGrossR,null);}
 });
@@ -122,5 +123,6 @@ for(const side of ['LONG','SHORT'])test(`${side}: a tiny opposing TP reference r
   const engine=new(service('strategies').StrategyEngine)(),p=x.policy(),f=x.frames('TREND_PULLBACK',side),sign=side==='LONG'?1:-1,selection={strategy:'TREND_PULLBACK',direction:side};
   const tick=(offset,elapsed)=>{f['5m'].close=100+sign*offset;return s.createSignal(engine,'PULLBACKUSDT',selection,s.classify(f,p),f,x.market,p,x.now+elapsed);};
   tick(1,0);tick(-.2,30000);f['15m'].structuralReferences=[{side:side==='LONG'?'RESISTANCE':'SUPPORT',price:100+sign*.25,knownAt:x.now-1,tests:2,prominenceAtr:1}];
+  x.certificate(f,x.now+180000,side,100+sign*.3);
   const r=tick(.2,150000);assert.equal(r.opportunity,undefined);assert.equal(r.reason,'ENTRY_PLAN_NO_FEASIBLE_WINDOW');assert.equal(r.entryWindow.nonempty,false);
 });

@@ -2,6 +2,7 @@
 // are excluded: they do not change strategy, sizing or execution decisions.
 module.exports = Object.freeze({
   operatingStrategyContract: 'SINGLE_INTRADAY_NET_OUTCOME_V8',
+  entryPlanConstruction: 'MATURE_STRUCTURE_ACCEPTANCE_OR_RETEST_V8_REPAIR',
   structuralObjectiveModel: 'CORROBORATED_TURNS_FIRST_REFERENCE_V2',
   entryRecoveryCoherence: 'ORIGINAL_CORRECTION_EXISTING_ATR_NOISE_V1',
   netOutcomeAnalysis: 'NET_GAIN_OVER_NET_STOP_LOSS_ADMISSION_V2',

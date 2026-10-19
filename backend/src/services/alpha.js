@@ -65,7 +65,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
    return {transition:result.transition,armed:result.armed,expired:result.expired,strategyState:result.strategyState,
     ...(selected.strategy==='MEAN_REVERSION'&&beforeCandidate?.candidateId&&candidate?.candidateId===beforeCandidate.candidateId&&candidate.extremeValue!==beforeCandidate.extremeValue?{extremeUpdated:{...candidate,extremePrice:signalFeatures['5m'].close}}:{})};
   };
-  if(!op){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:result.reason,entryWindow:result.entryWindow,setupTrace:result.setupTrace,...observation()});continue;}
+  if(!op){engine.alphaPending.delete(key);outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:result.reason,constructionState:result.constructionState,entryWindow:result.entryWindow,setupTrace:result.setupTrace,...observation()});continue;}
   // Cost inputs may change while a thesis waits or after restart. Reuse the
   // existing market observation; never turn missing values into zero costs.
   Object.assign(op,{spreadPct:market.spreadPct,quoteVolume:market.quoteVolume,liquidity:market.liquidityProxy??market.quoteVolume,volatility:signalFeatures['5m'].atrPct});

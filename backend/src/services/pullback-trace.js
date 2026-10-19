@@ -15,7 +15,15 @@ class PullbackTrace {
     const previous = state.samples.at(-1), price = Number(m.close);
     if (near && !state.candidateAt) { state.candidateAt = now; state.candidateVolumeRatio = m.volumeRatio; state.candidateAverageVolume = m.averageVolume; }
     const adverse = long ? price < state.localExtreme : price > state.localExtreme;
-    if (adverse && previous && !state.pullbackStartedAt) { state.pullbackStartedAt = now; state.localHighLowBeforePullback = state.localExtreme; }
+    if (adverse && previous && !state.pullbackStartedAt) {
+      state.pullbackStartedAt = now; state.localHighLowBeforePullback = state.localExtreme;
+      const local=features['5mClosed']?.local;
+      // A continuation reference must already exist when the correction starts.
+      // Never replace it with a high/low discovered during recovery.
+      state.priorImpulseTarget=long?Math.max(state.localExtreme,local?.rangeHigh??state.localExtreme):Math.min(state.localExtreme,local?.rangeLow??state.localExtreme);
+      state.priorImpulseKnownAt=local?.lastCloseAt??now;
+      state.priorImpulseAtr=long?local?.impulseLongAtr:local?.impulseShortAtr;
+    }
     state.localExtreme = long ? Math.max(state.localExtreme, price) : Math.min(state.localExtreme, price);
     if (state.pullbackStartedAt) {
       const depth=(state.localHighLowBeforePullback-price)*(long?1:-1);

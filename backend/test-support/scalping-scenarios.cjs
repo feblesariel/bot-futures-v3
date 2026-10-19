@@ -42,8 +42,8 @@ function run(){
   const tick=(price,elapsed,rsi)=>{at=x.now+elapsed;f['5m'].close=price;if(rsi!=null)f['5m'].rsi=rsi;
     for(const tf of ['5m','15m','1h','4h','5mClosed'])f[tf].lastUpdated=at;
     const result=engine.detectDetailed('EXAMPLEUSDT',require('../src/services/regime').classify(f,p),f,x.market,p,at);op=result.detected.find(o=>o.strategy===name);};
-  if(name==='TREND_PULLBACK'){tick(101,0);tick(99.8,30000);tick(99.9,60000);tick(100.2,150000);}
-  else if(name==='MEAN_REVERSION'){tick(98.5,0,50);tick(98.5,1000,28);}else tick(100.4,0);
+  if(name==='TREND_PULLBACK'){tick(101,0);tick(99.8,30000);tick(99.9,60000);f['5m'].close=100.2;x.certificate(f,x.now+180000);tick(100.2,150000);}
+  else if(name==='MEAN_REVERSION'){tick(98.5,0,50);tick(98.5,1000,28);}else {x.certificate(f,x.now,'LONG',100.3);tick(100.4,0);}
   if(!op)throw Error('Current detector did not produce the synthetic plan: '+name);op.score=75;
   let plan=risk.plan(op,p,x.portfolio(),[],new Map(),{...x.exchange,mode:'LIVE'},x.now);if(plan.accepted)plan=risk.prepareAdmissionPlan(op,plan,p,x.portfolio(),[],new Map(),{...x.exchange,mode:'LIVE'});
   const outcome=economic(op,p,{quantity:plan.quantity||1,now:x.now}),e=outcome.evidence;

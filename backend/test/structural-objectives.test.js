@@ -34,19 +34,20 @@ for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const s
  assert.equal(refs.cap(f,side,op.entryReference,op.entryReference+sign*.05,at).capped,false);
 });
 for(const side of ['LONG','SHORT'])test(`${side}: the builder rejects a first obstacle with no feasible net entry instead of inventing a target`,()=>{
- const f=x.frames('BREAKOUT',side),p=x.policy(),sign=side==='LONG'?1:-1,engine=new(service('strategies').StrategyEngine)();
+ const mature=require('../test-support/entry-window-fixture').breakout(side),f=mature.f,p=mature.policy,sign=side==='LONG'?1:-1,engine=new(service('strategies').StrategyEngine)();
  f['5mClosed'].structuralReferences=[reference(sign>0?'RESISTANCE':'SUPPORT',f['5m'].close+sign*.02)];
- const r=s.createSignal(engine,'TESTUSDT',{strategy:'BREAKOUT',direction:side},s.classify(f,p),f,x.market,p,at);
+ const r=s.createSignal(engine,'TESTUSDT',{strategy:'BREAKOUT',direction:side},s.classify(f,p),f,x.market,p,mature.now);
  assert.equal(r.opportunity,undefined);assert.equal(r.reason,'ENTRY_PLAN_NO_FEASIBLE_WINDOW');
  assert.equal(p.minRiskReward,1.5);
 });
 for(const side of ['LONG','SHORT'])for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION'])test(`${strategy} ${side}: production construction freezes the nearer structural objective and original range`,()=>{
  const f=x.frames(strategy,side),p=x.policy(),engine=new(service('strategies').StrategyEngine)(),sign=side==='LONG'?1:-1,symbol='STRUCTUREUSDT';
- let target=f['5m'].close+sign*(strategy==='MEAN_REVERSION'?1.3:1.3);
+ let target=f['5m'].close+sign*(strategy==='MEAN_REVERSION'?1.3:1.0);
  f['5mClosed'].structuralReferences=[reference(sign>0?'RESISTANCE':'SUPPORT',target)];
  if(strategy==='TREND_PULLBACK'){
   Object.assign(f['5mClosed'].local,{impulseLongAtr:3,impulseShortAtr:3});
-  const event={at:at-60000},trace={stage:'RECOVERY_CONFIRMED',pullbackStartedAt:at-120000,maxPullbackDepth:1.2,localHighLowBeforePullback:f['5m'].close+sign*.6,priceRecoveryEvent:event};
+  x.certificate(f,at,side);
+  const event={at:at-60000},trace={stage:'RECOVERY_CONFIRMED',pullbackStartedAt:at-120000,maxPullbackDepth:1.2,localHighLowBeforePullback:f['5m'].close+sign*.6,priorImpulseTarget:f['5m'].close+sign*3,priorImpulseKnownAt:at-300000,priceRecoveryEvent:event};
   engine.pullbackTrace.states.set(symbol,{scalpDepth:1.2,alphaRecoveryEvent:event});engine.pullbackTrace.observe=()=>({...trace});
  }else{
   f['5m'].rsi=50;s.createSignal(engine,symbol,{strategy,direction:side},s.classify(f,p),f,x.market,p,at-1);f['5m'].rsi=side==='LONG'?34:66;

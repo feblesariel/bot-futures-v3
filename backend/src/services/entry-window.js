@@ -21,7 +21,7 @@ function solve(op, features, policy, now, options = {}) {
   const rule=fees.criterion(policy,op.strategy), outcomeCriterion=rule.kind==='NET_GAIN_LOSS';
   const minimum = Number(policy.minRiskReward), netMinimum = options.analysisNetMinimum ?? rule.minimum;
   const invalid = reason => ({ version: VERSION, at: now, status: 'INCOMPLETE', reason, nonempty: false, current: false, admission: false });
-  if (!sign || !rules || ![atr, stop, target, reference, minimum, netMinimum].every(v => Number.isFinite(v) && v > 0) || minimum < 1.5)
+  if (!sign || !rules || ![atr, stop, target, reference, netMinimum].every(v => Number.isFinite(v) && v > 0) || (!outcomeCriterion&&(!Number.isFinite(minimum)||minimum<1.5)))
     return invalid('ENTRY_WINDOW_INPUT_INVALID');
   const context = options.analysisCostFloor ? { ...op, spreadPct: 0, quoteVolume: 5e7, volatility: 0 } :
     { ...op, volatility: Number(frame?.atrPct ?? op.volatility) };

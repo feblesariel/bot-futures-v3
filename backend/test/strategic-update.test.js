@@ -17,7 +17,10 @@ function certificatePlan(strategy,side,entry=100){
   setupTrace:{recoveryEventAt:start},meanReversionEvidence:{at:start},breakoutEvidence:{level:entry-sign*.5}};
 }
 function bo(direction='LONG'){
- const f=require('../test-support/scalping-fixture').frames('BREAKOUT',direction,start);f.microCandles=[];const e=new StrategyEngine(),r=service('regime').classify(f,policy);
+ const f=require('../test-support/scalping-fixture').frames('BREAKOUT',direction,start),sign=direction==='LONG'?1:-1,price=v=>sign>0?v:200-v;
+ // A mature, observed acceptance can publish a thesis before its later cross.
+ f.microCandles=[{openTime:start-60000,closeTime:start,eventTime:start,receivedAt:start,closed:true,open:price(99.9),close:price(100.6),high:price(sign>0?100.65:99.6),low:price(sign>0?99.6:100.65),volume:30}];
+ const e=new StrategyEngine(),r=service('regime').classify(f,policy);
  const p=mergePolicy({strategyPolicies:{TREND_PULLBACK:{enabled:false},MEAN_REVERSION:{enabled:false}}});
  const first=e.detectDetailed('TESTUSDT',r,f,market,p,start).detected[0];assert.ok(first);return {f,e,r,p,first,sign:direction==='LONG'?1:-1};}
 function tick(x,at){x.f['5m'].lastUpdated=at;x.f['15m'].lastUpdated=at;x.f['5mClosed'].local.lastCloseAt=Math.floor(at/300000)*300000;return x.e.detectDetailed('TESTUSDT',x.r,x.f,market,x.p,at);}
@@ -421,8 +424,9 @@ test('top trader is explicitly unavailable and never polled or supplied credenti
 });
 
 test('overexpanded BO detection remains retest-only after its candle range normalizes',()=>{
-  const e=new StrategyEngine(),f=require('../test-support/scalping-fixture').frames('BREAKOUT','LONG',start);f['5m'].high=105;const detected=e.detectDetailed('TESTUSDT',trend,f,market,policy,start).detected.find(op=>op.strategy==='BREAKOUT');assert.ok(detected);assert.equal(detected.microEntry.retestRequired,true);assert.equal(detected.microEntry.stage,'WAITING_RETEST');
-  f['5m'].high=102;closed(f,start,start+60001);const next=e.detectDetailed('TESTUSDT',trend,f,market,policy,start+60001);assert.equal(next.opportunities.filter(op=>op.strategy==='BREAKOUT').length,0);const pending=e.alphaPending.get('TESTUSDT:BREAKOUT').raw;assert.equal(pending.id,detected.id);assert.equal(pending.timestamp,start);assert.equal(pending.validUntil,detected.validUntil);assert.equal(pending.microEntry.retestRequired,true);
+  const e=new StrategyEngine(),f=require('../test-support/scalping-fixture').frames('BREAKOUT','LONG',start);f['5m'].high=105;
+  const first=e.detectDetailed('TESTUSDT',trend,f,market,policy,start);assert.equal(first.detected.length,0);const setup=e.breakoutSetups.get('TESTUSDT');assert.equal(setup.retestRequired,true);
+  f['5m'].high=102;closed(f,start,start+60001);const next=e.detectDetailed('TESTUSDT',trend,f,market,policy,start+60001);assert.equal(next.opportunities.filter(op=>op.strategy==='BREAKOUT').length,0);assert.equal(next.detected.length,0);assert.equal(e.breakoutSetups.get('TESTUSDT'),setup);assert.equal(setup.observedAt,start);assert.equal(setup.expiresAt,start+480000);assert.equal(setup.retestRequired,true);
 });
 
 test('callbacks from a disconnected shadow socket cannot restore false coverage',()=>{
