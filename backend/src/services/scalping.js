@@ -176,15 +176,21 @@ function createSignal(engine,symbol,selected,regime,f,market,p,now){
   // The target is frozen once. Additional nominal R never exceeds known
   // structure or the existing travel limit, and never moves with admission.
   if(name!=='MEAN_REVERSION')target=sign>0?Math.min(target,m.close+c.maxTargetAtr5m*m.atr):Math.max(target,m.close-c.maxTargetAtr5m*m.atr);
+  const structuralObjective=require('./structural-references').cap(f,direction,m.close,target,now);
+  target=structuralObjective.price;
   if(observation.strategyState)Object.assign(observation.strategyState,{entry:m.close,stop,target,grossRR:(target-m.close)*sign/((m.close-stop)*sign),earlyEconomics:earlyEconomics({strategy:name,direction,entryReference:m.close,stopPrice:stop,referenceTarget:target},p,now)});
   const localSetup={model:MODEL,at:now,structureSource:structureSource||'LOCAL_RANGE',invalidationLevel:anchor,rangeLow:meanReversionEvidence?.rangeLow??l.rangeLow,rangeHigh:meanReversionEvidence?.rangeHigh??l.rangeHigh,rangeSource:meanReversionEvidence?.rangeSource??'PRIOR_12_CLOSED_5M',compression:l.compression,rangeClosedAt:l.lastCloseAt,
     structureClosedAt:structureSource==='CLOSED_5M_SWING'?l.lastCloseAt:['CLOSED_1M_SWINGS','CLOSED_1M_RECLAIM'].includes(structureSource)?Math.max(0,...(f.microCandles||[]).filter(c=>c.closed&&c.closeTime<=now&&c.receivedAt<=now).map(c=>c.closeTime)):null,
     contextRegime:regime.name,...(name==='MEAN_REVERSION'?{rangeContext:regime.rangeContext}:{}),stopBufferAtr:c.localStopBufferAtr,targetBasis:name==='MEAN_REVERSION'?'FROZEN_RANGE_MIDPOINT':'KNOWN_15M_REFERENCE_OR_PRIOR_MEASURED_MOVE',atr5m:m.atr,expectedHorizonMinutes:Math.abs(target-m.close)/m.atr*5,horizonModel:'ATR_TRAVEL_PROXY_NOT_A_FORECAST'};
+  localSetup.structuralObjective=structuralObjective;
+  if(structuralObjective.capped)localSetup.targetBasis='FIRST_SIGNIFICANT_CLOSED_5M_15M_REFERENCE';
   if(name==='BREAKOUT')localSetup.breakoutLevel=breakoutEvidence.level;
   if(name==='TREND_PULLBACK')localSetup.priorImpulseAtr=long?l.impulseLongAtr:l.impulseShortAtr;
   localSetup.entryPlanVersion=require('./entry-window').VERSION;
   const draft={strategy:name,direction,entryReference:m.close,stopPrice:stop,referenceTarget:target,localSetup,setupTrace:trace,meanReversionEvidence,breakoutEvidence,
     timestamp:now,validUntil:now+p.opportunityTtlMinutes*60000,spreadPct:market.spreadPct,quoteVolume:market.quoteVolume,volatility:m.atrPct};
+  const recoveryBoundary=require('./structural-references').recoveryBoundary(draft);
+  if(recoveryBoundary&&(m.close-recoveryBoundary.price)*sign<=0)return {reason:'PULLBACK_RECOVERY_INVALIDATED',setupTrace:trace,...observation};
   const entryWindow=require('./entry-window').evaluate(draft,f,p,now);
   if(observation.strategyState)observation.strategyState.entryWindow=entryWindow;
   // Do not manufacture a persisted Opportunity for a plan with no admissible
@@ -211,6 +217,17 @@ function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
   if(!c?.enabled||!l||!e||![m?.close,m?.atr,s?.atr,op.stopPrice,op.referenceTarget].every(Number.isFinite)||!(m.atr>0))return {valid:false,reasons:['SCALP_CONTEXT_INCOMPLETE'],volume:v};
   if(!Number.isFinite(m.lastUpdated)||now-m.lastUpdated<0||now-m.lastUpdated>60000||!Number.isFinite(s.lastUpdated)||now-s.lastUpdated<0||now-s.lastUpdated>300000)reject('SCALP_CONTEXT_STALE');
   if(!Number.isFinite(l.lastCloseAt)||l.lastCloseAt>now||now-l.lastCloseAt>360000)reject('SCALP_CLOSED_LOCAL_WINDOW_STALE');
+  const recoveryBoundary=require('./structural-references').recoveryBoundary(op);
+  if(recoveryBoundary){
+    const quoteProof=Number.isFinite(m.lastUpdated)&&m.lastUpdated>=Math.max(op.timestamp,op.setupTrace?.recoveryEventAt||0)&&m.lastUpdated<=now&&now-m.lastUpdated<=60000&&(m.close-recoveryBoundary.price)*sign<=0;
+    const candleProof=require('./micro-entry').closedCandles(f,op.timestamp,now,false,480000).find(c=>(sign>0?c.low<=recoveryBoundary.price:c.high>=recoveryBoundary.price));
+    if(quoteProof||candleProof)return {valid:false,reasons:['PULLBACK_RECOVERY_INVALIDATED'],volume:v,viabilityEvidence:{at:now,recoveryBoundary,observedPrice:m.close,quoteAt:quoteProof?m.lastUpdated:null,closedBreachAt:candleProof?.closeTime??null}};
+  }
+  const obstacle=require('./structural-references').nearest(f,op.direction,m.close,now);
+  // A newly confirmed obstacle cannot silently retarget this episode. Wait for
+  // a closed acceptance through it, or expire normally. Ignore the target's
+  // own noise zone to avoid blocking on two witnesses of the same reference.
+  if(obstacle&&(op.referenceTarget-obstacle.price)*sign>c.localStopBufferAtr*(e.atr5m??m.atr))reject('STRUCTURAL_TARGET_OBSTRUCTED');
   if(regime.name!==op.regime&&!(op.strategy==='MEAN_REVERSION'&&meanReversionEligible(regime)))reject(['UNCERTAIN','RANGE'].includes(regime.name)&&op.strategy!=='MEAN_REVERSION'?'SCALP_REGIME_UNCERTAIN':'SCALP_REGIME_CHANGED');
   const rr=(op.referenceTarget-m.close)*sign/((m.close-op.stopPrice)*sign),stopAtr=Math.abs(m.close-op.stopPrice)/m.atr,targetAtr=Math.abs(op.referenceTarget-m.close)/m.atr;
   if((op.referenceTarget-m.close)*sign<=0)reject('SCALP_TARGET_ALREADY_REACHED');
@@ -247,6 +264,7 @@ function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
   if(reasons.includes('SCALP_GEOMETRY_INVALID'))viabilityEvidence.rejectionEvidence=require('./decision-observability').grossRrRejection(op,viabilityEvidence.rewardRisk,stage);
   viabilityEvidence.earlyEconomics=earlyEconomics({...op,entryReference:m.close},p,now);
   viabilityEvidence.entryWindow=entryWindow;
+  viabilityEvidence.structuralPath={obstacle,recoveryBoundary};
   return {valid:!reasons.length,reasons,rr,volume:v,viabilityEvidence};
 }
 // Scalar, quantity-independent diagnosis. No REST, DB, simulated fill or approval.

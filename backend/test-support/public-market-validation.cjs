@@ -22,7 +22,8 @@ function matches(row,where={}){
   });
 }
 class Session{
-  constructor({execute=false,from=0,metadata={},getDepth=publicGet}={}){
+  constructor({execute=false,from=0,metadata={},getDepth=publicGet,onAdmissionCandidate}={}){
+    this.onAdmissionCandidate=onAdmissionCandidate;
     const {service,resetModels,row,noNetwork}=require('../test/helpers');
     this.service=service;this.row=row;this.metadata=metadata;this.getDepth=getDepth;this.execute=execute;this.from=from;this.positions=[];this.orders=[];this.fills=[];this.events=[];this.opps=new Map();this.features=new Map();this.frames=new Map();this.meta=new Map();this.micro=new Map();this.now=0;this.last=new Map();this.used=new Set();this.cooldown=new Map();this.peak=300;
     const base=service('policy').factoryPolicy();this.policy=service('policy').mergePolicy({...base,...service('risk-profiles').presets.AGGRESSIVE,riskProfile:'AGGRESSIVE',allocatedCapital:300});
@@ -100,6 +101,8 @@ class Session{
       const positions=this.positions.filter(p=>p.status==='OPEN_PROTECTED'),financial=await this.portfolio.state('PAPER',this.policy,this.financial(),positions);
       let plan=this.portfolio.plan(op,this.policy,financial,positions,this.features,exchange,r.at);if(plan.accepted)plan=this.portfolio.prepareAdmissionPlan(op,plan,this.policy,financial,positions,this.features,exchange);
       if(!plan.accepted){this.reject(plan.reason,op);continue;}this.add('risk',op);
+      // Optional offline observer. No order, database write or admission bypass.
+      if(this.onAdmissionCandidate)this.onAdmissionCandidate({at:r.at,op:structuredClone(op),plan:structuredClone(plan),economics:structuredClone(economics.evidence)});
       if(!this.execute){this.reject('HISTORICAL_DEPTH_AND_TRANSPORT_UNKNOWN',op);continue;}
       const book=await this.getDepth('depth',{symbol:op.symbol,limit:'20'});op.executionLiquidity=this.service('binance').assessDepth(book,{direction:op.direction,quantity:plan.quantity,referencePrice:op.entryReference,maxSpreadPct:this.policy.maxSpreadPct,staleMs:60000,now:Date.now()});
       if(!op.executionLiquidity.accepted){this.reject(op.executionLiquidity.reason,op);continue;}this.add('depth',op);
@@ -118,10 +121,10 @@ async function follow(file,{baselineRoot,output,from=Date.now()}={}){
     if(Date.now()-lastReport>60000){const s=session.summary();console.log(JSON.stringify({event:'PROSPECTIVE_PROGRESS',at:new Date().toISOString(),points:s.points,stages:s.strategies}));lastReport=Date.now();if(output)fs.writeFileSync(output,JSON.stringify({from,through:Date.now(),...s}));}if(!ended)await new Promise(resolve=>setTimeout(resolve,250));}
   const result={from,through:Date.now(),durationSeconds:(Date.now()-from)/1000,...session.summary()};if(output)fs.writeFileSync(output,JSON.stringify(result));return result;
 }
-async function replay(file){
+async function replay(file,{onAdmissionCandidate}={}){
   const source=JSON.parse(fs.readFileSync(file)),RealDate=Date;let at=source.start;
   global.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[at]));}static now(){return at;}};
-  try{const session=new Session(),{calculate}=session.service('features');session.metadata[source.symbol]={quoteVolume:5e7,filters:[{filterType:'PRICE_FILTER',tickSize:'0.00000001'},{filterType:'LOT_SIZE',stepSize:'0.000001',minQty:'0.000001',maxQty:'100000000'},{filterType:'MIN_NOTIONAL',notional:'5'}]};
+  try{const session=new Session({onAdmissionCandidate}),{calculate}=session.service('features');session.metadata[source.symbol]={quoteVolume:5e7,filters:[{filterType:'PRICE_FILTER',tickSize:'0.00000001'},{filterType:'LOT_SIZE',stepSize:'0.000001',minQty:'0.000001',maxQty:'100000000'},{filterType:'MIN_NOTIONAL',notional:'5'}]};
     const minutes=[];for(const bar of source.data['1m']){at=bar.openTime+61000;minutes.push(bar);const f={};for(const [tf,duration]of Object.entries(durations)){const closed=source.data[tf].filter(c=>c.openTime+duration<=at).slice(-120),start=Math.floor(at/duration)*duration,partial=minutes.filter(c=>c.openTime>=start),last=partial.at(-1);const current=last&&!['1h','4h'].includes(tf)?{openTime:start,open:partial[0].open,high:Math.max(...partial.map(c=>c.high)),low:Math.min(...partial.map(c=>c.low)),close:last.close,volume:partial.reduce((s,c)=>s+c.volume,0)}:null;f[tf]={...calculate([...closed,...(current?[current]:[])],{now:at,durationMs:duration}),lastUpdated:at};if(tf==='5m')f['5mClosed']=calculate(closed,{now:at,durationMs:duration});}
       const candles=minutes.slice(-10).map(c=>({...c,closeTime:c.openTime+60000,eventTime:c.openTime+61000,receivedAt:c.openTime+61000,closed:true,source:'MODELED_OHLC_AVAILABILITY_NOT_WS_CERTIFICATE'}));f.microCandles=candles;f.microQuality={fresh:true};const close=bar.close;
       await session.point({symbol:source.symbol,at,bar,book:{bid:close*.9999,ask:close*1.0001,at}},f);

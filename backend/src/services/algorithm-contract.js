@@ -1,7 +1,10 @@
 // Decision rules that are deliberately not user-configurable. Shadow settings
 // are excluded: they do not change strategy, sizing or execution decisions.
 module.exports = Object.freeze({
-  operatingStrategyContract: 'SINGLE_DYNAMIC_INTRADAY_UNIFIED_CONFIRMATION_V6',
+  operatingStrategyContract: 'SINGLE_DYNAMIC_INTRADAY_STRUCTURAL_OBJECTIVE_V7',
+  structuralObjectiveModel: 'CONFIRMED_TURNS_FIRST_REFERENCE_V1',
+  entryRecoveryCoherence: 'ORIGINAL_CORRECTION_EXISTING_ATR_NOISE_V1',
+  netOutcomeAnalysis: 'NET_GAIN_OVER_NET_STOP_LOSS_DIAGNOSTIC_V1',
   entryPlanAuthority: 'STRUCTURAL_COST_ENTRY_WINDOW_V2',
   frozenBreakoutContext: 'ORIGINAL_LEVEL_COMPRESSION_SHARED_ADMISSION_V1',
   localScalpingModel: 'DYNAMIC_INTRADAY_V1',

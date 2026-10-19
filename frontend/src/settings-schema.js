@@ -322,7 +322,7 @@ const strategyMetadata = {
   maxRangePositionLong: ["Posición máxima en rango LONG", "Máxima fracción (precio − mínimo) / amplitud para LONG. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
   minRangePositionShort: ["Posición mínima en rango SHORT", "Mínima fracción (precio − mínimo) / amplitud para SHORT. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
   stopAtrBuffer: ["Margen del Stop Loss", "Buffer ATR15m añadido al swing TP/MR o nivel roto BO. MR conserva además su distancia mínima canónica.", "number", "ATR15m"],
-  targetR: ["Objetivo de beneficio", "Techo del target en R, limitado por estructura en el modelo local. MR usa midpoint real; economics exige 1,5R neto.", "number", "R"],
+  targetR: ["Objetivo de beneficio", "Techo del target en R, limitado por estructura. MR usa el midpoint real o un nivel significativo anterior; economics exige 1,5R neto.", "number", "R"],
   exitMode: ["Gestión de salida", "Objetivo fijo o target protector distante para PARTIAL_RUNNER. No cambia los niveles de parcial, BE o trailing.", "enum", "opción"],
   safetyTargetR: ["Objetivo de seguridad", "Target protector usado sólo en PARTIAL_RUNNER de TP/BO; no está activo con objetivo fijo.", "number", "R"],
   partialAtR: ["Nivel de cierre parcial", "Movimiento favorable en R de precio requerido para habilitar el cierre parcial.", "number", "R"],
@@ -363,7 +363,7 @@ export const strategySections = [
 export const strategyFlowHelp = {
   TREND_PULLBACK: "Corrección observada → recovery con estructura válida → CLOSED 1m → cruce posterior de su cierre aceptado con precio actual → revalidación. Exige contexto tendencial compatible y recuperación local verificable.",
   BREAKOUT: "Ruptura → acceptance 1m o retest/reclaim → revalidación. Si la vela 5m conocida supera 2 ATR, se exige retest/reclaim. Una acceptance válida no exige otra confirmación temporal.",
-  MEAN_REVERSION: "RSI arma el extremo en RANGE; una vela 1m cerrada y el cruce posterior de su cierre aceptado confirman la reversión de precio. RSI recovery es descriptiva. Target: midpoint del rango congelado.",
+  MEAN_REVERSION: "RSI arma el extremo en RANGE; una vela 1m cerrada y el cruce posterior de su cierre aceptado confirman la reversión de precio. RSI recovery es descriptiva. Target: midpoint congelado, limitado por el primer nivel significativo anterior.",
 };
 export function strategyEntries(name, policy, include = () => true) {
   return Object.entries(policy)

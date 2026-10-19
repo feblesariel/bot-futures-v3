@@ -51,6 +51,8 @@ function solve(op, features, policy, now, options = {}) {
   constrain('SCALP_TARGET_TOO_DISTANT', sign, maxTarget * atr - sign * target);
   constrain('SCALP_GEOMETRY_INVALID', coefficients.grossA - minimum * sign, coefficients.grossB + minimum * sign * stop);
   constrain('ENTRY_WINDOW_NET_INSUFFICIENT', coefficients.netA - netMinimum * sign, coefficients.netB + netMinimum * sign * stop);
+  const recovery=require('./structural-references').recoveryBoundary(op);
+  if(recovery)constrain('PULLBACK_ENTRY_OUTSIDE_RECOVERY',sign,-sign*recovery.price);
   if (coefficients.fraction > 0)
     constrain('ECONOMIC_EXIT_PLAN_INVALID', -sign * (1 + coefficients.partialR), sign * (target + coefficients.partialR * stop));
   if (op.strategy === 'BREAKOUT') {
@@ -76,6 +78,7 @@ function solve(op, features, policy, now, options = {}) {
   if(Number.isFinite(op.timestamp)&&op.timestamp>now)violations.push('ENTRY_WINDOW_FUTURE_EPISODE');
   if(Number.isFinite(op.validUntil)&&now>=op.validUntil)violations.push('ENTRY_WINDOW_EPISODE_EXPIRED');
   if (risk <= 0) violations.unshift('SCALP_STOP_INVALIDATED');
+  if(recovery&&(price-recovery.price)*sign<=0)violations.push('PULLBACK_ENTRY_OUTSIDE_RECOVERY');
   if ((target - price) * sign <= 0) violations.unshift('ENTRY_WINDOW_TARGET_PRICE_INVALID');
   if (!(reference > 0 && price > 0 && risk > 0) || ![grossR, netR].every(Number.isFinite)) violations.push('ENTRY_WINDOW_INPUT_INVALID');
   if (grossR < minimum && !violations.includes('SCALP_GEOMETRY_INVALID')) violations.push('SCALP_GEOMETRY_INVALID');

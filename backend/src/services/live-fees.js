@@ -26,6 +26,20 @@ function breakEvenBuffer(position) {
     ? knownEntry/quantity + entry*estimated/100
     : entry*estimated/100*2;
 }
+// Two conditional outcomes, not a forecast of win rate or expectancy. Entry
+// adverse fill is already in entry/risk; do not subtract that slippage twice.
+function netOutcomeComparison({gain,loss,entryNotional,targetNotional,stopNotional}) {
+  const scenario=(name,exitBps=0,feeBps=0)=>{
+    const netGain=gain-targetNotional*exitBps/10000-(entryNotional+targetNotional)*feeBps/10000;
+    const netLoss=loss+stopNotional*exitBps/10000+(entryNotional+stopNotional)*feeBps/10000;
+    return {name,additionalExitSlippageBps:exitBps,additionalFeeBpsPerSide:feeBps,estimatedNetTargetGainUsd:netGain,estimatedNetStopLossUsd:netLoss,
+      netGainLossRatio:netLoss>0?netGain/netLoss:null,breakEvenWinRatePct:netGain>0&&netLoss>0?100*netLoss/(netGain+netLoss):null};
+  };
+  return {...scenario('BASE_RESERVE'),denominator:'ESTIMATED_STOP_LOSS_INCLUDING_ENTRY_EXIT_FEES_AND_EXIT_RESERVE',
+    interpretation:'TWO_CONDITIONAL_PATHS_NOT_EXPECTANCY_PARTIAL_AND_BE_PATHS_MAY_DIFFER',funding:'UNKNOWN_NOT_INCLUDED',
+    sensitivity:[scenario('EXTRA_EXIT_5_BPS',5),scenario('EXTRA_EXIT_10_BPS',10),scenario('EXTRA_FEE_2_BPS_EACH_SIDE',0,2)],
+    gapRisk:'UNBOUNDED_PRICE_GAPS_NOT_COVERED_BY_A_FIXED_RESERVE',admissionCriterionChanged:false};
+}
 // Slippage is represented once through projected fill. Future funding is unknown.
 function economicViability(op, policy, {mode='LIVE',quantity=1,liquidity,feeEstimate,fillPrice,entryCommission,now=Date.now()}={}) {
   const sign=op.direction==='LONG'?1:op.direction==='SHORT'?-1:0;
@@ -52,6 +66,8 @@ function economicViability(op, policy, {mode='LIVE',quantity=1,liquidity,feeEsti
   {
     const stopReserve=require('./paper-costs').exitSlippageReserve({...op,referenceTarget:stop},policy,qty,now).value;
     const entryExitReserve=require('./paper-costs').exitSlippageReserve({...op,referenceTarget:entry},policy,qty*(1-fraction),now).value;
+    evidence.netOutcomes=netOutcomeComparison({gain:expectedNetTargetProfitUsd,loss:initialRiskUsd+expectedEntryFeeUsd+stop*qty*n(fee.ratePct)/100+stopReserve,
+      entryNotional:entry*qty,targetNotional:(partialPrice*fraction+target*(1-fraction))*qty,stopNotional:stop*qty});
     evidence.exitPlan={model:'FAVORABLE_PATH_NOT_EXPECTANCY',legs:exitLegs,partialFraction:fraction,partialAtR:rules.partialAtR,partialPrice:fraction?partialPrice:null,finalFraction:1-fraction,finalTargetGrossR:finalGrossTargetProfitUsd/initialRiskUsd,
       stopScenarioNetR:(-initialRiskUsd-expectedEntryFeeUsd-stop*qty*n(fee.ratePct)/100-stopReserve)/initialRiskUsd,
       partialThenBreakEvenGrossR:fraction*Number(rules.partialAtR||0),partialThenEntryNetR:(fraction*Number(rules.partialAtR||0)*initialRiskUsd-expectedEntryFeeUsd-(partialPrice*fraction+entry*(1-fraction))*qty*n(fee.ratePct)/100-(exitLegs.find(leg=>leg.kind==='PARTIAL')?.slippage.value||0)-entryExitReserve)/initialRiskUsd,
@@ -62,4 +78,4 @@ function economicViability(op, policy, {mode='LIVE',quantity=1,liquidity,feeEsti
   if(!(expectedNetTargetProfitUsd>0)||expectedNetTargetR<minimum)return {accepted:false,reason:'NET_RISK_REWARD_INSUFFICIENT',evidence};
   return {accepted:true,evidence};
 }
-module.exports={liveFeeEstimate,breakEvenBuffer,economicViability,exitPlanCoefficients};
+module.exports={liveFeeEstimate,breakEvenBuffer,economicViability,exitPlanCoefficients,netOutcomeComparison};

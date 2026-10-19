@@ -17,7 +17,7 @@ function triggerVolume(f,c,now){
  return current.reliable?{...current,source:signal===f['5mClosed']?'LAST_CLOSED_5M':'CURRENT_5M'}:f['5mClosed']?{...volumeEvidence(f['5mClosed'],c,now),source:'LAST_CLOSED_5M'}:{...current,source:'CURRENT_5M'};
 }
 function exitPolicy(c,strategy){
- if(strategy==='MEAN_REVERSION')return {mode:'HARD_TARGET',targetR:null,targetMethod:'RANGE_MIDPOINT',hardStopRequired:true,hardTargetRole:'FINAL',partialRequired:false};
+ if(strategy==='MEAN_REVERSION')return {mode:'HARD_TARGET',targetR:null,targetMethod:'FIRST_SIGNIFICANT_REFERENCE_OR_RANGE_MIDPOINT',hardStopRequired:true,hardTargetRole:'FINAL',partialRequired:false};
  return {mode:'HARD_TARGET',targetR:Number(c.targetR),hardStopRequired:true,hardTargetRole:'FINAL',partialRequired:false};
 }
 function recoveryExpired(trace,c,now){
