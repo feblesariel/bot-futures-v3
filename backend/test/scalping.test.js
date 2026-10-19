@@ -39,7 +39,7 @@ test('real observed correction must mature 90 seconds after a demonstrated impul
  f['5m'].close=100.2;
  const mature=scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now+150000);assert.ok(mature.opportunity,mature.reason);assert.equal(mature.setupTrace.pullbackDurationMs,120000);
 });
-for(const change of ['future','open','stale','doji','thin'])test(`micro rejects ${change} certificates without historical price substitution`,()=>{
+for(const change of ['future','open','stale','doji'])test(`micro rejects ${change} certificates without historical price substitution`,()=>{
  const {op,f,p}=x.opportunity(),c=f.microCandles.at(-1);f.microCandles=f.microCandles.slice(-1);
  if(change==='future')c.closeTime=x.now+60000;if(change==='open')c.closed=false;if(change==='stale')c.receivedAt=x.now-91000;
  if(change==='doji')c.close=c.open+.000001;if(change==='thin')c.volume=.01;

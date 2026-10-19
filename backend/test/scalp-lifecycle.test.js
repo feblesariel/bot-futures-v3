@@ -164,5 +164,5 @@ for(const side of ['LONG','SHORT'])test(`MR ${side}: pre-op geometry reports can
  f['5m'].close=side==='LONG'?99.2:100.8;f['5m'].rsi=side==='LONG'?28:72;
  const r=scalp.createSignal(e,'TESTUSDT',selected,scalp.classify(f,p),f,x.market,p,x.now+1000);
  assert.ok(r.opportunity);assert.equal(r.opportunity.featuresSnapshot.entryWindow.nonempty,true);assert.equal(r.opportunity.featuresSnapshot.entryWindow.current,false);assert.ok(r.strategyState.candidateId);assert.ok(r.strategyState.grossRR<1);assert.equal(e.context('TESTUSDT').status,'EXTREME_ARMED');
- assert.equal(p.strategyPolicies.MEAN_REVERSION.overbought,68);assert.equal(p.strategyPolicies.MEAN_REVERSION.oversold,32);
+ assert.equal(p.strategyPolicies.MEAN_REVERSION.overbought,65);assert.equal(p.strategyPolicies.MEAN_REVERSION.oversold,35);
 });

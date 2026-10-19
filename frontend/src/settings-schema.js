@@ -299,15 +299,15 @@ const strategyMetadata = {
   minPullbackDurationSeconds: ["Duración mínima del retroceso", "Tiempo mínimo observado entre el inicio del pullback y su recovery posterior.", "number", "s"],
   confirmationMode: ["Fuente de evaluación de señal", "Selecciona evaluación continua o vela 5m cerrada para el setup. La opción estructural también usa evaluación continua. La confirmación 1m canónica sigue siendo obligatoria.", "enum", "opción"],
   confirmationSeconds: ["Confirmación temporal legacy", "Campo legacy sin espera adicional. Una estructura CLOSED 1m válida y el trigger actual confirman; el tiempo por sí solo nunca autoriza la entrada.", "number", "s"],
-  maxCompression: ["Compresión máxima del rango", "Local: amplitud de últimos 3 cierres 5m / los 5 anteriores. Legado: 5/15 velas del rango 20×15m.", "number", "coeficiente"],
+  maxCompression: ["Compresión máxima del rango", "Amplitud media de los últimos 3 cierres 5m respecto de los 9 anteriores. Se acredita al formar el setup.", "number", "coeficiente"],
   minExtensionAtr: ["Extensión mínima de ruptura", "Distancia mínima más allá del nivel roto en ATR5m. También delimita la zona de retest; se revalida antes de entrar.", "number", "ATR5m"],
   maxExtensionAtr: ["Extensión máxima de ruptura", "Máxima distancia desde el nivel roto en ATR5m. Distinta de la amplitud de la vela: >2 ATR exige retest/reclaim, no rechazo absoluto.", "number", "ATR5m"],
   viabilityCloseLocation: ["Cierre mínimo viable de ruptura", "Piso obligatorio de ubicación favorable en la vela 5m: hacia el máximo en LONG y hacia el mínimo en SHORT.", "number", "coeficiente"],
   minCloseLocation: ["Referencia de ubicación de cierre", "Referencia de calidad para Score de la ubicación favorable en la vela 5m; no sustituye el piso de viabilidad.", "number", "coeficiente"],
   minBodyToRange: ["Referencia de cuerpo de vela", "Referencia para Score: cuerpo absoluto dividido por amplitud de vela 5m. No añade un gate de cuerpo en acceptance 1m.", "number", "coeficiente"],
-  minAtrExpansionRatio: ["Referencia de expansión ATR", "ATR5m respecto de su media reciente: piso obligatorio local; referencia de calidad en el modelo anterior.", "number", "veces"],
-  oversold: ["RSI de sobreventa", "RSI 5m igual o inferior arma un extremo LONG en RANGE. La entrada exige reversión de precio 1m y ruptura de su high.", "number", "RSI"],
-  overbought: ["RSI de sobrecompra", "RSI 5m igual o superior arma un extremo SHORT en RANGE. La entrada exige reversión de precio 1m y ruptura de su low.", "number", "RSI"],
+  minAtrExpansionRatio: ["Referencia de expansión ATR", "ATR5m respecto de su media reciente. Referencia de calidad para Score; la ruptura se confirma con precio y cierre observados.", "number", "veces"],
+  oversold: ["RSI de sobreventa", "RSI 5m igual o inferior arma un extremo LONG en RANGE. La entrada exige reversión 1m cerrada y un precio posterior por encima de su cierre.", "number", "RSI"],
+  overbought: ["RSI de sobrecompra", "RSI 5m igual o superior arma un extremo SHORT en RANGE. La entrada exige reversión 1m cerrada y un precio posterior por debajo de su cierre.", "number", "RSI"],
   dynamicEnabled: ["Referencia RSI adaptativa", "Adapta la recuperación RSI descriptiva a la profundidad del extremo. No cambia sobrecompra/sobreventa ni convierte RSI recovery en trigger.", "boolean", "activado / desactivado"],
   fixedTrail: ["Recuperación RSI descriptiva fija", "Referencia en puntos RSI cuando la referencia adaptativa está desactivada; no es un gate de entrada.", "number", "puntos RSI"],
   shortMediumThreshold: ["Umbral RSI intermedio SHORT", "Extremo RSI desde el cual se registra la referencia descriptiva intermedia SHORT.", "number", "RSI"],
@@ -343,9 +343,9 @@ Object.assign(strategyMetadata,{
   maxTargetAtr5m:["Recorrido máximo del target","Límite de recorrido observado/ATR5m; no predice duración ni rentabilidad.","number","ATR5m"],
   microMinBodyRatio:["Cuerpo mínimo 1m","Cuerpo/rango CLOSED; MR admite rechazo con mecha y cuerpo desde 0,20.","number","ratio"],
   microMinCloseLocation:["Ubicación del cierre 1m","Fracción favorable del rango de la vela cerrada.","number","ratio"],
-  microMinRangeAtr:["Rango mínimo 1m","Rango de la vela respecto de ATR5m.","number","ATR5m"],
+  microMinRangeAtr:["Referencia de rango 1m","Rango relativo a ATR5m usado para calidad del Score; no es un veto adicional.","number","ATR5m"],
   microMaxRangeAtr:["Rango máximo 1m","Veta certificados demasiado expandidos.","number","ATR5m"],
-  microMinVolumeRatio:["Participación mínima 1m","Volumen frente a cierres 1m previos o tasa de volumen 5m cerrado.","number","ratio"],
+  microMinVolumeRatio:["Referencia de participación 1m","Volumen relativo usado en Score. La participación mínima operativa se comprueba en el setup 5m.","number","ratio"],
   microMaxAgeSeconds:["Vigencia máxima del certificado","Edad del cierre y de su recepción; siempre exige cruce posterior actual.","number","s"],
   timeStopMinutes:["Estancamiento","Solicita cierre si el R actual es inferior a 0,25 después de este plazo.","number","min"],
   maxHoldingMinutes:["Permanencia máxima experimental","Plazo objetivo de permanencia; sólo admite la extensión configurada con continuidad y BE confirmado. El cierre requiere backend, precio fresco y conciliación.","number","min"],
@@ -361,9 +361,9 @@ export const strategySections = [
   ["Gestión de posición", key => managementKeys.has(key) && !["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR","localStopBufferAtr","minLocalStopAtr","maxLocalStopAtr","maxTargetAtr5m"].includes(key)],
 ];
 export const strategyFlowHelp = {
-  TREND_PULLBACK: "Corrección observada → recovery con estructura válida → CLOSED 1m → ruptura de su high/low con precio actual → revalidación. Exige contexto tendencial compatible y recuperación local verificable.",
+  TREND_PULLBACK: "Corrección observada → recovery con estructura válida → CLOSED 1m → cruce posterior de su cierre aceptado con precio actual → revalidación. Exige contexto tendencial compatible y recuperación local verificable.",
   BREAKOUT: "Ruptura → acceptance 1m o retest/reclaim → revalidación. Si la vela 5m conocida supera 2 ATR, se exige retest/reclaim. Una acceptance válida no exige otra confirmación temporal.",
-  MEAN_REVERSION: "RSI arma el extremo en RANGE; una vela 1m cerrada y la ruptura de su high/low confirman la reversión de precio. RSI recovery es descriptiva. Target: midpoint del rango congelado.",
+  MEAN_REVERSION: "RSI arma el extremo en RANGE; una vela 1m cerrada y el cruce posterior de su cierre aceptado confirman la reversión de precio. RSI recovery es descriptiva. Target: midpoint del rango congelado.",
 };
 export function strategyEntries(name, policy, include = () => true) {
   return Object.entries(policy)

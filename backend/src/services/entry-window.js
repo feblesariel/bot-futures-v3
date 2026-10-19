@@ -2,13 +2,13 @@
 // no IO, quantity search, stop adjustment or target search.
 const fees = require('./live-fees');
 const costs = require('./paper-costs');
-const VERSION = 'STRUCTURAL_COST_ENTRY_WINDOW_V1';
+const VERSION = 'STRUCTURAL_COST_ENTRY_WINDOW_V2';
 
 function boundary(op, state = op.microEntry || {}) {
   const milestone = op.strategy === 'TREND_PULLBACK' ? op.setupTrace?.recoveryEventAt :
     op.strategy === 'MEAN_REVERSION' ? op.meanReversionEvidence?.at : op.timestamp;
   return { after: Math.max(Number(milestone || 0), state.startedAt || 0, state.retestAt || 0, state.rearmAt || 0),
-    closeAfter: !state.retestAt && !state.rearmAt,
+    closeAfter: true, openAfter: state.rearmAt || 0,
     structureClosedAt: op.strategy === 'TREND_PULLBACK' ? Number(op.localSetup?.structureClosedAt || 0) : 0,
     expiresAt: op.validUntil };
 }
@@ -58,14 +58,6 @@ function solve(op, features, policy, now, options = {}) {
     if (!Number.isFinite(level)) return invalid('ENTRY_WINDOW_INPUT_INVALID');
     constrain('SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID', sign, -sign * level - rules.minExtensionAtr * atr);
     constrain('SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID', -sign, sign * level + rules.maxExtensionAtr * atr);
-  } else if (op.strategy === 'TREND_PULLBACK') {
-    const ema = Number(frame?.ema20);
-    if (!Number.isFinite(ema) && !options.analysisPartial) return invalid('ENTRY_WINDOW_INPUT_INVALID');
-    if(Number.isFinite(ema)){
-      constrain('SCALP_RECOVERY_OR_EXTENSION_INVALID', sign, -sign * ema);
-      constrain('SCALP_RECOVERY_OR_EXTENSION_INVALID', 1, atr - ema);
-      constrain('SCALP_RECOVERY_OR_EXTENSION_INVALID', -1, atr + ema);
-    }
   } else if (op.strategy === 'MEAN_REVERSION') {
     const setup = op.localSetup || op.featuresSnapshot?.localSetup;
     const low = Number(setup?.rangeLow), high = Number(setup?.rangeHigh), span = high - low;
@@ -103,11 +95,15 @@ function evaluate(op, features, policy, now = Date.now(), options = {}) {
   // Explicit allowlist: no research option can reach a production decision.
   return solve(op, features, policy, now, {fillPrice:options.fillPrice,feeEstimate:options.feeEstimate,referencePrice:options.referencePrice});
 }
-function triggerFits(candle, direction, window) {
-  return window.nonempty && (direction === 'LONG' ? candle.high < window.referenceUpper : candle.low > window.referenceLower);
+function triggerPrice(candle,direction,basis='CLOSED_ACCEPTANCE_PRICE') {
+  return basis==='CLOSED_ACCEPTANCE_PRICE'?candle.close:direction==='LONG'?candle.high:candle.low;
+}
+function triggerFits(candle, direction, window, basis) {
+  const price=triggerPrice(candle,direction,basis);
+  return window.nonempty && (direction === 'LONG' ? price < window.referenceUpper : price > window.referenceLower);
 }
 function sensitivity(op, features, policy, now, thresholds = [1.5, 1.35, 1.25], {partialEvidence=false}={}) {
   return thresholds.map(minimum => ({ ...solve(op, features, policy, now, { analysisNetMinimum: minimum,analysisPartial:partialEvidence,analysisCostFloor:partialEvidence }),
     analysisOnly: true, admission: false,...(partialEvidence?{assumptions:'OPTIMISTIC_COST_LOWER_BOUND_NO_ENTRY_SLIPPAGE_NO_5M_EMA_OR_CERTIFICATE_NOT_ADMISSION'}:{}) }));
 }
-module.exports = { VERSION, evaluate, triggerFits, boundary, sensitivity };
+module.exports = { VERSION, evaluate, triggerFits, triggerPrice, boundary, sensitivity };

@@ -2,7 +2,7 @@
 // ticks, reconstructed structural anchors, new targets or simulated fills.
 const audit=require('./audited-entry-plans.cjs'),window=require('../src/services/entry-window');
 function run(){
-  const policy=require('../src/services/policy').factoryPolicy(),thresholds=[1.5,1.35,1.25];
+  const policy=require('../src/services/policy').factoryPolicy(),thresholds=[1.5,1.35,1.25,1.15];
   const rows=audit.rows.filter(r=>[r.entry,r.stop,r.target,r.atr5m].every(x=>Number.isFinite(x)&&x>0)).map(r=>{
     const op={strategy:r.strategy,direction:r.direction,entryReference:r.entry,stopPrice:r.stop,referenceTarget:r.target,
       breakoutEvidence:{level:r.anchor}},f={'5m':{close:r.entry,atr:r.atr5m}};

@@ -45,7 +45,17 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   const ctx=previous?require('./scalping').context(f,policy,previous.raw.direction,previous.raw.strategy==='BREAKOUT'?previous.raw.breakoutEvidence:undefined):null;
   const waitingExpansion=previous&&selected.strategy!=='MEAN_REVERSION'&&policy.strategyPolicies[selected.strategy].enabled&&['UNCERTAIN','RANGE'].includes(regime.name)&&!ctx.stronglyOpposed&&!ctx.macroOpposed&&!(selected.strategy==='TREND_PULLBACK'&&ctx.localOpposed);
   const waitingData=previous&&policy.strategyPolicies[selected.strategy].enabled&&ctx.code==='LOCAL_CONTEXT_INCOMPLETE';
-  if(!selected.eligible&&!waitingExpansion&&!waitingData){engine.alphaPending.delete(key);if(selected.strategy==='TREND_PULLBACK')engine.pullbackTrace.states.delete(symbol);if(selected.strategy==='MEAN_REVERSION'&&engine.contexts.has(symbol))engine.context(symbol).invalidate('REGIME_INCOMPATIBLE');outcomes.push({...selected,status:'DISABLED'});continue;}
+  if(!selected.eligible&&!waitingExpansion&&!waitingData){
+   engine.alphaPending.delete(key);if(selected.strategy==='TREND_PULLBACK')engine.pullbackTrace.states.delete(symbol);
+   if(selected.strategy==='MEAN_REVERSION'&&policy.strategyPolicies.MEAN_REVERSION.enabled&&Number.isFinite(f['5m']?.rsi)){
+    const state=engine.context(symbol),c=policy.strategyPolicies.MEAN_REVERSION;
+    if(state.candidate)state.invalidate('REGIME_INCOMPATIBLE');
+    // Observing an RSI crossing is not range eligibility or permission to arm.
+    // Avoid requiring that two independent events occur on the same tick.
+    state.evaluate({rsi:f['5m'].rsi,triggerAllowed:false},{...c,maxExtremeTimeMs:c.extremeValidityMinutes*60000,allowLong:false,allowShort:false},now);
+   }
+   outcomes.push({...selected,status:'DISABLED'});continue;
+  }
   const c=policy.strategyPolicies[selected.strategy],signalFeatures=f;
   if(!signalFeatures['5m']){outcomes.push({strategy:selected.strategy,status:'NO_SETUP',reason:'Falta vela 5m cerrada'});continue;}
   const beforeCandidate=selected.strategy==='MEAN_REVERSION'?{...engine.contexts.get(symbol)?.candidate}:null;

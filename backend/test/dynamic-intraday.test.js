@@ -56,7 +56,7 @@ for(const side of ['LONG','SHORT'])test(`${side}: mean reversion uses the frozen
  const r=s.createSignal(e,'RANGEUSDT',selected,s.classify(f,p),f,x.market,p,x.now+1000),op=r.opportunity;assert.ok(op);
  const edge=side==='LONG'?op.localSetup.rangeLow:op.localSetup.rangeHigh;assert.equal(op.localSetup.invalidationLevel,edge);
  assert.equal(op.referenceTarget,(op.localSetup.rangeLow+op.localSetup.rangeHigh)/2);assert.ok(service('live-fees').economicViability(op,p).accepted);
- assert.equal(p.strategyPolicies.MEAN_REVERSION.overbought,68);assert.equal(p.strategyPolicies.MEAN_REVERSION.oversold,32);
+ assert.equal(p.strategyPolicies.MEAN_REVERSION.overbought,65);assert.equal(p.strategyPolicies.MEAN_REVERSION.oversold,35);
 });
 for(const side of ['LONG','SHORT'])test(`${side}: an existing breakout does not need to break a newly rolled range to revalidate`,()=>{
  const {op,f,p}=x.opportunity('BREAKOUT',side),sign=side==='LONG'?1:-1;

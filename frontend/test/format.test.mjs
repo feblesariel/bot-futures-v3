@@ -151,7 +151,7 @@ test('configuration copy and units describe the current algorithms without expos
   const require=createRequire(import.meta.url),p=require('../../backend/src/services/policy').factoryPolicy();
   assert.match(s.strategyFlowHelp.BREAKOUT,/acceptance 1m o retest\/reclaim/);assert.match(s.strategyFlowHelp.BREAKOUT,/supera 2 ATR, se exige retest/);
   assert.match(s.strategyField('confirmationSeconds',10).description,/por sí solo nunca autoriza/);
-  assert.match(s.strategyFlowHelp.TREND_PULLBACK,/ruptura de su high\/low/);assert.match(s.strategyFlowHelp.MEAN_REVERSION,/RSI arma/);
+  assert.match(s.strategyFlowHelp.TREND_PULLBACK,/cruce posterior de su cierre aceptado/);assert.match(s.strategyFlowHelp.MEAN_REVERSION,/RSI arma/);
   assert.match(s.strategyField('dynamicEnabled',true).description,/No cambia sobrecompra\/sobreventa/);
   assert.match(s.strategyField('trailMax',9).description,/no exige/);
   assert.equal(s.strategyEntries('MEAN_REVERSION',{...p.strategyPolicies.MEAN_REVERSION,targetR:1.6}).some(([key])=>['targetR','safetyTargetR'].includes(key)),false);
@@ -166,7 +166,7 @@ test('configuration copy and units describe the current algorithms without expos
   assert.match(s.strategyField('cooldownMinutes',20).description,/de cualquier estrategia/);
   const limits=require('../../backend/src/services/policy-validation');
   assert.deepEqual(inputLimits(limits.strategyLimits.partialFraction,{},100),{min:0,max:100,minExclusive:true,maxExclusive:true,integer:undefined});
-  assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).max,32);
+  assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).max,35);
   assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).maxExclusive,true);
   assert.equal(Object.keys(s.generalFields).some(key=>key in p.algorithmContract||/shadow/i.test(key)),false);
 });

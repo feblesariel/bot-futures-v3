@@ -4,7 +4,7 @@ const SCORE_WEIGHTS=scalp.weights;
 const strategyDefaults=Object.fromEntries(Object.entries(scalp.overrides).map(([name,values])=>[name,{
   enabled:true,minVolumePaceElapsedSeconds:60,confirmationMode:'PERSISTENCE',partialFraction:name==='MEAN_REVERSION'?.5:.33,
   ...(name==='TREND_PULLBACK'?{minVolumeRatio:.35}:name==='BREAKOUT'?{minVolumeRatio:.8}:{}),
-  ...(name==='MEAN_REVERSION'?{overbought:68,oversold:32,dynamicEnabled:true,fixedTrail:5,shortMediumThreshold:74,shortExtremeThreshold:80,
+  ...(name==='MEAN_REVERSION'?{overbought:65,oversold:35,dynamicEnabled:true,fixedTrail:5,shortMediumThreshold:74,shortExtremeThreshold:80,
     longMediumThreshold:26,longExtremeThreshold:20,trailMin:5,trailMed:7,trailMax:9}:{}),...values
 }]));
 const defaults={
