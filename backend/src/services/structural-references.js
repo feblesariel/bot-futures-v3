@@ -1,8 +1,8 @@
 // Bounded, causal price references from bars already held in memory. A wick is
-// not automatically an obstacle: require a confirmed turn of one ATR, or two
+// not automatically an obstacle: require a confirmed turn of 1.5 ATR, or two
 // separate half-ATR turns at the same zone. One following closed bar suffices
 // only when its CLOSE already rejects the level by a full ATR.
-const VERSION='CONFIRMED_TURNS_FIRST_REFERENCE_V1';
+const VERSION='CORROBORATED_TURNS_FIRST_REFERENCE_V2';
 function extract(rows,atr,now,duration){
   const bars=rows.filter(c=>c.openTime+duration<=now).slice(-60);
   if(!(atr>0)||bars.length<5||bars.some((c,i)=>i&&c.openTime!==bars[i-1].openTime+duration))return [];
@@ -27,7 +27,7 @@ function extract(rows,atr,now,duration){
     zone.price=zone.side==='RESISTANCE'?Math.min(zone.price,pivot.price):Math.max(zone.price,pivot.price);
     zone.tests++;zone.knownAt=Math.max(zone.knownAt,pivot.knownAt);zone.pivotAt=pivot.pivotAt;zone.prominenceAtr=Math.max(zone.prominenceAtr,pivot.prominenceAtr);
   }
-  return zones.filter(z=>z.tests>=2||z.prominenceAtr>=1).sort((a,b)=>Math.abs(a.price-bars.at(-1).close)-Math.abs(b.price-bars.at(-1).close)).slice(0,8)
+  return zones.filter(z=>z.tests>=2||z.prominenceAtr>=1.5).sort((a,b)=>Math.abs(a.price-bars.at(-1).close)-Math.abs(b.price-bars.at(-1).close)).slice(0,8)
     .map(z=>({...z,timeframe:duration===300000?'5m':'15m',source:VERSION}));
 }
 function nearest(features,direction,entry,now){

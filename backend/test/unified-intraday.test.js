@@ -51,7 +51,7 @@ for(const side of ['LONG','SHORT'])test(`${side}: 15m range is derived from eigh
   const now=x.now,d=900000,bars=Array.from({length:8},(_,i)=>({openTime:now-(8-i)*d,high:103,low:97,open:100,close:i%2?100.1:99.9,volume:100}));
   const range=s.closedReversionRange(bars,1,now);assert.equal(range.valid,true);
   assert.deepEqual(s.closedReversionRange([...bars,{openTime:now,high:999,low:1,close:500}],1,now),range);
-  const f=x.frames('MEAN_REVERSION',side),p=x.policy(),engine=new(service('strategies').StrategyEngine)(),selection={strategy:'MEAN_REVERSION',direction:null};f['15m'].closedRange=range;
+  const f=x.frames('MEAN_REVERSION',side),p=x.policy(),engine=new(service('strategies').StrategyEngine)(),selection={strategy:'MEAN_REVERSION',direction:null};f['15m'].closedRange=range;f['5m'].close=side==='LONG'?98.1:101.9;
   f['5m'].rsi=50;s.createSignal(engine,'RANGEUSDT',selection,s.classify(f,p),f,x.market,p,now);
   f['5m'].rsi=side==='LONG'?34:66;const r=s.createSignal(engine,'RANGEUSDT',selection,s.classify(f,p),f,x.market,p,now+1);
   assert.equal(engine.context('RANGEUSDT').candidate.rangeSource,'CORROBORATED_8_CLOSED_15M');assert.equal(engine.context('RANGEUSDT').candidate.rangeMid,100);
@@ -59,10 +59,10 @@ for(const side of ['LONG','SHORT'])test(`${side}: 15m range is derived from eigh
   assert.equal(engine.context('RANGEUSDT').candidate.rangeMid,100);if(r.opportunity)assert.equal(r.opportunity.referenceTarget,100);
 });
 
-test('factory RSI 35/65 never overwrites an explicitly persisted 32/68 policy',()=>{
+test('factory RSI 42/58 never overwrites an explicitly persisted 32/68 policy',()=>{
   const api=service('policy'),saved=api.factoryPolicy();saved.strategyPolicies.MEAN_REVERSION.oversold=32;saved.strategyPolicies.MEAN_REVERSION.overbought=68;
   const before=JSON.stringify(saved),effective=api.mergePolicy(saved);
-  assert.equal(api.factoryPolicy().strategyPolicies.MEAN_REVERSION.oversold,35);assert.equal(effective.strategyPolicies.MEAN_REVERSION.oversold,32);assert.equal(effective.strategyPolicies.MEAN_REVERSION.overbought,68);assert.equal(JSON.stringify(saved),before);
+  assert.equal(api.factoryPolicy().strategyPolicies.MEAN_REVERSION.oversold,42);assert.equal(effective.strategyPolicies.MEAN_REVERSION.oversold,32);assert.equal(effective.strategyPolicies.MEAN_REVERSION.overbought,68);assert.equal(JSON.stringify(saved),before);
 });
 test('isolated PAPER adapter executes the native final admission, protected fill and close without a network order',async t=>{
   const a=require('../test-support/entry-window-fixture').breakout();t.mock.method(Date,'now',()=>a.now);

@@ -387,7 +387,7 @@ async function main() {
       // Validate financial fields using a pure current strategic preview; persist
       // the original obsolete policy below, still blocked for new entries.
       const obsoleteSelection=modeChanged&&saved?.policy&&!require('./services/strategy-policy-update').readiness(saved.policy).ready;
-      const validationPolicy=obsoleteSelection?{...policy,...require('./services/strategy-policy-update').configuration(saved.policy),strategyModel:require('./services/scalping').MODEL}:policy;
+      const validationPolicy=obsoleteSelection?{...policy,...require('./services/strategy-policy-update').configuration(saved.policy),strategyModel:require('./services/scalping').MODEL,strategyRevision:require('./services/live-fees').REVISION}:policy;
       engine.validatePolicy(validationPolicy, { allowUnallocatedCapital: true });
       const nextSettlement = requestedSettlement;
       if (!["USDT", "USDC"].includes(nextSettlement))

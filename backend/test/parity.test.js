@@ -30,7 +30,7 @@ function localSignal(strategy,side,options={}){
   if(options.costCoherentBreakout)return require('../test-support/entry-window-fixture').breakout(side);
   const x=require('../test-support/scalping-fixture'),policy=x.policy(),strategies=new StrategyEngine(),sign=side==='LONG'?1:-1;
   let f=x.frames(strategy,side,x.now),now=x.now,op;
-  if(options.rangeLeg){const m=f['5mClosed'];Object.assign(m,{ema20:100-sign,ema50:100+sign,ema20Slope:-sign*.1,emaSeparationAtr:.5});Object.assign(m.local,{efficiency:.55,upperTouches:3,lowerTouches:3});}
+  if(options.rangeLeg){const m=f['5mClosed'];Object.assign(m,{ema20:100-sign,ema50:100+sign,ema20Slope:-sign*.1,emaSeparationAtr:.5});Object.assign(m.local,{efficiency:.55,upperTouches:3,lowerTouches:3});f['15m'].closedRange={valid:true,rangeLow:98,rangeHigh:102,rangeSource:'CORROBORATED_8_CLOSED_15M',efficiency:.1,lowerTouches:3,upperTouches:3,lastCloseAt:x.now};}
   const tick=(price,elapsed,rsi)=>{
     now=x.now+elapsed;f['5m'].close=side==='LONG'?price:200-price;
     if(rsi!=null)f['5m'].rsi=side==='LONG'?rsi:100-rsi;
@@ -42,7 +42,7 @@ function localSignal(strategy,side,options={}){
   else tick(100.5,0);
   if(options.rollBreakout){Object.assign(f['5mClosed'],{ema20:100,ema50:100,ema20Slope:0,emaSeparationAtr:0});Object.assign(f['5mClosed'].local,{efficiency:.1,compression:1.4,rangeHigh:105,rangeLow:95});f['1h'].ema20Slope=0;f['1h'].directionalEfficiency=.1;f['15m'].directionalEfficiency=.1;}
   now=x.now+300000;x.certificate(f,now,side);
-  tick(strategy==='MEAN_REVERSION'?98.5:strategy==='BREAKOUT'?100.5:100.2,300000);
+  tick(strategy==='MEAN_REVERSION'?98.5:strategy==='BREAKOUT'?100.5:100.1,300000);
   assert.ok(op,`${strategy} ${side}: actual local detector must confirm`);
   return {op:structuredClone(op),f,policy,strategies,now,capital:300};
 }
@@ -111,8 +111,8 @@ async function pair(t,strategy,side,patch,expected,options={}){
       assert.ok(Number.isInteger(plan.leverage)&&plan.leverage>=1&&plan.leverage<=result.fixture.p.policySnapshot.maxLeverage);
       assert.ok(plan.quantity<=result.fixture.plan.quantity);
       assert.ok(plan.quantity<=result.decision.admission.depth.quantity);
-      assert.ok(result.decision.admission.economicViability.expectedNetTargetR>=1.5);
-      assert.ok(result.decision.admission.economicViability.grossRiskReward>=1.5);
+      assert.ok(result.decision.admission.economicViability.netOutcomes.netGainLossRatio>=service('live-fees').netMinimums[strategy]);
+      assert.ok(result.decision.admission.economicViability.netOutcomes.estimatedNetTargetGainUsd>0);
       const price=result===paper?service('paper-costs').projectedPaperFill(op,result.fixture.p.policySnapshot).entry:op.entryReference;
       assert.ok(Math.abs(plan.riskUsd-Math.abs(price-op.stopPrice)*plan.quantity)<1e-10);
       assert.ok(Math.abs(plan.margin-price*plan.quantity/plan.leverage)<1e-10);
@@ -197,7 +197,7 @@ for(const strategy of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','S
 test('ambiguous non-contrary Pullback final admission passes with reduced Score',t=>pair(t,'TREND_PULLBACK','LONG',f=>{f.engine.market.features(symbol)['15m'].lowerHigh=true;},true));
 test('neutral 4h final admission is shared',t=>pair(t,'TREND_PULLBACK','LONG',f=>{Object.assign(f.engine.market.features(symbol)['4h'],{ema20:100,ema50:100,ema20Slope:0,emaSeparationAtr:0,directionalEfficiency:.01});},true));
 test('strong opposite 4h final admission blocks both modes',t=>pair(t,'BREAKOUT','LONG',f=>{Object.assign(f.engine.market.features(symbol)['4h'],{ema20:98,ema50:101,ema20Slope:-.5,emaSeparationAtr:1.5,directionalEfficiency:.8});},false));
-test('MR HIGH_VOLATILITY continues to block both modes',t=>pair(t,'MEAN_REVERSION','LONG',f=>{f.engine.market.features(symbol)['1h'].relativeAtrPercentile=85;},false));
+test('MR relative-only HIGH_VOLATILITY with corroborated range shares both final gates',t=>pair(t,'MEAN_REVERSION','LONG',f=>{f.engine.market.features(symbol)['1h'].relativeAtrPercentile=85;},true));
 for(const side of ['LONG','SHORT'])test(`MR ${side}: verified range remains admissible through the final PAPER/LIVE authority during a local directional leg`,t=>pair(t,'MEAN_REVERSION',side,()=>{},true,{rangeLeg:true}));
 for(const side of ['LONG','SHORT'])test(`BO ${side}: frozen level remains eligible at the final PAPER/LIVE gate after range rolling`,t=>pair(t,'BREAKOUT',side,()=>{},true,{rollBreakout:true}));
 
@@ -212,14 +212,14 @@ test('same valid final quantity downsize, integer lot units and durable authorit
   for(const x of [result.paper,result.live])assert.equal(x.fixture.p.thesis.finalQuantity.reasonCode,'FINAL_QUANTITY_DOWNSIZED');
 });
 test('economic zero-PAPER-cost regression: both reject 100 / 99.8 / 100.4',()=>{
-  const p=mergePolicy({paperFeePct:0,paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0}),op={localSetup:{model:require('../src/services/scalping').MODEL},direction:'LONG',entryReference:100,stopPrice:99.8,targetCandidates:[100.4]};
+  const p=mergePolicy({paperFeePct:0,paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0}),op={localSetup:{model:require('../src/services/scalping').MODEL,entryPlanVersion:require('../src/services/entry-window').VERSION},direction:'LONG',entryReference:100,stopPrice:99.8,targetCandidates:[100.4]};
   const a=economic(op,p,{mode:'PAPER',now:start}),b=economic(op,p,{mode:'LIVE',now:start});
   assert.equal(a.accepted,false);assert.equal(a.reason,'NET_RISK_REWARD_INSUFFICIENT');assert.deepEqual(normalized(a),normalized(b));
 });
 test('quantity regression: prudent margin rejects old 25-unit plan and reserves costs identically on nine units',t=>{
   t.mock.method(Date,'now',()=>start);
-  const r=new PortfolioRiskEngine(),p=mergePolicy({maxRiskPerTradePct:.18,maxSymbolRiskPct:.18}),op={localSetup:{model:require('../src/services/scalping').MODEL},symbol,strategy:'TREND_PULLBACK',direction:'LONG',score:90,entryReference:100,
-    stopPrice:99.8,invalidationPrice:99.8,targetCandidates:[100.6],expectedRR:3,volatility:1,spreadPct:.01,validUntil:Date.now()+60000};
+  const r=new PortfolioRiskEngine(),p=mergePolicy({maxRiskPerTradePct:.18,maxSymbolRiskPct:.18}),op={localSetup:{model:require('../src/services/scalping').MODEL,entryPlanVersion:require('../src/services/entry-window').VERSION},symbol,strategy:'TREND_PULLBACK',direction:'LONG',score:90,entryReference:100,
+    stopPrice:99.8,invalidationPrice:99.8,targetCandidates:[101.2],expectedRR:6,volatility:1,spreadPct:.01,validUntil:Date.now()+60000};
   const base=r.plan(op,p,state,[],new Map(),metadata,Date.now());assert.equal(base.quantity,9,base.reason);
   const a=r.prepareAdmissionPlan(op,base,p,state,[],new Map(),metadata),b=r.prepareAdmissionPlan(op,base,p,state,[],new Map(),metadata);
   assert.deepEqual(a,b);assert.equal(a.accepted,true,a.reason);assert.ok(a.quantity<9&&a.quantity>7);assert.equal(r.preparePaperPlan,undefined);
@@ -227,7 +227,7 @@ test('quantity regression: prudent margin rejects old 25-unit plan and reserves 
 });
 
 test('identical explicit account capabilities strengthen fees equally without a PAPER private request',()=>{
-  const op={localSetup:{model:require('../src/services/scalping').MODEL},direction:'LONG',entryReference:100,stopPrice:99,targetCandidates:[102]},p=mergePolicy({paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0}),capability={ratePct:.08,source:'EXPLICIT_NORMALIZED_CAPABILITY'};
+  const op={localSetup:{model:require('../src/services/scalping').MODEL,entryPlanVersion:require('../src/services/entry-window').VERSION},direction:'LONG',entryReference:100,stopPrice:99,targetCandidates:[102]},p=mergePolicy({paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0}),capability={ratePct:.08,source:'EXPLICIT_NORMALIZED_CAPABILITY'};
   const paper=economic(op,p,{mode:'PAPER',feeEstimate:capability,now:start}),live=economic(op,p,{mode:'LIVE',feeEstimate:capability,now:start});
   assert.deepEqual(normalized(paper),normalized(live));assert.equal(paper.evidence.feeRatePct,.08);
 });

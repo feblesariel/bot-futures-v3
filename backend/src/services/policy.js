@@ -4,7 +4,7 @@ const SCORE_WEIGHTS=scalp.weights;
 const strategyDefaults=Object.fromEntries(Object.entries(scalp.overrides).map(([name,values])=>[name,{
   enabled:true,minVolumePaceElapsedSeconds:60,confirmationMode:'PERSISTENCE',partialFraction:name==='MEAN_REVERSION'?.5:.33,
   ...(name==='TREND_PULLBACK'?{minVolumeRatio:.35}:name==='BREAKOUT'?{minVolumeRatio:.8}:{}),
-  ...(name==='MEAN_REVERSION'?{overbought:65,oversold:35,dynamicEnabled:true,fixedTrail:5,shortMediumThreshold:74,shortExtremeThreshold:80,
+  ...(name==='MEAN_REVERSION'?{overbought:58,oversold:42,dynamicEnabled:true,fixedTrail:5,shortMediumThreshold:74,shortExtremeThreshold:80,
     longMediumThreshold:26,longExtremeThreshold:20,trailMin:5,trailMed:7,trailMax:9}:{}),...values
 }]));
 const defaults={
@@ -51,13 +51,14 @@ const defaults={
   "learningConfidenceAware": true
 };
 defaults.strategyModel=scalp.MODEL;defaults.marginReservePct=20;defaults.positionMarginTargetPct=30;
+defaults.strategyRevision=require('./live-fees').REVISION;
 defaults.strategyPolicies=strategyDefaults;defaults.exitRules=strategyDefaults;defaults.scoreWeights=SCORE_WEIGHTS;
 const strategyMinScore=(policy,strategy)=>Number(policy.strategyPolicies?.[strategy]?.minScore??policy.minScore);
 function policyFingerprint(policy,algorithmContract=require('./algorithm-contract')){const {policyFingerprint:ignored,algorithmContract:ignoredContract,shadowFlow:ignoredShadow,...values}=policy;return require('./score-snapshot').fingerprint({policy:values,algorithmContract});}
 function mergePolicy(policy={}){
   // A read never upgrades persisted policy. Missing/unknown audit markers
   // remain obsolete; only factoryPolicy or an explicit stopped update stamps it.
-  const merged={...defaults,...policy,strategyModel:policy.strategyModel,scoreWeights:SCORE_WEIGHTS,strategyPolicies:{}};
+  const merged={...defaults,...policy,strategyModel:policy.strategyModel,strategyRevision:policy.strategyRevision,scoreWeights:SCORE_WEIGHTS,strategyPolicies:{}};
   for(const [name,value] of Object.entries(strategyDefaults)){
     const saved=policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{};
     merged.strategyPolicies[name]=Object.fromEntries(Object.entries(value).map(([key,defaultValue])=>[key,Object.hasOwn(saved,key)?saved[key]:defaultValue]));

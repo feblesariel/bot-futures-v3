@@ -39,7 +39,7 @@ for(const mode of ['PAPER','LIVE'])test(`${mode}: explicit stopped update preser
   assert.equal(JSON.stringify(f.position),snapshot);assert.equal(JSON.stringify(f.bot.environmentPolicies),other);assert.equal(f.context.cooldownUntil,cooldown);
   assert.equal(f.engine.opportunities.size,0);assert.equal(f.engine.entryAdmissionEpoch,4);assert.equal(f.engine.contextBusy,false);
   assert.equal(f.events[0].metadata.financialReset,false);assert.notEqual(f.events[0].metadata.previousFingerprint,f.events[0].metadata.policyFingerprint);
-  assert.equal(f.bot.policy.strategyPolicies.TREND_PULLBACK.targetR,2.4);assert.equal(f.bot.policy.strategyPolicies.BREAKOUT.targetR,2.4);
+  assert.equal(f.bot.policy.strategyPolicies.TREND_PULLBACK.targetR,1.8);assert.equal(f.bot.policy.strategyPolicies.BREAKOUT.targetR,2);
   assert.deepEqual(policy.mergePolicy(f.bot.policy),f.bot.policy,'restart does not convert or replace current parameters');
 });
 for(const state of ['RUNNING','STARTING','STOPPING','PAUSED','DEGRADED'])test(`update refuses ${state} without writes`,async()=>{
@@ -87,7 +87,7 @@ test('a current audit marker cannot hide missing required configuration behind m
   assert.equal(s.revalidateOpportunity(x.opportunity().op,regime,f,p,x.now).valid,false);
 });
 test('RSI ordering is validated by the same authority on update and ordinary policy saves',()=>{
-  const f=fixture(),values=update.configuration(f.bot.policy);values.strategyPolicies.MEAN_REVERSION.longMediumThreshold=35;
+  const f=fixture(),values=update.configuration(f.bot.policy);values.strategyPolicies.MEAN_REVERSION.longMediumThreshold=42;
   assert.throws(()=>update.updatedPolicy(f.bot.policy,values),{code:'INVALID_POLICY'});
 });
 test('a management operation starting during the read phase prevents the configuration write',async()=>{

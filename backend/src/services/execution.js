@@ -279,7 +279,7 @@ class ExecutionService {
       {mode:position.mode,quantity:Number(position.quantity),fillPrice:Number(position.entryPrice),entryCommission:commission,liquidity:op.executionLiquidity});
     const previous=position.thesis?.economicViability?.expectedNetTargetR??null;
     const evidence={...result.evidence,postFillExpectedNetTargetR:result.evidence.expectedNetTargetR,degradation:previous==null?null:previous-result.evidence.expectedNetTargetR,timestamp:new Date().toISOString()};
-    const degraded=Number.isFinite(evidence.postFillExpectedNetTargetR)&&evidence.postFillExpectedNetTargetR<Number(position.policySnapshot.minRiskReward??1.5);
+    const degraded=!result.accepted;
     const first=degraded&&!position.thesis?.postFillEconomicsDegraded;
     await position.update({thesis:{...position.thesis,postFillEconomics:evidence,postFillExpectedNetTargetR:evidence.postFillExpectedNetTargetR,postFillEconomicsDegraded:degraded}});
     if(first)await this.events.add('POST_FILL_ECONOMICS_DEGRADED',`${position.symbol}: net target post-fill bajo el contrato de admisión.`,'WARN',{positionId:position.id,...evidence});

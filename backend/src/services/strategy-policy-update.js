@@ -7,7 +7,7 @@ const transitioning = engine => Boolean(engine.starting || engine.startPromise |
   engine.execution?.lock || engine.execution?.closing?.size || engine.manualPositionActions || engine.decisionBusy ||
   engine.scanPromise || engine.decidePromise || engine.maintenancePromise);
 function readiness(policy) {
-  const complete = policy?.strategyModel === MODEL && strategicFields.every(key => policy[key] != null) &&
+  const complete = policy?.strategyModel === MODEL && policy?.strategyRevision===require('./live-fees').REVISION && strategicFields.every(key => policy[key] != null) &&
     Object.entries(overrides).every(([name, fields]) => Object.keys(fields).every(key => Object.hasOwn(policy.strategyPolicies?.[name] || {}, key)));
   return { ready: complete, updateRequired: !complete, code: complete ? null : 'STRATEGY_POLICY_UPDATE_REQUIRED',
     message: complete ? null : 'La configuración estratégica requiere actualización. Use STOP y confirme Guardar cambios en Estrategias antes de admitir nuevas entradas.' };
@@ -18,7 +18,7 @@ function assertCurrent(policy) {
 }
 function configuration(policy) {
   const factory = require('./policy').factoryPolicy();
-  const local = policy?.strategyModel === MODEL;
+  const local = policy?.strategyModel === MODEL && policy?.strategyRevision===require('./live-fees').REVISION;
   const strategyPolicies = Object.fromEntries(Object.entries(factory.strategyPolicies).map(([name, defaults]) => [name,
     Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,
       (local || key === 'enabled') && policy?.strategyPolicies?.[name]?.[key] != null ? policy.strategyPolicies[name][key] : value]))]));
@@ -34,7 +34,7 @@ function updatedPolicy(previous, patch = {}) {
         Object.keys(rules).some(key => !Object.hasOwn(strategyDefaults[name], key)))
       throw fault('La configuración contiene parámetros estratégicos obsoletos o desconocidos.', 'INVALID_STRATEGY_FIELDS');
   }
-  const policy = mergePolicy({ ...previous, ...configuration(previous), ...patch, strategyModel: MODEL });
+  const policy = mergePolicy({ ...previous, ...configuration(previous), ...patch, strategyModel: MODEL,strategyRevision:require('./live-fees').REVISION });
   require('./policy-validation').validateRiskPolicy(policy, { allowUnallocatedCapital: true });
   assertCurrent(policy);
   return policy;

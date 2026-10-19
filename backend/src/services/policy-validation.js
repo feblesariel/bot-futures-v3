@@ -32,11 +32,11 @@ const policyLimits = {
 };
 
 const rsiBounds={longExtremeThreshold:{min:0,maxField:'longMediumThreshold',maxFieldExclusive:true},longMediumThreshold:{minField:'longExtremeThreshold',minFieldExclusive:true,maxField:'oversold',maxFieldExclusive:true},oversold:{minField:'longMediumThreshold',minFieldExclusive:true},overbought:{maxField:'shortMediumThreshold',maxFieldExclusive:true},shortMediumThreshold:{minField:'overbought',minFieldExclusive:true,maxField:'shortExtremeThreshold',maxFieldExclusive:true},shortExtremeThreshold:{max:100,minField:'shortMediumThreshold',minFieldExclusive:true}};
-const strategyBounds = [['minScore',1,100],['recoveryFreshnessMinutes',1,60],['minParticipationRatio',.05,1],['minVolumePaceElapsedSeconds',30,300],['minPullbackDurationSeconds',30,3600],['minAtrExpansionRatio',.1,5],['minVolumeRatio',.05,2]];
+const strategyBounds = [['minScore',1,100],['recoveryFreshnessMinutes',1,60],['minParticipationRatio',.05,1],['minVolumePaceElapsedSeconds',30,300],['minPullbackDurationSeconds',0,0],['minAtrExpansionRatio',.1,5],['minVolumeRatio',.05,2]];
 const strategyExitLimits={targetR:{exclusiveMinimum:1},partialFraction:{exclusiveMinimum:0,exclusiveMaximum:1}};
-const scalpBounds=[['timeStopMinutes',5,120],['maxHoldingMinutes',10,180],['continuationReviewMinutes',5,60],['continuationGraceMinutes',0,30],['continuationMinMfeR',.25,1],['localStopBufferAtr',.05,.5],['minLocalStopAtr',.2,1],['maxLocalStopAtr',.5,2],['maxTargetAtr5m',1,6],['microMinBodyRatio',.2,.8],['microMinCloseLocation',.55,.95],['microMinRangeAtr',.05,.5],['microMaxRangeAtr',.5,2],['microMinVolumeRatio',.2,2],['microMaxAgeSeconds',15,120]];
+const scalpBounds=[['timeStopMinutes',5,120],['maxHoldingMinutes',10,180],['continuationReviewMinutes',5,60],['continuationGraceMinutes',0,30],['continuationMinMfeR',.25,1],['localStopBufferAtr',.05,.5],['minLocalStopAtr',.2,1],['maxLocalStopAtr',.5,2.5],['maxTargetAtr5m',1,6],['microMinBodyRatio',.2,.8],['microMinCloseLocation',.55,.95],['microMinRangeAtr',.05,.5],['microMaxRangeAtr',.5,2],['microMinVolumeRatio',.2,2],['microMaxAgeSeconds',15,120]];
 const strategyLimits={...Object.fromEntries([...strategyBounds,...scalpBounds].map(([field,min,max])=>[field,{min,max}])),...strategyExitLimits,
-  minPriorImpulseAtr:{min:1,max:3},minLocalPullbackAtr:{min:.35,max:1.5},partialAtR:{min:0},minExtensionAtr:{min:.15,maxField:'maxExtensionAtr'},maxExtensionAtr:{min:.15,max:1.5},
+  minPriorImpulseAtr:{min:.8,max:3},minLocalPullbackAtr:{min:.3,max:1.4},partialAtR:{min:0},minExtensionAtr:{min:.10,maxField:'maxExtensionAtr'},maxExtensionAtr:{min:.15,max:1.5},
   maxCompression:{min:.3,max:1.2},extremeValidityMinutes:{min:1,max:30},maxRangePositionLong:{exclusiveMinimum:0,max:.4},minRangePositionShort:{min:.6,exclusiveMaximum:1}};
 function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
   const issues = [], issue=(field,message)=>issues.push({field,message,rule:'STRATEGIC_POLICY'});
@@ -53,9 +53,9 @@ function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
     for(const field of ['targetR','partialFraction','breakEvenAtR','trailingAtR','trailingAtr'])if(c[field]!=null&&(!Number.isFinite(c[field])||c[field]<=0||(field==='partialFraction'&&c[field]>=1)))issue(name+'.'+field,'Parámetro de salida inválido.');
     if(name!=='MEAN_REVERSION'&&!(c.targetR>1))issue(name+'.targetR','El target debe superar 1R.');
     if(c.partialAtR===0&&c.breakEvenAfterPartial===true)issue(name+'.breakEvenAfterPartial','Sin parcial no puede exigirse confirmación para BE.');
-    if(name==='TREND_PULLBACK'&&!(c.minPriorImpulseAtr>=1&&c.minPriorImpulseAtr<=3))issue(name+'.minPriorImpulseAtr','Impulso previo fuera de rango 1–3 ATR5m.');
-    if(name==='TREND_PULLBACK'&&!(c.minLocalPullbackAtr>=.35&&c.minLocalPullbackAtr<=1.5))issue(name+'.minLocalPullbackAtr','Profundidad local fuera de rango 0.35–1.5.');
-    const specific=name==='BREAKOUT'?[['maxCompression',.3,1.2],['minExtensionAtr',.15,c.maxExtensionAtr],['maxExtensionAtr',.15,1.5]]:name==='MEAN_REVERSION'?[['extremeValidityMinutes',1,30],['maxRangePositionLong',.01,.4],['minRangePositionShort',.6,.99]]:[];
+    if(name==='TREND_PULLBACK'&&!(c.minPriorImpulseAtr>=.8&&c.minPriorImpulseAtr<=3))issue(name+'.minPriorImpulseAtr','Impulso previo fuera de rango 0,8–3 ATR5m.');
+    if(name==='TREND_PULLBACK'&&!(c.minLocalPullbackAtr>=.3&&c.minLocalPullbackAtr<=1.4))issue(name+'.minLocalPullbackAtr','Profundidad local fuera de rango 0,30–1,40 ATR5m.');
+    const specific=name==='BREAKOUT'?[['maxCompression',.3,1.2],['minExtensionAtr',.10,c.maxExtensionAtr],['maxExtensionAtr',.15,1.5]]:name==='MEAN_REVERSION'?[['extremeValidityMinutes',1,30],['maxRangePositionLong',.01,.4],['minRangePositionShort',.6,.99]]:[];
     for(const [field,min,max]of specific)if(typeof c[field]!=='number'||!Number.isFinite(c[field])||c[field]<min||c[field]>max)issue(name+'.'+field,field+' fuera de rango.');
     if(name==='MEAN_REVERSION'&&!(0<=c.longExtremeThreshold&&c.longExtremeThreshold<c.longMediumThreshold&&
       c.longMediumThreshold<c.oversold&&c.oversold<c.overbought&&c.overbought<c.shortMediumThreshold&&

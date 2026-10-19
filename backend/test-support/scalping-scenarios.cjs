@@ -17,7 +17,7 @@ function run(){
    if(plan.accepted)plan=risk.prepareAdmissionPlan(op,plan,p,port,positions,features,exchange);
    const economics=economic(op,p,{quantity:plan.quantity||1,now:x.now});
    const record={case:label,position:i+1,side,strategy,score,stopPct:stops[i%stops.length],accepted:plan.accepted&&economics.accepted,reason:!plan.accepted?plan.reason:!economics.accepted?economics.reason:plan.sizing.bindingConstraint,
-    notional:plan.notional??null,margin:plan.margin??null,leverage:plan.leverage??null,risk:plan.riskUsd??null,maxRisk:port.riskBasis*p.maxRiskPerTradePct/100,availableBefore:port.freeCapital,availableAfter:port.freeCapital-(plan.accepted&&economics.accepted?plan.margin+plan.notional*p.liveFeeEstimatePct/100:0),netTargetR:economics.evidence.expectedNetTargetR};
+    notional:plan.notional??null,margin:plan.margin??null,leverage:plan.leverage??null,risk:plan.riskUsd??null,maxRisk:port.riskBasis*p.maxRiskPerTradePct/100,availableBefore:port.freeCapital,availableAfter:port.freeCapital-(plan.accepted&&economics.accepted?plan.margin+plan.notional*p.liveFeeEstimatePct/100:0),netTargetR:economics.evidence.expectedNetTargetR,netGainLossRatio:economics.evidence.netOutcomes?.netGainLossRatio};
    output.push(record);
    if(record.accepted){
     positions.push({id:i+1,symbol,managedByBot:true,status:'OPEN_PROTECTED',strategy,side,margin:plan.margin,plannedRiskUsd:plan.riskUsd,notional:plan.notional});
@@ -28,7 +28,7 @@ function run(){
    }
   }
  }
- series('four_mixed',{sides:['LONG','SHORT','LONG','SHORT','LONG'],scores:[62],stops:[1],strategies:['TREND_PULLBACK','BREAKOUT','TREND_PULLBACK','BREAKOUT']});
+ series('four_mixed',{sides:['LONG','SHORT','LONG','SHORT','LONG'],scores:[53],stops:[1],strategies:['TREND_PULLBACK','BREAKOUT','TREND_PULLBACK','BREAKOUT']});
  series('four_correlated_long',{sides:['LONG','LONG','LONG','LONG'],scores:[62],stops:[1],strategies:['TREND_PULLBACK','BREAKOUT']});
  series('narrow_all_long',{sides:['LONG','LONG','LONG','LONG'],scores:[62],stops:[.5],strategies:['TREND_PULLBACK','BREAKOUT']});
  series('high_quality_correlated',{sides:['LONG','LONG','LONG','LONG'],scores:[85],stops:[1],strategies:['TREND_PULLBACK','BREAKOUT']});
@@ -46,8 +46,8 @@ function run(){
   else if(name==='MEAN_REVERSION'){tick(98.5,0,50);tick(98.5,1000,28);}else tick(100.4,0);
   if(!op)throw Error('Current detector did not produce the synthetic plan: '+name);op.score=75;
   let plan=risk.plan(op,p,x.portfolio(),[],new Map(),{...x.exchange,mode:'LIVE'},x.now);if(plan.accepted)plan=risk.prepareAdmissionPlan(op,plan,p,x.portfolio(),[],new Map(),{...x.exchange,mode:'LIVE'});
-  const e=economic(op,p,{quantity:plan.quantity||1,now:x.now}).evidence;
-  return {strategy:name,accepted:plan.accepted,admission:'NOT_SIMULATED_NO_DEPTH_OR_CURRENT_CERTIFICATE',entry:op.entryReference,stop:op.stopPrice,target:op.referenceTarget,notional:plan.notional,margin:plan.margin,leverage:plan.leverage,risk:plan.riskUsd,fees:e.expectedEntryFeeUsd+e.expectedExitFeeUsd,slippage:e.expectedExitSlippageUsd,grossRR:e.grossRiskReward,netRR:e.expectedNetTargetR,atrTravelProxyMinutes:Math.abs(op.referenceTarget-op.entryReference)/f['5m'].atr*5};
+  const outcome=economic(op,p,{quantity:plan.quantity||1,now:x.now}),e=outcome.evidence;
+  return {strategy:name,accepted:plan.accepted&&outcome.accepted,reason:!plan.accepted?plan.reason:outcome.reason??null,economicsAccepted:outcome.accepted,netGainLossRatio:e.netOutcomes.netGainLossRatio,admission:'NOT_SIMULATED_NO_DEPTH_OR_CURRENT_CERTIFICATE',entry:op.entryReference,stop:op.stopPrice,target:op.referenceTarget,notional:plan.notional,margin:plan.margin,leverage:plan.leverage,risk:plan.riskUsd,fees:e.expectedEntryFeeUsd+e.expectedExitFeeUsd,slippage:e.expectedExitSlippageUsd,grossRR:e.grossRiskReward,netRR:e.expectedNetTargetR,atrTravelProxyMinutes:Math.abs(op.referenceTarget-op.entryReference)/f['5m'].atr*5};
  });
  const fixedLegacy=[{case:'BCH same notional, not a new admission',notional:253.11828,risk:1.06256},{case:'WAL same notional, not a new admission',notional:190.30,risk:1.07},{case:'TRUTH same notional, not a new admission',notional:41.174868,risk:1.046892}].map(r=>{const leverage=Math.ceil(r.notional/scalp.marginBudget(profile,x.portfolio()));return {...r,leverage,margin:r.notional/leverage,capitalFreeBeforeFees:300-r.notional/leverage};});
  return {kind:'OFFLINE_CONSTRAINT_SCENARIOS_NOT_BACKTEST',assumptions:{capital:300,profile:'AGGRESSIVE',limits,depth:'NOT_SIMULATED',feesPct:profile.liveFeeEstimatePct,slippage:'CURRENT_PROXY',funding:'UNKNOWN',returnPath:'NONE'},fixedLegacy,examples,scenarios:output};

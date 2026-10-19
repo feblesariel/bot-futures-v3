@@ -34,6 +34,10 @@ class StrategyService{
       return result;
     }
     const inShort=r>=Number(c.overbought),inLong=r<=Number(c.oversold);
+    // New range strategy arms on an observed zone at a corroborated edge. The
+    // later closed price rejection is its confirmation, not an RSI recross.
+    // Expired/consumed candidates still require a reset; never renew their TTL.
+    if(c.requireFreshCrossing===false&&this.status==='WAITING_RESET'&&!this.waitingSide&&!this.lastTransition){this.status='IDLE';}
     if(this.status==='WAITING_RESET'||this.status==='EXTREME_EXPIRED_WAITING_RESET'){
       if((this.waitingSide==='SHORT'&&!inShort)||(this.waitingSide==='LONG'&&!inLong)||(!this.waitingSide&&!inShort&&!inLong)){
         const transition={from:this.status,to:'IDLE',reason:'ZONE_EXIT'};this.status='IDLE';this.waitingSide=null;this.lastRsi=r;return none(transition);
@@ -69,6 +73,7 @@ class StrategyService{
     if(!inShort&&!inLong)this.pendingZone=null;
     const crossed=inShort&&this.lastRsi<Number(c.overbought)?'SHORT':inLong&&this.lastRsi>Number(c.oversold)?'LONG':null;
     if(crossed)this.pendingZone={direction:crossed,at:now};
+    if(c.requireFreshCrossing===false&&!this.pendingZone&&this.status==='IDLE'&&(inShort||inLong))this.pendingZone={direction:inShort?'SHORT':'LONG',at:now};
     if(this.pendingZone&&now-this.pendingZone.at>=Number(c.maxExtremeTimeMs))this.pendingZone=null;
     const zone=this.pendingZone;
     const direction=zone&&(zone.direction==='SHORT'?inShort&&c.allowShort:inLong&&c.allowLong)?zone.direction:null;

@@ -109,9 +109,9 @@ for(const failure of ['stale','historical','future','open','doji'])test(`closed-
 test('fee-only diagnostic is quantity free, never approves, agrees with the full fee lower bound and rejects before confirmation',()=>{
  const v=pending(),entry=v.op.entryReference;v.op.stopPrice=entry-.05;v.op.referenceTarget=entry+.1;v.op.targetCandidates=[v.op.referenceTarget];
  const r=v.tick(x.now+1000),d=r.detected[0].featuresSnapshot.viabilityEvidence.earlyEconomics;
- assert.equal(d.status,'FEE_ONLY_INSUFFICIENT_AT_REFERENCE');assert.equal(d.admission,false);assert.ok(d.feeOnlyNetR<1.5);assert.equal(r.opportunities.length,0);
+ assert.equal(d.status,'NET_OUTCOME_INSUFFICIENT_AT_REFERENCE');assert.equal(d.admission,false);assert.ok(d.netGainLossRatio<1.25);assert.equal(r.opportunities.length,0);
  assert.equal(v.op.stopPrice,entry-.05);assert.equal(v.op.referenceTarget,entry+.1);
- const full=service('live-fees').economicViability(v.op,v.p,{quantity:7});assert.ok(full.evidence.expectedNetTargetR<=d.feeOnlyNetR);
+ const full=service('live-fees').economicViability(v.op,v.p,{quantity:7});assert.ok(full.evidence.netOutcomes.netGainLossRatio<=d.netGainLossRatio);
 });
 for(const side of ['LONG','SHORT'])test(`${side}: target 2.4R stays inside prior structure and 5 ATR, explicit old target unchanged`,()=>{
  const p=x.policy(),f=x.frames('BREAKOUT',side),e=new(service('strategies').StrategyEngine)(),regime=scalp.classify(f,p),selected={strategy:'BREAKOUT',direction:side};
@@ -161,8 +161,8 @@ for(const side of ['LONG','SHORT'])test(`MR ${side}: pre-op geometry reports can
  f['5m'].rsi=50;scalp.createSignal(e,'TESTUSDT',selected,scalp.classify(f,p),f,x.market,p,x.now);
  // Current price cannot produce >1R, but a better price within the original
  // range can. Construction must report WATCHING, never approve admission.
- f['5m'].close=side==='LONG'?99.2:100.8;f['5m'].rsi=side==='LONG'?28:72;
+ f['5m'].close=side==='LONG'?98.75:101.25;f['5m'].rsi=side==='LONG'?28:72;
  const r=scalp.createSignal(e,'TESTUSDT',selected,scalp.classify(f,p),f,x.market,p,x.now+1000);
- assert.ok(r.opportunity);assert.equal(r.opportunity.featuresSnapshot.entryWindow.nonempty,true);assert.equal(r.opportunity.featuresSnapshot.entryWindow.current,false);assert.ok(r.strategyState.candidateId);assert.ok(r.strategyState.grossRR<1);assert.equal(e.context('TESTUSDT').status,'EXTREME_ARMED');
- assert.equal(p.strategyPolicies.MEAN_REVERSION.overbought,65);assert.equal(p.strategyPolicies.MEAN_REVERSION.oversold,35);
+ assert.ok(r.opportunity);assert.equal(r.opportunity.featuresSnapshot.entryWindow.nonempty,true);assert.equal(r.opportunity.featuresSnapshot.entryWindow.current,false);assert.ok(r.strategyState.candidateId);assert.ok(r.strategyState.entryWindow.grossR<1.5);assert.equal(e.context('TESTUSDT').status,'EXTREME_ARMED');
+ assert.equal(p.strategyPolicies.MEAN_REVERSION.overbought,58);assert.equal(p.strategyPolicies.MEAN_REVERSION.oversold,42);
 });

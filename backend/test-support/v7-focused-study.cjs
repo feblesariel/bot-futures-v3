@@ -52,11 +52,14 @@ function continuationPath(op,data,at,horizonMinutes){
   let state,terminal=null,witness=null,mfeR=0,maeR=0;
   const path=bars.filter(b=>b.openTime>=at&&b.openTime<at+horizonMinutes*60000),history=[];
   for(const b of path){
+    const stop=(sign>0?b.low<=op.stopPrice:b.high>=op.stopPrice),target=(sign>0?b.high>=op.referenceTarget:b.low<=op.referenceTarget);
+    // Do not attribute later prices to an already terminated counterfactual.
+    // The terminal minute has unknown intrabar order: its excursions are not
+    // an executable MFE/MAE or a causal closed-minute defensive signal.
+    if(stop||target){terminal={at:b.openTime,kind:stop&&target?'AMBIGUOUS_SAME_MINUTE':stop?'STOP_PRICE_FIRST':'TARGET_PRICE_FIRST'};break;}
     const r=(b.close-op.entryReference)*sign/unit;
     mfeR=Math.max(mfeR,(sign>0?b.high-op.entryReference:op.entryReference-b.low)/unit);
     maeR=Math.max(maeR,(sign>0?op.entryReference-b.low:b.high-op.entryReference)/unit);
-    if(!terminal){const stop=(sign>0?b.low<=op.stopPrice:b.high>=op.stopPrice),target=(sign>0?b.high>=op.referenceTarget:b.low<=op.referenceTarget);
-      if(stop||target)terminal={at:b.openTime,kind:stop&&target?'AMBIGUOUS_SAME_MINUTE':stop?'STOP_PRICE_FIRST':'TARGET_PRICE_FIRST'};}
     const now=b.openTime+60000;history.push({...b,closeTime:now,eventTime:now,receivedAt:now,closed:true});
     state ||= {phase:'INITIAL',lastAt:b.openTime,coverage:true}; // study starts at the first fully post-decision minute
     const openTime=Math.floor(b.openTime/300000)*300000,known=bars.filter(c=>c.openTime>=openTime&&c.openTime+60000<=now);
@@ -68,7 +71,7 @@ function continuationPath(op,data,at,horizonMinutes){
     if(!witness&&result.reason&&(!terminal||terminal.at>=now))witness={at:now,observedClose:b.close,r,scope:'CAUSAL_5M_SAMPLED_AT_MINUTE_CLOSE_NOT_FILL'};
   }
   return {terminal,witness,mfeR,maeR,cutsTargetWitness:Boolean(witness&&terminal?.kind==='TARGET_PRICE_FIRST'),
-    executions:null,netPnl:null,scope:'CAUSAL_PRICE_OBSERVATIONS_NOT_TRADE_RESULTS'};
+    executions:null,netPnl:null,excursionScope:'NONTERMINAL_POST_DECISION_MINUTES_ONLY_TERMINAL_INTRABAR_ORDER_UNKNOWN',scope:'CAUSAL_PRICE_OBSERVATIONS_NOT_TRADE_RESULTS'};
 }
 module.exports={relativeRangeRegime,continuation,observer,continuationPath};
 function configure(variant,archive){

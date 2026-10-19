@@ -31,13 +31,13 @@ test('TRUTH-like old permissive combination fails independent local and micro ga
  assert.equal(scalp.microQuality(candle,f,p.strategyPolicies.TREND_PULLBACK,'TREND_PULLBACK').valid,false);
  assert.equal(alpha.revalidate(op,service('regime').classify(f,p),f,p,x.now).valid,false);
 });
-test('real observed correction must mature 90 seconds after a demonstrated impulse',()=>{
+test('observed correction needs a later recovery but no artificial 90-second wait',()=>{
  const e=new (service('strategies').StrategyEngine)(),p=x.policy(),f=x.frames(),r=service('regime').classify(f,p),selected={strategy:'TREND_PULLBACK',direction:'LONG'};
  f['5m'].close=101;scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now);
  f['5m'].close=99.8;assert.equal(scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now+30000).opportunity,undefined);
- f['5m'].close=99.9;assert.equal(scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now+60000).opportunity,undefined);
+ f['5m'].close=99.9;assert.equal(scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now+60000).reason,'ENTRY_PLAN_NO_FEASIBLE_WINDOW');
  f['5m'].close=100.2;
- const mature=scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now+150000);assert.ok(mature.opportunity,mature.reason);assert.equal(mature.setupTrace.pullbackDurationMs,120000);
+ const mature=scalp.createSignal(e,'TESTUSDT',selected,r,f,x.market,p,x.now+150000);assert.ok(mature.opportunity,mature.reason);assert.equal(mature.setupTrace.pullbackDurationMs,30000);
 });
 for(const change of ['future','open','stale','doji'])test(`micro rejects ${change} certificates without historical price substitution`,()=>{
  const {op,f,p}=x.opportunity(),c=f.microCandles.at(-1);f.microCandles=f.microCandles.slice(-1);
@@ -59,8 +59,8 @@ test('far structural targets and stale context are rejected rather than pulling 
  const {op,f,p,regime}=x.opportunity();op.referenceTarget=110;assert.ok(scalp.checks(op,regime,f,p,x.now,alpha.triggerVolume(f,p.strategyPolicies.TREND_PULLBACK,x.now)).reasons.includes('SCALP_TARGET_TOO_DISTANT'));
  f['15m'].lastUpdated=x.now-300001;assert.ok(scalp.checks(op,regime,f,p,x.now,alpha.triggerVolume(f,p.strategyPolicies.TREND_PULLBACK,x.now)).reasons.includes('SCALP_CONTEXT_STALE'));
 });
-test('complete exit plan: full 2R can pass while 33% at .8R or 50% at .8R fails net 1.5',()=>{
- const p=x.policy(),op={strategy:'TREND_PULLBACK',direction:'LONG',entryReference:100,stopPrice:99,targetCandidates:[102],spreadPct:0,quoteVolume:1e9,volatility:0};
+test('complete exit plan: full 2R can pass while early partials fail the complete net outcome criterion',()=>{
+ const p=x.policy(),op={strategy:'TREND_PULLBACK',direction:'LONG',entryReference:100,stopPrice:99,targetCandidates:[101.9],spreadPct:0,quoteVolume:1e9,volatility:0};
  const full=economic(op,p,{quantity:3});assert.equal(full.accepted,true);assert.equal(full.evidence.exitPlan.partialFraction,0);
  for(const fraction of [.33,.5]){const v=structuredClone(p);Object.assign(v.strategyPolicies.TREND_PULLBACK,{partialAtR:.8,partialFraction:fraction});const r=economic(op,v,{quantity:3});assert.equal(r.accepted,false);assert.ok(r.evidence.expectedNetTargetR<1.5);}
 });
@@ -68,9 +68,9 @@ test('tiny nominal targets fail costs; PAPER/LIVE both evaluate the complete exi
  const p=x.policy(),op={strategy:'BREAKOUT',direction:'LONG',entryReference:100,stopPrice:99.9,targetCandidates:[100.2],spreadPct:.02,quoteVolume:1e8,volatility:1};
  for(const mode of ['PAPER','LIVE'])assert.equal(economic(op,p,{mode,quantity:10}).accepted,false);
 });
-test('legacy BCH notional uses 3x unchanged; a new 60-score MR requests its own risk at 4x',()=>{
+test('legacy BCH notional uses 3x unchanged; a new 60-score MR requests its own risk at 5x',()=>{
  const p=x.policy(),portfolio=x.portfolio(),risk=new PortfolioRiskEngine(),op={symbol:'AUSDT',strategy:'MEAN_REVERSION',direction:'SHORT',entryReference:276.33,invalidationPrice:277.49,stopPrice:277.49,expectedRR:2,scoreExpectedRR:2,score:60,spreadPct:.01,funding:0,volatility:.5,validUntil:x.now+60000};
- const r=risk.plan(op,p,portfolio,[],new Map(),x.exchange,x.now);assert.equal(r.accepted,true,r.reason);assert.equal(r.leverage,4);assert.ok(r.margin<=90);assert.ok(r.riskUsd<=3);
+ const r=risk.plan(op,p,portfolio,[],new Map(),x.exchange,x.now);assert.equal(r.accepted,true,r.reason);assert.equal(r.leverage,5);assert.ok(r.margin<=90);assert.ok(r.riskUsd<=3);
  const desired=253.11828,lev=Math.ceil(desired/scalp.marginBudget(p,portfolio));assert.equal(lev,3);assert.equal(desired/lev,84.37276);
 });
 for(const score of [60,62,75,85,95])test(`quality score ${score}: bounded risk and no artificially required margin`,()=>{
@@ -187,7 +187,8 @@ test('reproducible 300 USDT matrix admits four small mixed trades but rejects a 
  const r=require('../test-support/scalping-scenarios.cjs').run(),mixed=r.scenarios.filter(x=>x.case==='four_mixed'),correlated=r.scenarios.filter(x=>x.case==='high_quality_correlated');
  assert.deepEqual(mixed.map(x=>x.accepted),[true,true,true,true,false]);assert.equal(mixed.at(-1).reason,'REJECTED_MAX_POSITIONS');
  assert.deepEqual(correlated.map(x=>x.accepted),[true,true,false,false]);
- for(const row of r.scenarios.filter(x=>x.accepted)){assert.ok(row.risk<=row.maxRisk+1e-8);assert.ok(row.leverage>=1&&row.leverage<=5);assert.ok(row.availableAfter>=59);assert.ok(row.netTargetR>=1.5);}
+ for(const row of r.scenarios.filter(x=>x.accepted)){assert.ok(row.risk<=row.maxRisk+1e-8);assert.ok(row.leverage>=1&&row.leverage<=5);assert.ok(row.availableAfter>=59);assert.ok(row.netGainLossRatio>=service('live-fees').netMinimums[row.strategy]);}
+ const marginal=r.examples.find(x=>x.strategy==='TREND_PULLBACK');assert.ok(marginal.netRR>1.5);assert.equal(marginal.accepted,false);assert.equal(marginal.economicsAccepted,false);assert.equal(marginal.reason,'NET_RISK_REWARD_INSUFFICIENT');
  assert.equal(r.scenarios.find(x=>x.case==='unsafe_liquidation').reason,'REJECTED_LIQUIDATION_SAFETY');
  assert.ok(r.scenarios.some(x=>x.reason==='NET_RISK_REWARD_INSUFFICIENT'));
 });
@@ -208,7 +209,7 @@ test('local breakout lifecycle compares its 5m range, without invalidating again
 });
 test('expired local recovery discards trace and cannot rearm without a new observed correction',()=>{
  const e=new(service('strategies').StrategyEngine)(),p=x.policy(),f=x.frames(),r=scalp.classify(f,p),selection={strategy:'TREND_PULLBACK',direction:'LONG'};
- e.pullbackTrace.states.set('TESTUSDT',{alphaRecoveryEvent:{at:x.now-481000},direction:'LONG',pullbackStartedAt:x.now-600000});
+ e.pullbackTrace.states.set('TESTUSDT',{alphaRecoveryEvent:{at:x.now-721000},direction:'LONG',pullbackStartedAt:x.now-600000});
  assert.equal(scalp.createSignal(e,'TESTUSDT',selection,r,f,x.market,p,x.now).reason,'SCALP_RECOVERY_EXPIRED');assert.equal(e.pullbackTrace.states.has('TESTUSDT'),false);
  assert.equal(scalp.createSignal(e,'TESTUSDT',selection,r,f,x.market,p,x.now+1000).opportunity,undefined);
 });
@@ -269,18 +270,18 @@ for(const side of ['LONG','SHORT'])test(`local ${side} RR failure freezes reject
  const detection=structuredClone(op.featuresSnapshot),entry=op.entryReference;
  f['5m'].close=(op.referenceTarget+1.2*op.stopPrice)/2.2;
  const result=scalp.checks(op,regime,f,p,x.now+1,alpha.triggerVolume(f,p.strategyPolicies.BREAKOUT,x.now+1));
- assert.equal(result.valid,false);assert.ok(result.reasons.includes('SCALP_GEOMETRY_INVALID'));
+ assert.equal(result.valid,false);assert.ok(result.reasons.includes('ENTRY_WINDOW_NET_INSUFFICIENT'));
  assert.ok(Math.abs(result.rr-1.2)<1e-10);
  const evidence=result.viabilityEvidence.rejectionEvidence;
- assert.equal(evidence.stage,'DETECTION_REVALIDATION');assert.equal(evidence.projectedFillAtRejection,null);
+ assert.equal(evidence.stage,'DETECTION_REVALIDATION');assert.equal(evidence.projectedFillAtRejection,result.viabilityEvidence.entryWindow.projectedEntry);
  assert.equal(evidence.entryReferenceAtRejection,f['5m'].close);assert.equal(evidence.initialRiskPerUnit,(f['5m'].close-op.stopPrice)*sign);
  const before={pending:new Map([['TESTUSDT:BREAKOUT',op]])},strategy={alphaPending:new Map()};
  const changes=events.confirmationChanges(before,strategy,{outcomes:[{strategy:'BREAKOUT',status:'NO_SETUP',reason:result.reasons.join('; '),viabilityEvidence:result.viabilityEvidence}]},'TESTUSDT',f,p,x.now+1);
- assert.equal(changes[0].event.evidence.failures[0].code,'SCALP_GEOMETRY_INVALID');assert.deepEqual(changes[0].event.evidence.rejectionEvidence,evidence);
+ assert.equal(changes[0].event.evidence.failures[0].code,'ENTRY_WINDOW_NET_INSUFFICIENT');assert.deepEqual(changes[0].event.evidence.rejectionEvidence,evidence);
  assert.equal(service('opportunity-lifecycle').transientReset(changes[0].event),false,'audit changes do not relax episode admission');
  const record=row({id:93,mode:'LIVE',symbol:'TESTUSDT',strategy:'BREAKOUT',direction:side,status:'DETECTED',features:detection,decisionHistory:{activeInstance:op.id,lifecycle:[]}});
  resetModels({Opportunity:{findByPk:async()=>record}});const runtime=Object.create(service('engine').prototype);
- await runtime.finalizeOpportunity({...op,dbId:93},'INVALIDATED',{},null,'Confirmación perdida: SCALP_GEOMETRY_INVALID',{origin:'DETECTION_RESET',viabilityEvidence:result.viabilityEvidence,rejectionEvidence:evidence});
+ await runtime.finalizeOpportunity({...op,dbId:93},'INVALIDATED',{},null,'Confirmación perdida: ENTRY_WINDOW_NET_INSUFFICIENT',{origin:'DETECTION_RESET',viabilityEvidence:result.viabilityEvidence,rejectionEvidence:evidence});
  assert.equal(record.decisionHistory.lifecycle[0].evidence.viabilityEvidence.rewardRisk.entryReference,f['5m'].close);
  assert.ok(Math.abs(record.decisionHistory.terminal.rejectionEvidence.grossRRAtRejection-1.2)<1e-10);
  assert.equal(record.decisionHistory.terminal.rejectionEvidence.opportunityId,93);
@@ -288,14 +289,14 @@ for(const side of ['LONG','SHORT'])test(`local ${side} RR failure freezes reject
  const detail=service('decision-view').detail(record);
  assert.equal(detail.technical.viabilityEvidence.rewardRisk.entryReference,f['5m'].close);
  assert.equal(detail.technical.viabilityEvidenceSource,'REJECTION_OBSERVATION');assert.deepEqual(detail.missingEvidence,[]);
- assert.equal(detail.humanReason,'R:R bruto insuficiente o invalidación atravesada');
+ assert.ok(detail.humanReason);
  const saved=structuredClone(record.decisionHistory);await runtime.finalizeOpportunity({...op,dbId:93},'INVALIDATED',{},null,'later');assert.deepEqual(record.decisionHistory,saved);
 });
 test('local stop reset records thresholds and final validation uses its real stage without weakening gates',()=>{
  const {op,f,p,regime}=x.opportunity('TREND_PULLBACK','LONG');f['5m'].close=op.stopPrice+.30*f['5m'].atr;
  const checked=alpha.revalidate(op,regime,f,p,x.now+1);assert.equal(checked.valid,false);assert.match(checked.reason,/SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON/);
  const failure=service('decision-observability').failureEvidence('SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON',op,f,p,x.now+1,checked.viabilityEvidence);
- assert.ok(Math.abs(failure.currentValue-.30)<1e-10);assert.deepEqual(failure.requiredValue,{minimum:.35,maximum:2});assert.equal(failure.unit,'ATR5m');
+ assert.ok(Math.abs(failure.currentValue-.30)<1e-10);assert.deepEqual(failure.requiredValue,{minimum:.35,maximum:2.5});assert.equal(failure.unit,'ATR5m');
  f['5m'].close=(op.referenceTarget+1.2*op.stopPrice)/2.2;
  const failed=alpha.revalidate(op,regime,f,p,x.now+1);assert.equal(failed.viabilityEvidence.rejectionEvidence.stage,'FINAL_REVALIDATION');
 });

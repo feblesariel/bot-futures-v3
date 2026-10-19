@@ -50,7 +50,7 @@ class Session{
       config:async()=>this.bot,financial:async()=>this.financial(),learning:new(service('learning'))(),cachedLearning:{stats:[]},entryAdmissionEpoch:0,stateEpoch:0,entryAdmissions:new Map(),opportunityHandoffs:new Set(),persistenceHealth:()=>({snapshot:()=>({state:'HEALTHY'})})});
     this.execution.entryAdmission=(...args)=>this.engine.prepareEntryAdmission(...args);
     this.counts={points:0,closedObservations:0,errors:[],rejections:{},qualityObservations:{},witnesses:[],strategies:{}};
-    for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])this.counts.strategies[strategy]=Object.fromEntries(['detected','certificate','trigger','confirmed','score','economics','risk','depth','entry','closed'].map(k=>[k,new Set()]));
+    for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])this.counts.strategies[strategy]=Object.fromEntries(['setups','detected','certificate','trigger','confirmed','score','economics','risk','depth','entry','closed'].map(k=>[k,new Set()]));
   }
   financial(){
     const initial=this.initialCapital,balance=Number(this.bot.paperBalance),open=this.positions.filter(p=>p.status==='OPEN_PROTECTED'),margin=open.reduce((s,p)=>s+Number(p.margin),0);
@@ -95,16 +95,23 @@ class Session{
     this.counts.regimeObservations[regimeKey]=(this.counts.regimeObservations[regimeKey]||0)+1;
     if(regime.relativeRangeException?.eligible)this.counts.relativeRangeExceptionObservations=(this.counts.relativeRangeExceptionObservations||0)+1;
     const result=this.strategies.detectDetailed(r.symbol,regime,f,market,this.policy,r.at);
+    for(const o of result.outcomes){
+      if(o.status==='DISABLED'){const key=o.strategy+':'+o.reason;this.counts.selectorObservations ||= {};this.counts.selectorObservations[key]=(this.counts.selectorObservations[key]||0)+1;}
+      const key=o.strategyState?.candidateId??o.setupTrace?.pullbackStartedAt??(o.entryWindow?f['5mClosed']?.local?.lastCloseAt:null);
+      if(key!=null&&this.counts.strategies[o.strategy]?.setups.size<5000)this.counts.strategies[o.strategy].setups.add(r.symbol+':'+key);
+    }
     for(const o of result.outcomes){if(o.status==='NO_SETUP'||o.status==='WATCHING'){
       const key=o.strategy+':'+o.reason;(this.counts.qualityObservations[key]||=0);this.counts.qualityObservations[key]++;
       if(this.counts.witnesses.length<128&&!this.counts.witnesses.some(w=>w.symbol===r.symbol&&w.strategy===o.strategy&&w.reason===o.reason)){
         const w=o.entryWindow||o.viabilityEvidence?.entryWindow,candidate=o.strategyState;
         this.counts.witnesses.push({at:r.at,symbol:r.symbol,strategy:o.strategy,reason:o.reason,regime:regime.name,price:f['5m'].close,atr5m:f['5m'].atr,rsi:f['5m'].rsi,
-          ...(w?{window:{status:w.status,nonempty:w.nonempty,grossR:w.grossR,netR:w.netR,violations:w.violations,lower:w.lower,upper:w.upper}}:{}),
+          ...(w?{window:{status:w.status,nonempty:w.nonempty,grossR:w.grossR,netR:w.netR,netGainLossRatio:w.netGainLossRatio,minimumNetGainLossRatio:w.minimumNetGainLossRatio,estimatedNetGainPerUnit:w.estimatedNetGainPerUnit,estimatedNetLossPerUnit:w.estimatedNetLossPerUnit,violations:w.violations,lower:w.lower,upper:w.upper}}:{}),
           ...(candidate?{candidate:{status:candidate.status,rangePosition:candidate.rangePosition,enteredAt:candidate.enteredAt,expiresAt:candidate.expiresAt}}:{})});
       }
     }}
     for(const op of [...result.detected,...result.opportunities]){
+      const setupKey=op.meanReversionEvidence?.candidateId??op.setupTrace?.pullbackStartedAt??op.breakoutEvidence?.rangeKnownAt??op.timestamp;
+      this.counts.strategies[op.strategy].setups.add(op.symbol+':'+setupKey);
       this.add('detected',op);if(op.microEntry?.candle)this.add('certificate',op);if(op.microEntry?.triggerCrossAt)this.add('trigger',op);
       if(!this.opps.has(op.id)&&this.opps.size<5000){
         this.opps.set(op.id,{id:op.id,symbol:op.symbol,strategy:op.strategy,side:op.direction,detectedAt:op.timestamp,entry:op.entryReference,stop:op.stopPrice,target:op.referenceTarget});
@@ -120,7 +127,7 @@ class Session{
       if(op.score<this.policy.strategyPolicies[op.strategy].minScore){this.reject('SCORE',op);continue;}this.add('score',op);
       const exchange={filters:metadata.filters||[],tick:(metadata.filters||[]).find(x=>x.filterType==='PRICE_FILTER')?.tickSize,step:(metadata.filters||[]).find(x=>x.filterType==='LOT_SIZE')?.stepSize,mode:'PAPER'};
       const protection=this.service('live-orders').entryProtection(op,exchange);Object.assign(op,{stopPrice:protection.stopPrice,referenceTarget:protection.targetPrice,targetCandidates:[protection.targetPrice]});
-      const economics=this.service('live-fees').economicViability(op,this.policy,{mode:'PAPER',now:r.at});if(fact)Object.assign(fact,{netR:economics.evidence.expectedNetTargetR,stopNetR:economics.evidence.exitPlan?.stopScenarioNetR});
+      const economics=this.service('live-fees').economicViability(op,this.policy,{mode:'PAPER',now:r.at});if(fact)Object.assign(fact,{netR:economics.evidence.expectedNetTargetR,netGainLossRatio:economics.evidence.netOutcomes?.netGainLossRatio,stopNetR:economics.evidence.exitPlan?.stopScenarioNetR});
       if(!economics.accepted){this.reject(economics.reason,op);continue;}this.add('economics',op);
       const positions=this.positions.filter(p=>p.status==='OPEN_PROTECTED'),financial=await this.portfolio.state('PAPER',this.policy,this.financial(),positions);
       let plan=this.portfolio.plan(op,this.policy,financial,positions,this.features,exchange,r.at);if(plan.accepted)plan=this.portfolio.prepareAdmissionPlan(op,plan,this.policy,financial,positions,this.features,exchange);
@@ -167,6 +174,7 @@ async function replay(file,{onAdmissionCandidate,...options}={}){
   }finally{global.Date=RealDate;}
 }
 module.exports={Session,baseline,matches,follow,replay};
-if(require.main===module){const [mode,input,output,baselineRoot,fromArg]=process.argv.slice(2);baseline(baselineRoot==='current'?null:baselineRoot);
-  const job=mode==='follow'?follow(input,{output,...(fromArg?{from:Date.parse(fromArg)}:{})}):mode==='replay'?replay(input):Promise.reject(Error('Use follow or replay'));
+if(require.main===module){const [mode,input,output,baselineRoot,fromArg,capitalArg]=process.argv.slice(2);baseline(baselineRoot==='current'?null:baselineRoot);
+  const options={capital:capitalArg?Number(capitalArg):300};
+  const job=mode==='follow'?follow(input,{output,...options,...(fromArg?{from:Date.parse(fromArg)}:{})}):mode==='replay'?replay(input,options):Promise.reject(Error('Use follow or replay'));
   job.then(result=>{if(mode==='replay'&&output)fs.writeFileSync(output,JSON.stringify(result));console.log(JSON.stringify(result));}).catch(e=>{console.error(e.stack);process.exitCode=1;});}

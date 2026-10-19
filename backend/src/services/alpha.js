@@ -71,7 +71,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   Object.assign(op,{spreadPct:market.spreadPct,quoteVolume:market.quoteVolume,liquidity:market.liquidityProxy??market.quoteVolume,volatility:signalFeatures['5m'].atrPct});
   if(previous&&op.strategy==='MEAN_REVERSION'){
    const state=engine.context(symbol),candidate=state.candidate,sign=op.direction==='LONG'?1:-1;
-   if(candidate&&(signalFeatures['5m'].rsi-candidate.extremeValue)*sign<0){candidate.extremeValue=signalFeatures['5m'].rsi;candidate.extremeUpdatedAt=now;candidate.extremePrice=signalFeatures['5m'].close;op.meanReversionEvidence={...op.meanReversionEvidence,extremeRsi:candidate.extremeValue,extremePrice:candidate.extremePrice,extremeUpdatedAt:now};if(op.microEntry){op.microEntry.startedAt=now;op.microEntry.ready=false;delete op.microEntry.candle;delete op.microEntry.triggerLevel;delete op.microEntry.triggerCrossAt;}}
+   if(candidate&&(signalFeatures['5m'].rsi-candidate.extremeValue)*sign<0){candidate.extremeValue=signalFeatures['5m'].rsi;candidate.extremeUpdatedAt=now;candidate.extremePrice=signalFeatures['5m'].close;op.meanReversionEvidence={...op.meanReversionEvidence,extremeRsi:candidate.extremeValue,extremePrice:candidate.extremePrice,extremeUpdatedAt:now};}
    if(candidate){candidate.currentRequiredTrail=state.trail(candidate.extremeValue,candidate.direction,c);candidate.currentDynamicLevel=state.dynamicLevel(candidate.extremeValue,candidate.direction,c);op.meanReversionEvidence.trail=candidate.currentRequiredTrail;}
   }
   const valid=checks(op,regime,signalFeatures,policy,now);
@@ -143,8 +143,15 @@ function preview(engine,symbol,regime,f,policy){
  let proximity=0;
  for(const item of selections.filter(x=>x.eligible)){
   if(item.strategy==='TREND_PULLBACK')proximity=Math.max(proximity,clamp((1-Math.min(1,Math.abs(s.close-s.ema20)/s.atr))*45+(trace?.pullbackStartedAt?30:0)+((item.direction==='LONG'?s.higherLow:s.lowerHigh)?25:0)));
-  if(item.strategy==='BREAKOUT')proximity=Math.max(proximity,clamp((1-s.compression)*50+Math.min(25,m.atrExpansionRatio*12.5)+m.bodyToRange*25));
-  if(item.strategy==='MEAN_REVERSION')proximity=Math.max(proximity,clamp(Math.abs(m.rsi-50)*2));
+  if(item.strategy==='BREAKOUT'){
+   const edge=item.direction==='LONG'?s.rangeHigh:s.rangeLow,distance=Math.abs(m.close-edge)/Math.max(m.atr,1e-12);
+   proximity=Math.max(proximity,clamp(60*(1-Math.min(1,distance))+20*Math.max(0,1-s.compression/2)+Math.min(20,Number(m.volumePaceNormalized||0)*10)));
+  }
+  if(item.strategy==='MEAN_REVERSION'){
+   const range=require('./scalping').reversionRange(f),span=range.rangeHigh-range.rangeLow,location=(m.close-range.rangeLow)/span;
+   const edgeDistance=Math.min(Math.abs(location),Math.abs(1-location));
+   proximity=Math.max(proximity,clamp(80*(1-Math.min(1,edgeDistance/.5))+Math.min(20,Math.abs(m.rsi-50))));
+  }
  }
  return {selections,proximity};
 }

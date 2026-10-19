@@ -7,7 +7,7 @@ function range(){const f=x.frames('MEAN_REVERSION');f['5m'].relativeAtrPercentil
 test('relative-ATR MR study requires a corroborated range and never erases HIGH or authorizes ENTRY',()=>{
  const f=range(),p=x.policy(),base=service('scalping').classify(f,p),variant=study.relativeRangeRegime(f,p,base);
  assert.equal(base.volatility,'HIGH_VOLATILITY');assert.equal(variant.volatility,'HIGH_VOLATILITY');
- assert.equal(variant.relativeRangeException.eligible,true);assert.equal(service('scalping').meanReversionEligible(variant),false);
+ assert.equal(variant.relativeRangeException.eligible,true);assert.equal(service('scalping').meanReversionEligible(variant),true);
  for(const change of [f=>f['5m'].atrPct=5,f=>f['5m'].atrExpansionRatio=1.5,f=>f['15m'].closedRange.valid=false,
   f=>f['15m'].closedRange.lastCloseAt=x.now+1,f=>f['1h'].ema20Slope=.3,f=>f['4h'].directionalEfficiency=.6]){
   const bad=range();if(change.toString().includes("['4h']")){bad['4h'].ema20Slope=.3;bad['4h'].emaSeparationAtr=.5;}change(bad);
@@ -38,6 +38,17 @@ test('restart, gaps, future certificates and stale features cannot prove deterio
  assert.equal(study.continuation(state,position,{},-.3,{},f,at+180000).state.phase,'UNVERIFIED');
  f.microCandles=[1,2].map(i=>({openTime:at+i*60000,closeTime:at+(i+1)*60000,eventTime:at+999999,receivedAt:at+999999,closed:true,open:100,close:99.7}));
  assert.equal(study.continuation({...state,lastAt:at+120000},position,{},-.3,{},f,at+180000).reason,null);
+});
+
+test('OHLC continuation study excludes terminal-minute ambiguity and all post-exit prices from excursion evidence',()=>{
+ const at=x.now,op={direction:'LONG',strategy:'BREAKOUT',entryReference:100,stopPrice:99,referenceTarget:102,breakoutEvidence:{level:100}};
+ const bar=(i,low,high,close)=>({openTime:at+i*60000,open:100,low,high,close,volume:10});
+ const warmup=Array.from({length:60},(_,i)=>({openTime:at-(60-i)*300000,open:100,low:99.5,high:100.5,close:100,volume:50}));
+ const data={'1m':[bar(0,99.8,100.4,100.2),bar(1,98.8,102.5,100),bar(2,80,130,120)],'5m':warmup};
+ const result=study.continuationPath(op,data,at,15);
+ assert.equal(result.terminal.kind,'AMBIGUOUS_SAME_MINUTE');assert.equal(result.terminal.at,at+60000);
+ assert.ok(Math.abs(result.mfeR-.4)<1e-10);assert.ok(Math.abs(result.maeR-.2)<1e-10);
+ assert.equal(result.witness,null);assert.equal(result.executions,null);assert.equal(result.netPnl,null);
 });
 test('isolated research keeps the selected capital, floating drawdown and accounting separate',()=>{
  const {Session}=require('../test-support/public-market-validation.cjs'),s=new Session({capital:10000});

@@ -189,7 +189,10 @@ class PortfolioRiskEngine {
     if (!Number.isFinite(Number(opportunity.validUntil)) || opportunity.validUntil <= now) return reject('EXPIRED', 'La oportunidad venció o no tiene vencimiento válido.');
     if (opportunity.spreadPct > n(policy.maxSpreadPct)) return reject('REJECTED_SPREAD', 'Spread superior al permitido.');
     if (Math.abs(opportunity.funding) > n(policy.maxFundingAbs ?? 0.002)) return reject('REJECTED_FUNDING', 'Funding extremo.');
-    if ((opportunity.scoreExpectedRR??opportunity.expectedRR) < (policy.minRiskReward??require('./policy').defaults.minRiskReward)) return reject('REJECTED_LOW_RR', 'Relación beneficio/riesgo insuficiente.');
+    const economicRule=require('./live-fees').criterion(policy,opportunity.strategy);
+    // Risk sizes the already evaluated plan; it does not introduce another
+    // geometric quality floor. Full cost admission is checked on the final size.
+    if(economicRule.kind!=='NET_GAIN_LOSS'&&(opportunity.scoreExpectedRR??opportunity.expectedRR) < (policy.minRiskReward??require('./policy').defaults.minRiskReward)) return reject('REJECTED_LOW_RR', 'Relación beneficio/riesgo insuficiente.');
     const stopPct = Math.abs(opportunity.entryReference - opportunity.invalidationPrice) / opportunity.entryReference;
     if (![opportunity.entryReference, opportunity.invalidationPrice, portfolio.riskBasis, policy.maxLeverage].every(v => Number.isFinite(Number(v)) && Number(v) > 0) || !Number.isInteger(Number(policy.maxLeverage)) || !Number.isFinite(Number(opportunity.expectedRR))) return reject('REJECTED_RISK', 'Entradas de sizing inválidas.');
     if (![portfolio.freeCapital, portfolio.capital].every(v => v != null && Number.isFinite(Number(v)) && Number(v) >= 0)) return reject('REJECTED_RISK', 'Capital de sizing ausente o inválido.');
@@ -377,7 +380,14 @@ class PortfolioRiskEngine {
     const freeAfterFill = Math.max(0, Math.min(n(portfolio.freeCapital) - equityDebit, capitalAfterFill - n(portfolio.usedMargin)));
     const exposure = this.exposure(candidate, policy, portfolio, positions, featureMap);
     const violations = [];
-    if (!(target > 0) || (candidate.direction === 'LONG' ? target <= n(fillPrice) : target >= n(fillPrice)) || !Number.isFinite(actualRR) || actualRR < (policy.minRiskReward??require('./policy').defaults.minRiskReward)) violations.push('INVALID_TARGET_OR_RR');
+    const economicRule=require('./live-fees').criterion(policy,candidate.strategy);
+    // The common pre-POST authority admits W/L on the final projected size.
+    // Once filled, W/L deterioration is diagnostic, not an automatic financial
+    // liquidation. Stop side, target side and all monetary caps remain hard.
+    const economicValid=economicRule.kind==='NET_GAIN_LOSS'
+      ? actualRR>0
+      : actualRR >= (policy.minRiskReward??require('./policy').defaults.minRiskReward);
+    if (!(target > 0) || (candidate.direction === 'LONG' ? target <= n(fillPrice) : target >= n(fillPrice)) || !Number.isFinite(actualRR) || !economicValid) violations.push('INVALID_TARGET_OR_RR');
     if (actualStopPct < 0.001 || actualStopPct > 0.15) violations.push('INVALID_STOP_DISTANCE');
     if (portfolio.state === 'RISK_LOCKED') violations.push('RISK_LOCKED');
     const requestedRiskUsd = plan?.sizing?.requestedRiskUsd;

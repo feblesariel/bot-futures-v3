@@ -42,7 +42,7 @@ for(const side of ['LONG','SHORT'])test(`${side}: the builder rejects a first ob
 });
 for(const side of ['LONG','SHORT'])for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION'])test(`${strategy} ${side}: production construction freezes the nearer structural objective and original range`,()=>{
  const f=x.frames(strategy,side),p=x.policy(),engine=new(service('strategies').StrategyEngine)(),sign=side==='LONG'?1:-1,symbol='STRUCTUREUSDT';
- let target=f['5m'].close+sign*(strategy==='MEAN_REVERSION'?1.3:1.5);
+ let target=f['5m'].close+sign*(strategy==='MEAN_REVERSION'?1.3:1.3);
  f['5mClosed'].structuralReferences=[reference(sign>0?'RESISTANCE':'SUPPORT',target)];
  if(strategy==='TREND_PULLBACK'){
   Object.assign(f['5mClosed'].local,{impulseLongAtr:3,impulseShortAtr:3});
@@ -82,12 +82,12 @@ test('a new significant obstacle blocks admission without moving an existing tar
  const r=s.checks(op,s.classify(f,p),f,p,at,alpha.triggerVolume(f,p.strategyPolicies.BREAKOUT,at));
  assert.ok(r.reasons.includes('STRUCTURAL_TARGET_OBSTRUCTED'));assert.equal(service('opportunity-lifecycle').localTransient(r.reasons,op),true);assert.equal(JSON.stringify(op),before);
 });
-test('net gain/net stop loss and equilibrium probability are additional metrics, not a changed admission threshold',()=>{
+test('net gain/net stop loss and equilibrium probability are the single cost-inclusive admission criterion',()=>{
  for(const side of ['LONG','SHORT']){
   const {op,p}=x.opportunity('TREND_PULLBACK',side),api=service('live-fees'),r=api.economicViability(op,p,{quantity:3,fillPrice:op.entryReference}),e=r.evidence,n=e.netOutcomes;
   assert.equal(e.minRiskReward,1.5);assert.ok(n.estimatedNetStopLossUsd>e.initialRiskUsd);assert.equal(n.estimatedNetTargetGainUsd,e.expectedNetTargetProfitUsd);
   assert.ok(Math.abs(n.netGainLossRatio-e.expectedNetTargetR/(-e.exitPlan.stopScenarioNetR))<1e-10);
-  assert.ok(Math.abs(n.breakEvenWinRatePct-100/(1+n.netGainLossRatio))<1e-10);assert.equal(n.admissionCriterionChanged,false);
+  assert.ok(Math.abs(n.breakEvenWinRatePct-100/(1+n.netGainLossRatio))<1e-10);assert.equal(e.admissionCriterion.kind,'NET_GAIN_LOSS');
   for(const stress of n.sensitivity){assert.ok(stress.estimatedNetTargetGainUsd<n.estimatedNetTargetGainUsd);assert.ok(stress.estimatedNetStopLossUsd>n.estimatedNetStopLossUsd);assert.ok(stress.breakEvenWinRatePct>n.breakEvenWinRatePct);}
   const partial=structuredClone(p);Object.assign(partial.strategyPolicies.TREND_PULLBACK,{partialAtR:.8,partialFraction:.33});
   assert.ok(api.economicViability(op,partial,{quantity:3,fillPrice:op.entryReference}).evidence.netOutcomes.estimatedNetTargetGainUsd<n.estimatedNetTargetGainUsd);

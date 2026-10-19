@@ -480,7 +480,7 @@ export function FuturesSettings({ connections }) {
               description={policy.enabled ? "Habilitada" : "Desactivada"}
               key={name}
             >
-              {strategySections.map(([section, include]) => <section className="strategy-parameter-section" key={section}><h3>{section}</h3>{section === "Confirmación" && <p className="muted">{strategyFlowHelp[name]}</p>}{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Target: punto medio del rango, limitado por el primer nivel significativo anterior. Se exige R:R bruto y neto mínimo de 1,5.</p>}<div className="form-grid">
+              {strategySections.map(([section, include]) => <section className="strategy-parameter-section" key={section}><h3>{section}</h3>{section === "Confirmación" && <p className="muted">{strategyFlowHelp[name]}</p>}{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Target: punto medio del rango, limitado por el primer nivel significativo anterior. La ganancia neta prevista debe superar 1,20 veces la pérdida neta estimada al stop, con costos incluidos.</p>}<div className="form-grid">
                 {strategyEntries(name, policy, include)
                   .map(([key, value]) => (
                     <PolicyField
@@ -495,7 +495,7 @@ export function FuturesSettings({ connections }) {
                       }
                       defaults={strategicDefaults.strategyPolicies[name][key]}
                       meta={strategyField(key, value, name)}
-                      limits={{...c.strategyLimits?.[key],...(policy.maxHoldingMinutes&&key==="minPullbackDurationSeconds"?{min:30}:{}),...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),}}
+                      limits={{...c.strategyLimits?.[key],...(policy.maxHoldingMinutes&&key==="minPullbackDurationSeconds"?{min:0}:{}),...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),}}
                       values={policy}
                       disabled={disabled || strategyField(key, value, name).readOnly}
                     />

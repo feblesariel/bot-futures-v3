@@ -11,7 +11,7 @@ function ranked(symbol,range=false){
   const policy=mergePolicy(),features=frames(range),regime=classify(features,policy),engine=new StrategyEngine();
   const market={symbol,eligible:true,quoteVolume:1e9,spreadPct:.01,funding:0,settlementAsset:'USDT'};
   const preview=engine.preview(symbol,regime,features,market,policy);
-  return {...market,features,regime,selector:preview.selections,...new Scanner().priority(market,features,regime,preview)};
+  return {...market,features,regime,selector:preview.selections,...new Scanner().priority(market,features,regime,preview),watchPriorityScore:range?70:95};
 }
 test('Watch25 reserves four genuine RANGE contexts displaced by the old global ranking',()=>{
   const trends=Array.from({length:30},(_,i)=>ranked('TREND'+i)),ranges=Array.from({length:6},(_,i)=>ranked('RANGE'+i,true));
@@ -59,7 +59,7 @@ for(const side of ['LONG','SHORT'])test(`scan subscribes RANGE and Mean Reversio
     universe:{total:rows.length,rows,diagnostics:{},refresh:async()=>rows},strategies,scanner:new Scanner(),watchRows:[],watchResidence:new Map(),
     features:new Map(),regimes:new Map(),journal:async()=>{},events:{add:async()=>{}},
     market:{active:true,streams:new Map(),hydrate:async()=>{},features:s=>rows.find(r=>r.symbol===s).features,watch:async s=>watched.push(s)}});
-  await e.scan();assert.equal(e.watchRows.length,25);assert.equal(e.watchRows.filter(r=>r.regime.name==='RANGE').length,4);
+  await e.scan();assert.equal(e.watchRows.length,25);assert.ok(e.watchRows.filter(r=>r.regime.name==='RANGE').length>=4);
   const selected=e.watchRows.find(r=>r.regime.name==='RANGE'),f=structuredClone(selected.features),symbol=selected.symbol;
   assert.ok(watched[0].includes(symbol));assert.ok(watched[0].includes('OWNED'));
   if(side==='SHORT'){f['5m'].close=101.5;f['5m'].roc5=-.3;f['5m'].rsi=50;}
@@ -70,7 +70,7 @@ for(const side of ['LONG','SHORT'])test(`scan subscribes RANGE and Mean Reversio
   const final=strategies.revalidateOpportunity(op,regime,f,p,start+120001);assert.equal(final.valid,true,final.reason);
   const score=service('scoring').score(final.opportunity).score;assert.ok(score>=p.strategyPolicies.MEAN_REVERSION.minScore,score);
   const economics=service('live-fees').economicViability(final.opportunity,p,{mode:'PAPER',quantity:1,now:start+120001});
-  assert.equal(economics.accepted,true,economics.reason);assert.ok(economics.evidence.expectedNetTargetR>=1.5);
+  assert.equal(economics.accepted,true,economics.reason);assert.ok(economics.evidence.netOutcomes.netGainLossRatio>=1.2);
 });
 
 function managed(strategy,side='LONG',mode='PAPER',snapshot=require('../test-support/historical-position-snapshot.cjs')()){

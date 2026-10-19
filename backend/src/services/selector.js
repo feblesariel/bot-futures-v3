@@ -5,7 +5,7 @@ class StrategySelector{
     const high=regime.volatility==='HIGH_VOLATILITY',direction=regime.name==='TREND_UP'?'LONG':regime.name==='TREND_DOWN'?'SHORT':null;
     const context=direction&&features?require('./regime').directionalContext(features,policy,direction,regime.frozenBreakout):null,compatible=Boolean(direction&&(!context||context.valid));
     const range=require('./scalping').meanReversionEligible(regime);
-    add('MEAN_REVERSION',Boolean(p.MEAN_REVERSION?.enabled&&range),null,high?'HIGH_VOLATILITY: Mean Reversion bloqueada.':range?'Rango verificado compatible con reversión; requiere agotamiento y trigger.':'Deshabilitada sin rango verificado o ante expansión peligrosa.',regime.rangeContext?.valid?regime.rangeContext.quality:range?regime.confidence:0);
+    add('MEAN_REVERSION',Boolean(p.MEAN_REVERSION?.enabled&&range),null,range?'Rango corroborado; requiere rechazo cerrado, precio posterior y economics.':high?'Volatilidad sin rango seguro corroborado.':'Sin rango corroborado o con expansión peligrosa.',regime.rangeContext?.valid?regime.rangeContext.quality:range?regime.confidence:0);
     add('TREND_PULLBACK',Boolean(p.TREND_PULLBACK?.enabled&&compatible),direction,!compatible?(context?.code||'Requiere contexto direccional válido.'):'Dirección local válida; requiere impulso, corrección y estructura.',direction?regime.confidence:0);
     add('BREAKOUT',Boolean(p.BREAKOUT?.enabled&&compatible),direction,!compatible?(context?.code||'Sin dirección principal para validar la ruptura.'):'Puede vigilar ruptura a favor de la tendencia.',direction?regime.confidence:0);
     return result;

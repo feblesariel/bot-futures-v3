@@ -142,7 +142,7 @@ require('./helpers').runIsolatedSuites({
         if (name === "./services/dashboard")
           return require("../src/services/dashboard");
         if (name === "./services/product") return { PRODUCT_DISPLAY_NAME: "Test" };
-        if (['./services/policy', './services/policy-context', './services/risk-profiles','./services/credential-status','./services/policy-validation','./services/strategy-policy-update','./services/scalping'].includes(name))
+        if (['./services/policy', './services/policy-context', './services/risk-profiles','./services/credential-status','./services/policy-validation','./services/strategy-policy-update','./services/scalping','./services/live-fees'].includes(name))
           return require('../src/' + name.slice(2));
         if (
           [
@@ -203,7 +203,7 @@ require('./helpers').runIsolatedSuites({
         assert.equal(futures.revision, 3);
         const {factoryPolicy,mergePolicy,policyFingerprint}=require('../src/services/policy'),factory=factoryPolicy();
         const settingsPatch={marginReservePct:factory.marginReservePct,positionMarginTargetPct:factory.positionMarginTargetPct,topN:100,watchN:25,strategyPolicies:{...factory.strategyPolicies,TREND_PULLBACK:{...factory.strategyPolicies.TREND_PULLBACK,minScore:61}}};
-        for(const state of ['RUNNING','DEGRADED']){futures.state=state;const denied=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:settingsPatch})});assert.equal(denied.status,409);assert.equal(futures.policy.strategyPolicies.TREND_PULLBACK.minScore,58);}
+        for(const state of ['RUNNING','DEGRADED']){futures.state=state;const denied=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:settingsPatch})});assert.equal(denied.status,409);assert.equal(futures.policy.strategyPolicies.TREND_PULLBACK.minScore,52);}
         futures.state='STOPPED';const beforePolicy=structuredClone(futures.policy);
         const upgraded=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:settingsPatch})});assert.equal(upgraded.status,200);const savedPolicy=(await upgraded.json()).policy;
         assert.equal(savedPolicy.policyFingerprint,policyFingerprint(savedPolicy));assert.deepEqual(mergePolicy(JSON.parse(JSON.stringify(futures.policy))),savedPolicy);
@@ -213,7 +213,7 @@ require('./helpers').runIsolatedSuites({
           assert.equal(futures.policy.topN,100);assert.equal(futures.policy.watchN,25);
         }
         for(const key of ['allocatedCapital','riskProfile','maxRiskPerTradePct','maxLeverage','maxOpenPositions','maxTotalOpenRiskPct','maxDailyLossPct','maxWeeklyLossPct','maxDrawdownPct','minimumSampleSize','learningWindowTrades','learningHalfLifeDays'])assert.equal(savedPolicy[key],beforePolicy[key],key);
-        assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,61);assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,8);assert.equal(futures.paperBalance,1000);
+        assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,61);assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,12);assert.equal(futures.paperBalance,1000);
         // Exercise the UI mapping through the real config route; persistence is synthetic.
         const settingsSource=fs.readFileSync(path.resolve(__dirname,'../../frontend/src/settings-schema.js'),'utf8');
         const {policyPatch}=await import(`data:text/javascript;base64,${Buffer.from(settingsSource).toString('base64')}`);
@@ -692,7 +692,7 @@ require('./helpers').runIsolatedSuites({
       assert.equal(marketCounters(engine).activeWatch,1);
     });
     test('opportunity presentation translates historical reasons and uses a canonical state label', () => {
-      const op={localSetup:{model:require('../src/services/scalping').MODEL},id:1,status:'REJECTED_SETUP_NO_LONGER_VALID',strategy:'TREND_PULLBACK',decisionHistory:{terminal:{reason:'Volume pace insuficiente o todavía no fiable.'}}};
+      const op={localSetup:{model:require('../src/services/scalping').MODEL,entryPlanVersion:require('../src/services/entry-window').VERSION},id:1,status:'REJECTED_SETUP_NO_LONGER_VALID',strategy:'TREND_PULLBACK',decisionHistory:{terminal:{reason:'Volume pace insuficiente o todavía no fiable.'}}};
       assert.equal(summary(op).statusLabel,'Confirmación perdida');
       const view=detail(op);
       assert.equal(view.conclusion,'No se abrió una posición porque la señal dejó de cumplir sus condiciones de confirmación.');
@@ -731,7 +731,7 @@ require('./helpers').runIsolatedSuites({
       assert.equal(watchVolatility(engine,now).highVolatilityWatchCount,0,'no second volatility definition from trend name');
     });
 
-    test('opportunity detail exposes stored exchange tick and participation without changing levels',()=>{const op={localSetup:{model:require('../src/services/scalping').MODEL},id:99,status:'DETECTED',symbol:'ZECUSDT',strategy:'TREND_PULLBACK',direction:'LONG',entryReference:1307.94,stopPrice:1290,targetPrice:1340,features:{exchangeFilters:[{filterType:'PRICE_FILTER',tickSize:'0.01'}],'5m':{volumePaceNormalized:.83},viabilityEvidence:{setup:{ema20Slope15m:1,structureUnambiguous:true}},economicViability:{expectedNetTargetR:1.8}}};const result=detail(op);assert.equal(result.tickSize,'0.01');assert.equal(result.participation,.83);assert.equal(result.tradePlan.entry,1307.94);assert.deepEqual(result.technical.viabilityEvidence,op.features.viabilityEvidence);assert.deepEqual(result.technical.economicViability,op.features.economicViability);});
+    test('opportunity detail exposes stored exchange tick and participation without changing levels',()=>{const op={localSetup:{model:require('../src/services/scalping').MODEL,entryPlanVersion:require('../src/services/entry-window').VERSION},id:99,status:'DETECTED',symbol:'ZECUSDT',strategy:'TREND_PULLBACK',direction:'LONG',entryReference:1307.94,stopPrice:1290,targetPrice:1340,features:{exchangeFilters:[{filterType:'PRICE_FILTER',tickSize:'0.01'}],'5m':{volumePaceNormalized:.83},viabilityEvidence:{setup:{ema20Slope15m:1,structureUnambiguous:true}},economicViability:{expectedNetTargetR:1.8}}};const result=detail(op);assert.equal(result.tickSize,'0.01');assert.equal(result.participation,.83);assert.equal(result.tradePlan.entry,1307.94);assert.deepEqual(result.technical.viabilityEvidence,op.features.viabilityEvidence);assert.deepEqual(result.technical.economicViability,op.features.economicViability);});
 
   },
 });

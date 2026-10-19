@@ -7,7 +7,7 @@ function frames(strategy='TREND_PULLBACK',side='LONG',at=now){
   atr:1,atrPct:1,rsi:58,roc5:.5,volumeRatio:1,volumeRatioRaw:1,volumePaceNormalized:1,volumePaceReliable:true,averageVolume:100,
   openTime:at-180000,lastUpdated:at,observedAt:at,relativeAtrPercentile:50,rangeHigh:103,rangeLow:97,recentLow:99.8,recentHigh:102,higherLow:false,lowerHigh:false,compression:.7,atrExpansionRatio:1.2,bodyToRange:.7,closeLocation:.8};
  const f=Object.fromEntries(['1h','4h','15m','5m','5mClosed'].map(k=>[k,{...x}]));
- const local={rangeHigh:102,rangeLow:98,swingLow:99.8,swingHigh:102,higherLow:true,lowerHigh:false,efficiency:.6,compression:.7,impulseLongAtr:2,impulseShortAtr:2,lastCloseAt:at-180000};
+ const local={rangeHigh:102,rangeLow:98,swingLow:99.8,swingHigh:102,higherLow:true,lowerHigh:false,efficiency:.6,compression:.7,upperTouches:3,lowerTouches:3,impulseLongAtr:2,impulseShortAtr:2,lastCloseAt:at-180000};
  f['5mClosed'].local={...local};f['5m'].local={...local};
  if(strategy==='BREAKOUT'){f['5mClosed'].local.rangeHigh=100.1;f['5m'].local.rangeHigh=100.1;}
  if(strategy==='MEAN_REVERSION'){
@@ -28,15 +28,15 @@ function certificate(f,at=now,side='LONG',level){
  const long=side==='LONG',price=level??f['5m'].close-(long?.1:-.1),sign=long?1:-1;
  const open=price-sign*.25,close=price-sign*.05,high=long?price:open+.05,low=long?open-.05:price;
  const candle={openTime:at-120000,closeTime:at-60000,eventTime:at-59999,receivedAt:at-59990,closed:true,open,close,high,low,volume:30};
- f.microCandles.push(candle);return candle;
+ const previous={...candle,openTime:candle.openTime-60000,closeTime:candle.openTime,eventTime:candle.openTime,receivedAt:candle.openTime,open:open-sign*.1,close:open,high:Math.max(open,open-sign*.1)+.01,low:Math.min(open,open-sign*.1)-.01};f.microCandles=f.microCandles.filter(c=>c.openTime!==previous.openTime&&c.openTime!==candle.openTime);f.microCandles.push(previous,candle);return candle;
 }
 function opportunity(strategy='TREND_PULLBACK',side='LONG',at=now){
  const p=policy(),f=frames(strategy,side,at),sign=side==='LONG'?1:-1,entry=f['5m'].close;
  const anchor=strategy==='MEAN_REVERSION'?(side==='LONG'?98.1:101.9):strategy==='BREAKOUT'?(side==='LONG'?100.1:99.9):(side==='LONG'?99.8:100.2);
- const stop=anchor-sign*.15,target=strategy==='MEAN_REVERSION'?100:entry+sign*p.strategyPolicies[strategy].targetR*Math.abs(entry-stop),regime=require('../src/services/regime').classify(f,p);
+ const stop=anchor-sign*(strategy==='MEAN_REVERSION'?.25:.6),target=strategy==='MEAN_REVERSION'?100:entry+sign*p.strategyPolicies[strategy].targetR*Math.abs(entry-stop),regime=require('../src/services/regime').classify(f,p);
  const op=require('../src/services/strategies').opportunity({symbol:'TESTUSDT',strategy,direction:side,regime,features:f,market,entry,stop,target,policy:p,now:at-180000});
  const l=f['5mClosed'].local;
- Object.assign(op,{regime:regime.name,localSetup:{model:scalp.MODEL,invalidationLevel:anchor,rangeLow:l.rangeLow,rangeHigh:l.rangeHigh,structureSource:'CLOSED_5M_SWING'},referenceTarget:target,
+ Object.assign(op,{regime:regime.name,localSetup:{model:scalp.MODEL,atr5m:1,entryPlanVersion:require('../src/services/entry-window').VERSION,invalidationLevel:anchor,rangeLow:l.rangeLow,rangeHigh:l.rangeHigh,structureSource:'CLOSED_5M_SWING'},referenceTarget:target,
   setupTrace:strategy==='TREND_PULLBACK'?{recoveryEventAt:at-180000,pullbackStartedAt:at-300000,pullbackDurationMs:120000,maxPullbackDepth:.7}:undefined,
   meanReversionEvidence:strategy==='MEAN_REVERSION'?{at:at-180000,extremePrice:entry,extremeRsi:side==='LONG'?28:72}:undefined,
   breakoutEvidence:strategy==='BREAKOUT'?{level:anchor,rangeLow:l.rangeLow,rangeHigh:l.rangeHigh,compression:l.compression}:undefined});

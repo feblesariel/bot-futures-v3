@@ -17,7 +17,10 @@ class PullbackTrace {
     const adverse = long ? price < state.localExtreme : price > state.localExtreme;
     if (adverse && previous && !state.pullbackStartedAt) { state.pullbackStartedAt = now; state.localHighLowBeforePullback = state.localExtreme; }
     state.localExtreme = long ? Math.max(state.localExtreme, price) : Math.min(state.localExtreme, price);
-    if (state.pullbackStartedAt) state.maxPullbackDepth = Math.max(state.maxPullbackDepth, (state.localHighLowBeforePullback-price)*(long?1:-1), 0);
+    if (state.pullbackStartedAt) {
+      const depth=(state.localHighLowBeforePullback-price)*(long?1:-1);
+      if(depth>state.maxPullbackDepth){state.maxPullbackDepth=depth;state.correctionObservedAt=now;}
+    }
     const signedDistance = (s.close - s.ema20) / Math.max(s.atr, 1e-12);
     const sample = { at: now, candleTime: m.openTime, price, distanceEma20Atr: signedDistance, rsi: m.rsi, roc5: m.roc5, volumeRatio: m.volumeRatio, averageVolume: m.averageVolume, higherLow: Boolean(s.higherLow), lowerHigh: Boolean(s.lowerHigh), nearEma: near };
     if (previous && previous.distanceEma20Atr * signedDistance <= 0) state.ema20CrossedAt = now;

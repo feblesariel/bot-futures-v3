@@ -9,7 +9,7 @@ require('./helpers').runIsolatedSuites({
       cfg.liveEnabled=true;cfg.databaseLeaseReady=true;
       const bot=row({policy:require('./helpers').currentPolicy(),mode:'LIVE',state:'RUNNING',settlementAsset:'USDT',revision:1}),events=[],orders=[],positions=[],posts=[],lookup=[];
       const now=Date.now(),fresh=new Map(['ACEUSDT','BTCUSDT','ETHUSDT'].map(s=>[s,now])),revisions=new Map(),frames=new Map();
-      const op={localSetup:{model:require('../src/services/scalping').MODEL},id:'op1',symbol:'ACEUSDT',strategy:'TEST',direction:'LONG',entryReference:2,stopPrice:1.9,targetCandidates:[2.2],
+      const op={localSetup:{model:require('../src/services/scalping').MODEL},id:'op1',symbol:'ACEUSDT',strategy:'BREAKOUT',regimeConfidence:80,setupQuality:80,structureQuality:80,momentumQuality:80,liquidityQuality:80,volumeQuality:80,volatilitySuitability:80,expectedRR:2,spreadPct:.01,quoteVolume:1e9,volatility:1,direction:'LONG',entryReference:2,stopPrice:1.9,targetCandidates:[2.2],
         validUntil:now+60000,settlementAsset:'USDT',executionLiquidity:{accepted:true,at:now,worstPrice:2,maxSlippagePct:.1,quantity:2}};
       const plan={accepted:true,quantity:2,leverage:5,margin:.8,notional:4,riskUsd:.2};
       let risk=true,persisted=row({id:42,status:'READY'}),mutation=()=>{},transportMutation=()=>{},postFailure=null;
@@ -145,10 +145,10 @@ require('./helpers').runIsolatedSuites({
     for(const direction of ['LONG','SHORT'])test(`final liquidity economic deterioration ${direction}: ZERO POST, no exposure and costs persisted`,async t=>{
       const f=fixture(t),sign=direction==='LONG'?1:-1;
       Object.assign(f.op,{direction,entryReference:100,stopPrice:100-sign*2,targetCandidates:[100+sign*4],executionLiquidity:{accepted:true,at:Date.now(),expectedPrice:100,worstPrice:100,maxSlippagePct:1,source:'PUBLIC_DEPTH_20',quantity:2}});
-      f.mutate(()=>{f.op.executionLiquidity.expectedPrice=100+sign*.37;});
+      f.mutate(()=>{f.op.executionLiquidity.expectedPrice=100+sign*.6;});
       await assert.rejects(f.open(),{postNotSent:true,admissionReason:'NET_RISK_REWARD_INSUFFICIENT'});
       assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');assert.equal(f.positions[0].status,'ENTRY_FAILED');assert.equal(f.positions[0].remainingQuantity,0);
-      assert.ok(f.positions[0].thesis.economicViability.expectedNetTargetR<1.5);
+      assert.ok(f.positions[0].thesis.economicViability.netOutcomes.netGainLossRatio<1.3);
     });
     for(const direction of ['LONG','SHORT'])test(`local slope ${direction} changes after preparation: ZERO POST with gate reason`,async t=>{
       const f=fixture(t),sign=direction==='LONG'?1:-1;let slope=sign;
@@ -227,8 +227,8 @@ require('./helpers').runIsolatedSuites({
       f.transportMutate(()=>{f.plan.quantity=1.4;});
       await assert.rejects(f.open(),{postNotSent:true,admissionReason:reason});assert.equal(f.posts.length,0);assert.equal(f.orders[0].status,'NOT_SENT');
     });
-    test('downsizing still rechecks net economics and rejects below 1.5R with ZERO POST',async t=>{
-      const f=fixture(t);f.transportMutate(()=>{f.plan.quantity=1.98;f.op.executionLiquidity.expectedPrice=2.019;});
+    test('downsizing still rechecks net economics and rejects insufficient net gain/loss with ZERO POST',async t=>{
+      const f=fixture(t);f.transportMutate(()=>{f.plan.quantity=1.98;f.op.executionLiquidity.expectedPrice=2.03;});
       await assert.rejects(f.open(),{postNotSent:true,admissionReason:'NET_RISK_REWARD_INSUFFICIENT'});assert.equal(f.posts.length,0);
     });
     test('a further downsize during durable handoff is persisted again before releasing one POST',async t=>{
@@ -380,7 +380,7 @@ require('./helpers').runIsolatedSuites({
       resetModels({Position:{async count({where}){await gate;return positions.filter(p=>!where.symbol || where.symbol===p.symbol).length;},async create(values){const p=row({id:positions.length+1,...values});positions.push(p);return p;}},Configuration:{async findOne(){return {paperGeneration:1};}}});
       const execution=new Execution(noNetwork,events,telegram);
       execution.openPaper=async p=>p.update({status:'OPEN_PROTECTED'});
-      const policy=mergePolicy({maxOpenPositions:1}),op={localSetup:{model:require('../src/services/scalping').MODEL},symbol:'FIRSTUSDT',settlementAsset:'USDT',direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104],funding:0},plan={quantity:1,notional:100,margin:100,leverage:1,riskUsd:2};
+      const policy=mergePolicy({maxOpenPositions:1}),op={strategy:'BREAKOUT',localSetup:{model:require('../src/services/scalping').MODEL},symbol:'FIRSTUSDT',settlementAsset:'USDT',direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104],funding:0},plan={quantity:1,notional:100,margin:100,leverage:1,riskUsd:2};
       const first=execution.open(op,plan,policy,'PAPER',{tick:'0.00000001',step:'0.001'});
       await assert.rejects(execution.open({localSetup:{model:require('../src/services/scalping').MODEL},...op,symbol:'SECONDUSDT'},plan,policy,'PAPER',{}),{code:'EXECUTION_LOCKED'});
       release();await first;assert.equal(positions.length,1);
@@ -411,7 +411,7 @@ require('./helpers').runIsolatedSuites({
       let balance=1000,lockedReads=0,id=0;const orders=[],positions=[];
       resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{async findOne(options){assert.equal(options.lock,'UPDATE');lockedReads++;return {mode:'PAPER',state:'RUNNING',paperBalance:balance,async update(next){balance=next.paperBalance;}};}},
         Position:{findByPk:async id=>positions.find(p=>p.id===id)},Order:{create:async v=>{const o=row({id:++id,...v});orders.push(o);return o;},findOne:async({where})=>orders.find(o=>o.clientOrderId===where.clientOrderId)},Fill:{async create(){}}});
-      const execution=new Execution(noNetwork,events,telegram),policy=mergePolicy({paperFeePct:.04,paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0}),plan={quantity:1,leverage:1},op={localSetup:{model:require('../src/services/scalping').MODEL},direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104]};
+      const execution=new Execution(noNetwork,events,telegram),policy=mergePolicy({paperFeePct:.04,paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0}),plan={quantity:1,leverage:1},op={strategy:'BREAKOUT',localSetup:{model:require('../src/services/scalping').MODEL},direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[104]};
       execution.entryAdmission=async()=>Object.assign(()=>({}),{prepare:async()=>{}});
       for(const id of [1,2])positions.push(row({id,managedByBot:true,status:'PENDING_ENTRY',symbol:'TEST'+id,settlementAsset:'USDT',thesis:{}}));
       await Promise.all(positions.map(p=>execution.openPaper(p,op,plan,policy)));

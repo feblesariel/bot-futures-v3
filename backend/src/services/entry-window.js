@@ -2,11 +2,12 @@
 // no IO, quantity search, stop adjustment or target search.
 const fees = require('./live-fees');
 const costs = require('./paper-costs');
-const VERSION = 'STRUCTURAL_COST_ENTRY_WINDOW_V2';
+const VERSION = 'STRUCTURAL_NET_OUTCOME_WINDOW_V3';
 
 function boundary(op, state = op.microEntry || {}) {
-  const milestone = op.strategy === 'TREND_PULLBACK' ? op.setupTrace?.recoveryEventAt :
-    op.strategy === 'MEAN_REVERSION' ? op.meanReversionEvidence?.at : op.timestamp;
+  const milestone = op.strategy === 'TREND_PULLBACK' ? (op.setupTrace?.correctionObservedAt??op.setupTrace?.recoveryEventAt) :
+    op.strategy === 'MEAN_REVERSION' ? op.meanReversionEvidence?.at :
+      Number.isFinite(op.breakoutEvidence?.rangeKnownAt)&&op.breakoutEvidence.rangeKnownAt<=op.timestamp?op.breakoutEvidence.rangeKnownAt:op.timestamp;
   return { after: Math.max(Number(milestone || 0), state.startedAt || 0, state.retestAt || 0, state.rearmAt || 0),
     closeAfter: true, openAfter: state.rearmAt || 0,
     structureClosedAt: op.strategy === 'TREND_PULLBACK' ? Number(op.localSetup?.structureClosedAt || 0) : 0,
@@ -17,7 +18,8 @@ function solve(op, features, policy, now, options = {}) {
   const rules = policy.strategyPolicies?.[op.strategy], sign = op.direction === 'LONG' ? 1 : op.direction === 'SHORT' ? -1 : 0;
   const frame = features?.['5m'], atr = Number(frame?.atr), stop = Number(op.stopPrice), target = Number(op.referenceTarget ?? op.targetCandidates?.[0]);
   const reference = Number(options.referencePrice ?? frame?.close ?? op.entryReference);
-  const minimum = Number(policy.minRiskReward), netMinimum = options.analysisNetMinimum ?? minimum;
+  const rule=fees.criterion(policy,op.strategy), outcomeCriterion=rule.kind==='NET_GAIN_LOSS';
+  const minimum = Number(policy.minRiskReward), netMinimum = options.analysisNetMinimum ?? rule.minimum;
   const invalid = reason => ({ version: VERSION, at: now, status: 'INCOMPLETE', reason, nonempty: false, current: false, admission: false });
   if (!sign || !rules || ![atr, stop, target, reference, minimum, netMinimum].every(v => Number.isFinite(v) && v > 0) || minimum < 1.5)
     return invalid('ENTRY_WINDOW_INPUT_INVALID');
@@ -49,8 +51,13 @@ function solve(op, features, policy, now, options = {}) {
   constrain('SCALP_STOP_BELOW_FINANCIAL_MINIMUM', sign - .001, -sign * stop);
   constrain('ENTRY_WINDOW_FINANCIAL_STOP_MAXIMUM', .15 - sign, sign * stop);
   constrain('SCALP_TARGET_TOO_DISTANT', sign, maxTarget * atr - sign * target);
-  constrain('SCALP_GEOMETRY_INVALID', coefficients.grossA - minimum * sign, coefficients.grossB + minimum * sign * stop);
-  constrain('ENTRY_WINDOW_NET_INSUFFICIENT', coefficients.netA - netMinimum * sign, coefficients.netB + netMinimum * sign * stop);
+  const loss=fees.outcomeCoefficients(sign,stop,rate,exitRate);
+  if(outcomeCriterion){
+    constrain('ENTRY_WINDOW_NET_INSUFFICIENT',coefficients.netA-netMinimum*loss.lossA,coefficients.netB-netMinimum*loss.lossB);
+  }else{
+    constrain('SCALP_GEOMETRY_INVALID', coefficients.grossA - minimum * sign, coefficients.grossB + minimum * sign * stop);
+    constrain('ENTRY_WINDOW_NET_INSUFFICIENT', coefficients.netA - netMinimum * sign, coefficients.netB + netMinimum * sign * stop);
+  }
   const recovery=require('./structural-references').recoveryBoundary(op);
   if(recovery)constrain('PULLBACK_ENTRY_OUTSIDE_RECOVERY',sign,-sign*recovery.price);
   if (coefficients.fraction > 0)
@@ -74,6 +81,8 @@ function solve(op, features, policy, now, options = {}) {
   const risk = (price - stop) * sign;
   const grossR = (coefficients.grossA * price + coefficients.grossB) / risk;
   const netR = (coefficients.netA * price + coefficients.netB) / risk;
+  const netLoss=loss.lossA*price+loss.lossB,netGain=coefficients.netA*price+coefficients.netB;
+  const netGainLossRatio=netGain/netLoss;
   const violations = [...new Set(constraints.filter(c => c.a * price + c.b < 0).map(c => c.code))];
   if(Number.isFinite(op.timestamp)&&op.timestamp>now)violations.push('ENTRY_WINDOW_FUTURE_EPISODE');
   if(Number.isFinite(op.validUntil)&&now>=op.validUntil)violations.push('ENTRY_WINDOW_EPISODE_EXPIRED');
@@ -81,15 +90,16 @@ function solve(op, features, policy, now, options = {}) {
   if(recovery&&(price-recovery.price)*sign<=0)violations.push('PULLBACK_ENTRY_OUTSIDE_RECOVERY');
   if ((target - price) * sign <= 0) violations.unshift('ENTRY_WINDOW_TARGET_PRICE_INVALID');
   if (!(reference > 0 && price > 0 && risk > 0) || ![grossR, netR].every(Number.isFinite)) violations.push('ENTRY_WINDOW_INPUT_INVALID');
-  if (grossR < minimum && !violations.includes('SCALP_GEOMETRY_INVALID')) violations.push('SCALP_GEOMETRY_INVALID');
-  if (netR < netMinimum && !violations.includes('ENTRY_WINDOW_NET_INSUFFICIENT')) violations.push('ENTRY_WINDOW_NET_INSUFFICIENT');
+  if (!outcomeCriterion&&grossR < minimum && !violations.includes('SCALP_GEOMETRY_INVALID')) violations.push('SCALP_GEOMETRY_INVALID');
+  if ((outcomeCriterion?!(netGain>0&&netLoss>0&&netGainLossRatio>=netMinimum):netR<netMinimum) && !violations.includes('ENTRY_WINDOW_NET_INSUFFICIENT')) violations.push('ENTRY_WINDOW_NET_INSUFFICIENT');
   if(coefficients.fraction>0&&(target-((1+coefficients.partialR)*price-coefficients.partialR*stop))*sign<=0)violations.push('ECONOMIC_EXIT_PLAN_INVALID');
   const factor = costs.paperExecutionPrice(1, op.direction, policy, context).price;
   const nonempty = Number.isFinite(lower) && Number.isFinite(upper) && lower > 0 && lower <= upper;
   const current = nonempty && price >= lower && price <= upper && violations.length === 0;
   return { version: VERSION, at: now, status: !nonempty ? 'NO_FEASIBLE_ENTRY' : current ? 'PRICE_FEASIBLE' : 'WAITING_PRICE',
     nonempty, current, admission: false, lower, upper, referenceLower: lower / factor, referenceUpper: upper / factor,
-    reference, projectedEntry: price, grossR, netR, minimumGrossR: minimum, minimumNetR: netMinimum,
+    reference, projectedEntry: price, grossR, netR,netGainLossRatio,estimatedNetGainPerUnit:netGain,estimatedNetLossPerUnit:netLoss,admissionCriterion:rule,
+    minimumGrossR:outcomeCriterion?null:minimum,minimumNetR:outcomeCriterion?null:netMinimum,minimumNetGainLossRatio:outcomeCriterion?netMinimum:null,
     entrySlippagePct: projected.slippagePct, feeRatePct: rate * 100, exitReservePct: reserve.ratePct,
     violations, temporal: boundary(op), omissions: 'DEPTH_QUANTITY_RISK_FUNDING_AND_NATIVE_PROTECTION_NOT_AUTHORIZED' };
 }

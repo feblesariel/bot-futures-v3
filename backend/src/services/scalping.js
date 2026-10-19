@@ -3,17 +3,17 @@
 const MODEL='DYNAMIC_INTRADAY_V1';
 const clamp=x=>Math.max(0,Math.min(100,x));
 const weights=Object.freeze({regime:15,setup:15,momentum:20,structure:20,rewardRisk:10,liquidity:10,volume:10});
-const common={minScore:58,partialAtR:0,breakEvenAtR:1,breakEvenAfterPartial:false,trailingAtR:1.5,trailingAtr:1.2,
-  trailingMode:'ATR',trailingTimeframe:'5m',exitMode:'HARD_TARGET',localStopBufferAtr:.2,minLocalStopAtr:.35,maxLocalStopAtr:2,
+const common={minScore:52,partialAtR:0,breakEvenAtR:1,breakEvenAfterPartial:false,trailingAtR:1.5,trailingAtr:1.2,
+  trailingMode:'ATR',trailingTimeframe:'5m',exitMode:'HARD_TARGET',localStopBufferAtr:.2,minLocalStopAtr:.35,maxLocalStopAtr:2.5,
   maxTargetAtr5m:5,microMinBodyRatio:.25,microMinCloseLocation:.60,microMinRangeAtr:.10,
   microMaxRangeAtr:1.5,microMinVolumeRatio:.35,microMaxAgeSeconds:90,continuationMinMfeR:.5};
 const overrides={
-  TREND_PULLBACK:{...common,minPriorImpulseAtr:1.1,minLocalPullbackAtr:.4,minPullbackDurationSeconds:60,minParticipationRatio:.25,recoveryFreshnessMinutes:8,
-    targetR:2.4,timeStopMinutes:60,maxHoldingMinutes:120,continuationReviewMinutes:25,continuationGraceMinutes:30},
-  MEAN_REVERSION:{...common,minScore:57,minParticipationRatio:.20,extremeValidityMinutes:10,maxRangePositionLong:.35,minRangePositionShort:.65,
+  TREND_PULLBACK:{...common,minPriorImpulseAtr:.8,minLocalPullbackAtr:.3,minPullbackDurationSeconds:0,minParticipationRatio:.25,recoveryFreshnessMinutes:12,
+    targetR:1.8,timeStopMinutes:60,maxHoldingMinutes:120,continuationReviewMinutes:25,continuationGraceMinutes:30},
+  MEAN_REVERSION:{...common,minScore:50,localStopBufferAtr:.25,minParticipationRatio:.20,extremeValidityMinutes:10,maxRangePositionLong:.20,minRangePositionShort:.80,
     timeStopMinutes:40,maxHoldingMinutes:90,continuationReviewMinutes:20,continuationGraceMinutes:15},
-  BREAKOUT:{...common,minParticipationRatio:.30,maxCompression:1.05,minExtensionAtr:.15,maxExtensionAtr:1.1,minAtrExpansionRatio:1,
-    targetR:2.4,timeStopMinutes:40,maxHoldingMinutes:90,continuationReviewMinutes:20,continuationGraceMinutes:15},
+  BREAKOUT:{...common,minParticipationRatio:.25,maxCompression:1.20,minExtensionAtr:.10,maxExtensionAtr:.80,minAtrExpansionRatio:1,
+    targetR:2,timeStopMinutes:40,maxHoldingMinutes:90,continuationReviewMinutes:20,continuationGraceMinutes:15},
 };
 function localFeatures(candles,atr,now,duration){
   const closed=candles.filter(c=>c.openTime+duration<=now),bars=closed.slice(-12);if(bars.length<12||!(atr>0))return null;
@@ -38,12 +38,15 @@ function context(f,policy,direction,breakoutThesis){
   const macroOpposed=h.ema20Slope*sign<-.25&&h.directionalEfficiency>=.4;
   const macroAligned=(h.ema20-h.ema50)*sign>0&&h.ema20Slope*sign>=.02&&h.directionalEfficiency>=.2;
   const localOpposed=(m.ema20-m.ema50)*sign<0&&m.ema20Slope*sign<=-.05&&m.local.efficiency>=.3;
-  const localAligned=(m.ema20-m.ema50)*sign>0&&m.ema20Slope*sign>=.04&&m.emaSeparationAtr>=.15;
-  const trend=localAligned&&(m.local.efficiency>=.3||macroAligned&&m.local.efficiency>=.22);
+  const localAligned=(m.ema20-m.ema50)*sign>0&&m.ema20Slope*sign>0;
+  const trend=localAligned&&m.local.efficiency>=.20;
   const level=breakoutThesis?.level??(sign>0?m.local.rangeHigh:m.local.rangeLow),compression=breakoutThesis?.compression??m.local.compression;
   const bo=policy.strategyPolicies.BREAKOUT;
-  const expansion=(live.close-level)*sign/live.atr>=bo.minExtensionAtr&&compression<=bo.maxCompression&&live.roc5*sign>0&&live.volumePaceReliable===true&&live.volumePaceNormalized>=bo.minParticipationRatio;
-  const primaryValid=(trend||expansion)&&s.ema20Slope*sign>=-.08;
+  // Directional price acceptance is the breakout thesis. Compression, lagging
+  // ATR expansion and ROC rank it; none repeats the closed acceptance gate.
+  const expansion=(live.close-level)*sign/live.atr>=bo.minExtensionAtr&&Number.isFinite(compression);
+  const contrary15=s.ema20Slope*sign<=-.25&&s.directionalEfficiency>=.4;
+  const primaryValid=(trend||expansion)&&!contrary15;
   return {valid:primaryValid&&!stronglyOpposed&&!macroOpposed,primaryValid,stronglyOpposed,macroOpposed,aligned4h:(four.ema20-four.ema50)*sign>0,
     kind:trend?'TREND':expansion?'EXPANSION':'UNCERTAIN',macroAligned,localOpposed,quality1h:clamp(h.directionalEfficiency*100),quality4h:clamp(four.directionalEfficiency*100),
     efficiency1h:h.directionalEfficiency,efficiency4h:four.directionalEfficiency,localEfficiency:m.local.efficiency,
@@ -57,15 +60,18 @@ function classify(f,p){
   const four=f?.['4h'],dangerousExpansion=four&&Math.abs(four.ema20Slope)>=.25&&four.emaSeparationAtr>=.4&&four.directionalEfficiency>=.35;
   // A local directional leg can coexist with a verified larger range. This is
   // one shared eligibility certificate, not a second classifier or quota.
-  const rangeContext={valid:Boolean(complete&&m?.local?.upperTouches>=2&&m.local.lowerTouches>=2&&m.local.rangeHigh>m.local.rangeLow&&
-    s?.directionalEfficiency<=.3&&Math.abs(s.ema20Slope)<.15&&h?.directionalEfficiency<.35&&Math.abs(h.ema20Slope)<.2&&
-    f['5m']?.atrExpansionRatio<=1.25&&!dangerousExpansion&&volatility!=='HIGH_VOLATILITY'),
-    source:'REPEATED_CLOSED_5M_EDGES_NEUTRAL_15M_1H',quality:clamp(75-Number(s?.directionalEfficiency||0)*50),upperTouches:m?.local?.upperTouches,lowerTouches:m?.local?.lowerTouches};
+  const selectedRange=m?.local?reversionRange(f):null;
+  const absoluteHigh=Math.max(Number(h?.atrPct||0),Number(f['5m']?.atrPct||0))>=5;
+  const relativeOnly=volatility==='HIGH_VOLATILITY'&&p.useRelativeAtr!==false&&!absoluteHigh&&Math.max(Number(h?.relativeAtrPercentile||0),Number(f['5m']?.relativeAtrPercentile||0))>=85;
+  const dangerousMacro=Math.abs(h?.ema20Slope)>=.25&&h?.directionalEfficiency>=.4;
+  const rangeContext={valid:Boolean(complete&&selectedRange?.upperTouches>=2&&selectedRange.lowerTouches>=2&&selectedRange.rangeHigh>selectedRange.rangeLow&&
+    selectedRange.efficiency<=.4&&!dangerousMacro&&f['5m']?.atrExpansionRatio<=1.25&&!dangerousExpansion&&(!absoluteHigh)&&(volatility!=='HIGH_VOLATILITY'||relativeOnly)),
+    relativeVolatilityOnly:relativeOnly,source:selectedRange?.rangeSource,quality:clamp(75-Number(selectedRange?.efficiency||0)*50),upperTouches:selectedRange?.upperTouches,lowerTouches:selectedRange?.lowerTouches};
   for(const {direction,c}of contexts){if(c.valid){const quality=clamp(c.localEfficiency*55+Math.min(1,m.emaSeparationAtr)*25+h.directionalEfficiency*20);return {name:direction==='LONG'?'TREND_UP':'TREND_DOWN',confidence:quality,regimeQuality:quality,volatility,directionalContext:c,rangeContext,authority:MODEL};}}
   const range=complete&&m?.local&&m.local.efficiency<=.3&&s.directionalEfficiency<=.4&&Math.abs(s.ema20Slope)<.25&&!(Math.abs(h.ema20Slope)>=.25&&h.directionalEfficiency>=.4)&&!dangerousExpansion&&f['5m'].atrExpansionRatio<=1.5;
   return {name:range?'RANGE':'UNCERTAIN',confidence:range?clamp(70-m.local.efficiency*100):0,regimeQuality:range?clamp(70-m.local.efficiency*100):0,volatility,rangeContext,authority:MODEL};
 }
-const meanReversionEligible=regime=>Boolean(regime&&regime.volatility!=='HIGH_VOLATILITY'&&(regime.name==='RANGE'||regime.rangeContext?.valid));
+const meanReversionEligible=regime=>Boolean(regime?.rangeContext?.valid&&(regime.volatility!=='HIGH_VOLATILITY'||regime.rangeContext.relativeVolatilityOnly===true));
 function closedReversionRange(candles,atr,now){
   const bars=candles.filter(c=>c.openTime+900000<=now).slice(-8);
   if(bars.length!==8||!(atr>0)||bars.some((c,i)=>i&&c.openTime!==bars[i-1].openTime+900000))return null;
@@ -115,12 +121,6 @@ function structure(f,direction,after=0,now=Number(f?.['5m']?.lastUpdated)){
   const a=bars.slice(0,3),b=bars.slice(3),lo=x=>Math.min(...x.map(c=>c.low)),hi=x=>Math.max(...x.map(c=>c.high));
   return (long?lo(b)>lo(a)&&hi(b)>hi(a):hi(b)<hi(a)&&lo(b)<lo(a))?'CLOSED_1M_SWINGS':null;
 }
-function structuralTarget(f,direction,entry,measured){
-  const sign=direction==='LONG'?1:-1,reference=direction==='LONG'?f['15m']?.rangeHigh:f['15m']?.rangeLow;
-  // Prior 15m range excludes its current candle. A closer known opposing
-  // reference caps the measured move; no missing reference is replaced by R.
-  return Number.isFinite(reference)&&(reference-entry)*sign>0?(sign>0?Math.min(reference,measured):Math.max(reference,measured)):measured;
-}
 function createSignal(engine,symbol,selected,regime,f,market,p,now){
   const name=selected.strategy,c=p.strategyPolicies[name],m=f['5m'],l=f['5mClosed']?.local,long=selected.direction==='LONG';
   if(!l)return {reason:'LOCAL_CONTEXT_INCOMPLETE'};
@@ -131,48 +131,51 @@ function createSignal(engine,symbol,selected,regime,f,market,p,now){
     const prior=engine.pullbackTrace.states.get(symbol);
     if(prior?.alphaRecoveryEvent&&now-prior.alphaRecoveryEvent.at>c.recoveryFreshnessMinutes*60000){engine.pullbackTrace.states.delete(symbol);return {reason:'SCALP_RECOVERY_EXPIRED',setupTrace:prior};}
     const sign=long?1:-1,near=Math.abs(m.close-m.ema20)/m.atr<=1;
-    const reclaim=prior?.pullbackStartedAt&&structure(f,direction,prior.pullbackStartedAt,now)==='CLOSED_1M_RECLAIM';
-    const recovery=(m.close-m.ema20)*sign>0||Boolean(reclaim);
+    const recovery=Boolean(prior?.pullbackStartedAt&&(m.close-(prior.localHighLowBeforePullback-sign*prior.maxPullbackDepth))*sign>0);
     trace=engine.pullbackTrace.observe(symbol,direction,f,now,near,recovery);
     const stored=engine.pullbackTrace.states.get(symbol);
     if(stored.scalpDepth!==trace.maxPullbackDepth){delete stored.alphaRecoveryEvent;stored.scalpDepth=trace.maxPullbackDepth;}
     if(trace.stage==='RECOVERY_CONFIRMED'&&recovery&&trace.priceRecoveryEvent&&trace.priceRecoveryEvent.at-trace.pullbackStartedAt>=c.minPullbackDurationSeconds*1000&&!stored.alphaRecoveryEvent)stored.alphaRecoveryEvent={...trace.priceRecoveryEvent};
     const event=stored.alphaRecoveryEvent;
     if(!event||trace.maxPullbackDepth/m.atr<c.minLocalPullbackAtr)return {reason:'SCALP_PULLBACK_NOT_MATURE',setupTrace:trace};
-    structureSource=structure(f,direction,trace.pullbackStartedAt,now);
-    if(!structureSource||(long?l.impulseLongAtr:l.impulseShortAtr)<c.minPriorImpulseAtr)return {reason:'SCALP_IMPULSE_OR_LOCAL_STRUCTURE_MISSING',setupTrace:trace};
+    if(trace.maxPullbackDepth/m.atr>1.4)return {reason:'PULLBACK_CORRECTION_TOO_DEEP',setupTrace:trace};
+    structureSource=structure(f,direction,trace.pullbackStartedAt,now)||'DIRECTIONAL_IMPULSE_OBSERVED_CORRECTION';
+    if((long?l.impulseLongAtr:l.impulseShortAtr)<c.minPriorImpulseAtr||ctx.localOpposed)return {reason:'SCALP_IMPULSE_OR_LOCAL_STRUCTURE_MISSING',setupTrace:trace};
     anchor=trace.localHighLowBeforePullback-sign*trace.maxPullbackDepth;
-    // Both supports were observable before the plan. Never choose a stop to pay fees.
-    const swing=long?l.swingLow:l.swingHigh;
-    if(Number.isFinite(swing)&&(m.close-swing)*sign>0&&(m.close-swing)*sign/m.atr<=c.maxLocalStopAtr-c.localStopBufferAtr)anchor=long?Math.min(anchor,swing):Math.max(anchor,swing);
     trace={...trace,diagnosticOnly:false,recoveryEventAt:event.at,priceRecoveryEvent:event,pullbackDurationMs:event.at-trace.pullbackStartedAt,pullbackExtreme:trace.localHighLowBeforePullback-sign*trace.maxPullbackDepth,depthAtr:trace.maxPullbackDepth/m.atr,depthTimeframe:'5m'};
     if(now-event.at>c.recoveryFreshnessMinutes*60000)return {reason:'SCALP_RECOVERY_EXPIRED',setupTrace:trace};
   }else if(name==='MEAN_REVERSION'){
     const state=engine.context(symbol),range=reversionRange(f),span=range.rangeHigh-range.rangeLow,position=(m.close-range.rangeLow)/span;
-    const signal=state.evaluate({symbol,rsi:m.rsi,triggerAllowed:false},{...c,maxExtremeTimeMs:c.extremeValidityMinutes*60000,allowLong:position>0&&position<=c.maxRangePositionLong,allowShort:position<1&&position>=c.minRangePositionShort},now);
+    if(!(range.efficiency<=.4&&range.lowerTouches>=2&&range.upperTouches>=2))return {reason:'MR_RANGE_NOT_CORROBORATED'};
+    const signal=state.evaluate({symbol,rsi:m.rsi,triggerAllowed:false},{...c,requireFreshCrossing:false,maxExtremeTimeMs:c.extremeValidityMinutes*60000,allowLong:position>0&&position<=c.maxRangePositionLong,allowShort:position<1&&position>=c.minRangePositionShort},now);
     const candidate=state.candidate;if(!candidate)return {reason:'MR_WAITING_RSI_EXTREME',transition:signal.transition,armed:signal.armed,expired:signal.expired,strategyState:{status:state.status,rsi:m.rsi,rangePosition:position,allowLong:position>0&&position<=c.maxRangePositionLong,allowShort:position<1&&position>=c.minRangePositionShort}};
     if(signal.armed){Object.assign(candidate,{extremePrice:m.close,rangeLow:range.rangeLow,rangeHigh:range.rangeHigh,rangeMid:(range.rangeLow+range.rangeHigh)/2,rangeSource:range.rangeSource,rangeObservedAt:now});signal.armed={...candidate};}
     if(m.close<candidate.rangeLow||m.close>candidate.rangeHigh){state.invalidate('MR_RANGE_CHANGED');return {reason:'MR_RANGE_CHANGED',transition:state.lastTransition,strategyState:{status:state.status,candidateId:candidate.candidateId,rangeLow:candidate.rangeLow,rangeHigh:candidate.rangeHigh,currentRangeLow:l.rangeLow,currentRangeHigh:l.rangeHigh,rsi:m.rsi}};}
     observation={transition:signal.transition,armed:signal.armed,expired:signal.expired,strategyState:{status:state.status,candidateId:candidate.candidateId,enteredAt:candidate.enteredAt,rsi:m.rsi,extremeRsi:candidate.extremeValue,rangePosition:position,rangeLow:candidate.rangeLow,rangeHigh:candidate.rangeHigh,midpoint:candidate.rangeMid}};
     direction=candidate.direction;anchor=direction==='LONG'?candidate.rangeLow:candidate.rangeHigh;target=candidate.rangeMid;
-    meanReversionEvidence={...candidate,at:candidate.extremeUpdatedAt,extremeRsi:candidate.extremeValue,trail:state.trail(candidate.extremeValue,direction,c),rangePosition:position};
+    meanReversionEvidence={...candidate,at:candidate.rangeArmedAt,extremeRsi:candidate.extremeValue,trail:state.trail(candidate.extremeValue,direction,c),rangePosition:position};
   }else{
     const sign=long?1:-1,level=long?l.rangeHigh:l.rangeLow;
-    if(!Number.isFinite(l.compression)||l.compression>c.maxCompression)return {reason:'SCALP_COMPRESSION_CHANGED'};
+    if(!Number.isFinite(l.compression)||!(l.rangeHigh>l.rangeLow))return {reason:'SCALP_COMPRESSION_CHANGED'};
     if((m.close-level)*sign/m.atr<c.minExtensionAtr)return {reason:'SCALP_BREAKOUT_WAITING_LEVEL'};
     // Invalidation is behind the observed compression, not an arbitrary tiny
     // distance from its broken edge. Never fall back to a tighter stop for RR.
     anchor=long?l.swingLow:l.swingHigh;
+    const bars=require('./micro-entry').closedCandles(f,now-240000,now,false,240000).slice(-3);
+    if(bars.length===3&&bars[1].openTime===bars[0].openTime+60000&&bars[2].openTime===bars[1].openTime+60000){
+      const pivot=long?bars[1].low:bars[1].high;
+      if((long?pivot<bars[0].low&&pivot<bars[2].low:pivot>bars[0].high&&pivot>bars[2].high)&&(level-pivot)*sign>=0){anchor=pivot;structureSource='CONFIRMED_1M_PIVOT_BEHIND_BROKEN_LEVEL';}
+    }
     if(!Number.isFinite(anchor)||(level-anchor)*sign<0)return {reason:'ENTRY_PLAN_STRUCTURAL_ANCHOR_MISSING'};
-    breakoutEvidence={level,rangeHigh:l.rangeHigh,rangeLow:l.rangeLow,compression:l.compression,currentAtr:m.atr,referenceAtr:m.referenceAtr,atrExpansionRatio:m.atrExpansionRatio,stopAnchor:anchor,stopSource:'PRIOR_3_CLOSED_5M_COMPRESSION_EXTREME'};
+    breakoutEvidence={level,rangeKnownAt:l.lastCloseAt,rangeHigh:l.rangeHigh,rangeLow:l.rangeLow,compression:l.compression,currentAtr:m.atr,referenceAtr:m.referenceAtr,atrExpansionRatio:m.atrExpansionRatio,stopAnchor:anchor,stopSource:structureSource||'PRIOR_3_CLOSED_5M_COMPRESSION_EXTREME'};
   }
   const sign=direction==='LONG'?1:-1,stop=anchor-sign*m.atr*c.localStopBufferAtr;
   if(name==='TREND_PULLBACK'){
-    const measured=trace.pullbackExtreme+sign*(long?l.impulseLongAtr:l.impulseShortAtr)*m.atr;
-    const reference=structuralTarget(f,direction,m.close,measured);
+    const measured=m.close+sign*c.targetR*Math.abs(m.close-stop);
+    const reference=measured;
     target=sign>0?Math.min(m.close+c.targetR*(m.close-stop),reference):Math.max(m.close-c.targetR*(stop-m.close),reference);
   }
-  if(name==='BREAKOUT'){const measured=structuralTarget(f,direction,m.close,breakoutEvidence.level+sign*(l.rangeHigh-l.rangeLow)),risk=Math.abs(m.close-stop);target=sign>0?Math.min(m.close+c.targetR*risk,measured):Math.max(m.close-c.targetR*risk,measured);}
+  if(name==='BREAKOUT'){const measured=breakoutEvidence.level+sign*(l.rangeHigh-l.rangeLow),risk=Math.abs(m.close-stop);target=sign>0?Math.min(m.close+c.targetR*risk,measured):Math.max(m.close-c.targetR*risk,measured);}
   // The target is frozen once. Additional nominal R never exceeds known
   // structure or the existing travel limit, and never moves with admission.
   if(name!=='MEAN_REVERSION')target=sign>0?Math.min(target,m.close+c.maxTargetAtr5m*m.atr):Math.max(target,m.close-c.maxTargetAtr5m*m.atr);
@@ -239,9 +242,8 @@ function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
     const ctx=context(f,p,op.direction),t=op.setupTrace;
     if(!ctx.valid||ctx.kind!=='TREND')reject(ctx.code==='PASS'?'SCALP_LOCAL_TREND_REQUIRED':ctx.code);
     if(sign>0?l.lowerHigh&&!l.higherLow:l.higherLow&&!l.lowerHigh)reject('SCALP_LOCAL_STRUCTURE_MISSING');
-    if(!structure(f,op.direction,t?.pullbackStartedAt,now)&&!['CLOSED_5M_SWING','CLOSED_1M_SWINGS','CLOSED_1M_RECLAIM'].includes(e.structureSource))reject('SCALP_LOCAL_STRUCTURE_MISSING');
     if((e.priorImpulseAtr??(sign>0?l.impulseLongAtr:l.impulseShortAtr))<c.minPriorImpulseAtr)reject('SCALP_PRIOR_IMPULSE_MISSING');
-    if(!t||t.maxPullbackDepth/(e.atr5m??m.atr)<c.minLocalPullbackAtr||t.pullbackDurationMs<c.minPullbackDurationSeconds*1000||!(t.recoveryEventAt>t.pullbackStartedAt)||t.recoveryEventAt>now)reject('SCALP_PULLBACK_NOT_MATURE');
+    if(!t||t.maxPullbackDepth/(e.atr5m??m.atr)<c.minLocalPullbackAtr||t.maxPullbackDepth/(e.atr5m??m.atr)>1.4||!(t.recoveryEventAt>t.pullbackStartedAt)||t.recoveryEventAt>now)reject('SCALP_PULLBACK_NOT_MATURE');
     if(t&&now-t.recoveryEventAt>c.recoveryFreshnessMinutes*60000)reject('SCALP_RECOVERY_EXPIRED');
   }else if(op.strategy==='MEAN_REVERSION'){
     const r=op.meanReversionEvidence,position=(m.close-e.rangeLow)/(e.rangeHigh-e.rangeLow);
@@ -254,7 +256,7 @@ function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
     if(b.level!==(e.breakoutLevel??e.invalidationLevel))reject('SCALP_SETUP_IDENTITY_CHANGED');
     const ctx=context(f,p,op.direction,b);
     if(!ctx.valid)reject(ctx.stronglyOpposed?'HTF_STRONGLY_OPPOSED':ctx.macroOpposed?'MACRO_EXPANSION_OPPOSED':'SCALP_LOCAL_DIRECTION_INVALID');
-    if(!Number.isFinite(b.compression??e.compression)||(b.compression??e.compression)>c.maxCompression)reject('SCALP_COMPRESSION_CHANGED');
+    if(!Number.isFinite(b.compression??e.compression))reject('SCALP_COMPRESSION_CHANGED');
     // The closed acceptance/reclaim and current trigger prove expansion.
     // ATR14/reference is lagging quality; it is not another continuation gate.
   }
@@ -262,6 +264,10 @@ function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
   // Preserve the actual failed observation, not the last passing tick. This
   // evidence is diagnostic only; all admission thresholds above stay intact.
   if(reasons.includes('SCALP_GEOMETRY_INVALID'))viabilityEvidence.rejectionEvidence=require('./decision-observability').grossRrRejection(op,viabilityEvidence.rewardRisk,stage);
+  if(reasons.includes('ENTRY_WINDOW_NET_INSUFFICIENT'))viabilityEvidence.rejectionEvidence={
+    ...require('./decision-observability').grossRrRejection(op,viabilityEvidence.rewardRisk,stage),reason:'NET_RISK_REWARD_INSUFFICIENT',
+    projectedFillAtRejection:entryWindow.projectedEntry,projectedFillStatus:'SHARED_ENTRY_WINDOW_PROJECTION',
+    netGainLossRatio:entryWindow.netGainLossRatio,minimumNetGainLossRatio:entryWindow.minimumNetGainLossRatio};
   viabilityEvidence.earlyEconomics=earlyEconomics({...op,entryReference:m.close},p,now);
   viabilityEvidence.entryWindow=entryWindow;
   viabilityEvidence.structuralPath={obstacle,recoveryBoundary};
@@ -270,6 +276,14 @@ function checks(op,regime,f,p,now,v,stage='DETECTION_REVALIDATION'){
 // Scalar, quantity-independent diagnosis. No REST, DB, simulated fill or approval.
 // This upper bound omits adverse execution; the final full-plan gate remains.
 function earlyEconomics(op,p,now){
+  if(require('./live-fees').criterion(p,op.strategy).kind==='NET_GAIN_LOSS'){
+    const result=require('./live-fees').economicViability(op,p,{quantity:1,fillPrice:op.entryReference,now});
+    const outcomes=result.evidence.netOutcomes||{};
+    return {at:now,status:result.accepted?'REQUIRES_FULL_ADMISSION':'NET_OUTCOME_INSUFFICIENT_AT_REFERENCE',
+      quantity:1,netGainLossRatio:outcomes.netGainLossRatio,estimatedNetTargetGainUsd:outcomes.estimatedNetTargetGainUsd,
+      estimatedNetStopLossUsd:outcomes.estimatedNetStopLossUsd,breakEvenWinRatePct:outcomes.breakEvenWinRatePct,
+      minimum:result.evidence.admissionCriterion?.minimum,admission:false,omits:'ENTRY_SLIPPAGE_FUNDING_DEPTH_RISK'};
+  }
   const sign=op.direction==='LONG'?1:-1,entry=Number(op.entryReference),stop=Number(op.stopPrice),target=Number(op.referenceTarget??op.targetCandidates?.[0]),unit=(entry-stop)*sign;
   const c=p.strategyPolicies[op.strategy],fraction=c.partialAtR>0?Number(c.partialFraction):0,fee=Number(p.liveFeeEstimatePct)/100;
   if(!(unit>0)||![entry,stop,target,fraction,fee].every(Number.isFinite))return {at:now,status:'INVALID_INPUT',admission:false};

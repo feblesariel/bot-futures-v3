@@ -1,4 +1,14 @@
 const n = value => Number(value);
+// One admission criterion for new entries. Historical snapshots retain their
+// original criterion; this is audit compatibility, never a selectable model.
+const REVISION='INTRADAY_NET_OUTCOME_V8';
+const netMinimums=require('./algorithm-contract').netOutcomeMinimums;
+function criterion(policy,strategy){return policy?.strategyRevision===REVISION
+  ? {kind:'NET_GAIN_LOSS',minimum:netMinimums[strategy]}
+  : {kind:'LEGACY_GEOMETRIC_NET_R',minimum:Number(policy?.minRiskReward??1.5)};}
+function outcomeCoefficients(sign,stop,feeRate,exitRate){
+  return {lossA:sign+feeRate,lossB:(-sign+feeRate+exitRate)*stop};
+}
 // Weighted exit cash flows are affine in the actual entry price. The interval
 // solver and full-quantity economics share these exact coefficients.
 function exitPlanCoefficients(rules, sign, stop, target, feeRate, exitRate) {
@@ -38,7 +48,7 @@ function netOutcomeComparison({gain,loss,entryNotional,targetNotional,stopNotion
   return {...scenario('BASE_RESERVE'),denominator:'ESTIMATED_STOP_LOSS_INCLUDING_ENTRY_EXIT_FEES_AND_EXIT_RESERVE',
     interpretation:'TWO_CONDITIONAL_PATHS_NOT_EXPECTANCY_PARTIAL_AND_BE_PATHS_MAY_DIFFER',funding:'UNKNOWN_NOT_INCLUDED',
     sensitivity:[scenario('EXTRA_EXIT_5_BPS',5),scenario('EXTRA_EXIT_10_BPS',10),scenario('EXTRA_FEE_2_BPS_EACH_SIDE',0,2)],
-    gapRisk:'UNBOUNDED_PRICE_GAPS_NOT_COVERED_BY_A_FIXED_RESERVE',admissionCriterionChanged:false};
+    gapRisk:'UNBOUNDED_PRICE_GAPS_NOT_COVERED_BY_A_FIXED_RESERVE'};
 }
 // Slippage is represented once through projected fill. Future funding is unknown.
 function economicViability(op, policy, {mode='LIVE',quantity=1,liquidity,feeEstimate,fillPrice,entryCommission,now=Date.now()}={}) {
@@ -74,8 +84,15 @@ function economicViability(op, policy, {mode='LIVE',quantity=1,liquidity,feeEsti
       alternativeScenario:'PARTIAL_THEN_EXIT_AT_ENTRY_NOT_GUARANTEED_BREAK_EVEN_FILL',stopChanges:'NO_FILL_FEE_UNTIL_EXECUTED',slippageAllocation:'PER_LEG_PRICE_AND_QUANTITY',funding:'UNKNOWN'};
   }
   if(!sign||![reference,entry,stop,target,qty,minimum].every(v=>Number.isFinite(v)&&v>0)||!(initialRiskUsd>0)||![expectedRoundTripCostsUsd,expectedNetTargetR,grossRiskReward].every(Number.isFinite))return {accepted:false,reason:'ECONOMIC_COST_EVIDENCE_INVALID',evidence};
-  if(grossRiskReward<minimum)return {accepted:false,reason:'REJECTED_LOW_RR',evidence};
-  if(!(expectedNetTargetProfitUsd>0)||expectedNetTargetR<minimum)return {accepted:false,reason:'NET_RISK_REWARD_INSUFFICIENT',evidence};
+  const rule=criterion(policy,op.strategy);evidence.admissionCriterion=rule;
+  if(rule.kind==='NET_GAIN_LOSS'){
+    const outcomes=evidence.netOutcomes;
+    if(!(rule.minimum>0&&outcomes.estimatedNetTargetGainUsd>0&&outcomes.estimatedNetStopLossUsd>0&&outcomes.netGainLossRatio>=rule.minimum))
+      return {accepted:false,reason:'NET_RISK_REWARD_INSUFFICIENT',evidence};
+  }else{
+    if(grossRiskReward<minimum)return {accepted:false,reason:'REJECTED_LOW_RR',evidence};
+    if(!(expectedNetTargetProfitUsd>0)||expectedNetTargetR<minimum)return {accepted:false,reason:'NET_RISK_REWARD_INSUFFICIENT',evidence};
+  }
   return {accepted:true,evidence};
 }
-module.exports={liveFeeEstimate,breakEvenBuffer,economicViability,exitPlanCoefficients,netOutcomeComparison};
+module.exports={REVISION,netMinimums,criterion,outcomeCoefficients,liveFeeEstimate,breakEvenBuffer,economicViability,exitPlanCoefficients,netOutcomeComparison};

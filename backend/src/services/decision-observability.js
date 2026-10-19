@@ -61,7 +61,7 @@ function netEconomicsRejection(op, evidence, reason, stage = 'ENTRY_ADMISSION') 
 function failureEvidence(reason, previous, features, policy, now, viabilityEvidence) {
   const m = features?.['5m'], old = previous.featuresSnapshot?.['5m'], c = policy.strategyPolicies?.[previous.strategy] || {};
   const result = { code: reasonCodes[reason] || 'SETUP_CONDITION_LOST', reason };
-  if (['REWARD_RISK_LOST','SCALP_GEOMETRY_INVALID'].includes(result.code) && viabilityEvidence?.rejectionEvidence) result.rejectionEvidence = viabilityEvidence.rejectionEvidence;
+  if (['REWARD_RISK_LOST','SCALP_GEOMETRY_INVALID','ENTRY_WINDOW_NET_INSUFFICIENT'].includes(result.code) && viabilityEvidence?.rejectionEvidence) result.rejectionEvidence = viabilityEvidence.rejectionEvidence;
   if(result.code==='SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON')Object.assign(result,{currentValue:viabilityEvidence?.setup?.stopAtr5m,requiredValue:{minimum:c.minLocalStopAtr,maximum:c.maxLocalStopAtr},unit:'ATR5m'});
   if(result.code.startsWith('PULLBACK_LOCAL_')||['PULLBACK_STRUCTURE_AMBIGUOUS','PULLBACK_STRUCTURE_CONTRARY'].includes(result.code))Object.assign(result,{currentValue:{ema20Slope15m:features?.['15m']?.ema20Slope,lowerHigh:features?.['15m']?.lowerHigh,higherLow:features?.['15m']?.higherLow},contextObservedAt:features?.['15m']?.observedAt??now});
   if (result.code === 'RSI_RECOVERY_LOST' && previous.meanReversionEvidence && m) {
