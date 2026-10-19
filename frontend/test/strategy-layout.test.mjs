@@ -109,9 +109,9 @@ test('strategy margin, accordions, empty Opportunities, keyboard and isolated sa
       await evaluate('document.querySelector(".save-bar button").click()');await until('!!document.querySelector(".saved-note")');
       assert.equal(writes.length,1);assert.deepEqual(writes[0].policy,{},'unchanged fields do not enter the patch');
       await evaluate('(()=>{const e=document.querySelector("[name=\\"strategyPolicies.TREND_PULLBACK.maxHoldingMinutes\\"]");e.focus();})()');
-      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});await call('Input.insertText',{text:'46'});await evaluate('document.activeElement.blur()');await pause(80);
-      await evaluate('document.querySelector(".save-bar button").click()');await until('document.querySelector("[name=\\"strategyPolicies.TREND_PULLBACK.maxHoldingMinutes\\"]").value==="46"');
-      for(let i=0;i<100&&writes.length<2;i++)await pause(50);assert.equal(writes.length,2);assert.equal(saved.strategyPolicies.TREND_PULLBACK.maxHoldingMinutes,46);assert.equal(saved.marginReservePct,20);assert.equal(saved.positionMarginTargetPct,30);
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});await call('Input.insertText',{text:'121'});await evaluate('document.activeElement.blur()');await pause(80);
+      await evaluate('document.querySelector(".save-bar button").click()');await until('document.querySelector("[name=\\"strategyPolicies.TREND_PULLBACK.maxHoldingMinutes\\"]").value==="121"');
+      for(let i=0;i<100&&writes.length<2;i++)await pause(50);assert.equal(writes.length,2);assert.equal(saved.strategyPolicies.TREND_PULLBACK.maxHoldingMinutes,121);assert.equal(saved.marginReservePct,20);assert.equal(saved.positionMarginTargetPct,30);
       for(const key of require('../../backend/src/services/risk-profiles').controlledFields)assert.equal(saved[key],factory[key],'Risk unchanged '+key);
     }
     await call('Page.navigate',{url:origin+'/__layout-test.html?view=opportunities'});await until('!!document.querySelector(".opportunities-card .empty-state")');

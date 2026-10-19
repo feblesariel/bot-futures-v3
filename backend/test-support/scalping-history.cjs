@@ -45,7 +45,7 @@ function screen(data,{start,end,stepMs=300000}){
 }
 async function publicKlines(symbol,interval,start,end){
  const https=require('node:https'),url=new URL('https://fapi.binance.com/fapi/v1/klines');
- if(!['BTCUSDT','ETHUSDT'].includes(symbol)||!['1m',...Object.keys(durations)].includes(interval))throw Error('Bounded public research universe only.');
+ if(!['BTCUSDT','ETHUSDT','BCHUSDT','SOLUSDT'].includes(symbol)||!['1m',...Object.keys(durations)].includes(interval))throw Error('Bounded public research universe only.');
  for(const [key,value]of Object.entries({symbol,interval,startTime:start,endTime:end-1,limit:1500}))url.searchParams.set(key,String(value));
  return new Promise((resolve,reject)=>{const req=https.get(url,res=>{let body='';res.on('data',chunk=>{body+=chunk;if(body.length>2000000)req.destroy(Error('Response bound exceeded'));});res.on('end',()=>{if(res.statusCode!==200)return reject(Error('PUBLIC_KLINES_HTTP_'+res.statusCode));try{const rows=JSON.parse(body);if(!Array.isArray(rows)||rows.length>1500)throw Error('Invalid public candles');resolve(rows.map(candle));}catch(e){reject(e);}});});req.setTimeout(12000,()=>req.destroy(Error('PUBLIC_KLINES_TIMEOUT')));req.on('error',reject);});
 }
@@ -59,5 +59,5 @@ async function research(){
  }
  return output;
 }
-module.exports={candle,causalFrames,screen,research};
+module.exports={candle,causalFrames,screen,research,publicKlines};
 if(require.main===module){require('../test/helpers');research().then(rows=>console.log(JSON.stringify(rows,null,2))).catch(e=>{console.error(e.message);process.exitCode=1;});}

@@ -43,6 +43,8 @@ Object.assign(resultNames, {
 });
 Object.assign(resultNames,{
   SCALP_GEOMETRY_INVALID:'R:R bruto insuficiente o invalidación atravesada',
+  SCALP_STOP_BELOW_FINANCIAL_MINIMUM:'Stop técnico por debajo del mínimo financiero de 0,1%; el nivel no se ajusta',
+  SCALP_SETUP_IDENTITY_CHANGED:'La identidad del setup cambió',
   SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON:'Distancia del stop fuera del intervalo local',
   SCALP_RECOVERY_OR_EXTENSION_INVALID:'Recuperación o distancia a EMA no vigente',
   SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID:'Extensión o expansión de ruptura fuera del límite',

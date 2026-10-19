@@ -55,7 +55,7 @@ require('./helpers').runIsolatedSuites({
       const result=Learning.summarize('test',items,50,90);assert.equal(result.count,2);assert.ok(result.effectiveSampleSize<=2);assert.ok(result.effectiveSampleSize>result.weightSum);assert.equal(result.eligibleForAdjustment,false);
     });
     test('overlapping Learning groups do not triple the sample or expand hard risk',()=>{
-      const op={localSetup:{model:'LOCAL_SCALP_V1'},strategy:'TREND_PULLBACK',regime:'TREND_UP',direction:'LONG'},stats=['strategy:TREND_PULLBACK','strategy_regime:TREND_PULLBACK:TREND_UP','strategy_regime_direction:TREND_PULLBACK:TREND_UP:LONG'].map(key=>({confidenceAware:false,key,count:50,eligibleForAdjustment:true,weightedExpectancyR:100}));
+      const op={localSetup:{model:require('../src/services/scalping').MODEL},strategy:'TREND_PULLBACK',regime:'TREND_UP',direction:'LONG'},stats=['strategy:TREND_PULLBACK','strategy_regime:TREND_PULLBACK:TREND_UP','strategy_regime_direction:TREND_PULLBACK:TREND_UP:LONG'].map(key=>({confidenceAware:false,key,count:50,eligibleForAdjustment:true,weightedExpectancyR:100}));
       const a=new Learning().adjustment(stats,op);assert.equal(a.sample,50);assert.equal(a.overlappingContextCount,3);assert.equal(a.points,5);assert.equal(a.multiplier,1.05);assert.equal(a.independentSamples,false);
     });
 
@@ -178,7 +178,7 @@ require('./helpers').runIsolatedSuites({
       const execution = new Execution(noNetwork,events,{async send() {}}), exits = new ExitManager(execution,events);
       // Accounting fixture mocks admission; parity suite exercises the real guard.
       execution.entryAdmission=async()=>Object.assign(()=>({}),{prepare:async()=>{}});exits.marks.set('TESTUSDT',{price:105,eventTime:Date.now(),receivedAt:Date.now()});exits.marks.set('OTHERUSDT',{price:95,eventTime:Date.now(),receivedAt:Date.now()});
-      const open = async (symbol='TESTUSDT', side='LONG') => execution.open({localSetup:{model:'LOCAL_SCALP_V1'},symbol,strategy:'TREND_PULLBACK',settlementAsset:'USDT',direction:side,entryReference:100,stopPrice:side==='LONG'?98:102,targetCandidates:[side==='LONG'?110:90],funding:0}, { quantity:2,notional:200,margin:100,leverage:2,riskUsd:4 }, policy,'PAPER',{tick:'0.01',step:'0.001'});
+      const open = async (symbol='TESTUSDT', side='LONG') => execution.open({localSetup:{model:require('../src/services/scalping').MODEL},symbol,strategy:'TREND_PULLBACK',settlementAsset:'USDT',direction:side,entryReference:100,stopPrice:side==='LONG'?98:102,targetCandidates:[side==='LONG'?110:90],funding:0}, { quantity:2,notional:200,margin:100,leverage:2,riskUsd:4 }, policy,'PAPER',{tick:'0.01',step:'0.001'});
       const snapshot = async (price=100, now=new Date()) => {
         const active=positions.filter(p=>p.status==='OPEN_PROTECTED'), views=active.map(p=>positionMetrics(p,price,true));
         const floating=views.reduce((s,p)=>s+p.unrealizedPnl,0),margin=active.reduce((s,p)=>s+Number(p.margin),0);
@@ -562,7 +562,7 @@ require('./helpers').runIsolatedSuites({
       const f = fixture({ net: -3 }), e = f.engine();
       try {
         const { capital } = await e.snapshot(); near(capital.riskBasis, 95);
-        const op={localSetup:{model:'LOCAL_SCALP_V1'}, symbol: 'TESTUSDT', strategy: 'TREND_PULLBACK', direction: 'LONG', score: 90,
+        const op={localSetup:{model:require('../src/services/scalping').MODEL}, symbol: 'TESTUSDT', strategy: 'TREND_PULLBACK', direction: 'LONG', score: 90,
           entryReference: 100, stopPrice: 98, invalidationPrice: 98, targetCandidates: [104.4], expectedRR: 2.2,
           volatility: 1, spreadPct: .02, funding: 0, validUntil: 2000 };
         const plan = e.portfolio.plan(op, f.policy, capital, [], new Map(), { filters: [
@@ -676,7 +676,7 @@ require('./helpers').runIsolatedSuites({
       const f=fixture({wallet:.5}),e=f.engine();
       try {
         const capital=(await e.snapshot()).capital;near(capital.operatingCapital,.5);
-        const op={localSetup:{model:'LOCAL_SCALP_V1'},symbol:'TESTUSDT',strategy:'TREND_PULLBACK',direction:'LONG',score:90,entryReference:100,
+        const op={localSetup:{model:require('../src/services/scalping').MODEL},symbol:'TESTUSDT',strategy:'TREND_PULLBACK',direction:'LONG',score:90,entryReference:100,
           stopPrice:98,invalidationPrice:98,targetCandidates:[104.4],expectedRR:2.2,volatility:1,spreadPct:.02,funding:0,validUntil:2000};
         const plan=e.portfolio.plan(op,f.policy,capital,[],new Map(),{filters:[{filterType:'MARKET_LOT_SIZE',stepSize:'.000001',minQty:'.000001',maxQty:'100'},{filterType:'MIN_NOTIONAL',notional:'5'}]},1000);
         assert.equal(plan.accepted,false);assert.equal(plan.reason,'REJECTED_EXCHANGE_FILTER');
@@ -818,7 +818,7 @@ require('./helpers').runIsolatedSuites({
       const execution=new Execution(binance,{add:async(...args)=>records.push(args)},{send:async()=>{}},{validatePostFill:()=>({accepted:true,violations:[]})});
       execution.commissionResolver=resolver;
       execution.protectionWait=async()=>{};
-      const policy=mergePolicy({settlementAsset:'USDC',maxOpenPositions:3}),op={localSetup:{model:'LOCAL_SCALP_V1'},symbol:'SOLUSDC',settlementAsset:'USDC',direction:'SHORT',strategy:'MEAN_REVERSION',entryReference:121.59,stopPrice:122.26,targetCandidates:[120.23]},plan={quantity:0.37,notional:44.9883,margin:44.9883,leverage:1,riskUsd:0.2463};
+      const policy=mergePolicy({settlementAsset:'USDC',maxOpenPositions:3}),op={localSetup:{model:require('../src/services/scalping').MODEL},symbol:'SOLUSDC',settlementAsset:'USDC',direction:'SHORT',strategy:'MEAN_REVERSION',entryReference:121.59,stopPrice:122.26,targetCandidates:[120.23]},plan={quantity:0.37,notional:44.9883,margin:44.9883,leverage:1,riskUsd:0.2463};
       return{execution,positions,intents,fills,sent,records,remotes,open:(riskContext={})=>execution.open(op,plan,policy,'LIVE',{tick:'0.01',step:'0.01'},riskContext),params:{op,plan,policy}};
     }
     test('LIVE entry persists its accounting generation without changing financial execution or historical policy',async()=>{

@@ -66,9 +66,9 @@ const transientCodes = new Set(['MOMENTUM_LOST', 'VOLUME_CONDITION_LOST', 'PRICE
 transientCodes.add('PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED');transientCodes.add('PULLBACK_STRUCTURE_AMBIGUOUS');
 transientCodes.add('BREAKOUT_CLOSE_QUALITY_LOST');
 for(const code of ['BREAKOUT_OVEREXPANDED_RETEST_REQUIRED','KNOWN_CURRENT_5M_RANGE_UNAVAILABLE','MICRO_TRIGGER_NOT_CROSSED','MICRO_CANDLE_STALE_OR_MISSING'])transientCodes.add(code);
-const localTransientCodes=new Set(['SCALP_CONTEXT_INCOMPLETE','SCALP_CONTEXT_STALE','SCALP_CLOSED_LOCAL_WINDOW_STALE','SCALP_GEOMETRY_INVALID','SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON','SCALP_TARGET_TOO_DISTANT','SCALP_PARTICIPATION_INSUFFICIENT','SCALP_RECOVERY_OR_EXTENSION_INVALID','SCALP_RANGE_EXTREME_LOST','SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID','SCALP_MICRO_QUALITY_OR_AGE','SCALP_REGIME_UNCERTAIN','MICRO_CONFIRMATION_MISSING','MICRO_STREAM_STALE','SCALP_FEE_ONLY_INSUFFICIENT']);
+const localTransientCodes=new Set(['SCALP_STOP_BELOW_FINANCIAL_MINIMUM','SCALP_CONTEXT_INCOMPLETE','SCALP_CONTEXT_STALE','SCALP_CLOSED_LOCAL_WINDOW_STALE','SCALP_GEOMETRY_INVALID','SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON','SCALP_TARGET_TOO_DISTANT','SCALP_PARTICIPATION_INSUFFICIENT','SCALP_RECOVERY_OR_EXTENSION_INVALID','SCALP_RANGE_EXTREME_LOST','SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID','SCALP_MICRO_QUALITY_OR_AGE','SCALP_REGIME_UNCERTAIN','MICRO_CONFIRMATION_MISSING','MICRO_STREAM_STALE','SCALP_FEE_ONLY_INSUFFICIENT']);
 function localTransient(reasons,op){
-  return reasons.length>0&&reasons.every(code=>localTransientCodes.has(code)||transientCodes.has(code)||code==='SCALP_TRIGGER_PRICE_NOT_POST_CLOSE'||code==='SCALP_LOCAL_DIRECTION_INVALID'&&op?.strategy==='BREAKOUT');
+  return reasons.length>0&&reasons.every(code=>localTransientCodes.has(code)||transientCodes.has(code)||code==='SCALP_LOCAL_TREND_REQUIRED'||code==='SCALP_TRIGGER_PRICE_NOT_POST_CLOSE'||['SCALP_LOCAL_DIRECTION_INVALID','LOCAL_DIRECTION_INVALID'].includes(code)&&['BREAKOUT','TREND_PULLBACK'].includes(op?.strategy));
 }
 function transientReset(event,op) {
   const codes=(event.evidence?.failures || [{ code: event.code }]).map(item=>item.code);
@@ -97,6 +97,9 @@ function episodeResetReason(record, strategies, result, features, now = Date.now
     if (!trace || trace.direction !== record.direction || trace.trendDetectedAt !== stored.trend || trace.pullbackStartedAt !== stored.pullback) return 'STRATEGY_EPISODE_RESET';
   } else if (record.strategy === 'BREAKOUT') {
     const s = record.features?.localSetup?.model===require('./scalping').MODEL?features?.['5mClosed']?.local:features?.['15m'];
+    const pending=strategies.alphaPending?.get(record.symbol+':BREAKOUT')?.raw;
+    // Rolling the closed-bar window does not replace an existing frozen thesis.
+    if(pending&&pending.id===record.decisionHistory?.activeInstance&&pending.validUntil>now)return null;
     if (s && !sameEpisodeStructure(record, { strategy: record.strategy, regime: record.regime, breakoutEvidence: { level: record.direction === 'LONG' ? s.rangeHigh : s.rangeLow, rangeHigh: s.rangeHigh, rangeLow: s.rangeLow }, featuresSnapshot: record.features })) return 'BREAKOUT_LEVEL_CHANGED';
   } else if (record.strategy === 'MEAN_REVERSION') {
     const state = strategies.contexts?.get(record.symbol), stored = record.decisionHistory?.episode?.structure || episodeStructure(record);

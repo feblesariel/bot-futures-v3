@@ -1,14 +1,23 @@
 const { isActiveOpportunity } = require('./opportunity-lifecycle');
 const stageTypes = {
+  microCertificate:['ACCEPTANCE_CONFIRMED','RECLAIM_CONFIRMED','MICRO_CONTINUATION_SELECTED','PRICE_REJECTION_CONFIRMED'],
+  microTrigger:['BREAKOUT_TRIGGER_CONFIRMED','MICRO_CONTINUATION_CONFIRMED','REVERSAL_CONFIRMED'],
   watching: ['CONFIRMATION_STARTED'], confirmed: ['CONFIRMATION_CONFIRMED'], scorePass: ['SCORE_APPROVED'],
   strategyViabilityPass: ['STRATEGY_VIABILITY_APPROVED', 'REVALIDATION_APPROVED'], riskPass: ['RISK_APPROVED'],
   economicsPass: ['ECONOMICS_APPROVED'], executionPass: ['EXECUTION_APPROVED'],
 };
 function cause(code = '', reason = '') {
   const text = code + ' ' + reason;
+  // A narrative prefix such as "confirmation lost" must not hide the actual
+  // definitive failure. Categories do not change admission or row counters.
+  if(/SCALP_STOP_INVALIDATED|SCALP_SETUP_IDENTITY_CHANGED|SCALP_LOCAL_STRUCTURE_MISSING|SCALP_COMPRESSION_CHANGED/.test(text))return 'structure';
+  if(/SCALP_TARGET_ALREADY_REACHED/.test(text))return 'targetReached';
+  if(/SCALP_RECOVERY_EXPIRED/.test(text))return 'recovery';
+  if(/SCALP_GEOMETRY_INVALID/.test(text))return 'rewardRisk';
   if (/HIGH_VOLATILITY|VOLATILITY_INCOMPATIBLE/.test(text)) return 'volatility';
   if (/REGIME|régimen|CONTEX[T_]|HTF_|PRIMARY_DIRECTION/i.test(text)) return 'regime';
-  if (/NET_RISK_REWARD|ECONOMIC/.test(text)) return 'economics';
+  if (/STOP_BELOW_FINANCIAL|STOP_OUTSIDE_NOISE/.test(text)) return 'stopDistance';
+  if (/SCALP_FEE_ONLY|NET_RISK_REWARD|ECONOMIC/.test(text)) return 'economics';
   if (/REWARD_RISK|LOW_RR|RR actual|R:R/.test(text)) return 'rewardRisk';
   if (/SCORE/.test(text)) return 'score';
   if (/EXPIRED|TTL|vencimiento|venció|vencida/.test(text) && !/RECOVERY|Recovery/.test(text)) return 'ttl';

@@ -16,7 +16,7 @@ function fixture(mode='LIVE'){
 test('new installations have exactly three current strategies; marker is internal and read-only',()=>{
   const p=policy.factoryPolicy();assert.deepEqual(service('policy-validation').policyIssues(p),[]);assert.equal(update.readiness(p).ready,true);
   assert.deepEqual(Object.keys(p.strategyPolicies).sort(),['BREAKOUT','MEAN_REVERSION','TREND_PULLBACK']);
-  for(const c of Object.values(p.strategyPolicies)){assert.equal(c.timeStopHours,undefined);assert.equal(c.maxHoldingHours,undefined);assert.ok(c.maxHoldingMinutes<=45);}
+  for(const c of Object.values(p.strategyPolicies)){assert.equal(c.timeStopHours,undefined);assert.equal(c.maxHoldingHours,undefined);assert.ok(c.maxHoldingMinutes<=120);}
   assert.equal(service('policy-context').fields.strategyModel.editable,false);
   assert.throws(()=>service('policy-context').validatePolicyPayload({policy:{strategyModel:p.strategyModel}},p,'LIVE'),{code:'POLICY_FIELD_READ_ONLY'});
 });
@@ -39,7 +39,7 @@ for(const mode of ['PAPER','LIVE'])test(`${mode}: explicit stopped update preser
   assert.equal(JSON.stringify(f.position),snapshot);assert.equal(JSON.stringify(f.bot.environmentPolicies),other);assert.equal(f.context.cooldownUntil,cooldown);
   assert.equal(f.engine.opportunities.size,0);assert.equal(f.engine.entryAdmissionEpoch,4);assert.equal(f.engine.contextBusy,false);
   assert.equal(f.events[0].metadata.financialReset,false);assert.notEqual(f.events[0].metadata.previousFingerprint,f.events[0].metadata.policyFingerprint);
-  assert.equal(f.bot.policy.strategyPolicies.TREND_PULLBACK.targetR,2.25);assert.equal(f.bot.policy.strategyPolicies.BREAKOUT.targetR,2.25);
+  assert.equal(f.bot.policy.strategyPolicies.TREND_PULLBACK.targetR,2.4);assert.equal(f.bot.policy.strategyPolicies.BREAKOUT.targetR,2.4);
   assert.deepEqual(policy.mergePolicy(f.bot.policy),f.bot.policy,'restart does not convert or replace current parameters');
 });
 for(const state of ['RUNNING','STARTING','STOPPING','PAUSED','DEGRADED'])test(`update refuses ${state} without writes`,async()=>{
@@ -59,7 +59,7 @@ test('update rejects financial edits and obsolete or invalid strategy fields',as
   for(const patch of [{allocatedCapital:999},{maxLeverage:20},{strategyModel:'OLD'},{strategyPolicies:{TREND_PULLBACK:{timeStopHours:8}}},{strategyPolicies:{FOURTH:{enabled:true}}}]){
     const f=fixture();f.request.policy=patch;await assert.rejects(update.updateStrategies(f.engine,f.request));assert.equal(f.bot.revision,7);
   }
-  const f=fixture();f.request.policy.strategyPolicies.TREND_PULLBACK.timeStopMinutes=99;await assert.rejects(update.updateStrategies(f.engine,f.request),{code:'INVALID_POLICY'});assert.equal(f.bot.revision,7);
+  const f=fixture();f.request.policy.strategyPolicies.TREND_PULLBACK.timeStopMinutes=199;await assert.rejects(update.updateStrategies(f.engine,f.request),{code:'INVALID_POLICY'});assert.equal(f.bot.revision,7);
 });
 test('two concurrent saves cannot both acquire the update guard; stale repeat preserves revision',async()=>{
   const f=fixture(),first=update.updateStrategies(f.engine,f.request);

@@ -609,8 +609,8 @@ test(
         if(route==='/configuration') {
           await until('document.querySelectorAll("details").length>0');
           await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');
-          assert.deepEqual(await evaluate('[...document.querySelectorAll("input")].filter(e=>e.getAttribute("aria-label")==="Score mínimo de la estrategia").map(e=>Number(e.value)).sort((a,b)=>a-b)'),[60,62,62]);
-          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").value'),'4');
+          assert.deepEqual(await evaluate('[...document.querySelectorAll("input")].filter(e=>e.getAttribute("aria-label")==="Score mínimo de la estrategia").map(e=>Number(e.value)).sort((a,b)=>a-b)'),[57,58,58]);
+          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").value'),'8');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").max'),'60');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").value'),'5000000');
           assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").min'),'5000000');

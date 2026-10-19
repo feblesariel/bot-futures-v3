@@ -280,6 +280,8 @@ export const futuresFields = {
 };
 // Explicit metadata; input bounds remain supplied by /api/config.
 const strategyMetadata = {
+  minPriorImpulseAtr: ["Impulso previo mínimo", "Recorrido direccional previo observado en cierres 5m; no se sustituye por un Score alto.", "number", "ATR5m"],
+  continuationGraceMinutes: ["Extensión excepcional con continuidad", "Minutos adicionales tras la permanencia objetivo, sólo con al menos 1R actual, BE confirmado y continuidad 5m fresca. Después rige el límite absoluto.", "number", "min"],
   enabled: ["Estrategia habilitada", "Permite nuevas oportunidades; no altera la gestión de posiciones abiertas.", "boolean", "activado / desactivado"],
   minScore: ["Score mínimo de la estrategia", "Calidad mínima revalidada antes de ejecutar. No sustituye el trigger estructural, economics ni Risk.", "number", "puntos / 100"],
   recoveryFreshnessMinutes: ["Vigencia máxima de recuperación", "Edad máxima del recovery real del pullback, también durante la espera de micro continuación. Al vencer exige una tesis nueva.", "number", "min"],
@@ -329,7 +331,7 @@ const strategyMetadata = {
   breakEvenAfterPartial: ["Break-even después del parcial", "Exige una reducción parcial confirmada antes de habilitar BE. Un intento pendiente o rechazado conserva el Stop anterior.", "boolean", "activado / desactivado"],
   trailingMode: ["Tipo de Stop dinámico", "SWING usa estructura 15m con buffer canónico; ATR usa el múltiplo configurado; R_BASED bloquea ganancias por escalones de R.", "enum", "opción"],
   trailingAtR: ["Nivel para activar Stop dinámico", "Movimiento favorable en R de precio necesario para evaluar mejoras del Stop dinámico.", "number", "R"],
-  trailingAtr: ["Distancia del Stop dinámico ATR", "Múltiplo ATR5m en scalping local / ATR15m legado. No se usa en SWING ni R_BASED.", "number", "ATR15m"],
+  trailingAtr: ["Distancia del Stop dinámico ATR", "Múltiplo ATR5m para proteger la continuidad intradía; el stop sólo mejora.", "number", "ATR15m"],
   timeStopHours: ["Plazo de evaluación temporal", "Pasado este tiempo se cierra sólo si el R actual de precio es menor que 0,25; no es una duración máxima absoluta.", "number", "h"],
   maxHoldingHours: ["Permanencia máxima", "Pasado este plazo se solicita el cierre por el mecanismo habitual, incluso con beneficio. Cero desactiva este límite; depende de mercado fresco y ejecución confirmada.", "number", "h"],
 };
@@ -346,12 +348,12 @@ Object.assign(strategyMetadata,{
   microMinVolumeRatio:["Participación mínima 1m","Volumen frente a cierres 1m previos o tasa de volumen 5m cerrado.","number","ratio"],
   microMaxAgeSeconds:["Vigencia máxima del certificado","Edad del cierre y de su recepción; siempre exige cruce posterior actual.","number","s"],
   timeStopMinutes:["Estancamiento","Solicita cierre si el R actual es inferior a 0,25 después de este plazo.","number","min"],
-  maxHoldingMinutes:["Permanencia máxima experimental","Cierre backend con precio fresco y conciliación; no equivale a protección nativa.","number","min"],
+  maxHoldingMinutes:["Permanencia máxima experimental","Plazo objetivo de permanencia; sólo admite la extensión configurada con continuidad y BE confirmado. El cierre requiere backend, precio fresco y conciliación.","number","min"],
   continuationReviewMinutes:["Revisión sin continuación","Cierre si sigue en pérdida y nunca llegó al MFE mínimo observado.","number","min"],
   continuationMinMfeR:["Progreso mínimo observado","MFE requerido para superar la revisión temprana.","number","R"],
   trailingTimeframe:["Temporalidad del trailing","Referencia local fresca 5m; si falta, conserva el stop confirmado.","enum","timeframe"],
 });
-const managementKeys = new Set(["stopAtrBuffer", "targetR", "partialAtR", "partialFraction", "breakEvenAtR", "breakEvenAfterPartial", "trailingMode", "trailingAtR", "trailingAtr", "timeStopHours", "maxHoldingHours", "exitMode", "safetyTargetR","localStopBufferAtr","minLocalStopAtr","maxLocalStopAtr","maxTargetAtr5m","timeStopMinutes","maxHoldingMinutes","continuationReviewMinutes","continuationMinMfeR","trailingTimeframe"]);
+const managementKeys = new Set(["stopAtrBuffer", "targetR", "partialAtR", "partialFraction", "breakEvenAtR", "breakEvenAfterPartial", "trailingMode", "trailingAtR", "trailingAtr", "timeStopHours", "maxHoldingHours", "exitMode", "safetyTargetR","localStopBufferAtr","minLocalStopAtr","maxLocalStopAtr","maxTargetAtr5m","timeStopMinutes","maxHoldingMinutes","continuationReviewMinutes","continuationGraceMinutes","continuationMinMfeR","trailingTimeframe"]);
 export const strategySections = [
   ["Entrada y setup", key => !managementKeys.has(key) && !key.startsWith("confirmation") && !key.startsWith("micro")],
   ["Confirmación", key => key.startsWith("confirmation") || key.startsWith("micro")],
@@ -359,7 +361,7 @@ export const strategySections = [
   ["Gestión de posición", key => managementKeys.has(key) && !["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR","localStopBufferAtr","minLocalStopAtr","maxLocalStopAtr","maxTargetAtr5m"].includes(key)],
 ];
 export const strategyFlowHelp = {
-  TREND_PULLBACK: "Corrección observada → recovery con estructura válida → CLOSED 1m → ruptura de su high/low con precio actual → revalidación. El modelo local exige dirección 5m y calidad micro.",
+  TREND_PULLBACK: "Corrección observada → recovery con estructura válida → CLOSED 1m → ruptura de su high/low con precio actual → revalidación. Exige contexto tendencial compatible y recuperación local verificable.",
   BREAKOUT: "Ruptura → acceptance 1m o retest/reclaim → revalidación. Si la vela 5m conocida supera 2 ATR, se exige retest/reclaim. Una acceptance válida no exige otra confirmación temporal.",
   MEAN_REVERSION: "RSI arma el extremo en RANGE; una vela 1m cerrada y la ruptura de su high/low confirman la reversión de precio. RSI recovery es descriptiva. Target: midpoint del rango congelado.",
 };

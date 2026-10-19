@@ -648,7 +648,7 @@ require('./helpers').runIsolatedSuites({
       try{
         f.stale('ACEUSDT');e.onMarketStatus('SYMBOL_STALE','ACEUSDT',null,f.m.diagnose('ACEUSDT'));await tick();
         assert.deepEqual(invalidations,['ACEUSDT']);assert.deepEqual(rejections,['ace']);assert.ok(e.opportunities.has('btc'));assert.equal(e.marketRecoveryPending,undefined);
-        const valid=e.validateOpportunity({localSetup:{model:'LOCAL_SCALP_V1'},symbol:'ACEUSDT',validUntil:Date.now()+60000},require('./helpers').currentPolicy());assert.equal(valid.status,'REJECTED_STALE');
+        const valid=e.validateOpportunity({localSetup:{model:require('../src/services/scalping').MODEL},symbol:'ACEUSDT',validUntil:Date.now()+60000},require('./helpers').currentPolicy());assert.equal(valid.status,'REJECTED_STALE');
         f.stale('BTCUSDT');e.onMarketStatus('GLOBAL_MARKET_STALE','PARTIAL_MARKET_STALE');await e.marketDegradePromise;
         assert.ok(invalidations.includes(undefined));assert.ok(invalidations.includes('DEGRADED'));assert.equal(e.marketRecoveryPending,true);
       }finally{f.m.stop();}
@@ -1786,7 +1786,7 @@ require('./helpers').runIsolatedSuites({
       const p=row({id:2,mode:'LIVE',symbol:'PONSUSDT',managedByBot:true,status:'OPEN_PROTECTED',thesis:{},remainingQuantity:22});
       resetModels({Order:{findAll:async()=>[{kind:'SL_REPLACE',status:'SUBMITTING'}]},Position:{findByPk:async()=>p}});
       const e=new Execution(noNetwork);
-      await assert.rejects(e.open({localSetup:{model:'LOCAL_SCALP_V1'}}, {}, require('./helpers').currentPolicy(),'LIVE',{}),{code:'REJECTED_ENTRY_GUARD'});
+      await assert.rejects(e.open({localSetup:{model:require('../src/services/scalping').MODEL}}, {}, require('./helpers').currentPolicy(),'LIVE',{}),{code:'REJECTED_ENTRY_GUARD'});
       assert.equal(await e.replaceLiveStop(p,.42),false);assert.equal(await e.closeLiveFraction(p,.33),false);
     });
 

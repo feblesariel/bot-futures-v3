@@ -24,8 +24,9 @@ function advance(op, f, policy, now) {
   const sign=signOf(op),price=f['5m'].close,range=knownRange(f),c=policy.strategyPolicies[op.strategy];
   const scalp=require('./scalping'),maxAge=c.microMaxAgeSeconds*1000;
   const postClosePrice=candle=>Number.isFinite(f['5m'].lastUpdated)&&f['5m'].lastUpdated>candle.closeTime&&f['5m'].lastUpdated<=now&&now-f['5m'].lastUpdated<=MINUTE;
-  const eligible=(data,after)=>closedCandles(data,after,now,!state.rearmAt&&!state.retestAt).filter(candle=>now-candle.receivedAt<=maxAge&&now-candle.closeTime<=maxAge&&scalp.microQuality(candle,f,c,op.strategy).valid);
-  const start=op.strategy==='TREND_PULLBACK'?Math.max(op.setupTrace.recoveryEventAt,op.localSetup?.structureClosedAt||0):op.strategy==='MEAN_REVERSION'?op.meanReversionEvidence.at:op.timestamp;
+  const structureKnown=candle=>op.strategy!=='TREND_PULLBACK'||candle.closeTime>=Number(op.localSetup?.structureClosedAt||0);
+  const eligible=(data,after)=>closedCandles(data,after,now,!state.rearmAt&&!state.retestAt).filter(candle=>structureKnown(candle)&&now-candle.receivedAt<=maxAge&&now-candle.closeTime<=maxAge&&scalp.microQuality(candle,f,c,op.strategy).valid);
+  const start=op.strategy==='TREND_PULLBACK'?op.setupTrace.recoveryEventAt:op.strategy==='MEAN_REVERSION'?op.meanReversionEvidence.at:op.timestamp;
   const state=structuredClone(op.microEntry || {version:1,startedAt:start,stage:op.strategy==='BREAKOUT'?'WAITING_ACCEPTANCE':op.strategy==='TREND_PULLBACK'?'WAITING_MICRO_CONTINUATION':'WAITING_REVERSAL',events:[]});
   state.certificateBoundary=!state.rearmAt&&!state.retestAt?'CLOSE_AFTER_CAUSAL_MILESTONE':'OPEN_AFTER_REARM_OR_RETEST';
   if(!op.microEntry)state.events.push({stage:state.stage,at:now});
@@ -48,7 +49,11 @@ function advance(op, f, policy, now) {
       else delete state.candle;
     }
     state.ready=Boolean(state.candle && postClosePrice(state.candle) && now>state.candle.closeTime && (!state.retestRequired||state.retestAt) && (price-state.triggerLevel)*sign>0);
-    if(state.ready)state.triggerCrossAt ||= f['5m'].lastUpdated;
+    if(state.ready){
+      state.triggerCrossAt ||= f['5m'].lastUpdated;
+      if(!state.events.some(e=>e.stage==='BREAKOUT_TRIGGER_CONFIRMED'&&e.candleClosedAt===state.candle.closeTime))
+        state.events.push({stage:'BREAKOUT_TRIGGER_CONFIRMED',at:state.triggerCrossAt,candleClosedAt:state.candle.closeTime});
+    }
   } else {
     for(const candle of eligible(f,certificateAfter(state))) {
       if(!state.candle&&(candle.close-candle.open)*sign>0){state.candle={...candle};state.triggerLevel=sign>0?candle.high:candle.low;event(op.strategy==='TREND_PULLBACK'?'MICRO_CONTINUATION_SELECTED':'PRICE_REJECTION_CONFIRMED');break;}
@@ -70,6 +75,7 @@ function validate(op,f,policy,now) {
   const range=knownRange(f);state.knownCurrent5mRangeAtr=range;
   if(op.strategy==='BREAKOUT'&&range>breakoutOverexpansionAtr&&!state.retestAt){requireRetest(state,range,now);op.microEntry=state;if(op.featuresSnapshot)op.featuresSnapshot.microEntry=state;return {valid:false,reason:state.reason,state};}
   if(!candle||!closedCandles({microCandles:[candle]},certificateAfter(state),now,!state.rearmAt&&!state.retestAt).length||f.microQuality?.fresh===false)return {valid:false,reason:'MICRO_CANDLE_STALE_OR_MISSING',state};
+  if(op.strategy==='TREND_PULLBACK'&&candle.closeTime<Number(op.localSetup?.structureClosedAt||0))return {valid:false,reason:'MICRO_CERTIFICATE_BEFORE_STRUCTURE',state};
   if(now-candle.receivedAt>policy.strategyPolicies[op.strategy].microMaxAgeSeconds*1000||now-candle.closeTime>policy.strategyPolicies[op.strategy].microMaxAgeSeconds*1000||!(state.triggerCrossAt>candle.closeTime&&state.triggerCrossAt<=now)||!require('./scalping').microQuality(candle,f,policy.strategyPolicies[op.strategy],op.strategy).valid)return {valid:false,reason:'SCALP_MICRO_QUALITY_OR_AGE',state};
   if((candle.close-candle.open)*sign<=0)return {valid:false,reason:'MICRO_CANDLE_DIRECTION_INVALID',state};
   if(op.strategy==='BREAKOUT'&&range===null)return {valid:false,reason:'KNOWN_CURRENT_5M_RANGE_UNAVAILABLE',state};

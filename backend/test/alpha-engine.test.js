@@ -66,7 +66,7 @@ require('../test-support/scalping-fixture').certificate(v.f);assert.equal(servic
     test('cluster confidence is deterministic and weak or overlapping evidence cannot produce adjustment',()=>{
      const items=Array.from({length:40},(_,i)=>({symbol:'TEST',closedAt:new Date(start+i*86400000),realizedR:i%2?1:-1}));
      assert.deepEqual(confidence(items,90,start+50*86400000),confidence([...items].reverse(),90,start+50*86400000));
-     const l=new Learning(),op={localSetup:{model:'LOCAL_SCALP_V1'},strategy:'TREND_PULLBACK',regime:'TREND_UP',direction:'LONG'};
+     const l=new Learning(),op={localSetup:{model:require('../src/services/scalping').MODEL},strategy:'TREND_PULLBACK',regime:'TREND_UP',direction:'LONG'};
      const evidence={key:'strategy:TREND_PULLBACK',confidenceAware:true,eligibleForAdjustment:true,count:100,effectiveSampleSize:80,clusterCount:40,weightedExpectancyR:1,confidenceInterval:[-.2,1.2]};
      assert.equal(l.adjustment([evidence],op).points,0);
      assert.equal(l.adjustment([{...evidence,confidenceInterval:[.2,1.2]}],op).points,3);
@@ -144,7 +144,7 @@ require('../test-support/scalping-fixture').certificate(v.f);assert.equal(servic
      const binance={assertTrading:async()=>{},positions:async()=>[remote()],account:async()=>({assets:[{asset:'USDT',availableBalance:'10000'}]}),positionMode:async()=>({dualSidePosition:false}),configure:async()=>{},qQty:async(s,q)=>String(q),validate:async()=>{},commissionRate:async()=>({takerCommissionRate:'0.0004'}),openOrders:async()=>open,orderByClientId:async(s,id)=>open.find(o=>o.clientOrderId===id),trades:async()=>{throw Error('mock accounting temporarily unavailable');}};
      const e=new Execution(binance,{add:async()=>{}},{send:async()=>{}},{validatePostFill:()=>({accepted:true,violations:[]})});
      e.order=async(position,kind,params)=>{calls.push(kind);if(kind==='ENTRY'){entered=true;return {remote:{orderId:'123',status:'FILLED',avgPrice:'100',executedQty:'10'},local:{id:1}};}const o={...params,symbol:p.symbol,status:'NEW',clientOrderId:orderClientId(p,kind),orderId:kind};open.push(o);return {remote:o,local:{id:2}};};
-     const op={localSetup:{model:'LOCAL_SCALP_V1'},symbol:p.symbol,direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[116],referenceTarget:104.6};p.settlementAsset='USDT';
+     const op={localSetup:{model:require('../src/services/scalping').MODEL},symbol:p.symbol,direction:'LONG',entryReference:100,stopPrice:98,targetCandidates:[116],referenceTarget:104.6};p.settlementAsset='USDT';
      await e.openLive(p,op,{quantity:10,leverage:1,margin:1000},{filters:[{filterType:'PRICE_FILTER',tickSize:'.01'}]},{});
      assert.deepEqual(calls,['ENTRY','SL','TP']);assert.equal(p.status,'OPEN_PROTECTED');assert.equal(open[0].type,'STOP_MARKET');assert.equal(open[0].closePosition,true);assert.equal(Number(open[1].stopPrice),116);assert.equal(p.thesis.executionState.protectionsConfirmed,true);
     });
@@ -174,7 +174,7 @@ require('../test-support/scalping-fixture').certificate(v.f);assert.equal(servic
 
 
     test('score quality weights total 100, learning is capped and correlation belongs to risk',()=>{
-     const op={localSetup:{model:'LOCAL_SCALP_V1'},regimeConfidence:100,volatilitySuitability:100,setupQuality:100,momentumQuality:100,structureQuality:100,expectedRR:3,liquidityQuality:100,spreadPct:0,funding:0,volumeQuality:100};
+     const op={localSetup:{model:require('../src/services/scalping').MODEL},regimeConfidence:100,volatilitySuitability:100,setupQuality:100,momentumQuality:100,structureQuality:100,expectedRR:3,liquidityQuality:100,spreadPct:0,funding:0,volumeQuality:100};
      assert.equal(score(op).score,100);
      assert.equal(score(op,{historicalAdjustment:-20}).score,98);
      assert.equal(score({...op,setupQuality:0},{historicalAdjustment:20}).score,87);
@@ -531,7 +531,7 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
     const {mergePolicy}=({...service('policy'),mergePolicy:require('./helpers').currentPolicy});
     const {policyIssues}=service('policy-validation');
     const risk=new PortfolioRiskEngine();
-    const op={localSetup:{model:'LOCAL_SCALP_V1'},symbol:'TESTUSDT',strategy:'TREND_PULLBACK',direction:'LONG',score:90,entryReference:100,stopPrice:98,invalidationPrice:98,targetCandidates:[104.4],expectedRR:2.2,spreadPct:0.02,funding:0,volatility:1,validUntil:2000};
+    const op={localSetup:{model:require('../src/services/scalping').MODEL},symbol:'TESTUSDT',strategy:'TREND_PULLBACK',direction:'LONG',score:90,entryReference:100,stopPrice:98,invalidationPrice:98,targetCandidates:[104.4],expectedRR:2.2,spreadPct:0.02,funding:0,volatility:1,validUntil:2000};
     const base={state:'NORMAL',capital:10000,botEquity:10000,accountEquity:10000,riskBasis:10000,freeCapital:10000,availableRisk:150,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},usedMargin:0,multiplier:1};
     const exchange={filters:[{filterType:'MARKET_LOT_SIZE',stepSize:'0.001',minQty:'0.001',maxQty:'10000'},{filterType:'MIN_NOTIONAL',notional:'5'}]};
     function plan(portfolio={},policy={},candidate={},positions=[]) {return risk.plan({...op,...candidate},mergePolicy(policy),{...base,...portfolio},positions,new Map(),exchange,1000);}
@@ -607,7 +607,7 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
     const { mergePolicy } = ({...service('policy'),mergePolicy:require('./helpers').currentPolicy}), { applyPreset } = service('risk-profiles');
     const events = { async add() {} };
     const policy = profile => applyPreset(mergePolicy({ allocatedCapital: 10000 }), profile);
-    const op={localSetup:{model:'LOCAL_SCALP_V1'}, symbol: 'NEWUSDT', strategy: 'TREND_PULLBACK', direction: 'LONG', score: 90, entryReference: 100, stopPrice: 98, invalidationPrice: 98, targetCandidates: [104.4], expectedRR: 2.2, spreadPct: .02, funding: 0, volatility: 1, validUntil: Date.now() + 60000 };
+    const op={localSetup:{model:require('../src/services/scalping').MODEL}, symbol: 'NEWUSDT', strategy: 'TREND_PULLBACK', direction: 'LONG', score: 90, entryReference: 100, stopPrice: 98, invalidationPrice: 98, targetCandidates: [104.4], expectedRR: 2.2, spreadPct: .02, funding: 0, volatility: 1, validUntil: Date.now() + 60000 };
     const exchange = { tick:'0.01',step:'0.001',filters: [{ filterType: 'MARKET_LOT_SIZE', stepSize: '.001', minQty: '.001', maxQty: '10000' }, { filterType: 'MIN_NOTIONAL', notional: '5' }] };
 
     function fixture(profile = 'BALANCED', risks = [20, 20, 20]) {
@@ -722,7 +722,7 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
       const execution=new Execution(noNetwork,events,{async send(){}}),p=f.engine.policy(f.bot);p.strategyPolicies.TREND_PULLBACK.partialAtR=.8;p.strategyPolicies.TREND_PULLBACK.breakEvenAtR=.8;p.strategyPolicies.TREND_PULLBACK.breakEvenAfterPartial=true;p.policyFingerprint=service('policy').policyFingerprint(p);
       execution.entryAdmission=async()=>Object.assign(()=>({}),{prepare:async()=>{}});
       const opened=await execution.open(candidate,plan,p,'PAPER',exchange);
-      assert.equal(opened.policySnapshot.regimeMinTimeframeEfficiency,undefined);assert.equal(opened.policySnapshot.strategyPolicies.MEAN_REVERSION.maxRangePositionLong,.3);
+      assert.equal(opened.policySnapshot.regimeMinTimeframeEfficiency,undefined);assert.equal(opened.policySnapshot.strategyPolicies.MEAN_REVERSION.maxRangePositionLong,.35);
       assert.equal(opened.policySnapshot.policyFingerprint,({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).policyFingerprint(opened.policySnapshot));
       p.strategyPolicies.TREND_PULLBACK.partialAtR=99;assert.equal(opened.policySnapshot.strategyPolicies.TREND_PULLBACK.partialAtR,.8);assert.deepEqual(old.policySnapshot,original);
       const entry=Number(opened.entryPrice),unit=Math.abs(entry-Number(opened.stopPrice));await f.exits.onPrice(opened.symbol,entry+unit*1.3,Date.now());assert.equal(f.closes.at(-1).id,opened.id);assert.equal(opened.partialTaken,true);

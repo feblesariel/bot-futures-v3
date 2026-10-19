@@ -31,15 +31,15 @@ for(const name of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT
  }
  assert.equal(sign*(confirmed.entryReference-confirmed.stopPrice)>0,true);
 });
-for(const side of ['LONG','SHORT'])for(const failure of ['stop','target','range','ttl','structure','recovery_expiry'])test(`${side} definitive ${failure} removes pending immediately`,()=>{
+for(const side of ['LONG','SHORT'])for(const failure of ['stop','target','identity','ttl','structure','recovery_expiry'])test(`${side} definitive ${failure} removes pending immediately`,()=>{
  const name=['structure','recovery_expiry'].includes(failure)?'TREND_PULLBACK':'BREAKOUT',v=pending(name,side),sign=side==='LONG'?1:-1;
  let at=x.now+3000;
  if(failure==='stop')v.f['5m'].close=v.op.stopPrice-sign*.01;
  if(failure==='target')v.f['5m'].close=v.op.referenceTarget+sign*.01;
- if(failure==='range')v.f['5mClosed'].local.rangeLow-=.01;
+ if(failure==='identity')v.op.breakoutEvidence.level+=.01;
  if(failure==='ttl')at=v.op.validUntil;
- if(failure==='structure'){v.f['5mClosed'].local.higherLow=false;v.f['5mClosed'].local.lowerHigh=false;}
- if(failure==='recovery_expiry')at=x.now+241000;
+ if(failure==='structure'){v.f['5mClosed'].local.higherLow=side==='SHORT';v.f['5mClosed'].local.lowerHigh=side==='LONG';}
+ if(failure==='recovery_expiry')at=v.op.setupTrace.recoveryEventAt+v.p.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes*60000+1;
  const r=v.tick(at);assert.equal(r.opportunities.length,0);assert.equal(v.e.alphaPending.has(`${v.op.symbol}:${name}`),false);
 });
 for(const name of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])test(`${name} ${side}: market gap suspends certificate, not original episode or RSI clock`,()=>{
@@ -85,7 +85,7 @@ test('restart rearm remains strict, keeps original TTL and never infers a downti
  assert.equal(micro.restore(record,op.validUntil),null);
 });
 test('a newer structural milestone cannot be backdated to the earlier recovery',()=>{
- const {op,f,p}=x.opportunity(),c=f.microCandles.at(-1);op.setupTrace.recoveryEventAt=c.openTime-1000;op.localSetup.structureClosedAt=c.closeTime;
+ const {op,f,p}=x.opportunity(),c=f.microCandles.at(-1);op.setupTrace.recoveryEventAt=c.openTime-1000;op.localSetup.structureClosedAt=c.closeTime+1;
  assert.equal(micro.advance(op,f,p,x.now).ready,false);
 });
 test('missing context holds the frozen thesis, but cannot conceal a crossed original stop',()=>{
@@ -113,10 +113,10 @@ test('fee-only diagnostic is quantity free, never approves, agrees with the full
  assert.equal(v.op.stopPrice,entry-.05);assert.equal(v.op.referenceTarget,entry+.1);
  const full=service('live-fees').economicViability(v.op,v.p,{quantity:7});assert.ok(full.evidence.expectedNetTargetR<=d.feeOnlyNetR);
 });
-for(const side of ['LONG','SHORT'])test(`${side}: target 2.25R stays inside prior structure and 3 ATR, explicit old target unchanged`,()=>{
+for(const side of ['LONG','SHORT'])test(`${side}: target 2.4R stays inside prior structure and 5 ATR, explicit old target unchanged`,()=>{
  const p=x.policy(),f=x.frames('BREAKOUT',side),e=new(service('strategies').StrategyEngine)(),regime=scalp.classify(f,p),selected={strategy:'BREAKOUT',direction:side};
  const op=scalp.createSignal(e,'TESTUSDT',selected,regime,f,x.market,p,x.now).opportunity,sign=side==='LONG'?1:-1;
- assert.ok(Math.abs(op.expectedRR-2.25)<1e-10);assert.ok((op.referenceTarget-op.entryReference)*sign<=3*f['5m'].atr);
+ assert.ok(Math.abs(op.expectedRR-2.4)<1e-10);assert.ok((op.referenceTarget-op.entryReference)*sign<=5*f['5m'].atr);
  assert.ok((op.referenceTarget-(op.breakoutEvidence.level+sign*(op.localSetup.rangeHigh-op.localSetup.rangeLow)))*sign<=0);
  const saved=service('policy').mergePolicy({...p,strategyPolicies:{...p.strategyPolicies,BREAKOUT:{...p.strategyPolicies.BREAKOUT,targetR:2}}});
  assert.equal(saved.strategyPolicies.BREAKOUT.targetR,2);assert.equal(scalp.createSignal(e,'TESTUSDT',selected,regime,f,x.market,saved,x.now).opportunity.expectedRR<2.00000001,true);
@@ -160,7 +160,7 @@ for(const side of ['LONG','SHORT'])test(`MR ${side}: pre-op geometry reports can
  const p=x.policy(),f=x.frames('MEAN_REVERSION',side),e=new(service('strategies').StrategyEngine)(),selected={strategy:'MEAN_REVERSION',direction:null};
  f['5m'].rsi=50;scalp.createSignal(e,'TESTUSDT',selected,scalp.classify(f,p),f,x.market,p,x.now);
  // Broad local invalidation and close midpoint: factory cannot produce >1R.
- Object.assign(f['5mClosed'].local,{swingLow:95,swingHigh:105});f['5m'].rsi=side==='LONG'?28:72;
+ f['5m'].close=side==='LONG'?99.2:100.8;f['5m'].rsi=side==='LONG'?28:72;
  const r=scalp.createSignal(e,'TESTUSDT',selected,scalp.classify(f,p),f,x.market,p,x.now+1000);
  assert.equal(r.opportunity,undefined);assert.equal(r.reason,'SCALP_INVALID_GEOMETRY');assert.ok(r.strategyState.candidateId);assert.ok(r.strategyState.grossRR<1);assert.equal(e.context('TESTUSDT').status,'EXTREME_ARMED');
  assert.equal(p.strategyPolicies.MEAN_REVERSION.overbought,68);assert.equal(p.strategyPolicies.MEAN_REVERSION.oversold,32);

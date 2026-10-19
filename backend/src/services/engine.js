@@ -1552,7 +1552,7 @@ class AutonomousEngine {
       };
     const market = this.universe.get(op.symbol),
       features = this.market.features(op.symbol) || this.features.get(op.symbol),
-      regime = features ? classify(features,policy) : null,
+      regime = features ? require('./scalping').regimeForOpportunity(classify(features,policy),features,policy,op) : null,
       price = n(
         features?.["5m"]?.close ||
           this.market.books.get(op.symbol)?.["5m"]?.at(-1)?.close,
@@ -1569,7 +1569,7 @@ class AutonomousEngine {
       const context=require('./scalping').context(features,policy,op.direction);
       if(!context.stronglyOpposed&&!context.macroOpposed)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'SCALP_REGIME_UNCERTAIN'};
     }
-    if (regime?.name !== op.regime)
+    if (regime?.name !== op.regime && !(op.strategy==='MEAN_REVERSION'&&require('./scalping').meanReversionEligible(regime)))
       return {
         valid: false,
         status: "INVALIDATED",

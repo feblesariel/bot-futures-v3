@@ -420,11 +420,21 @@ class ExitManager {
     else await db.sequelize.transaction(async transaction=>
       save(await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE}),{transaction}));
   }
-  timeStopDue(position, rules, r, now) {
+  holdingDue(position,rules,r,now,features){
+    const limit=holdingLimitMs(rules),age=now-entryAt(position,rules);
+    if(!(limit>0)||!Number.isFinite(age)||age<=limit)return false;
+    const grace=n(rules.continuationGraceMinutes)*60000,m=features?.['5m'],sign=position.side==='LONG'?1:-1;
+    const continued=grace>0&&age<=limit+grace&&r>=1&&position.status==='OPEN_PROTECTED'&&
+      breakEvenApplied(position)&&n(position.currentStop)>0&&(n(position.currentStop)-n(position.entryPrice))*sign>=0&&
+      Number.isFinite(m?.lastUpdated)&&now>=m.lastUpdated&&now-m.lastUpdated<=60000&&
+      (m.close-m.ema20)*sign>0&&m.roc5*sign>0;
+    return !continued;
+  }
+  timeStopDue(position, rules, r, now, features) {
     const age = now - entryAt(position,rules),limit=holdingLimitMs(rules);
     // Read only this position's snapshot. Legacy rows have no absolute cap.
     return Number.isFinite(age) && age >= 0 && (
-      limit > 0 && age > limit ||
+      this.holdingDue(position,rules,r,now,features) ||
       (Object.hasOwn(rules,'timeStopMinutes')?n(rules.timeStopMinutes)*60000:n(rules.timeStopHours)*3600000)>0 &&
       age > (Object.hasOwn(rules,'timeStopMinutes')?n(rules.timeStopMinutes)*60000:n(rules.timeStopHours)*3600000) && r < 0.25
     );
@@ -507,7 +517,7 @@ class ExitManager {
             {},
           stop = n(position.currentStop) || n(position.stopPrice),
           target = n(position.targetPrice);
-        const maxHoldingReached = holdingLimitMs(rules)>0&&now-entryAt(position,rules)>holdingLimitMs(rules);
+        const maxHoldingReached = this.holdingDue(position,rules,r,now,currentFeatures);
         const localExit=this.localExitReason(position,rules,r,excursion,currentFeatures,now);
         if (position.mode === "PAPER") {
           const mark=this.markObservation(symbol,now);
@@ -565,7 +575,7 @@ class ExitManager {
               );
             }
           }
-          if (this.timeStopDue(position, rules, r, now)) {
+          if (this.timeStopDue(position, rules, r, now, currentFeatures)) {
             await this.flush(position);
             await this.execution.closePaper(position, price, "TIME_STOP", 1, executionContext);
             await this.onClosed(position, new Date());
@@ -621,7 +631,7 @@ class ExitManager {
               catch(error){if(error.code!=='INVALID_STOP_IMPROVEMENT'||!error.retryableStopImprovement)throw error;}
             }
           }
-          if (this.timeStopDue(position, rules, r, now))
+          if (this.timeStopDue(position, rules, r, now, currentFeatures))
             await this.execution.closeLive(position, "TIME_STOP");
         }
       }

@@ -38,10 +38,16 @@ function run(){
  series('coarse_lot',{scores:[62],stops:[1],step:'1'});
  series('unsafe_liquidation',{scores:[75],stops:[.42],maintenance:.195});
  const examples=['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'].map(name=>{
-  const {op,p,f}=x.opportunity(name);op.score=75;
+  const p=x.policy(),f=x.frames(name),engine=new(require('../src/services/strategies').StrategyEngine)();let op,at=x.now;
+  const tick=(price,elapsed,rsi)=>{at=x.now+elapsed;f['5m'].close=price;if(rsi!=null)f['5m'].rsi=rsi;
+    for(const tf of ['5m','15m','1h','4h','5mClosed'])f[tf].lastUpdated=at;
+    const result=engine.detectDetailed('EXAMPLEUSDT',require('../src/services/regime').classify(f,p),f,x.market,p,at);op=result.detected.find(o=>o.strategy===name);};
+  if(name==='TREND_PULLBACK'){tick(101,0);tick(99.8,30000);tick(99.9,60000);tick(100.2,150000);}
+  else if(name==='MEAN_REVERSION'){tick(98.5,0,50);tick(98.5,1000,28);}else tick(100.4,0);
+  if(!op)throw Error('Current detector did not produce the synthetic plan: '+name);op.score=75;
   let plan=risk.plan(op,p,x.portfolio(),[],new Map(),{...x.exchange,mode:'LIVE'},x.now);if(plan.accepted)plan=risk.prepareAdmissionPlan(op,plan,p,x.portfolio(),[],new Map(),{...x.exchange,mode:'LIVE'});
   const e=economic(op,p,{quantity:plan.quantity||1,now:x.now}).evidence;
-  return {strategy:name,accepted:plan.accepted,entry:op.entryReference,stop:op.stopPrice,target:op.referenceTarget,notional:plan.notional,margin:plan.margin,leverage:plan.leverage,risk:plan.riskUsd,fees:e.expectedEntryFeeUsd+e.expectedExitFeeUsd,slippage:e.expectedExitSlippageUsd,grossRR:e.grossRiskReward,netRR:e.expectedNetTargetR,atrTravelProxyMinutes:Math.abs(op.referenceTarget-op.entryReference)/f['5m'].atr*5};
+  return {strategy:name,accepted:plan.accepted,admission:'NOT_SIMULATED_NO_DEPTH_OR_CURRENT_CERTIFICATE',entry:op.entryReference,stop:op.stopPrice,target:op.referenceTarget,notional:plan.notional,margin:plan.margin,leverage:plan.leverage,risk:plan.riskUsd,fees:e.expectedEntryFeeUsd+e.expectedExitFeeUsd,slippage:e.expectedExitSlippageUsd,grossRR:e.grossRiskReward,netRR:e.expectedNetTargetR,atrTravelProxyMinutes:Math.abs(op.referenceTarget-op.entryReference)/f['5m'].atr*5};
  });
  const fixedLegacy=[{case:'BCH same notional, not a new admission',notional:253.11828,risk:1.06256},{case:'WAL same notional, not a new admission',notional:190.30,risk:1.07},{case:'TRUTH same notional, not a new admission',notional:41.174868,risk:1.046892}].map(r=>{const leverage=Math.ceil(r.notional/scalp.marginBudget(profile,x.portfolio()));return {...r,leverage,margin:r.notional/leverage,capitalFreeBeforeFees:300-r.notional/leverage};});
  return {kind:'OFFLINE_CONSTRAINT_SCENARIOS_NOT_BACKTEST',assumptions:{capital:300,profile:'AGGRESSIVE',limits,depth:'NOT_SIMULATED',feesPct:profile.liveFeeEstimatePct,slippage:'CURRENT_PROXY',funding:'UNKNOWN',returnPath:'NONE'},fixedLegacy,examples,scenarios:output};

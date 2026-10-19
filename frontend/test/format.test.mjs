@@ -103,7 +103,7 @@ test('canonical strategy settings are editable without a load/restore preset',as
   const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
   const schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
   const require=createRequire(import.meta.url),{factoryPolicy}=require('../../backend/src/services/policy'),p=factoryPolicy();
-  assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,62);assert.equal(p.strategyPolicies.MEAN_REVERSION.minScore,60);assert.equal(p.strategyPolicies.BREAKOUT.minExtensionAtr,.15);
+  assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,58);assert.equal(p.strategyPolicies.MEAN_REVERSION.minScore,57);assert.equal(p.strategyPolicies.BREAKOUT.minExtensionAtr,.15);
   for(const key of ['viabilityCloseLocation','minExtensionAtr','maxRangePositionLong','minRangePositionShort'])assert.notEqual(schema.strategyField(key,.25).label,'Control de estrategia');
   assert.equal(Object.keys(schema).some(key=>/preset/i.test(key)),false);
 });

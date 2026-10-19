@@ -459,8 +459,8 @@ export function FuturesSettings({ connections }) {
       >
         <section className="strategy-model" aria-labelledby="strategy-model-title">
           <div className="strategy-model-copy">
-            <h3 id="strategy-model-title">Scalping intradía</h3>
-            <p className="strategy-model-description">Tres estrategias con estructura local, confirmación 1m cerrada y controles económicos antes de cada entrada.</p>
+            <h3 id="strategy-model-title">Trading intradía activo</h3>
+            <p className="strategy-model-description">Tres estrategias para movimientos intradía, con contexto 1h/15m, confirmación 1m cerrada y controles económicos. Horizonte orientativo de 15–90 minutos.</p>
             <p className="strategy-model-note">Los cambios del formulario se aplican sólo al guardar y a nuevas entradas.</p>
             {c.strategyConfiguration?.updateRequired && <p className="strategy-update-note" role="status">Actualización estratégica pendiente de guardar. Las nuevas entradas requieren confirmar esta configuración con el motor detenido. Las posiciones existentes conservan sus reglas originales.</p>}
           </div>
@@ -495,7 +495,7 @@ export function FuturesSettings({ connections }) {
                       }
                       defaults={strategicDefaults.strategyPolicies[name][key]}
                       meta={strategyField(key, value, name)}
-                      limits={{...c.strategyLimits?.[key],...(policy.maxHoldingMinutes&&key==="minPullbackDurationSeconds"?{min:90}:{}),...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),}}
+                      limits={{...c.strategyLimits?.[key],...(policy.maxHoldingMinutes&&key==="minPullbackDurationSeconds"?{min:30}:{}),...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),}}
                       values={policy}
                       disabled={disabled || strategyField(key, value, name).readOnly}
                     />

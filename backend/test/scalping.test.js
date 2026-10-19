@@ -4,7 +4,7 @@ const x=require('../test-support/scalping-fixture'),scalp=service('scalping'),mi
 const {PortfolioRiskEngine}=service('portfolio'),Exit=service('exit'),economic=service('live-fees').economicViability;
 test('factory adopts one scalping model; saved intraday policies and risk presets remain unchanged',()=>{
  const old=mergePolicy({});assert.equal(old.strategyModel,undefined);assert.equal(service('strategy-policy-update').readiness(old).ready,false);
- const p=factoryPolicy();assert.equal(p.strategyModel,scalp.MODEL);assert.equal(p.strategyPolicies.TREND_PULLBACK.maxHoldingMinutes,45);
+ const p=factoryPolicy();assert.equal(p.strategyModel,scalp.MODEL);assert.equal(p.strategyPolicies.TREND_PULLBACK.maxHoldingMinutes,120);
  assert.deepEqual(service('policy-validation').policyIssues(p),[]);
  for(const k of service('risk-profiles').controlledFields)assert.equal(p[k],service('risk-profiles').presets.BALANCED[k]);
  assert.notEqual(p.policyFingerprint,old.policyFingerprint);
@@ -19,7 +19,7 @@ for(const name of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side 
 test('macro favorable but local lateralization cannot masquerade as a Pullback',()=>{
  const {op,f,p}=x.opportunity();Object.assign(f['5mClosed'].local,{efficiency:.18,higherLow:false});f['5mClosed'].emaSeparationAtr=.08;
  assert.equal(service('regime').directionalContext(f,p,'LONG').valid,false);
- assert.equal(scalp.structure(f,'LONG',x.now-300000),null);
+ assert.equal(alpha.revalidate(op,scalp.classify(f,p),f,p,x.now).valid,false);
 });
 test('neutral macro can admit a genuine local trend; strong opposite macro/4h remain hard vetoes',()=>{
  const {f,p}=x.opportunity();f['1h'].ema20Slope=0;f['1h'].directionalEfficiency=.1;assert.equal(service('regime').classify(f,p).name,'TREND_UP');
@@ -76,7 +76,7 @@ test('legacy BCH notional uses 3x unchanged; a new 60-score MR requests its own 
 for(const score of [60,62,75,85,95])test(`quality score ${score}: bounded risk and no artificially required margin`,()=>{
  const p=x.policy(),portfolio=x.portfolio(),op={symbol:'AUSDT',strategy:'TREND_PULLBACK',direction:'LONG',entryReference:100,stopPrice:99,invalidationPrice:99,expectedRR:2,score,spreadPct:.01,funding:0,volatility:.5,validUntil:x.now+60000};
  const r=new PortfolioRiskEngine().plan(op,p,portfolio,[],new Map(),x.exchange,x.now);
- if(score<62)assert.equal(r.accepted,false);else{assert.equal(r.accepted,true,r.reason);assert.ok(r.riskUsd<=3);assert.ok(r.margin<=90);assert.ok(r.leverage<=5);}
+ if(score<p.strategyPolicies.TREND_PULLBACK.minScore)assert.equal(r.accepted,false);else{assert.equal(r.accepted,true,r.reason);assert.ok(r.riskUsd<=3);assert.ok(r.margin<=90);assert.ok(r.leverage<=5);}
 });
 for(const count of [1,2,3,4])test(`portfolio ${count} prior positions preserves position, direction and correlation budgets`,()=>{
  const p=x.policy(),port=x.portfolio(),positions=Array.from({length:count},(_,i)=>({id:i,symbol:'P'+i,managedByBot:true,strategy:'BREAKOUT',side:i%2?'SHORT':'LONG',entryPrice:100,stopPrice:99,remainingQuantity:.5,initialRiskUsd:.5}));
@@ -87,8 +87,8 @@ for(const count of [1,2,3,4])test(`portfolio ${count} prior positions preserves 
 });
 test('minute exits use entry snapshot and confirmed fill clock; old policies keep hour semantics',()=>{
  const exit=new Exit({},{}),p={openedAt:new Date(x.now),thesis:{entryFilledAt:new Date(x.now+5000).toISOString()}},rules=x.policy().strategyPolicies.TREND_PULLBACK;
- assert.equal(exit.timeStopDue(p,rules,.1,x.now+21*60000),true);assert.equal(exit.timeStopDue(p,rules,1,x.now+21*60000),false);
- assert.equal(exit.timeStopDue(p,rules,1,x.now+46*60000),true);assert.equal(exit.timeStopDue(p,{timeStopHours:3,maxHoldingHours:8},.1,x.now+46*60000),false);
+ assert.equal(exit.timeStopDue(p,rules,.1,x.now+(rules.timeStopMinutes+1)*60000),true);assert.equal(exit.timeStopDue(p,rules,1,x.now+21*60000),false);
+ assert.equal(exit.timeStopDue(p,rules,1,x.now+(rules.maxHoldingMinutes+1)*60000),true);assert.equal(exit.timeStopDue(p,{timeStopHours:3,maxHoldingHours:8},.1,x.now+46*60000),false);
 });
 test('early invalidation needs two new closed candles; stale/absent data leaves native protection intact',()=>{
  const exit=new Exit({},{}),p={side:'LONG',openedAt:new Date(x.now-600000),thesis:{entryFilledAt:new Date(x.now-600000).toISOString(),opportunity:{localSetup:{invalidationLevel:100}}}},f=x.frames();
@@ -140,8 +140,8 @@ test('local RANGE refuses strong 4h expansion; no reclassification to fill Watch
 test('MR arming keeps its real RSI transition and frozen local range, even before any certificate',()=>{
  const e=new(service('strategies').StrategyEngine)(),p=x.policy(),f=x.frames('MEAN_REVERSION'),r=scalp.classify(f,p),selection={strategy:'MEAN_REVERSION',direction:null};
  f['5m'].rsi=50;scalp.createSignal(e,'TESTUSDT',selection,r,f,x.market,p,x.now);f['5m'].rsi=28;
- const armed=scalp.createSignal(e,'TESTUSDT',selection,r,f,x.market,p,x.now+1000);assert.equal(armed.armed.rangeSource,'PRIOR_8_CLOSED_5M');assert.equal(armed.transition.reason,'ZONE_ENTRY');
- f['5mClosed'].local.rangeHigh+=1;assert.equal(scalp.createSignal(e,'TESTUSDT',selection,r,f,x.market,p,x.now+2000).reason,'MR_RANGE_CHANGED');assert.equal(e.context('TESTUSDT').candidate,null);
+ const armed=scalp.createSignal(e,'TESTUSDT',selection,r,f,x.market,p,x.now+1000);assert.equal(armed.armed.rangeSource,'PRIOR_12_CLOSED_5M');assert.equal(armed.transition.reason,'ZONE_ENTRY');
+ f['5mClosed'].local.rangeHigh+=1;const kept=scalp.createSignal(e,'TESTUSDT',selection,r,f,x.market,p,x.now+2000);assert.equal(kept.opportunity.meanReversionEvidence.rangeHigh,armed.armed.rangeHigh);f['5m'].close=armed.armed.rangeLow-.01;assert.equal(scalp.createSignal(e,'TESTUSDT',selection,r,f,x.market,p,x.now+3000).reason,'MR_RANGE_CHANGED');assert.equal(e.context('TESTUSDT').candidate,null);
 });
 test('Watch promotes at most two exceptional candidates while retaining capacity and residence for remaining symbols',()=>{
  const scanner=new(service('scanner'))(),residents=Array.from({length:25},(_,i)=>({symbol:'R'+i,eligible:true,watchPriorityScore:90})),events=Array.from({length:3},(_,i)=>({symbol:'E'+i,eligible:true,eventPromotion:true,watchPriorityScore:100+i}));
@@ -208,7 +208,7 @@ test('local breakout lifecycle compares its 5m range, without invalidating again
 });
 test('expired local recovery discards trace and cannot rearm without a new observed correction',()=>{
  const e=new(service('strategies').StrategyEngine)(),p=x.policy(),f=x.frames(),r=scalp.classify(f,p),selection={strategy:'TREND_PULLBACK',direction:'LONG'};
- e.pullbackTrace.states.set('TESTUSDT',{alphaRecoveryEvent:{at:x.now-241000},direction:'LONG',pullbackStartedAt:x.now-400000});
+ e.pullbackTrace.states.set('TESTUSDT',{alphaRecoveryEvent:{at:x.now-481000},direction:'LONG',pullbackStartedAt:x.now-600000});
  assert.equal(scalp.createSignal(e,'TESTUSDT',selection,r,f,x.market,p,x.now).reason,'SCALP_RECOVERY_EXPIRED');assert.equal(e.pullbackTrace.states.has('TESTUSDT'),false);
  assert.equal(scalp.createSignal(e,'TESTUSDT',selection,r,f,x.market,p,x.now+1000).opportunity,undefined);
 });
@@ -224,7 +224,7 @@ test('a recovered position cannot be called no-continuation from unobserved down
  const f=exits('LIVE',x.policy().strategyPolicies.TREND_PULLBACK),at=x.now+13*60000,features=x.frames('TREND_PULLBACK','LONG',at);
  f.e.observedPositions.clear();f.e.trackPosition(f.p,at);
  assert.equal(f.e.localExitReason(f.p,x.policy().strategyPolicies.TREND_PULLBACK,-.1,{maxMfeR:0},features,at),null);
- assert.equal(f.e.timeStopDue(f.p,x.policy().strategyPolicies.TREND_PULLBACK,-.1,x.now+21*60000),true);
+ assert.equal(f.e.timeStopDue(f.p,x.policy().strategyPolicies.TREND_PULLBACK,-.1,x.now+61*60000),true);
 });
 test('a market observation gap disables MFE-based early exit without removing native protection',async t=>{
  let at=x.now+10000;t.mock.method(Date,'now',()=>at);const f=exits('LIVE',x.policy().strategyPolicies.TREND_PULLBACK);await f.tick(99.9,at);
@@ -239,7 +239,7 @@ test('a deeper MR extreme cannot leave the frozen local stop inside its intended
  }
 });
 test('local 5m window and alternative 1m structure require consecutive observed bars',()=>{
- const bars=Array.from({length:8},(_,i)=>({openTime:x.now-(8-i)*300000,open:100,close:100+i*.1,high:101+i*.1,low:99+i*.1}));
+ const bars=Array.from({length:12},(_,i)=>({openTime:x.now-(12-i)*300000,open:100,close:100+i*.1,high:101+i*.1,low:99+i*.1}));
  assert.ok(scalp.localFeatures(bars,1,x.now,300000));bars[2].openTime-=300000;assert.equal(scalp.localFeatures(bars,1,x.now,300000),null);
  const f=x.frames();f['5mClosed'].local.higherLow=false;
  const micro=step=>Array.from({length:6},(_,i)=>({closed:true,openTime:x.now-(6-i)*step,closeTime:x.now-(6-i)*step+60000,eventTime:x.now-(6-i)*step+60000,receivedAt:x.now-(6-i)*step+60000,high:101+i*.1,low:99+i*.1}));
@@ -295,7 +295,7 @@ test('local stop reset records thresholds and final validation uses its real sta
  const {op,f,p,regime}=x.opportunity('TREND_PULLBACK','LONG');f['5m'].close=op.stopPrice+.30*f['5m'].atr;
  const checked=alpha.revalidate(op,regime,f,p,x.now+1);assert.equal(checked.valid,false);assert.match(checked.reason,/SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON/);
  const failure=service('decision-observability').failureEvidence('SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON',op,f,p,x.now+1,checked.viabilityEvidence);
- assert.ok(Math.abs(failure.currentValue-.30)<1e-10);assert.deepEqual(failure.requiredValue,{minimum:.35,maximum:1.25});assert.equal(failure.unit,'ATR5m');
+ assert.ok(Math.abs(failure.currentValue-.30)<1e-10);assert.deepEqual(failure.requiredValue,{minimum:.35,maximum:2});assert.equal(failure.unit,'ATR5m');
  f['5m'].close=(op.referenceTarget+1.2*op.stopPrice)/2.2;
  const failed=alpha.revalidate(op,regime,f,p,x.now+1);assert.equal(failed.viabilityEvidence.rejectionEvidence.stage,'FINAL_REVALIDATION');
 });

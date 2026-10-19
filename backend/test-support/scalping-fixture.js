@@ -39,7 +39,7 @@ function opportunity(strategy='TREND_PULLBACK',side='LONG',at=now){
  Object.assign(op,{regime:regime.name,localSetup:{model:scalp.MODEL,invalidationLevel:anchor,rangeLow:l.rangeLow,rangeHigh:l.rangeHigh,structureSource:'CLOSED_5M_SWING'},referenceTarget:target,
   setupTrace:strategy==='TREND_PULLBACK'?{recoveryEventAt:at-180000,pullbackStartedAt:at-300000,pullbackDurationMs:120000,maxPullbackDepth:.7}:undefined,
   meanReversionEvidence:strategy==='MEAN_REVERSION'?{at:at-180000,extremePrice:entry,extremeRsi:side==='LONG'?28:72}:undefined,
-  breakoutEvidence:strategy==='BREAKOUT'?{level:anchor,rangeLow:l.rangeLow,rangeHigh:l.rangeHigh}:undefined});
+  breakoutEvidence:strategy==='BREAKOUT'?{level:anchor,rangeLow:l.rangeLow,rangeHigh:l.rangeHigh,compression:l.compression}:undefined});
  op.featuresSnapshot.localSetup=op.localSetup;certificate(f,at,side);return {op,f,p,regime};
 }
 const portfolio=()=>({capital:300,botEquity:300,accountEquity:300,riskBasis:300,freeCapital:300,availableRisk:9,usedMargin:0,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},multiplier:1,externalExposure:{count:0}});
