@@ -52,7 +52,7 @@ function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
     if(c.confirmationMode!=='CURRENT_CONDITIONS'||c.exitMode!=='HARD_TARGET'||!['ATR','SWING'].includes(c.trailingMode))issue(name,'Use current 5m conditions, native final target and structural/ATR trailing.');
     if(c.setupTimeframe!=='5m')issue(name+'.setupTimeframe','El timeframe operativo vigente es 5m.');
     const plan=require('./strategy-profit-plan').plans[name];
-    if(Object.keys(plan).some(key=>c[key]!==plan[key]))issue(name,'Required strategy exit plan: configured initial-R partial/final, confirmed partial BE, trailing disabled and strict 180 minutes.');
+    if(Object.keys(plan).some(key=>c[key]!==plan[key]))issue(name,'Required strategy exit plan: configured initial-R partial/final, confirmed partial BE, trailing disabled and the strategy-specific strict holding limit.');
     if(!(c.targetR>c.partialAtR))issue(name+'.partialAtR','Partial must precede the final target.');
     if(name==='MEAN_REVERSION'&&!(0<=c.longExtremeThreshold&&c.longExtremeThreshold<c.longMediumThreshold&&
       c.longMediumThreshold<c.oversold&&c.oversold<c.overbought&&c.overbought<c.shortMediumThreshold&&

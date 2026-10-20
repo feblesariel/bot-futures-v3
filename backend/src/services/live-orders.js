@@ -39,9 +39,12 @@ function initialTarget(entry,stop,direction,policy,strategy,exchange={},fallback
   const target=Number(entry)+sign*risk*Number(policy.strategyPolicies[strategy].targetR);
   const tick=exchange.tick||exchange.filters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize;
   let price=tick?Number(require('./binance').quantize(target,tick,'round')):target;
-  if(strategy==='MEAN_REVERSION'&&constraint){
+  if(['MEAN_REVERSION','BREAKOUT'].includes(strategy)&&constraint){
     if(!(Number.isFinite(constraint.price)&&constraint.price>0&&Number.isFinite(constraint.knownAt)&&Number.isFinite(constraint.observedAt)&&constraint.knownAt<=constraint.observedAt))return NaN;
     if((price-constraint.price)*sign>0){
+      // Breakout's agreed R target is not stretched or silently shortened.
+      // Both admission modes reject a fill projection without structural room.
+      if(strategy==='BREAKOUT')return NaN;
       price=constraint.price;
       if(tick){
         const floor=Number(require('./binance').quantize(price,tick,'floor'));

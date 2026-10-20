@@ -9,7 +9,8 @@ const transitioning = engine => Boolean(engine.starting || engine.startPromise |
 function readiness(policy) {
   const complete = policy?.strategyModel === MODEL && policy?.strategyRevision===require('./live-fees').REVISION && strategicFields.every(key => policy[key] != null) &&
     Object.entries(overrides).every(([name, fields]) => Object.keys(fields).every(key => Object.hasOwn(policy.strategyPolicies?.[name] || {}, key))) &&
-    require('./strategy-profit-plan').matches(policy) && Object.values(policy.strategyPolicies).every(c=>c.setupTimeframe==='5m');
+    require('./strategy-profit-plan').matches(policy) && Object.values(policy.strategyPolicies).every(c=>c.setupTimeframe==='5m') &&
+    policy.algorithmContract?.entryPlanConstruction===require('./algorithm-contract').entryPlanConstruction;
   return { ready: complete, updateRequired: !complete, code: complete ? null : 'STRATEGY_POLICY_UPDATE_REQUIRED',
     message: complete ? null : 'La configuración estratégica requiere actualización. Use STOP y confirme Guardar cambios en Estrategias antes de admitir nuevas entradas.' };
 }
@@ -25,9 +26,13 @@ function configuration(policy) {
   // Explicit adoption only: a saved 15m buffer/extension must not silently
   // acquire 5m units on restart. Preserve other user settings and all finances.
   const timeframeChangedFields=new Set(['setupTimeframe','stopAtrBuffer','maxCompression','maxExtensionAtr']);
+  const breakoutEntryChanged=new Set(['maxExtensionAtr','minVolumeRatio']);
+  const historicalPullback=policy?.strategyPolicies?.TREND_PULLBACK?.recoveryRsiLong===48&&policy?.strategyPolicies?.TREND_PULLBACK?.recoveryRsiShort===52;
   const strategyPolicies = Object.fromEntries(Object.entries(factory.strategyPolicies).map(([name, defaults]) => [name,
     Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,
       (!timeframeChangedFields.has(key)||policy?.strategyPolicies?.[name]?.setupTimeframe==='5m') &&
+      !(name==='BREAKOUT'&&breakoutEntryChanged.has(key)&&!historicalPullback) &&
+      !(name==='TREND_PULLBACK'&&['stopAtrBuffer','recoveryRsiLong','recoveryRsiShort'].includes(key)&&!historicalPullback) &&
       (local&&(!managementFields.has(key)||currentManagement) || key === 'enabled' || recovered&&!managementFields.has(key)) && policy?.strategyPolicies?.[name]?.[key] != null ? policy.strategyPolicies[name][key] : value]))]));
   return { strategyPolicies, minScore:(local||recovered)?policy.minScore:factory.minScore,
     opportunityTtlMinutes:(local||recovered)?policy.opportunityTtlMinutes:factory.opportunityTtlMinutes,

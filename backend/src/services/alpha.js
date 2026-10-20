@@ -26,7 +26,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   const evidence={transition:result.transition,armed:result.armed,expired:result.expired,strategyState:result.strategyState};
   if(!op){outcomes.push({...selected,status:'NO_SETUP',reason:result.reason,...evidence});continue;}
   const valid=checks(op,regime,f,p,now);
-  if(!valid.valid){if(!valid.transient)engine.alphaPending.delete(key);outcomes.push({...selected,status:valid.transient?'WATCHING':'NO_SETUP',reason:valid.reasons.join('; '),viabilityEvidence:valid.viabilityEvidence,...evidence});continue;}
+  if(!valid.valid){if(!valid.transient){engine.alphaPending.delete(key);if(valid.reasons.includes('BREAKOUT_DIRECT_ENTRY_EXPIRED')){const state=engine.intradayObservations?.get(key);if(state)state.directExpired=true;}}outcomes.push({...selected,status:valid.transient?'WATCHING':'NO_SETUP',reason:valid.reasons.join('; '),viabilityEvidence:valid.viabilityEvidence,...evidence});continue;}
   const raw=observed({...op,volatilityRegime:regime.volatility},f,market,p,now);raw.featuresSnapshot.signalConfirmation=raw.confirmation;raw.featuresSnapshot.viabilityEvidence=valid.viabilityEvidence;
   engine.alphaPending.set(key,{since:raw.timestamp,raw});opportunities.push(raw);
   outcomes.push({...selected,direction:raw.direction,status:'CONFIRMED',reason:'Condiciones originales observadas en 5m.',...evidence});
@@ -44,7 +44,7 @@ function revalidate(op,regime,f,rawPolicy,now=Date.now()){
 }
 function restore(record,now=Date.now()){
  const f=record.features||{},setup=f.localSetup,until=record.validUntil==null?NaN:new Date(record.validUntil).getTime(),timestamp=record.detectedAt==null?NaN:new Date(record.detectedAt).getTime();
- if(setup?.strategyRevision!==require('./live-fees').REVISION||setup.entryTimeframe!=='5m'||!record.decisionHistory?.activeInstance||!Number.isFinite(timestamp)||timestamp>now||!Number.isFinite(until)||until<=now)return null;
+ if(setup?.strategyRevision!==require('./live-fees').REVISION||setup.entryTimeframe!=='5m'||setup.entryContract!==require('./algorithm-contract').entryPlanConstruction||!record.decisionHistory?.activeInstance||!Number.isFinite(timestamp)||timestamp>now||!Number.isFinite(until)||until<=now)return null;
  // Recover fixed levels and identity, never a price/fill inferred during downtime.
  return {id:record.decisionHistory.activeInstance,dbId:record.id,symbol:record.symbol,settlementAsset:record.settlementAsset,strategy:record.strategy,direction:record.direction,regime:record.regime,regimeConfidence:record.regimeConfidence,
   createdAt:new Date(timestamp).toISOString(),timestamp,validUntil:until,entryReference:Number(record.entryReference),stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),targetCandidates:[Number(record.targetPrice)],referenceTarget:Number(record.targetPrice),
@@ -58,8 +58,9 @@ function preview(engine,symbol,regime,f,policy){
  for(const item of selections.filter(x=>x.eligible)){
   if(item.strategy==='TREND_PULLBACK')proximity=Math.max(proximity,clamp((1-Math.min(1,Math.abs(s.close-s.ema20)/s.atr))*45+(trace?.pullbackStartedAt?30:0)+((item.direction==='LONG'?s.higherLow:s.lowerHigh)?25:0)));
   if(item.strategy==='BREAKOUT'){
-   const edge=item.direction==='LONG'?s.rangeHigh:item.direction==='SHORT'?s.rangeLow:Math.abs(m.close-s.rangeHigh)<Math.abs(m.close-s.rangeLow)?s.rangeHigh:s.rangeLow,distance=Math.abs(m.close-edge)/Math.max(m.atr,1e-12);
-   proximity=Math.max(proximity,clamp(60*(1-Math.min(1,distance))+20*Math.max(0,1-s.compression/2)+Math.min(20,Number(m.volumePaceNormalized||0)*10)));
+   const box=require('./intraday-setup').operating(f)||s;
+   const edge=item.direction==='LONG'?box.rangeHigh:item.direction==='SHORT'?box.rangeLow:Math.abs(m.close-box.rangeHigh)<Math.abs(m.close-box.rangeLow)?box.rangeHigh:box.rangeLow,distance=Math.abs(m.close-edge)/Math.max(m.atr,1e-12);
+   proximity=Math.max(proximity,clamp(60*(1-Math.min(1,distance))+20*Math.max(0,1-box.compression/2)+Math.min(20,Number(m.volumePaceNormalized||0)*10)));
   }
   if(item.strategy==='MEAN_REVERSION'){
    const range=require('./scalping').reversionRange(f),span=range.rangeHigh-range.rangeLow,location=(m.close-range.rangeLow)/span;

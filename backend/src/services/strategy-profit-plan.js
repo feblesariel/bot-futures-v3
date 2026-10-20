@@ -1,6 +1,6 @@
 // One current exit contract. Historical positions keep their own snapshot;
 // these values are adopted explicitly, never merged into persisted exposure.
-const common={partialAtR:.75,breakEvenAtR:.75,breakEvenAfterPartial:true,trailingAtR:0,maxHoldingMinutes:180,strictHoldingLimit:true};
+const common={partialAtR:.75,breakEvenAtR:.75,breakEvenAfterPartial:true,trailingAtR:0,strictHoldingLimit:true,maxHoldingMinutes:180};
 const plans=Object.freeze({
   TREND_PULLBACK:Object.freeze({...common,partialFraction:.4,targetR:1.75}),
   MEAN_REVERSION:Object.freeze({...common,partialFraction:.5,targetR:1.5}),
