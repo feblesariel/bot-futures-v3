@@ -78,7 +78,18 @@ La gestión común de esta documentación sustituye objetivos y tiempos históri
 | Breakout | Ruptura de rango previo20 velas15m; compresión≤1; volumen≥1,25; ATR%5m≥0,45×ATR%1h; extensión≤1,8ATR5m | Nivel roto±0,60ATR15m |
 
 LONG/SHORT simétricos. Pullback usa RSI≥48 LONG o≤52 SHORT.
-MR usa niveles SHORT80/85, LONG20/15; candidato válido15min.
+MR usa RSI14 Wilder de 5m (incluye la vela en formación observada por WS).
+Requiere15 valores de precio para el indicador; el pipeline exige60 barras, hidrata120
+y conserva hasta200. Usa el historial disponible, sin duplicar la vela actual.
+No se localizó código V1 en las fuentes revisadas: las bandas siguientes están
+verificadas en `legacy-rsi.js` de V3, commit de septiembre citado arriba.
+Trail LONG: mínimo observado >20→5, (15,20]→8, ≤15→10 puntos.
+Trail SHORT: máximo observado <80→5, [80,85)→8, ≥85→10 puntos.
+Arma sólo tras salir y volver a entrar en 25/75; el extremo observado determina
+la recuperación, sin repetir señales. Candidato válido15min desde el cruce,
+sin renovar el reloj al profundizar el extremo. Restart exige reset/cruce nuevo.
+RANGE es clasificación de pendientes 1h/4h, no prueba de contactos de una caja.
+MR no exige otro patrón de precio1m; el trail RSI es su confirmación vigente.
 No se añade certificado1m, retest obligatorio ni reconstrucción V8 del impulso.
 Opportunity conserva identidad, SL y TTL5min de fábrica; cooldown30min.
 Los setups publicados no renuevan TTL ni cambian invalidación para aprobar.
