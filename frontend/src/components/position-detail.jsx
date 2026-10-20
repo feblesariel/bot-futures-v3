@@ -13,6 +13,7 @@ import {
   formatDuration,
   formatEntryReason,
   positionManagement,
+  positionManagementRows,
   positionExcursion,
 } from "../format";
 import { Modal, MetricCard as Metric, Badge, DataTimestamp, EventTimestamp, Button, Alert } from "./ui";
@@ -125,39 +126,14 @@ export function ManagementBadges({ management, empty = false }) {
     </div>
   );
 }
-function AutomaticManagement({ position }) {
+export function AutomaticManagement({ position }) {
   const m = positionManagement(position);
   if (!position.managementState) return <p className="hint">Gestión histórica no disponible.</p>;
-  const state = (value, trigger) =>
-    ({
-      COMPLETED: "✓ Realizado",
-      ACTIVE: "✓ Activo",
-      ACTIVATED: "✓ Se activó",
-      PENDING:
-        position.status === "CLOSED"
-          ? "No activado"
-          : trigger != null
-            ? `Pendiente · desde ${formatR(trigger)}`
-            : "Pendiente",
-      TRIGGERED: "Ejecutado",
-      NOT_TRIGGERED: "No activado",
-      ELIGIBLE_IF_BELOW_0_25R: "Plazo cumplido · evalúa condición",
-      NOT_CONFIGURED: "No configurado",
-    })[value] || "No disponible";
   return (
     <section className="position-section">
       <h3>Gestión automática</h3>
       <dl className="management-strip">
-        {[
-          ["Parcial", <>{state(m.partial?.state, m.partial?.triggerR)}{m.partial?.state === "COMPLETED" &&
-            <small className="management-execution">{m.partial.actualPct != null && `${num(m.partial.actualPct, 0)}% · `}{m.partial.actualQuantity != null ? `${quantity(m.partial.actualQuantity, position.stepSize)} ejecutados` : "Cantidad no disponible"}</small>}</>],
-          ["Punto de equilibrio", m.breakEven?.state === "PENDING" && position.exitState?.breakEven?.eligible === true ? "Elegible · pendiente de aplicación" : state(m.breakEven?.state, m.breakEven?.triggerR)],
-          ["Protección dinámica", state(m.trailing?.state, m.trailing?.triggerR)],
-          [
-            "Cierre por tiempo",
-            `${state(m.timeStop?.state)}${m.timeStop?.hours != null ? ` · ${num(m.timeStop.hours)} h` : ""}`,
-          ],
-        ].map(([label, value]) => (
+        {positionManagementRows(position).map(([label, value]) => (
           <div key={label}>
             <dt>{label}</dt>
             <dd>{value}</dd>

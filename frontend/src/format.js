@@ -436,6 +436,7 @@ export function positionExcursion(position = {}) {
 export function positionManagement(position = {}) {
   if (position.external || position.managedByBot === false || position.strategy === 'IMPORTED') return null;
   const saved = position.managementState || {};
+  if (saved.source === 'POSITION_SNAPSHOT_AND_CONFIRMED_EXECUTION') return saved;
   const positive = value => value != null && value !== '' && Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null;
   const orders = [...new Map((position.Orders || []).filter(order => order.kind === 'PARTIAL')
     .map(order => [order.id ?? order.clientOrderId, order])).values()];
@@ -449,4 +450,40 @@ export function positionManagement(position = {}) {
     partial: { ...saved.partial, state: confirmed ? 'COMPLETED' : saved.partial?.state, actualQuantity,
       actualPct: actualPct > 0 && actualPct <= 100 ? actualPct : null },
   };
+}
+
+// Only format the backend's snapshot projection. Do not rebuild trading levels,
+// quantities, deadlines or activation conditions from current settings in React.
+export function positionManagementRows(position = {}) {
+  const m = positionManagement(position);
+  if (!m) return [];
+  const state = value => ({COMPLETED:'Ejecutado',TRIGGERED:'Ejecutado',ACTIVE:'Activo',ACTIVATED:'Se activó',
+    PENDING:'Pendiente',NOT_TRIGGERED:'No ejecutado',DISABLED:'Desactivado',NOT_CONFIGURED:'Dato no disponible',
+    UNAVAILABLE:'Dato no disponible',DUE:'Plazo cumplido — cierre pendiente',EVALUATION_DUE:'Plazo cumplido — evalúa continuidad',
+    ELIGIBLE_IF_BELOW_0_25R:'Plazo cumplido — evalúa R < 0,25'})[value] || 'Dato no disponible';
+  const known = value => value != null && value !== '' && Number.isFinite(Number(value));
+  const level = value => known(value) ? price(value, position.tickSize) : 'Dato no disponible';
+  const qty = value => quantity(value, position.stepSize);
+  const join = items => items.filter(Boolean).join(' · ');
+  const partial = m.partial || {}, target = m.target || {}, be = m.breakEven || {}, time = m.timeStop || {};
+  const partialText = join([state(partial.state),known(partial.triggerR) && `+${num(partial.triggerR)}R`,
+    `Nivel ${level(partial.price)}`,known(partial.configuredFraction) && `${num(partial.configuredFraction * 100)}% inicial`,
+    known(partial.actualQuantity) ? `${qty(partial.actualQuantity)} ejecutados` : known(partial.plannedQuantity) ? `${qty(partial.plannedQuantity)} previstos` : 'Cantidad no disponible']);
+  const targetText = join([state(target.state),`Nivel ${level(target.currentPrice)}`,
+    known(target.triggerR) && `+${num(target.triggerR)}R nominal`,
+    known(target.actualQuantity) ? `${qty(target.actualQuantity)} ejecutados` : known(target.remainingQuantity) ? `Remanente actual ${qty(target.remainingQuantity)}` : 'Cantidad no disponible',
+    partial.state === 'PENDING' && known(target.plannedQuantity) && `Tras parcial: ${qty(target.plannedQuantity)}`]);
+  const beText = be.state === 'PENDING'
+    ? be.requiresPartialConfirmation && !be.partialConfirmed ? 'Pendiente — después de confirmar TP parcial'
+      : be.eligible ? 'Pendiente — parcial confirmado; aplicación pendiente'
+        : join(['Pendiente',known(be.triggerR) && `desde +${num(be.triggerR)}R`])
+    : join([state(be.state),known(be.stopPrice) && `SL ${level(be.stopPrice)}`]);
+  const minutes = known(time.minutes) ? Number(time.minutes) : known(time.hours) ? Number(time.hours) * 60 : null;
+  const duration = minutes == null ? null : minutes < 60 || minutes % 60 ? `${num(minutes)} min` : `${num(minutes)} min (${num(minutes / 60)} h)`;
+  const timeText = join([state(time.state),duration && `${time.kind === 'STAGNATION' ? 'Evaluación' : time.strict ? 'Máximo' : 'Plazo'} ${duration}`,
+    time.kind === 'STAGNATION' && 'Sólo si R < 0,25',
+    time.continuationGraceMinutes > 0 && `Continuidad condicionada: hasta ${num(time.continuationGraceMinutes)} min adicionales`,
+    known(time.remainingMs) && `Restan ${formatDuration(Math.ceil(Number(time.remainingMs) / 1000))}`]);
+  return [['TP parcial',partialText],['TP final',targetText],['Break-even',beText],
+    ['Trailing stop',join([state(m.trailing?.state),known(m.trailing?.triggerR) && `desde +${num(m.trailing.triggerR)}R`])],['Cierre por tiempo',timeText]];
 }

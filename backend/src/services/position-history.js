@@ -65,7 +65,9 @@ function resolvedCloseReason(position, events=[]) {
 function projectPositionHistory(position, orders = [], fills = [], operationalEvents = [], now = new Date()) {
   const p = {...plain(position),closeReason:resolvedCloseReason(position,operationalEvents),
     closedAt:position.thesis?.executionState?.closedFillAt || position.closedAt};
-  orders = orders.map(plain); fills = fills.map(plain); operationalEvents = operationalEvents.map(plain);
+  const unique = rows => [...new Map(rows.map((row, i) => [row.id ?? row.clientOrderId ?? `row:${i}`, row])).values()];
+  orders = unique((orders.length ? orders : p.Orders || []).map(plain));
+  fills = unique((fills.length ? fills : p.Fills || []).map(plain)); operationalEvents = operationalEvents.map(plain);
   if (p.managedByBot === false || p.strategy === 'IMPORTED') return null;
   const historical = historicalSize(p, orders, fills) || {};
   const entryOrders = orders.filter(order => order.kind === 'ENTRY');
@@ -74,7 +76,12 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
   const exitFills = fills.filter(fill => !entryIds.has(String(fill.orderId)));
   const remainingQuantity = finite(p.remainingQuantity);
   const initialStop = positive(p.stopPrice) ?? positive(p.thesis?.opportunity?.stopPrice);
-  const initialTarget = positive(p.thesis?.initialExecution?.targetPrice) ?? positive(p.thesis?.opportunity?.targetCandidates?.[0]) ?? positive(p.targetPrice);
+  const initialTargetOrder = orders.find(order => order.kind === 'TP' && positive(order.stopPrice) &&
+    ['ACTIVE','NEW','WORKING','FILLED','CANCELED','EXPIRED'].includes(order.status));
+  // A pre-fill proposal can differ from the target recalculated at the actual
+  // fill. New HARD_TARGET snapshots never move that final target afterwards.
+  const frozenTarget = p.policySnapshot?.strategyRevision === require('./live-fees').REVISION ? positive(p.targetPrice) : null;
+  const initialTarget = positive(p.thesis?.initialExecution?.targetPrice) ?? positive(initialTargetOrder?.stopPrice) ?? frozenTarget ?? positive(p.thesis?.opportunity?.targetCandidates?.[0]) ?? positive(p.targetPrice);
   const initialRisk = positive(p.thesis?.initialExecution?.riskUsd) ?? positive(p.initialRiskUsd);
   const currentStop = positive(p.currentStop) ?? initialStop;
   const currentTarget = positive(p.targetPrice) ?? initialTarget;
@@ -160,7 +167,8 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     protection.currentStop = Number(update.price);
     return true;
   });
-  const quantityReduced = p.partialTaken === true || orders.some(order => order.kind === 'PARTIAL');
+  const quantityReduced = p.partialTaken === true || orders.some(order => order.kind === 'PARTIAL' &&
+    (positive(order.filledQuantity) || exitFills.some(fill => String(fill.orderId) === String(order.id) && positive(fill.quantity))));
   const stopImproved = initialStop != null && currentStop != null && (p.side === 'LONG' ? currentStop > initialStop : currentStop < initialStop);
   const calculatedCurrentRisk = historical.entryPrice != null && currentStop != null && remainingQuantity != null
     ? Math.max(0, (historical.entryPrice - currentStop) * (p.side === 'LONG' ? 1 : -1)) * remainingQuantity : null;
@@ -174,37 +182,91 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
   };
 
   const rules = p.policySnapshot?.strategyPolicies?.[p.strategy] || p.policySnapshot?.exitRules?.[p.strategy] || {};
-  const partialOrders = orders.filter(order => order.kind === 'PARTIAL');
+  const partialOrders = [...new Map(orders.filter(order => order.kind === 'PARTIAL')
+    .map(order => [order.id ?? order.clientOrderId, order])).values()];
   const partialQuantity = partialOrders.reduce((total, order) => {
     const related = exitFills.filter(fill => String(fill.orderId) === String(order.id));
     return total + (related.length ? sum(related, 'quantity') : Number(order.filledQuantity || 0));
   }, 0);
   const breakEvenUpdate = stopUpdates.find(update => update.reason === 'BREAK_EVEN') || null;
   const trailingUpdates = stopUpdates.filter(update => String(update.reason || '').includes('TRAILING'));
-  const expiresAt = positive(rules.timeStopHours) && iso(p.openedAt)
-    ? new Date(new Date(p.openedAt).getTime() + Number(rules.timeStopHours) * 3600000).toISOString() : null;
   const closed = p.status === 'CLOSED';
+  const configuredState = key => finite(rules[key]) === null ? 'UNAVAILABLE' : positive(rules[key]) ? closed ? 'NOT_TRIGGERED' : 'PENDING' : 'DISABLED';
+  const partialConfirmed = p.partialTaken === true;
+  const partialCompleted = partialConfirmed || partialOrders.some(order => order.status === 'FILLED' && positive(order.filledQuantity));
+  const sign = p.side === 'LONG' ? 1 : p.side === 'SHORT' ? -1 : null;
+  const initialUnit = historical.entryPrice && initialStop && sign ? (historical.entryPrice - initialStop) * sign : null;
+  const rawPartialPrice = initialUnit > 0 && positive(rules.partialAtR) ? historical.entryPrice + sign * initialUnit * Number(rules.partialAtR) : null;
+  // Same initial-R threshold as ExitManager, displayed at the first executable
+  // price tick that reaches it. This is a trigger, never a promised fill.
+  const contract = p.exchangeSnapshot || {};
+  const tick = positive(contract.tick) ?? positive(contract.filters?.find(f => f.filterType === 'PRICE_FILTER')?.tickSize);
+  let partialPrice = null, plannedPartialQuantity = null, plannedFinalQuantity = null;
+  if (rawPartialPrice > 0 && tick) partialPrice = Number(((sign > 0 ? Math.ceil(rawPartialPrice / tick - 1e-9) : Math.floor(rawPartialPrice / tick + 1e-9)) * tick).toPrecision(15));
+  if (!partialConfirmed && positive(rules.partialAtR) && positive(rules.partialFraction) && historical.quantity > 0 && remainingQuantity > 0) {
+    try {
+      const size = { ...p, quantity: historical.quantity, remainingQuantity, exchangeSnapshot: contract };
+      const reduction = p.policySnapshot?.strategyRevision === require('./live-fees').REVISION
+        ? require('./live-orders').strategyPartialQuantity(size, Number(rules.partialFraction))
+        : require('./live-orders').reductionQuantity(size, Number(rules.partialFraction));
+      plannedPartialQuantity = reduction.quantity; plannedFinalQuantity = reduction.remainingQuantity;
+    } catch { /* Missing/invalid lot metadata is unavailable, never guessed. */ }
+  }
+  const hasMinutes = Object.hasOwn(rules, 'maxHoldingMinutes');
+  const holdingMinutes = hasMinutes ? positive(rules.maxHoldingMinutes) : positive(rules.maxHoldingHours) ? Number(rules.maxHoldingHours) * 60 : null;
+  const stagnationMinutes = Object.hasOwn(rules, 'timeStopMinutes') ? positive(rules.timeStopMinutes) : positive(rules.timeStopHours) ? Number(rules.timeStopHours) * 60 : null;
+  const durationMinutes = holdingMinutes ?? stagnationMinutes;
+  // Match ExitManager's fill boundary and minute/hour precedence. Never merge
+  // today's factory defaults into the immutable snapshot of this position.
+  const startedAt = iso(hasMinutes ? p.thesis?.entryFilledAt || p.openedAt : p.openedAt);
+  const expiresAt = durationMinutes && startedAt ? new Date(Date.parse(startedAt) + durationMinutes * 60000).toISOString() : null;
+  const strict = holdingMinutes != null && rules.strictHoldingLimit === true;
+  const due = expiresAt && Date.parse(expiresAt) <= new Date(now).getTime();
+  const hasTimeRule = ['maxHoldingMinutes','maxHoldingHours','timeStopMinutes','timeStopHours'].some(key => finite(rules[key]) !== null);
+  const timeState = closed && p.closeReason === 'TIME_STOP' ? 'TRIGGERED' : closed && durationMinutes ? 'NOT_TRIGGERED' :
+    !durationMinutes ? hasTimeRule ? 'DISABLED' : 'UNAVAILABLE' : !expiresAt ? 'UNAVAILABLE' :
+      due ? strict ? 'DUE' : holdingMinutes ? 'EVALUATION_DUE' : 'ELIGIBLE_IF_BELOW_0_25R' : 'PENDING';
+  const beApplied = Boolean(breakEvenUpdate || p.exitState?.breakEven?.applied === true);
+  const beAllowed = rules.breakEvenAfterPartial !== true || partialConfirmed;
+  const finalOrders = orders.filter(order => order.kind !== 'PARTIAL' && (String(order.kind).startsWith('TP') || closed && p.closeReason === 'TAKE_PROFIT' && order.kind === 'CLOSE'));
+  const finalQuantity = finalOrders.reduce((total, order) => {
+    const related = exitFills.filter(fill => String(fill.orderId) === String(order.id));
+    return total + (related.length ? sum(related, 'quantity') : Number(order.filledQuantity || 0));
+  }, 0);
   const managementState = {
+    source: 'POSITION_SNAPSHOT_AND_CONFIRMED_EXECUTION', asOf: iso(now),
     partial: {
-      state: partialQuantity > 0 || p.partialTaken ? 'COMPLETED' : positive(rules.partialAtR) ? 'PENDING' : 'NOT_CONFIGURED',
+      state: partialCompleted ? 'COMPLETED' : partialQuantity > 0 ? 'ACTIVE' : configuredState('partialAtR'),
       triggerR: positive(rules.partialAtR), configuredFraction: finite(rules.partialFraction),
+      thresholdPrice: rawPartialPrice, price: partialPrice, plannedQuantity: plannedPartialQuantity,
       actualQuantity: partialQuantity || null,
       actualPct: historical.quantity > 0 && partialQuantity > 0 ? partialQuantity / historical.quantity * 100 : null,
     },
     breakEven: {
-      state: breakEvenUpdate ? closed ? 'ACTIVATED' : 'ACTIVE' : positive(rules.breakEvenAtR) ? 'PENDING' : 'NOT_CONFIGURED',
+      state: beApplied ? beAllowed ? closed ? p.closeReason === 'BREAK_EVEN' ? 'TRIGGERED' : 'ACTIVATED' : 'ACTIVE' : 'UNAVAILABLE' : configuredState('breakEvenAtR'),
       triggerR: positive(rules.breakEvenAtR), stopPrice: breakEvenUpdate ? Number(breakEvenUpdate.price) : null,
+      requiresPartialConfirmation: rules.breakEvenAfterPartial === true, partialConfirmed,
+      eligible: beAllowed && p.exitState?.breakEven?.eligible === true,
     },
     trailing: {
-      state: trailingUpdates.length ? closed ? 'ACTIVATED' : 'ACTIVE' : positive(rules.trailingAtR) ? 'PENDING' : 'NOT_CONFIGURED',
+      state: trailingUpdates.length ? closed ? 'ACTIVATED' : 'ACTIVE' : configuredState('trailingAtR'),
       triggerR: positive(rules.trailingAtR), mode: rules.trailingMode || null,
       lastStop: trailingUpdates.length ? Number(trailingUpdates.at(-1).price) : null,
     },
-    target: { initialPrice: initialTarget, currentPrice: currentTarget, changed: initialTarget != null && currentTarget != null ? Math.abs(initialTarget - currentTarget) > Math.max(1e-12, Math.abs(initialTarget) * 1e-10) : null },
+    target: { initialPrice: initialTarget, currentPrice: currentTarget,
+      state: closed ? p.closeReason === 'TAKE_PROFIT' ? 'TRIGGERED' : 'NOT_TRIGGERED' : currentTarget ? 'PENDING' : 'UNAVAILABLE',
+      triggerR: positive(rules.targetR), effectiveR: initialUnit > 0 && currentTarget ? (currentTarget - historical.entryPrice) * sign / initialUnit : null,
+      remainingQuantity, plannedQuantity: partialConfirmed ? remainingQuantity : plannedFinalQuantity,
+      actualQuantity: finalQuantity || null,
+      changed: initialTarget != null && currentTarget != null ? Math.abs(initialTarget - currentTarget) > Math.max(1e-12, Math.abs(initialTarget) * 1e-10) : null },
     timeStop: {
-      hours: positive(rules.timeStopHours), expiresAt,
+      minutes: durationMinutes, hours: durationMinutes ? durationMinutes / 60 : null,
+      strict, kind: holdingMinutes ? 'MAX_HOLDING' : stagnationMinutes ? 'STAGNATION' : null,
+      source: holdingMinutes ? hasMinutes ? 'maxHoldingMinutes' : 'maxHoldingHours' : Object.hasOwn(rules,'timeStopMinutes') ? 'timeStopMinutes' : stagnationMinutes ? 'timeStopHours' : null,
+      startedAt, expiresAt, stagnationMinutes,
+      continuationGraceMinutes: holdingMinutes && !strict ? finite(rules.continuationGraceMinutes) : null,
       remainingMs: !closed && expiresAt ? Math.max(0, new Date(expiresAt).getTime() - new Date(now).getTime()) : null,
-      state: closed && p.closeReason === 'TIME_STOP' ? 'TRIGGERED' : closed ? 'NOT_TRIGGERED' : expiresAt && new Date(expiresAt) <= new Date(now) ? 'ELIGIBLE_IF_BELOW_0_25R' : positive(rules.timeStopHours) ? 'PENDING' : 'NOT_CONFIGURED',
+      state: timeState,
     },
   };
 
@@ -289,10 +351,10 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     id: `closed:${p.id}`, type: 'POSITION_CLOSED', at: iso(p.closedAt) || iso(p.updatedAt), reason: p.closeReason || p.exitState?.lastExitReason || null,
     data: { exitPrice: positive(p.exitPrice) ?? historical.averageExitPrice, remainingQuantity: remainingQuantity ?? 0, grossPnl: gross, commissions: fees, funding, netPnl: realizedResult.netPnl },
   });
-  const unique = new Map();
-  for (const event of timeline.filter(event => event.at)) unique.set(`${event.type}:${event.at}:${event.orderId || ''}:${event.data?.newStop || ''}`, event);
+  const uniqueEvents = new Map();
+  for (const event of timeline.filter(event => event.at)) uniqueEvents.set(`${event.type}:${event.at}:${event.orderId || ''}:${event.data?.newStop || ''}`, event);
   const eventPriority = event => event.type === 'POSITION_CLOSED' ? 100 : ['TAKE_PROFIT','STOP_LOSS','TRAILING_STOP','BREAK_EVEN_CLOSE','MANUAL_CLOSE','TIME_STOP_TRIGGERED'].includes(event.type) ? 90 : 0;
-  const managementTimeline = [...unique.values()].sort((a, b) => new Date(a.at) - new Date(b.at) || eventPriority(a) - eventPriority(b) || String(a.id).localeCompare(String(b.id)));
+  const managementTimeline = [...uniqueEvents.values()].sort((a, b) => new Date(a.at) - new Date(b.at) || eventPriority(a) - eventPriority(b) || String(a.id).localeCompare(String(b.id)));
   const lastStopUpdate = stopUpdates.at(-1) || null;
   const stopEvolution = {
     initialStop, breakEvenStop: breakEvenUpdate ? Number(breakEvenUpdate.price) : null, currentStop,
