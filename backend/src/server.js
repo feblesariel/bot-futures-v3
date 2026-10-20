@@ -84,9 +84,11 @@ async function main() {
     binance = new Binance(secrets, events),
     telegram = new Telegram(events);
   engine = new Engine(binance, events, telegram, logger);
+  engine.storageHealth = new (require('./services/storage-health').StorageHealth)({ logger });
+  await engine.storageHealth.initialize(db.sequelize, { ...cfg.db, storagePath: process.env.MYSQL_STORAGE_PATH });
   try {
     await engine.initialize();
-  } catch (error) { await lock.stop(); throw error; }
+  } catch (error) { engine.storageHealth.stop(); await lock.stop(); throw error; }
   const operationalNotifications = new (require('./services/operational-notifications'))(engine, telegram);
   engine.operationalNotifications = operationalNotifications;
   operationalNotifications.start();
@@ -179,7 +181,8 @@ async function main() {
         privateValidation: engine.binance.privateValidation || {state:'NOT_CHECKED'},
         runtime: runtimeMetrics.snapshot(db.sequelize.connectionManager?.pool),
         logging: { backend: { ...logDestination.status }, processIncidents: { ...incidents.status } },
-        binance: engine.binance.snapshot?.() || null };
+        binance: engine.binance.snapshot?.() || null,
+        storage: engine.storageHealth.snapshot(), persistenceWrites: require('./services/record-persistence').metrics };
       // Included for all health outcomes, including lease loss and DB failure.
       const json = res.json.bind(res);
       res.json = body => json({ ...processHealth, ...body });
@@ -907,6 +910,7 @@ async function main() {
         }));
         server.closeIdleConnections();
         runtimeMetrics.close();
+        engine.storageHealth.stop();
         operationalNotifications.stop();
         engine.beginShutdown();
         await httpClosed;

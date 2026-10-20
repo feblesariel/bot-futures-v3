@@ -5,7 +5,7 @@ export function systemPresentation(data) {
   const marketIdle=paused && !ownsExposure && !data.currentSafety?.orders?.length;
   const recon=data.reconciliation?.state || data.system?.reconciliation;
   const verifying=['IN_PROGRESS','VERIFYING'].includes(recon);
-  const attention=['DEGRADED','ERROR','RECONCILING'].includes(state) || ['DEGRADED','UNSAFE'].includes(data.systemHealth) ||
+  const attention=(data.storage && data.storage.state !== 'OK') || ['DEGRADED','ERROR','RECONCILING'].includes(state) || ['DEGRADED','UNSAFE'].includes(data.systemHealth) ||
     data.activeIncident && data.activeIncident.state!=='RECOVERED' || data.currentSafety?.state==='BLOCKED' ||
     ['BLOCKED','RETRY_WAIT','MANUAL_REVIEW_REQUIRED'].includes(recon) || data.system?.backend==='DISCONNECTED' || data.system?.database==='DISCONNECTED';
   const phase=data.startup?.phase;
@@ -48,6 +48,9 @@ export function systemStatusRows(data, stale = false) {
     IN_PROGRESS:['Verificando','Verificando el estado de Binance.','neutral'],VERIFYING:['Verificando','Verificando el estado de Binance.','neutral'],
   }[recon] || ['Pendiente',data.reconciliation?.blocker?'La conciliación tiene un bloqueo pendiente.':'Órdenes, fills y protecciones propias.','warn'];
   return [
+    ...(data.storage ? [['Disco MySQL', data.storage.state === 'OK' ? 'Disponible' : data.storage.blockNewEntries ? 'Entradas bloqueadas' : 'Atención',
+      data.storage.freeBytes != null ? `${(data.storage.freeBytes / 1024 ** 3).toFixed(2)} GiB libres.${data.storage.fastGrowth ? ' Crecimiento elevado del volumen.' : ''} La gestión requiere backend y base de datos disponibles.` : 'No se pudo comprobar el almacenamiento. La protección PAPER requiere backend y base de datos disponibles.',
+      data.storage.state === 'OK' ? 'good' : 'warn']] : []),
     ['Backend', ...infrastructure(system.backend, 'La API respondió a esta actualización.')],
     ['Base de datos', ...infrastructure(system.database, 'El backend pudo consultar la base de datos.')],
     ['Binance Futures · acceso', ...access],

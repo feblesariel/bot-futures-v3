@@ -249,6 +249,9 @@ Position.hasMany(Fill, { foreignKey: "positionId" });
 Fill.belongsTo(Position, { foreignKey: "positionId" });
 Opportunity.hasMany(Decision, { foreignKey: "opportunityId" });
 Decision.belongsTo(Opportunity, { foreignKey: "opportunityId" });
+// Apply to all instance updates, including protection/reconciliation callers.
+// Inserts, execution order and transaction ownership remain unchanged.
+for (const model of [Opportunity, Position]) require('../services/record-persistence').install(model);
 module.exports = {
   sequelize,
   User,

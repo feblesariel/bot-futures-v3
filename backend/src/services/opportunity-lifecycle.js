@@ -132,11 +132,15 @@ function appendLifecycle(history = {}, events = []) {
       if(previous.length>=16)continue;
     }
     const sampled=['SCORE_CALCULATED','SCORE_RECALCULATED','SCORE_BELOW_THRESHOLD'].includes(event.type);
-    if(sampled && event.evidence?.phase!=='FINAL_REVALIDATION') {
+    // A retry is another observation, not another executed order. Previously
+    // FINAL_REVALIDATION bypassed the cap and accumulated complete snapshots.
+    // The actual terminal result retains its final snapshot separately.
+    if(sampled) {
       const previous=lifecycle.filter(item=>item.instance===event.instance&&['SCORE_CALCULATED','SCORE_RECALCULATED','SCORE_BELOW_THRESHOLD'].includes(item.type));
       const last=previous.at(-1);
       if(previous.length>=12 || last && Math.abs(Number(last.evidence?.score)-Number(event.evidence?.score))<1 && Date.parse(event.at)-Date.parse(last.at)<30000)continue;
     }
+    if(event.type==='REVALIDATION_APPROVED' && lifecycle.filter(item=>item.instance===event.instance && item.type===event.type && item.evidence?.phase===event.evidence?.phase).length>=12)continue;
     const sameScore = item => event.evidence?.snapshotId && ['SCORE_CALCULATED', 'SCORE_RECALCULATED'].includes(event.type) && ['SCORE_CALCULATED', 'SCORE_RECALCULATED'].includes(item.type) && item.instance === event.instance && item.evidence?.snapshotId === event.evidence.snapshotId && item.evidence?.score === event.evidence.score;
     if (!lifecycle.some(item => item.key === event.key || sameScore(item))) lifecycle.push(event);
   }

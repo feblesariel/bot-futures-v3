@@ -74,7 +74,8 @@ USDT o USDC. Se validan liquidez, spread, funding, listas, filtros oficiales y f
 Top100 y Watch25 son límites de capacidad; no cantidades garantizadas.
 
 El ranking conserva liquidez, spread, actividad, volatilidad, proximidad de setup,
-residencia y cobertura de RANGE. La Watch requiere análisis válido y una estrategia elegible.
+residencia y cobertura de RANGE. Watch requiere datos y ranking válidos, sin exigir
+una estrategia elegible. Observar un contrato no autoriza una operación.
 La cobertura usa contexto 15m compatible con los detectores históricos.
 
 REST hidrata contexto; WebSocket aporta observaciones de precio y timing.
@@ -228,6 +229,45 @@ Conciliación, lease, ownership e idempotencia verifican exposición y proteccio
 PAPER/LIVE y etapas contables mantienen su separación. Excursiones, MFE/MAE,
 comisiones y motivos de cierre se presentan con su evidencia persistida.
 
+### Persistencia de oportunidades y posiciones
+
+`record-persistence.js`, instalado sobre Opportunity y Position, omite UPDATE sin
+cambios y limita la escritura a las columnas necesarias. JSON_SET/JSON_REMOVE
+actualizan las rutas modificadas y añaden sólo los elementos nuevos de arrays
+que crecen. Se conservan las transacciones del llamador y los errores se propagan.
+No hay debounce de órdenes, fills, protección, parciales, BE ni contabilidad.
+
+El refresco de mercado conserva la evidencia inicial y geometría de la oportunidad.
+El precio transitorio permanece en memoria. El score observado se persiste al
+cambiar al menos un punto, cruzar su umbral o acumular 30 segundos de cambio.
+El cálculo operativo de Score y la autorización de entradas siguen siendo inmediatos.
+Las muestras de score se limitan a 12 por instancia, incluidas las revalidaciones.
+READY mantiene un único snapshot ejecutable actual; el terminal conserva el final.
+Los eventos equivalentes se deduplican sin borrar evidencia histórica existente.
+
+Las posiciones conservan sus snapshots originales y sus escrituras críticas.
+Los checkpoints de observación mantienen 30 segundos de cadencia y los flush
+inmediatos existentes antes de transiciones críticas. No se migran registros al leer.
+`/health` expone `persistenceWrites`: contadores del proceso y bytes preparados,
+que no equivalen al espacio físico ni al volumen de binlogs.
+
+### Salud de almacenamiento
+
+`storage-health.js` obtiene `@@datadir` al iniciar y mide su volumen cada 30 segundos.
+En Windows puede resolver el volumen con Get-Volume sin modificar permisos del datadir.
+Una base remota requiere `MYSQL_STORAGE_PATH` apuntando al almacenamiento real montado.
+
+- Aviso: espacio libre inferior a max(20 GiB, 10% del volumen).
+- Crítico: espacio libre inferior a max(5 GiB, 5% del volumen).
+- Crecimiento elevado: consumo neto ≥1 GiB/h, estimado tras al menos un minuto
+  y sobre una ventana de hasta diez minutos; incluye otros procesos del volumen.
+
+Un estado crítico, desconocido o desactualizado bloquea nuevas entradas PAPER/LIVE,
+incluida la admisión final, y mantiene la gestión existente. El diagnóstico aparece
+en `/health` y Estado del sistema. No escribe filas por comprobación y limita cada
+clase de alerta a una línea de log por diez minutos. El arranque vuelve a medir.
+No garantiza protección PAPER si MySQL o el backend dejan de funcionar.
+
 ## 10. Carpetas esenciales
 
 - `backend/src/services/`: datos, señales, riesgo, ejecución, salidas y contabilidad.
@@ -235,15 +275,16 @@ comisiones y motivos de cierre se presentan con su evidencia persistida.
 - `frontend/src/`: interfaz actual y presentación de estados.
 - `shared/`: contratos comunes.
 - `backend/test/`, `frontend/test/`, `backend/test-support/`: regresiones y fixtures.
-- `scripts/`, `backend/scripts/`: instalación, diagnóstico y documentación.
+- `scripts/`, `backend/scripts/`: instalación, diagnóstico e inicialización.
 
-Los fixtures de cajas 5m anteriores se conservan para regresiones de posiciones
-antiguas; no son detectores del runtime. No eliminar evidencia financiera o backups.
+El único documento del proyecto es este README. Los fixtures usados por las
+regresiones forman parte del mantenimiento; no son estrategias activas alternativas.
 
 ## 11. Verificaciones focalizadas
 
 ```sh
 node --test backend/test/historical-restoration.test.js backend/test/position-management.test.js
+node --test backend/test/persistence-volume.test.js backend/test/storage-health.test.js
 node --test frontend/test/strategy-management-settings.test.mjs frontend/test/position-management.test.mjs
 npm run docs:check
 git diff --check
@@ -256,21 +297,15 @@ no se conecta al proceso productivo ni envía órdenes reales.
 
 ## 12. Adopción controlada y PAPER
 
-La adopción utiliza `strategy-policy-update.js`, mediante el guardado explícito
-de Estrategias, sin migración SQL ni actualización automática al consultar.
+La adopción utiliza `strategy-policy-update.js`, mediante guardado explícito de
+Estrategias, sin modificar configuraciones ni históricos al consultar.
 
-1. Con la medición detenida manualmente y sin transiciones, cargar el nuevo código
-   y frontend mediante un despliegue/reinicio manual autorizado.
-2. Abrir Configuración → Estrategias. La vista previa propone los detectores
-   históricos y sustituye los planes fijos anteriores conocidos por 35/65 y
-   0,75R/1,25R. Conserva objetivos personalizados para revisión.
-   Conserva Score, RSI y parámetros de Pullback identificados como compatibles.
-   Los buffers y umbrales del detector experimental 5m se restituyen a sus
-   referencias históricas; no se reinterpretan silenciosamente como ATR15m.
-3. Revisar y confirmar Guardar cambios en el entorno PAPER seleccionado.
-   Capital, Risk y snapshots de posiciones se conservan.
-4. Recargar y comprobar valores persistidos, moneda y salud del scanner/mercado.
-5. Iniciar PAPER manualmente. La adopción en LIVE es independiente y explícita.
+1. Programar una ventana manual para actualizar backend y frontend, preservando
+   posiciones, snapshots, credenciales y contabilidad.
+2. Revisar la configuración efectiva de PAPER y confirmar por separado cualquier
+   actualización estratégica pendiente con el motor en STOPPED.
+3. Verificar almacenamiento, acceso a MySQL, conciliación y protecciones existentes.
+4. Iniciar PAPER manualmente. LIVE requiere su propia habilitación explícita.
 
 El modo, revisión y estado STOPPED se validan antes de guardar. Una configuración
 anterior incompatible bloquea entradas hasta la adopción; no se convierte al leerla.
@@ -283,5 +318,39 @@ La protección depende de transporte, backend y conciliación; gaps pueden super
 la pérdida planificada. PAPER no demuestra la liquidez ni secuencia intrabar futura.
 
 Un fallo de datos o una Watch vacía debe diagnosticarse por separado. Las pruebas
-sin START no certifican el inicio operativo ni la desaparición de un bloqueo
-`NO_ELIGIBLE_SETTLEMENT_CONTRACTS` en un proceso todavía no desplegado.
+aisladas no certifican el estado de un proceso productivo ni una medición real.
+
+### Recuperación y configuración de MySQL
+
+JSON_SET reduce el payload SQL; con `binlog_row_image=FULL`, MySQL puede seguir
+registrando documentos anteriores y posteriores completos. La optimización de
+persistencia no sustituye el control del volumen real ni la política de backups.
+
+1. Antes de recuperar una caída, preservar fuera del disco afectado el datadir,
+   configuración y archivos externos referenciados; comprobar la copia.
+   No alcanza con copiar únicamente los `.ibd`.
+2. Recuperar con el logging existente y revisar el error log. No deshabilitar
+   binlogs en el primer arranque tras una caída: pueden intervenir en recuperar GTID.
+3. Revisar `log_bin`, formato, row image, `binlog_row_value_options`, expiración,
+   GTID y fuentes de configuración. Comprobar réplicas —también desconectadas—,
+   herramientas CDC, backups y recuperación punto-en-el-tiempo.
+4. Verificar datos, posiciones, fills y ledger, y un backup consistente restaurable.
+   Sólo si no existen dependencias del binlog, durante una ventana autorizada
+   con apagado limpio, respaldar `my.ini`, retirar `log-bin` y agregar
+   `skip-log-bin` en `[mysqld]`. Verificar `@@GLOBAL.log_bin=OFF` tras reinicio.
+5. Esa configuración afecta a todas las bases, incluida `ema_recursos`: elimina
+   nuevos binlogs para replicación y recuperación temporal; conserva redo InnoDB.
+   Deben comprobarse backups y dependencias de ambas aplicaciones antes de aplicarla.
+6. Si se necesitan binlogs, evaluar `MINIMAL` y `PARTIAL_JSON` con consumidores
+   compatibles y fijar retención según recuperación y atraso de réplicas.
+   Archivar fuera del volumen del sistema; una retención corta no limita por sí
+   sola una generación de decenas de GiB diarios.
+7. Purgar exclusivamente mediante `PURGE BINARY LOGS`, con un corte compatible
+   con backups y réplicas. No borrar binlogs manualmente ni usar RESET MASTER.
+
+El README describe el procedimiento; no aplica configuraciones globales ni acredita
+recuperación, backups o `log_bin=OFF` sin verificarlos en el servidor correspondiente.
+
+Referencias oficiales: [binary logging](https://dev.mysql.com/doc/refman/8.0/en/binary-log.html),
+[opciones de binlog](https://dev.mysql.com/doc/refman/8.0/en/replication-options-binary-log.html),
+[replicación de JSON parcial](https://dev.mysql.com/blog-archive/efficient-json-replication-in-mysql-8-0/).

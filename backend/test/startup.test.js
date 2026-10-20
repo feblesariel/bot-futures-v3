@@ -125,6 +125,12 @@ require('./helpers').runIsolatedSuites({
         if (name === './services/runtime-safety') return { ...require('../src/services/runtime-safety'), journal: () => ({ last: () => null, record() {} }) };
         if (name === './services/operational-logging') return {resilientDestination:()=>({stream:{write(){}},status:{state:'CONFIRMED'},failed(){}}),resilientLogger:logger=>logger};
         if (name === './services/runtime-observability') return {runtimeObservability:()=>({snapshot:()=>({memory:{rss:123},eventLoop:{p99Ms:1},databasePool:null}),close(){}})};
+        if (name === './services/storage-health') return {StorageHealth:class {
+          async initialize(){calls.storageInitialized=(calls.storageInitialized||0)+1;}
+          snapshot(){return {state:'OK',blockNewEntries:false};}
+          stop(){calls.storageStopped=(calls.storageStopped||0)+1;}
+        }};
+        if (name === './services/record-persistence') return {metrics:{}};
         if (name === "./services/engine") return Engine;
         if (name === './services/accounting') return require('../src/services/accounting');
         if (name === './services/environment') return require('../src/services/environment');
@@ -173,6 +179,7 @@ require('./helpers').runIsolatedSuites({
       const runtime = await module.exports();
       try {
         assert.equal(calls.initialize, 1);
+        assert.equal(calls.storageInitialized, 1);
         assert.equal(calls.notifications, 1);
         if (!runtime.server.listening)
           await new Promise((resolve) => runtime.server.once("listening", resolve));
@@ -462,6 +469,8 @@ require('./helpers').runIsolatedSuites({
         if(name==='./services/runtime-safety')return {...require('../src/services/runtime-safety'),journal:()=>({last:()=>null,record(){}})};
         if(name==='./services/operational-logging')return {resilientDestination:()=>({stream:{write(){}},status:{},failed(){}}),resilientLogger:l=>l};
         if(name==='./services/runtime-observability')return {runtimeObservability:()=>({snapshot:()=>({}),close:()=>order.push('metrics stopped')})};
+        if(name==='./services/storage-health')return {StorageHealth:class {async initialize(){} snapshot(){return {state:'OK',blockNewEntries:false};} stop(){}}};
+        if(name==='./services/record-persistence')return {metrics:{}};
         if(name==='./services/connection-diagnostics')return {configure(){},snapshot:()=>[]};
         if(name==='./services/engine')return Engine;if(name==='./services/database-lease')return Lease;
         if(name==='./services/schema')return {verify:async()=>{}};
