@@ -7,7 +7,7 @@ const exchange={tick:'0.0001',step:'0.001',filters:[{filterType:'PRICE_FILTER',t
 const port=(count=0)=>({mode:'LIVE',capital:300,riskBasis:300,botEquity:300,accountEquity:300,freeCapital:300-count*60,usedMargin:count*60,ownPositionCount:count,availableRisk:9,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},state:'NORMAL',multiplier:1,externalExposure:{count:0}});
 function opportunity(side='LONG',strategy='TREND_PULLBACK'){
   const sign=side==='LONG'?1:-1,targetR=policy().strategyPolicies[strategy].targetR;
-  return {id:'isolated',symbol:'TESTUSDT',direction:side,strategy,entryReference:100,stopPrice:100-sign*2,invalidationPrice:100-sign*2,targetCandidates:[100+sign*2*targetR],referenceTarget:100+sign*2*targetR,expectedRR:targetR,score:80,spreadPct:.01,quoteVolume:1e9,liquidity:1e9,volatility:1,funding:0,validUntil:Date.now()+60000,featuresSnapshot:{exchangeFilters:exchange.filters}};
+  return {id:'isolated',symbol:'TESTUSDT',direction:side,strategy,entryReference:100,stopPrice:100-sign*2,invalidationPrice:100-sign*2,targetCandidates:[100+sign*2*targetR],referenceTarget:100+sign*2*targetR,expectedRR:targetR,score:80,spreadPct:.01,quoteVolume:1e9,liquidity:1e9,volatility:1,volatilityRegime:'HIGH_VOLATILITY',funding:0,validUntil:Date.now()+60000,featuresSnapshot:{exchangeFilters:exchange.filters}};
 }
 for(const strategy of Object.keys(scalp.overrides))for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: coherent weighted economics and PAPER/LIVE admission`,()=>{
   const p=policy(),op=opportunity(side,strategy),sign=side==='LONG'?1:-1;
@@ -71,11 +71,11 @@ for(const mode of ['PAPER','LIVE'])test(`${mode}: last-slot allocation is consis
   const after=r.prepareAdmissionPlan(op,before,p,port(3),positions,new Map(),{...exchange,mode});
   assert.equal(after.accepted,true,JSON.stringify(after));assert.ok(after.quantity<=before.quantity);assert.ok(after.margin<port(3).freeCapital);
 });
-test('historical HIGH veto and 1h/4h RANGE eligibility are preserved',()=>{
+test('HIGH is informative for both directional and RANGE strategy eligibility',()=>{
  const selector=new (service('selector'))();for(const sign of [1,-1]){
-  const h={ema20:100+sign,ema50:100,ema20Slope:sign*.1,atrPercentile:99,atrPct:6};const r=service('regime').classify({'1h':h,'4h':h});assert.equal(r.volatility,'HIGH_VOLATILITY');assert.equal(selector.select({regime:r,policy:policy()}).filter(x=>x.eligible).length,0);
+  const h={ema20:100+sign,ema50:100,ema20Slope:sign*.1,atrPercentile:99,atrPct:6};const r=service('regime').classify({'1h':h,'4h':h});assert.equal(r.volatility,'HIGH_VOLATILITY');assert.equal(selector.select({regime:r,policy:policy()}).filter(x=>x.eligible).length,2);
  }
- const h={ema20:100,ema50:100,ema20Slope:0,atrPercentile:50,atrPct:1},r=service('regime').classify({'1h':h,'4h':h});assert.equal(r.name,'RANGE');assert.equal(selector.select({regime:r,policy:policy()}).find(x=>x.strategy==='MEAN_REVERSION').eligible,true);
+ for(const atrPercentile of [50,99]){const h={ema20:100,ema50:100,ema20Slope:0,atrPercentile,atrPct:1},r=service('regime').classify({'1h':h,'4h':h});assert.equal(r.name,'RANGE');assert.equal(r.volatility,atrPercentile===99?'HIGH_VOLATILITY':'NORMAL');assert.equal(selector.select({regime:r,policy:policy()}).find(x=>x.strategy==='MEAN_REVERSION').eligible,true);}
 });
 
 test('explicit adoption restores entry defaults and preserves custom goals and all old snapshots',()=>{
@@ -136,8 +136,48 @@ for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])test(`${mo
   await manager.onPrice(position.symbol,100-sign*.1,now);
   assert.deepEqual(calls,[{reason:'TIME_STOP',fraction:1}]);assert.equal(position.remainingQuantity,5,'only confirmed execution may update exposure');
 });
-for(const strategy of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT'])test(strategy+' '+side+': historical HIGH blocks detector selection',()=>{
- const p=policy(),engine=new(service('strategies').StrategyEngine)(),sign=side==='LONG'?1:-1,h={ema20:100+sign,ema50:100,ema20Slope:sign*.1,atrPercentile:99,atrPct:6};
- const f={'1h':h,'4h':h,'5m':{close:100,rsi:50,atr:1,lastUpdated:Date.now()},'15m':{atr:2}},r=service('regime').classify(f);
- const result=engine.detectDetailed('TESTUSDT',r,f,{quoteVolume:1e9,spreadPct:.01},p,Date.now());assert.equal(result.opportunities.length,0);assert.equal(result.selections.find(x=>x.strategy===strategy).eligible,false);
+for(const strategy of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT'])test(strategy+' '+side+': HIGH preserves valid historical detection, confirmation and PAPER/LIVE admission',()=>{
+ const p=policy(),strategies=new(service('strategies').StrategyEngine)(),up=side==='LONG',now=Date.now();
+ const h={ema20:up?105:95,ema50:100,ema20Slope:up?.2:-.2,atrPercentile:99,atrPct:1};
+ const f={'1h':h,'4h':{...h},'5m':{close:strategy==='BREAKOUT'?(up?105.5:94.5):(up?102:98),ema20:up?101:99,
+   rsi:50,roc5:up?1:-1,volumeRatio:1.3,atr:1,atrPct:.5,lastUpdated:now},
+   '15m':{close:100,ema20:100,ema50:up?99:101,atr:2,recentLow:97,recentHigh:103,higherLow:up,lowerHigh:!up,compression:.7,rangeHigh:105,rangeLow:95}};
+ const market={eligible:true,quoteVolume:1e9,liquidityProxy:1e9,spreadPct:.01,funding:0},r=service('regime').classify(f);
+ assert.equal(r.volatility,'HIGH_VOLATILITY');
+ const result=strategies.detectDetailed('TESTUSDT',r,f,market,p,now),op=result.opportunities.find(x=>x.strategy===strategy);
+ assert.ok(op);assert.equal(op.volatilityRegime,'HIGH_VOLATILITY');assert.equal(strategies.revalidateOpportunity(op,r,f,p,now).valid,true);
+ const Engine=service('engine'),engine=Object.assign(Object.create(Engine.prototype),{strategies,
+   market:{fresh:()=>true,timeframeFresh:()=>true,features:()=>f},universe:{get:()=>market}});
+ for(const mode of ['PAPER','LIVE']){const checked=engine.validateOpportunity(structuredClone(op),p,mode);assert.equal(checked.valid,true,JSON.stringify({mode,...checked}));}
+ market.spreadPct=p.maxSpreadPct+1;assert.equal(engine.validateOpportunity(op,p,'PAPER').status,'REJECTED_SPREAD');
+ market.spreadPct=.01;market.funding=p.maxFundingAbs+1;assert.equal(engine.validateOpportunity(op,p,'LIVE').status,'REJECTED_FUNDING');
+ market.funding=0;market.eligible=false;assert.equal(engine.validateOpportunity(op,p,'PAPER').valid,false);
+});
+
+for(const side of ['LONG','SHORT'])test('MEAN_REVERSION '+side+': HIGH RANGE preserves RSI reset, recovery and admission',()=>{
+ const p=policy(),strategies=new(service('strategies').StrategyEngine)(),now=Date.now(),h={ema20:100,ema50:100,ema20Slope:0,atrPercentile:99,atrPct:1};
+ const f={'1h':h,'4h':{...h},'5m':{close:100,rsi:50,atr:1,atrPct:1,lastUpdated:now},
+   '15m':{atr:2,recentLow:97,recentHigh:103}},r=service('regime').classify(f),market={eligible:true,quoteVolume:1e9,spreadPct:.01,funding:0};
+ assert.equal(r.name,'RANGE');assert.equal(r.volatility,'HIGH_VOLATILITY');
+ let result;
+ for(const rsi of side==='LONG'?[50,24,19,27]:[50,76,81,73]){
+   f['5m'].rsi=rsi;result=strategies.detectDetailed('TESTUSDT',r,f,market,p,now);
+   if(rsi!==(side==='LONG'?27:73))assert.equal(result.opportunities.length,0,'reset and recovery remain required');
+ }
+ const op=result.opportunities.find(x=>x.strategy==='MEAN_REVERSION');assert.ok(op);assert.equal(op.direction,side);
+ assert.equal(op.volatilityRegime,'HIGH_VOLATILITY');assert.equal(strategies.revalidateOpportunity(op,r,f,p,now).valid,true);
+ const Engine=service('engine'),engine=Object.assign(Object.create(Engine.prototype),{strategies,
+   market:{fresh:()=>true,timeframeFresh:()=>true,features:()=>f},universe:{get:()=>market}});
+ for(const mode of ['PAPER','LIVE']){const checked=engine.validateOpportunity(structuredClone(op),p,mode);assert.equal(checked.valid,true,JSON.stringify({mode,...checked}));}
+});
+
+test('HIGH never bypasses financial Risk, Score, stop-distance or market gates',()=>{
+ const risk=new PortfolioRiskEngine(),p=policy();
+ for(const mode of ['PAPER','LIVE'])for(const [patch,state,expected]of [
+   [{spreadPct:p.maxSpreadPct+1},{},'REJECTED_SPREAD'],[{funding:p.maxFundingAbs+1},{},'REJECTED_FUNDING'],
+   [{score:0},{},'REJECTED_LOW_SCORE'],[{stopPrice:80,invalidationPrice:80},{},'REJECTED_RISK'],
+   [{},{state:'RISK_LOCKED'},'RISK_LOCKED']]){
+   const result=risk.plan({...opportunity(),...patch},p,{...port(),...state},[],new Map(),{...exchange,mode});
+   assert.equal(result.accepted,false);assert.equal(result.reason,expected);
+ }
 });

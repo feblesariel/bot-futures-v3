@@ -94,13 +94,14 @@ personalizados se conservan en la policy adoptada.
 
 TREND_UP requiere EMA20 > EMA50 y pendientes EMA20 positivas en 1h y 4h;
 TREND_DOWN aplica el espejo. Sin alineación, RANGE exige pendientes débiles
-(|pendiente1h| <0,25 y |pendiente4h| <0,50) y percentil ATR1h <85.
+(|pendiente1h| <0,25 y |pendiente4h| <0,50).
 Los demás casos son UNCERTAIN.
 
 HIGH_VOLATILITY corresponde a percentil ATR1h ≥85 o ATR/precio1h ≥5%.
-El selector histórico habilita MR sólo en RANGE; Pullback y Breakout requieren
-TREND_UP/DOWN y bloquean nuevas entradas con HIGH_VOLATILITY.
-UNCERTAIN no habilita estrategias. Este veto forma parte de la referencia histórica.
+La etiqueta es informativa: no sustituye el régimen ni veta entradas por sí sola.
+El selector habilita MR sólo en RANGE; Pullback y Breakout requieren TREND_UP/DOWN.
+UNCERTAIN no habilita estrategias. Watch admite contratos independientemente de
+la elegibilidad estratégica; los controles de ATR, costos y Risk siguen vigentes.
 
 ### Trend Pullback
 

@@ -359,7 +359,7 @@ export function Markets() {
     volatilityText=volatilityLoading?'Volatilidad: calculando…':volatilityStale?'Volatilidad: desactualizada':`Alta volatilidad: ${volatility.highVolatilityWatchCount}`,
     volatilityHelp=volatilityLoading?'Esperando contextos válidos de los mercados en seguimiento.':
       volatilityStale?'El último estado de volatilidad está desactualizado. Esperando datos actuales.':
-      `${volatility.highVolatilityWatchCount} de los ${volatility.watchCount} mercados en seguimiento presentan volatilidad alta. La volatilidad alta es uno de los motivos que puede reducir las oportunidades y descartar nuevas entradas aunque la tendencia sea clara.`,
+      `${volatility.highVolatilityWatchCount} de los ${volatility.watchCount} mercados en seguimiento presentan volatilidad alta. La etiqueta es informativa; las entradas requieren contexto estratégico válido y controles de riesgo.`,
     watchedContexts=new Map((volatility?.symbols||[]).map(s=>[s.symbol,s])),
     analyzedSymbols=new Set((r.data?.analyzed||[]).map(s=>s.symbol));
   const matchedRows = (r.data?.rows || []).filter((row) =>
@@ -431,7 +431,7 @@ export function Markets() {
                 <div className="market-status">
                   {row.activeWatch ? <Badge tone="good" size="sm">Watch activo</Badge> : analyzedSymbols.has(row.symbol) && <Badge size="sm">Seguimiento</Badge>}
                   {(watchedContexts.get(row.symbol)?.volatility||r.data?.regimes?.[row.symbol]?.volatility)==='HIGH_VOLATILITY'&&
-                    <span className="market-volatility" title={`HIGH_VOLATILITY · clasificación de volatilidad existente; puede limitar nuevas entradas.${watchedContexts.has(row.symbol)&&(volatilityStale||!watchedContexts.get(row.symbol).fresh)?' Dato desactualizado.':''}`}>Alta volatilidad</span>
+                    <span className="market-volatility" title={`HIGH_VOLATILITY · clasificación informativa; no bloquea entradas por sí sola.${watchedContexts.has(row.symbol)&&(volatilityStale||!watchedContexts.get(row.symbol).fresh)?' Dato desactualizado.':''}`}>Alta volatilidad</span>
                   }
                 </div>
               </td>

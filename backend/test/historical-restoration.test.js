@@ -30,10 +30,10 @@ for(const [side,samples] of [['LONG',[50,24,19,27]],['SHORT',[50,76,81,73]],['LO
  assert.equal(signaled,true);
  assert.equal(b.meanReversion('TESTUSDT',{},r,f,market,p,at+5000).opportunity,undefined);
 });
-test('regime and selector match history for trends, RANGE, UNCERTAIN and HIGH',()=>{
+test('regime and selector match history except the explicitly removed HIGH entry veto',()=>{
  const p=currentPolicy();for(const side of ['LONG','SHORT'])for(const mode of ['TREND','RANGE','UNCERTAIN','HIGH']){
  const f=frames(side);if(mode==='RANGE'){f['1h'].ema20Slope=0;f['4h'].ema20Slope=0;}if(mode==='UNCERTAIN')f['4h'].ema20Slope=-f['1h'].ema20Slope*10;if(mode==='HIGH')f['1h'].atrPercentile=90;
- const r=service('regime').classify(f);assert.deepEqual(r,histRegime.classify(f));assert.deepEqual(new (service('selector'))().select({regime:r,policy:p}),new histSelector().select({regime:r,policy:p}));
+ const r=service('regime').classify(f);assert.deepEqual(r,histRegime.classify(f));assert.deepEqual(new (service('selector'))().select({regime:r,policy:p}),new histSelector().select({regime:mode==='HIGH'?{...r,volatility:'NORMAL'}:r,policy:p}));
  }
 });
 test('historical 20-bar 15m range excludes the current bar',()=>{
