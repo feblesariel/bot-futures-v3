@@ -261,7 +261,8 @@ class AutonomousEngine {
     for (const row of rows) {
       if (seen.has(row.symbol)) continue;
       seen.add(row.symbol);
-      const minutes = require('./symbol-cooldown').cooldownMinutes(row, bot.policy);
+      const minutes = row.policySnapshot?.strategyRevision===require('./live-fees').REVISION
+        ? Number(row.policySnapshot.strategyPolicies.MEAN_REVERSION.cooldownMinutes) : require('./symbol-cooldown').cooldownMinutes(row, bot.policy);
       this.strategies.setCooldown(row.symbol, row.closedAt, minutes);
     }
   }
@@ -271,7 +272,8 @@ class AutonomousEngine {
     this.cachedLearning = null; this.learningRead = null;
     this.strategies.context(position.symbol).releasePosition();
     this.strategies.pullbackTrace.states.delete(position.symbol);
-    const minutes = require('./symbol-cooldown').cooldownMinutes(position);
+    const minutes = position.policySnapshot?.strategyRevision===require('./live-fees').REVISION
+      ? Number(position.policySnapshot.strategyPolicies.MEAN_REVERSION.cooldownMinutes) : require('./symbol-cooldown').cooldownMinutes(position);
     this.strategies.setCooldown(position.symbol, closedAt, minutes);
     await this.events.add(
       "STRATEGY_COOLDOWN",
@@ -1537,7 +1539,7 @@ class AutonomousEngine {
   validateOpportunity(op, policy, mode=policy.mode||'LIVE') {
     delete op.strategyViabilityPassedAt;
     if(!require('./strategy-policy-update').readiness(policy).ready)return {valid:false,status:'REJECTED_STRATEGY_POLICY',reason:'STRATEGY_POLICY_UPDATE_REQUIRED'};
-    if(op.localSetup?.model!==require('./scalping').MODEL)return {valid:false,status:'REJECTED_STRATEGY_POLICY',reason:'OBSOLETE_STRATEGY_EPISODE'};
+    if(op.localSetup?.model!==require('./scalping').MODEL||op.localSetup?.strategyRevision!==policy.strategyRevision)return {valid:false,status:'REJECTED_STRATEGY_POLICY',reason:'OBSOLETE_STRATEGY_EPISODE'};
     if (op.validUntil <= Date.now())
       return {
         valid: false,
@@ -1565,10 +1567,6 @@ class AutonomousEngine {
       };
     if(price&&op.localSetup?.model===require('./scalping').MODEL&&(price-Number(op.invalidationPrice))*(op.direction==='LONG'?1:-1)<=0)return {valid:false,status:'INVALIDATED',reason:'SCALP_STOP_INVALIDATED'};
     if(op.localSetup?.model===require('./scalping').MODEL&&require('./scalping').context(features,policy,op.direction).code==='LOCAL_CONTEXT_INCOMPLETE')return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'SCALP_CONTEXT_INCOMPLETE'};
-    if(regime?.name==='UNCERTAIN'&&op.strategy==='BREAKOUT'&&op.localSetup?.model===require('./scalping').MODEL){
-      const context=require('./scalping').context(features,policy,op.direction);
-      if(!context.stronglyOpposed&&!context.macroOpposed)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'SCALP_REGIME_UNCERTAIN'};
-    }
     if (regime?.name !== op.regime && !(op.strategy==='MEAN_REVERSION'&&require('./scalping').meanReversionEligible(regime)))
       return {
         valid: false,
@@ -1601,17 +1599,8 @@ class AutonomousEngine {
           "El precio atravesó la invalidación estructural antes de ejecutar.",
       };
     if(op.strategy!=='PAPER_TEST'){
-      // A batch can retain a confirmed proposal after intervening ticks reset
-      // its persistence. Verify its current certificate without advancing it.
+      // The same frozen episode must remain active before final admission.
       const current=this.strategies.alphaPending?.get(`${op.symbol}:${op.strategy}`)?.raw;
-      // A tick can switch the same episode to retest while an older acceptance
-      // proposal is awaiting final admission. Preserve that path change before
-      // the generic lost-confirmation wrapper can hide its transient reason.
-      if(current?.id===op.id&&op.strategy==='BREAKOUT'&&current.microEntry?.retestRequired&&
-          (current.signalStage!=='CONFIRMED'||current.confirmation?.conditionValidSince!==op.confirmation?.conditionValidSince)){
-        op.microEntry=current.microEntry;op.featuresSnapshot={...op.featuresSnapshot,microEntry:current.microEntry};
-        return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'};
-      }
       if(!current||current.id!==op.id||current.signalStage!=='CONFIRMED'||current.confirmation?.conditionValidSince!==op.confirmation?.conditionValidSince)
         return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'La confirmación vigente desapareció o se reinició.'};
       const checked=this.strategies.revalidateOpportunity(op,regime,features,policy);
@@ -1648,11 +1637,6 @@ class AutonomousEngine {
   }
   entryEconomics(op,policy,options={}) {
     const result=require('./live-fees').economicViability(op,policy,options);
-    if(op.localSetup?.entryPlanVersion===require('./entry-window').VERSION){
-      const window=require('./entry-window').evaluate(op,op.featuresSnapshot,policy,options.now??Date.now(),{fillPrice:result.evidence.expectedEntryPrice,feeEstimate:options.feeEstimate});
-      result.evidence.entryWindow=window;
-      if(result.accepted&&!window.current){result.accepted=false;result.reason='ENTRY_WINDOW_FINAL_PRICE_REJECTED';}
-    }
     op.featuresSnapshot={...op.featuresSnapshot,economicViability:result.evidence};
     op.revalidation={...op.revalidation,economicViability:result.evidence};
     if (!result.accepted) {
@@ -2392,14 +2376,6 @@ class AutonomousEngine {
       const record=await this.finalizeOpportunity(op,status,portfolio,null,reason,{transient:true});
       return record;
     }
-    if(op.strategy==='BREAKOUT'&&reason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'){
-      if(op.validUntil<=Date.now()){status='EXPIRED';reason='Señal vencida';}
-      else{
-        status='REJECTED_SETUP_NO_LONGER_VALID';
-        const pending=this.strategies.alphaPending?.get(`${op.symbol}:${op.strategy}`);
-        if(pending?.raw.id===op.id){pending.raw.microEntry=op.microEntry;pending.raw.featuresSnapshot={...pending.raw.featuresSnapshot,microEntry:op.microEntry};pending.raw.signalStage='DETECTED';pending.raw.confirmation={...pending.raw.confirmation,confirmationAt:null};}
-      }
-    }
     if (status === 'REJECTED_LOW_SCORE') {
       const current = this.strategies.alphaPending?.get(`${op.symbol}:${op.strategy}`)?.raw;
       if (current?.id === op.id && current.validUntil > Date.now()) {
@@ -2480,11 +2456,12 @@ class AutonomousEngine {
     this.restoredEpisodeSymbols ||= new Set();const key=[bot.mode,bot.settlementAsset,bot.paperGeneration,symbol].join(':');if(this.restoredEpisodeSymbols.has(key))return;
     const context=await this.measurementContext(bot),records=await db.Opportunity.findAll({where:{...require('./measurement').measurementWhere(context,'Opportunity'),symbol,settlementAsset:bot.settlementAsset,status:[...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES]}});
     this.strategies.alphaPending ||= new Map();
-    for(const record of records){const raw=require('./micro-entry').restore(record);if(!raw)continue;
+    for(const record of records){const raw=require('./alpha').restore(record);if(!raw)continue;
       const pendingKey=symbol+':'+raw.strategy;if(this.strategies.alphaPending.has(pendingKey))continue;
       this.strategies.alphaPending.set(pendingKey,{since:Date.now(),raw});
       if(raw.setupTrace)this.strategies.pullbackTrace.states.set(symbol,{...raw.setupTrace,samples:[],alphaRecoveryEvent:{at:raw.setupTrace.recoveryEventAt}});
-      if(raw.meanReversionEvidence){const state=this.strategies.context(symbol),e=raw.meanReversionEvidence;state.status='EXTREME_ARMED';state.candidate={candidateId:e.candidateId,direction:raw.direction,enteredAt:e.enteredAt??e.at,extremeUpdatedAt:e.extremeUpdatedAt??e.at,extremeValue:e.extremeRsi,extremePrice:e.extremePrice,rangeLow:e.rangeLow,rangeHigh:e.rangeHigh,rangeMid:e.rangeMid,rangeObservedAt:e.rangeObservedAt,rangeSource:e.rangeSource,rangeFeatureObservedAt:e.rangeFeatureObservedAt,currentRequiredTrail:e.trail};}
+      if(raw.meanReversionEvidence){const state=this.strategies.context(symbol);state.status='SIGNAL_TRIGGERED';state.waitingSide=raw.direction;state.candidate=null;}
+
     }
     this.restoredEpisodeSymbols.add(key);
   }

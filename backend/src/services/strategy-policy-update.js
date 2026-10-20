@@ -1,7 +1,7 @@
 // One editable strategy configuration. Version markers are audit metadata.
 // Reads only prepare a preview; persistence requires an explicit STOPPED update.
 const { MODEL, overrides } = require('./scalping');
-const strategicFields = ['strategyPolicies', 'marginReservePct', 'positionMarginTargetPct'];
+const strategicFields = ['strategyPolicies', 'marginReservePct', 'positionMarginTargetPct', 'minScore', 'opportunityTtlMinutes', 'symbolCooldownMinutes'];
 const fault = (message, code) => Object.assign(Error(message), { code, status: 409, postNotSent: true });
 const transitioning = engine => Boolean(engine.starting || engine.startPromise || engine.stopping || engine.closeAll?.busy ||
   engine.execution?.lock || engine.execution?.closing?.size || engine.manualPositionActions || engine.decisionBusy ||
@@ -22,7 +22,9 @@ function configuration(policy) {
   const strategyPolicies = Object.fromEntries(Object.entries(factory.strategyPolicies).map(([name, defaults]) => [name,
     Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,
       (local || key === 'enabled') && policy?.strategyPolicies?.[name]?.[key] != null ? policy.strategyPolicies[name][key] : value]))]));
-  return { strategyPolicies, marginReservePct: policy?.marginReservePct ?? factory.marginReservePct,
+  return { strategyPolicies, minScore:local?policy.minScore:factory.minScore,
+    opportunityTtlMinutes:local?policy.opportunityTtlMinutes:factory.opportunityTtlMinutes,
+    symbolCooldownMinutes:local?policy.symbolCooldownMinutes:factory.symbolCooldownMinutes, marginReservePct: policy?.marginReservePct ?? factory.marginReservePct,
     positionMarginTargetPct: policy?.positionMarginTargetPct ?? factory.positionMarginTargetPct };
 }
 function updatedPolicy(previous, patch = {}) {

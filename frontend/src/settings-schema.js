@@ -285,10 +285,10 @@ const strategyMetadata = {
   enabled: ["Estrategia habilitada", "Permite nuevas oportunidades; no altera la gestión de posiciones abiertas.", "boolean", "activado / desactivado"],
   minScore: ["Score mínimo de la estrategia", "Calidad mínima revalidada antes de ejecutar. No sustituye el trigger estructural, economics ni Risk.", "number", "puntos / 100"],
   recoveryFreshnessMinutes: ["Vigencia máxima de recuperación", "Edad máxima del recovery real del pullback, también durante la espera de micro continuación. Al vencer exige una tesis nueva.", "number", "min"],
-  pullbackAtr: ["Distancia máxima del retroceso", "Máxima separación respecto de EMA20 en 15m, normalizada por ATR15m. Se revalida con el precio ejecutable actual.", "number", "ATR15m"],
-  recoveryRsiLong: ["Referencia RSI LONG", "Referencia RSI 5m para puntuar el recovery LONG; no es un umbral obligatorio de entrada.", "number", "RSI"],
-  recoveryRsiShort: ["Referencia RSI SHORT", "Referencia RSI 5m para puntuar el recovery SHORT; no es un umbral obligatorio de entrada.", "number", "RSI"],
-  minVolumeRatio: ["Referencia de calidad de volumen", "Referencia del volumen para Score. El piso obligatorio de participación se configura por separado.", "number", "veces"],
+  pullbackAtr: ["Distancia máxima del retroceso", "Máxima separación del cierre 15m respecto de EMA20, normalizada por ATR15m. No mide profundidad de una corrección histórica.", "number", "ATR15m"],
+  recoveryRsiLong: ["RSI mínimo LONG", "Umbral obligatorio de RSI 5m para la recuperación LONG.", "number", "RSI"],
+  recoveryRsiShort: ["RSI máximo SHORT", "Umbral obligatorio de RSI 5m para la recuperación SHORT.", "number", "RSI"],
+  minVolumeRatio: ["Volumen relativo mínimo", "Piso obligatorio de volumen 5m observado respecto del promedio de las veinte velas anteriores, sin extrapolar volumen intrabar.", "number", "veces"],
   minParticipationRatio: ["Participación mínima", "Piso obligatorio del volume pace respecto del volumen medio 5m; usa la última vela cerrada si la actual aún no es fiable.", "number", "veces"],
   minVolumePaceElapsedSeconds: ["Observación mínima del volumen", "Tiempo de la vela 5m necesario para usar su volume pace; antes se utiliza evidencia de la última vela cerrada.", "number", "s"],
   requireStructuralSwing: ["Estructura favorable como calidad", "Campo legacy conservado por compatibilidad. La estructura favorable puntúa calidad; sólo la estructura exclusivamente contraria bloquea.", "boolean", "activado / desactivado"],
@@ -299,30 +299,30 @@ const strategyMetadata = {
   minPullbackDurationSeconds: ["Duración mínima del retroceso", "Valor vigente 0: sin espera artificial. La corrección observada y la recuperación 1m cerrada siguen siendo obligatorias.", "number", "s"],
   confirmationMode: ["Fuente de evaluación de señal", "Selecciona evaluación continua o vela 5m cerrada para el setup. La opción estructural también usa evaluación continua. La confirmación 1m canónica sigue siendo obligatoria.", "enum", "opción"],
   confirmationSeconds: ["Confirmación temporal legacy", "Campo legacy sin espera adicional. Una estructura CLOSED 1m válida y el trigger actual confirman; el tiempo por sí solo nunca autoriza la entrada.", "number", "s"],
-  maxCompression: ["Referencia de compresión del rango", "Amplitud media de los últimos 3 cierres 5m respecto de los 9 anteriores. Referencia para Score; la aceptación de un borde real confirma la ruptura.", "number", "coeficiente"],
+  maxCompression: ["Compresión máxima del rango", "Media de amplitudes de las últimas cinco velas del rango previo de veinte velas 15m, dividida por la media de sus primeras quince.", "number", "coeficiente"],
   minExtensionAtr: ["Extensión mínima de ruptura", "Distancia mínima más allá del nivel roto en ATR5m. También delimita la zona de retest; se revalida antes de entrar.", "number", "ATR5m"],
-  maxExtensionAtr: ["Extensión máxima de ruptura", "Máxima distancia desde el nivel roto en ATR5m. Distinta de la amplitud de la vela: >2 ATR exige retest/reclaim, no rechazo absoluto.", "number", "ATR5m"],
+  maxExtensionAtr: ["Extensión máxima de ruptura", "Máxima distancia del precio 5m desde el borde original del rango 15m, en ATR5m. No exige un retest adicional.", "number", "ATR5m"],
   viabilityCloseLocation: ["Cierre mínimo viable de ruptura", "Piso obligatorio de ubicación favorable en la vela 5m: hacia el máximo en LONG y hacia el mínimo en SHORT.", "number", "coeficiente"],
   minCloseLocation: ["Referencia de ubicación de cierre", "Referencia de calidad para Score de la ubicación favorable en la vela 5m; no sustituye el piso de viabilidad.", "number", "coeficiente"],
   minBodyToRange: ["Referencia de cuerpo de vela", "Referencia para Score: cuerpo absoluto dividido por amplitud de vela 5m. No añade un gate de cuerpo en acceptance 1m.", "number", "coeficiente"],
   minAtrExpansionRatio: ["Referencia de expansión ATR", "ATR5m respecto de su media reciente. Referencia de calidad para Score; la ruptura se confirma con precio y cierre observados.", "number", "veces"],
-  oversold: ["RSI de sobreventa", "RSI 5m igual o inferior arma un extremo LONG en RANGE. La entrada exige reversión 1m cerrada y un precio posterior por encima de su cierre.", "number", "RSI"],
-  overbought: ["RSI de sobrecompra", "RSI 5m igual o superior arma un extremo SHORT en RANGE. La entrada exige reversión 1m cerrada y un precio posterior por debajo de su cierre.", "number", "RSI"],
-  dynamicEnabled: ["Referencia RSI adaptativa", "Adapta la recuperación RSI descriptiva a la profundidad del extremo. No cambia sobrecompra/sobreventa ni convierte RSI recovery en trigger.", "boolean", "activado / desactivado"],
-  fixedTrail: ["Recuperación RSI descriptiva fija", "Referencia en puntos RSI cuando la referencia adaptativa está desactivada; no es un gate de entrada.", "number", "puntos RSI"],
-  shortMediumThreshold: ["Umbral RSI intermedio SHORT", "Extremo RSI desde el cual se registra la referencia descriptiva intermedia SHORT.", "number", "RSI"],
-  shortExtremeThreshold: ["Umbral RSI extremo SHORT", "Extremo RSI desde el cual se registra la referencia descriptiva máxima SHORT.", "number", "RSI"],
-  longMediumThreshold: ["Umbral RSI intermedio LONG", "Extremo RSI por debajo del cual se registra la referencia descriptiva intermedia LONG.", "number", "RSI"],
-  longExtremeThreshold: ["Umbral RSI extremo LONG", "Extremo RSI por debajo del cual se registra la referencia descriptiva máxima LONG.", "number", "RSI"],
-  trailMin: ["Recuperación RSI descriptiva mínima", "Referencia en puntos RSI para un extremo normal; la reversión de precio sigue siendo el trigger.", "number", "puntos RSI"],
-  trailMed: ["Recuperación RSI descriptiva intermedia", "Referencia en puntos RSI para un extremo intermedio; no exige recuperar esta cantidad para entrar.", "number", "puntos RSI"],
-  trailMax: ["Recuperación RSI descriptiva máxima", "Referencia en puntos RSI para un extremo profundo; no exige recuperar esta cantidad para entrar.", "number", "puntos RSI"],
-  extremeValidityMinutes: ["Vigencia del extremo RSI", "Edad máxima desde el arming original. Un extremo más profundo renueva la evidencia micro, sin renovar esta vigencia.", "number", "min"],
+  oversold: ["RSI de sobreventa", "Un cruce nuevo del RSI 5m hacia esta zona arma LONG en RANGE después del reset. La recuperación RSI confirma la señal.", "number", "RSI"],
+  overbought: ["RSI de sobrecompra", "Un cruce nuevo del RSI 5m hacia esta zona arma SHORT en RANGE después del reset. La caída desde su máximo confirma la señal.", "number", "RSI"],
+  dynamicEnabled: ["Recuperación RSI dinámica", "Selecciona el trail mínimo, intermedio o máximo según la profundidad del extremo observado. Es la confirmación RSI original.", "boolean", "activado / desactivado"],
+  fixedTrail: ["Recuperación RSI fija", "Puntos que debe recuperar el RSI cuando la recuperación dinámica está desactivada.", "number", "puntos RSI"],
+  shortMediumThreshold: ["Umbral RSI intermedio SHORT", "Máximo RSI desde el cual se exige el trail intermedio SHORT.", "number", "RSI"],
+  shortExtremeThreshold: ["Umbral RSI extremo SHORT", "Máximo RSI desde el cual se exige el trail máximo SHORT.", "number", "RSI"],
+  longMediumThreshold: ["Umbral RSI intermedio LONG", "Mínimo RSI desde el cual se exige el trail intermedio LONG.", "number", "RSI"],
+  longExtremeThreshold: ["Umbral RSI extremo LONG", "Mínimo RSI desde el cual se exige el trail máximo LONG.", "number", "RSI"],
+  trailMin: ["Recuperación RSI mínima", "Puntos de recuperación obligatorios desde un extremo normal.", "number", "puntos RSI"],
+  trailMed: ["Recuperación RSI intermedia", "Puntos de recuperación obligatorios desde un extremo intermedio.", "number", "puntos RSI"],
+  trailMax: ["Recuperación RSI máxima", "Puntos de recuperación obligatorios desde un extremo profundo.", "number", "puntos RSI"],
+  extremeValidityMinutes: ["Vigencia del extremo RSI", "Edad máxima desde el cruce original. Un extremo más profundo actualiza el máximo o mínimo, sin renovar este reloj.", "number", "min"],
   cooldownMinutes: ["Espera RSI legacy", "Fallback legacy del estado RSI de cualquier estrategia. Comparte el cooldown del símbolo: protegido máximo 10 min; STOP_LOSS espera global, 20 min de fábrica.", "number", "min"],
   maxRangePositionLong: ["Posición máxima en rango LONG", "Máxima fracción (precio − mínimo) / amplitud para LONG. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
   minRangePositionShort: ["Posición mínima en rango SHORT", "Mínima fracción (precio − mínimo) / amplitud para SHORT. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
   stopAtrBuffer: ["Margen del Stop Loss", "Buffer ATR15m añadido al swing TP/MR o nivel roto BO. MR conserva además su distancia mínima canónica.", "number", "ATR15m"],
-  targetR: ["Objetivo de beneficio", "Techo del target en R, limitado por estructura. MR usa el midpoint real. La admisión compara ganancia neta al target con pérdida neta al stop, incluidos costos.", "number", "R"],
+  targetR: ["Objetivo de beneficio", "Objetivo fijo desde el riesgo inicial: fábrica 2,2R Pullback, 2R Reversión y 2,3R Ruptura. La admisión usa precio actual y costos del plan completo.", "number", "R"],
   exitMode: ["Gestión de salida", "Objetivo fijo o target protector distante para PARTIAL_RUNNER. No cambia los niveles de parcial, BE o trailing.", "enum", "opción"],
   safetyTargetR: ["Objetivo de seguridad", "Target protector usado sólo en PARTIAL_RUNNER de TP/BO; no está activo con objetivo fijo.", "number", "R"],
   partialAtR: ["Nivel de cierre parcial", "Movimiento favorable en R de precio requerido para habilitar el cierre parcial.", "number", "R"],
@@ -331,7 +331,7 @@ const strategyMetadata = {
   breakEvenAfterPartial: ["Break-even después del parcial", "Exige una reducción parcial confirmada antes de habilitar BE. Un intento pendiente o rechazado conserva el Stop anterior.", "boolean", "activado / desactivado"],
   trailingMode: ["Tipo de Stop dinámico", "SWING usa estructura 15m con buffer canónico; ATR usa el múltiplo configurado; R_BASED bloquea ganancias por escalones de R.", "enum", "opción"],
   trailingAtR: ["Nivel para activar Stop dinámico", "Movimiento favorable en R de precio necesario para evaluar mejoras del Stop dinámico.", "number", "R"],
-  trailingAtr: ["Distancia del Stop dinámico ATR", "Múltiplo ATR5m para proteger la continuidad intradía; el stop sólo mejora.", "number", "ATR15m"],
+  trailingAtr: ["Distancia del Stop dinámico ATR", "Múltiplo ATR15m en gestión ATR; Pullback utiliza swing 15m. El stop sólo mejora.", "number", "ATR15m"],
   timeStopHours: ["Plazo de evaluación temporal", "Pasado este tiempo se cierra sólo si el R actual de precio es menor que 0,25; no es una duración máxima absoluta.", "number", "h"],
   maxHoldingHours: ["Permanencia máxima", "Pasado este plazo se solicita el cierre por el mecanismo habitual, incluso con beneficio. Cero desactiva este límite; depende de mercado fresco y ejecución confirmada.", "number", "h"],
 };
@@ -361,9 +361,9 @@ export const strategySections = [
   ["Gestión de posición", key => managementKeys.has(key) && !["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR","localStopBufferAtr","minLocalStopAtr","maxLocalStopAtr","maxTargetAtr5m"].includes(key)],
 ];
 export const strategyFlowHelp = {
-  TREND_PULLBACK: "Corrección observada → recovery con estructura válida → CLOSED 1m → cruce posterior de su cierre aceptado con precio actual → revalidación. Exige contexto tendencial compatible y recuperación local verificable.",
-  BREAKOUT: "Ruptura → acceptance 1m o retest/reclaim → revalidación. Si la vela 5m conocida supera 2 ATR, se exige retest/reclaim. Una acceptance válida no exige otra confirmación temporal.",
-  MEAN_REVERSION: "RSI arma el extremo en RANGE; una vela 1m cerrada y el cruce posterior de su cierre aceptado confirman la reversión de precio. RSI recovery es descriptiva. Target: midpoint congelado, limitado por el primer nivel significativo anterior.",
+  TREND_PULLBACK: "Tendencia EMA20/50 y pendientes 1h/4h alineadas, cercanía a EMA20 15m, estructura compatible y recuperación EMA/ROC/RSI con volumen 5m. Sin certificado 1m adicional.",
+  BREAKOUT: "Ruptura del rango previo 15m a favor de la tendencia, con compresión, volumen, expansión ATR y extensión limitada. Sin secuencia adicional de aceptación o retest.",
+  MEAN_REVERSION: "RANGE habilita RSI14 5m: salida y nueva entrada en 25/75, extremo observado y recuperación dinámica de 5/8/10 puntos. Target de fábrica 2R con stop estructural 15m.",
 };
 export function strategyEntries(name, policy, include = () => true) {
   return Object.entries(policy)
@@ -374,7 +374,7 @@ export function strategyEntries(name, policy, include = () => true) {
 export function strategyField(key, value, name) {
   const definition = strategyMetadata[key];
   if (!definition) return {label: `Parámetro no reconocido (${key})`, description: "Campo inesperado sin metadata verificada. No se puede editar desde esta pantalla.", unit: "—", type: typeof value, explicit: false, readOnly: true};
-  const [label, description, type, baseUnit] = definition, unit=key==='trailingAtr'?'ATR5m':baseUnit;
+  const [label, description, type, baseUnit] = definition, unit=key==='trailingAtr'?'ATR15m':baseUnit;
   return {...field(label, description, unit, "", "", key === "partialFraction" ? 100 : 1), type,
     readOnly: ["requireStructuralSwing", "requireLocalMomentumAlignment", "requireUnambiguousStructure", "allowEma50StructureFallback", "confirmationSeconds", "cooldownMinutes"].includes(key)};
 }

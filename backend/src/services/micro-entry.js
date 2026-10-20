@@ -13,8 +13,21 @@ function requireRetest(state,range,now){
 const signOf = op => op.direction === 'LONG' ? 1 : -1;
 // The only strategy-specific certificate authority. Shape is shared; the
 // actual recovery/rejection/acceptance has exactly one causal proof.
+function historicalMicroQuality(candle,f,c,strategy){
+  const sign=candle.close>candle.open?1:-1,range=candle.high-candle.low,atr=f?.['5m']?.atr;
+  const history=(f.microCandles||[]).filter(x=>x.closed===true&&x.closeTime===x.openTime+60000&&x.closeTime<=candle.openTime&&x.eventTime>=x.closeTime&&x.eventTime<=candle.eventTime&&x.receivedAt<=candle.receivedAt&&Number.isFinite(x.volume)&&x.volume>=0).slice(-10);
+  const volumeBase=history.length>=5?history.reduce((s,x)=>s+Number(x.volume),0)/history.length:Number(f['5mClosed']?.averageVolume)/5;
+  const body=range>0?Math.abs(candle.close-candle.open)/range:0,location=range>0?(sign>0?candle.close-candle.low:candle.high-candle.close)/range:0;
+  const volumeRatio=volumeBase>0?candle.volume/volumeBase:null,rangeAtr=range/atr;
+  const rejection=range>0&&(sign>0?Math.min(candle.open,candle.close)-candle.low:candle.high-Math.max(candle.open,candle.close))/range>=.45;
+  const bodyOK=body>=c.microMinBodyRatio||(strategy==='MEAN_REVERSION'&&body>=.2&&rejection);
+  // Shape proves acceptance/rejection; participation is checked once on the
+  // setup. A quiet minute or small range reduces quality, not a second veto.
+  return {valid:bodyOK&&location>=c.microMinCloseLocation&&rangeAtr>0&&rangeAtr<=c.microMaxRangeAtr&&Number.isFinite(candle.volume)&&candle.volume>0,
+    bodyRatio:body,closeLocation:location,rangeAtr,rangeQuality:Math.min(1,rangeAtr/Math.max(c.microMinRangeAtr,1e-12)),volumeRatio,historyBars:history.length,volumeSource:history.length>=5?'PRIOR_CLOSED_1M':'PRIOR_CLOSED_5M_RATE'};
+}
 function strategyCertificate(op,candle,f,rules,now){
-  const sign=signOf(op),quality=require('./scalping').microQuality(candle,f,rules,op.strategy);
+  const sign=signOf(op),quality=historicalMicroQuality(candle,f,rules,op.strategy);
   if(!quality.valid||(candle.close-candle.open)*sign<=0)return false;
   if(op.strategy==='BREAKOUT')return (candle.close-op.breakoutEvidence.level)*sign>0;
   if(op.strategy==='MEAN_REVERSION'){
@@ -143,6 +156,7 @@ function restore(record, now=Date.now()) {
     featuresSnapshot:f,localSetup:f.localSetup,setupTrace:f.setupTrace,breakoutEvidence:f.breakoutEvidence,meanReversionEvidence:f.meanReversionEvidence,exitPolicy:f.exitPolicy,microEntry:state,signalStage:'DETECTED',confirmation:{...f.signalConfirmation,confirmationAt:null},reasons:record.reasons?.items||[],risks:record.risks?.items||[],warnings:record.warnings?.items||[]};
 }
 function fillEvidence(op,at){
+  if(op.localSetup?.strategyRevision===require('./live-fees').REVISION)return {sourceCommit:op.localSetup.sourceCommit,confirmation:op.confirmation,fillObservedAt:at,entryReference:op.entryReference,stopPrice:op.stopPrice,targetPrice:op.referenceTarget,confirmationSource:'OBSERVED_5M_CONDITIONS'};
   const state=op.microEntry,candle=state?.candle;if(!state)return null;
   const common={stage:state.stage,knownCurrent5mRangeAtr:knownRange(op.featuresSnapshot),observedAt:state.observedAt,freshnessMs:state.freshnessMs,triggerCrossAt:state.triggerCrossAt??null,candle:candle??null};
   if(op.strategy==='TREND_PULLBACK')return {...op.featuresSnapshot?.strategyTelemetry,...common,recoveryAt:state.startedAt,microTriggerLevel:state.triggerLevel,recoveryToMicroSeconds:candle?(candle.closeTime-state.startedAt)/1000:null,recoveryToFillSeconds:(at-state.startedAt)/1000,telemetryStages:op.featuresSnapshot?.telemetryStages};

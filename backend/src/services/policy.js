@@ -1,12 +1,7 @@
 // Canonical product policy. Positions retain their effective policySnapshot.
 const scalp=require('./scalping');
 const SCORE_WEIGHTS=scalp.weights;
-const strategyDefaults=Object.fromEntries(Object.entries(scalp.overrides).map(([name,values])=>[name,{
-  enabled:true,minVolumePaceElapsedSeconds:60,confirmationMode:'PERSISTENCE',partialFraction:name==='MEAN_REVERSION'?.5:.33,
-  ...(name==='TREND_PULLBACK'?{minVolumeRatio:.35}:name==='BREAKOUT'?{minVolumeRatio:.8}:{}),
-  ...(name==='MEAN_REVERSION'?{overbought:58,oversold:42,dynamicEnabled:true,fixedTrail:5,shortMediumThreshold:74,shortExtremeThreshold:80,
-    longMediumThreshold:26,longExtremeThreshold:20,trailMin:5,trailMed:7,trailMax:9}:{}),...values
-}]));
+const strategyDefaults=scalp.overrides;
 const defaults={
   "allocatedCapital": 5000,
   "riskProfile": "BALANCED",
@@ -28,8 +23,8 @@ const defaults={
   "minQuoteVolume": 5000000,
   "maxSpreadPct": 0.12,
   "maxFundingAbs": 0.002,
-  "minScore": 52,
-  "symbolCooldownMinutes": 20,
+  "minScore": 70,
+  "symbolCooldownMinutes": 30,
   "marginMode": "ISOLATED",
   "blacklist": [],
   "whitelist": [],
@@ -42,7 +37,7 @@ const defaults={
   "minimumSampleSize": 50,
   "learningWindowTrades": 500,
   "learningHalfLifeDays": 90,
-  "opportunityTtlMinutes": 8,
+  "opportunityTtlMinutes": 5,
   "correlationThreshold": 0.7,
   "liquidationSafetyMultiple": 1.5,
   "minimumEffectiveRiskFraction": 0.5,
@@ -63,7 +58,6 @@ function mergePolicy(policy={}){
     const saved=policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{};
     merged.strategyPolicies[name]=Object.fromEntries(Object.entries(value).map(([key,defaultValue])=>[key,Object.hasOwn(saved,key)?saved[key]:defaultValue]));
   }
-  delete merged.strategyPolicies.MEAN_REVERSION.targetR;
   delete merged.strategyPolicies.MEAN_REVERSION.weakTrendAllowed;delete merged.correlationScorePenalty;
   merged.exitRules=merged.strategyPolicies;merged.algorithmContract=require('./algorithm-contract');merged.policyFingerprint=policyFingerprint(merged);return merged;
 }

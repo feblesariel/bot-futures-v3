@@ -1,11 +1,13 @@
 const n = value => Number(value);
 // One admission criterion for new entries. Historical snapshots retain their
 // original criterion; this is audit compatibility, never a selectable model.
-const REVISION='INTRADAY_NET_OUTCOME_V8';
+const REVISION='SEPTEMBER_RULES_C54C5D7';
 const netMinimums=require('./algorithm-contract').netOutcomeMinimums;
-function criterion(policy,strategy){return policy?.strategyRevision===REVISION
-  ? {kind:'NET_GAIN_LOSS',minimum:netMinimums[strategy]}
-  : {kind:'LEGACY_GEOMETRIC_NET_R',minimum:Number(policy?.minRiskReward??1.5)};}
+function criterion(policy,strategy){
+  if(policy?.strategyRevision===REVISION)return {kind:'SEPTEMBER_GEOMETRIC_COST_AWARE',minimum:Number(policy.minRiskReward??1.5)};
+  // Compatibility for persisted exposure, never alternate new entries.
+  return policy?.strategyRevision==='INTRADAY_NET_OUTCOME_V8'?{kind:'NET_GAIN_LOSS',minimum:netMinimums[strategy]}:{kind:'LEGACY_GEOMETRIC_NET_R',minimum:Number(policy?.minRiskReward??1.5)};
+}
 function outcomeCoefficients(sign,stop,feeRate,exitRate){
   return {lossA:sign+feeRate,lossB:(-sign+feeRate+exitRate)*stop};
 }
@@ -89,6 +91,12 @@ function economicViability(op, policy, {mode='LIVE',quantity=1,liquidity,feeEsti
     const outcomes=evidence.netOutcomes;
     if(!(rule.minimum>0&&outcomes.estimatedNetTargetGainUsd>0&&outcomes.estimatedNetStopLossUsd>0&&outcomes.netGainLossRatio>=rule.minimum))
       return {accepted:false,reason:'NET_RISK_REWARD_INSUFFICIENT',evidence};
+  }else if(rule.kind==='SEPTEMBER_GEOMETRIC_COST_AWARE'){
+    // September admitted the final geometric target, not a second 1.5 net R
+    // or V8 W/L floor. Modern costs still evaluate every planned exit leg.
+    evidence.finalTargetGrossRiskReward=finalGrossTargetProfitUsd/initialRiskUsd;
+    if(evidence.finalTargetGrossRiskReward<minimum)return {accepted:false,reason:'REJECTED_LOW_RR',evidence};
+    if(!(expectedNetTargetProfitUsd>0))return {accepted:false,reason:'NET_RISK_REWARD_INSUFFICIENT',evidence};
   }else{
     if(grossRiskReward<minimum)return {accepted:false,reason:'REJECTED_LOW_RR',evidence};
     if(!(expectedNetTargetProfitUsd>0)||expectedNetTargetR<minimum)return {accepted:false,reason:'NET_RISK_REWARD_INSUFFICIENT',evidence};

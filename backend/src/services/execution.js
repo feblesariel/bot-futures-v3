@@ -138,7 +138,7 @@ class ExecutionService {
   }
   async open(op, plan, policy, mode, exchange, riskContext = {}) {
     require('./strategy-policy-update').assertCurrent(policy);
-    if(op.localSetup?.model!==require('./scalping').MODEL)throw Object.assign(Error('Episodio estratégico obsoleto.'),{code:'OBSOLETE_STRATEGY_EPISODE',postNotSent:true});
+    if(op.localSetup?.model!==require('./scalping').MODEL||op.localSetup?.strategyRevision!==policy.strategyRevision)throw Object.assign(Error('Episodio estratégico obsoleto.'),{code:'OBSOLETE_STRATEGY_EPISODE',postNotSent:true});
     return this.exclusive(async () => {
       if(mode==='LIVE' && (await db.Order.findAll({where:liveExecutionState.pendingWhere,attributes:['kind','status']})).some(liveExecutionState.unresolved))
         throw Object.assign(Error('Hay una orden propia pendiente de reconciliación; no se envía otra entrada.'),{code:'REJECTED_ENTRY_GUARD'});

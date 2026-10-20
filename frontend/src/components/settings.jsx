@@ -460,7 +460,7 @@ export function FuturesSettings({ connections }) {
         <section className="strategy-model" aria-labelledby="strategy-model-title">
           <div className="strategy-model-copy">
             <h3 id="strategy-model-title">Trading intradía activo</h3>
-            <p className="strategy-model-description">Tres estrategias para movimientos intradía, con contexto 1h/15m, confirmación 1m cerrada y controles económicos. Horizonte orientativo de 15–90 minutos.</p>
+            <p className="strategy-model-description">Tres estrategias con las reglas recuperadas de septiembre: contexto 1h/4h, estructura 15m y confirmación mediante condiciones observadas de 5m. Costos y límites financieros se comprueban antes de ejecutar.</p>
             <p className="strategy-model-note">Los cambios del formulario se aplican sólo al guardar y a nuevas entradas.</p>
             {c.strategyConfiguration?.updateRequired && <p className="strategy-update-note" role="status">Actualización estratégica pendiente de guardar. Las nuevas entradas requieren confirmar esta configuración con el motor detenido. Las posiciones existentes conservan sus reglas originales.</p>}
           </div>
@@ -480,7 +480,7 @@ export function FuturesSettings({ connections }) {
               description={policy.enabled ? "Habilitada" : "Desactivada"}
               key={name}
             >
-              {strategySections.map(([section, include]) => <section className="strategy-parameter-section" key={section}><h3>{section}</h3>{section === "Confirmación" && <p className="muted">{strategyFlowHelp[name]}</p>}{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Target: punto medio del rango, limitado por el primer nivel significativo anterior. La ganancia neta prevista debe superar 1,20 veces la pérdida neta estimada al stop, con costos incluidos.</p>}<div className="form-grid">
+              {strategySections.map(([section, include]) => <section className="strategy-parameter-section" key={section}><h3>{section}</h3>{section === "Confirmación" && <p className="muted">{strategyFlowHelp[name]}</p>}{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Target de fábrica: 2R desde el stop estructural 15m. Se exige R:R geométrico mínimo 1,5 y beneficio potencial positivo después de comisiones y reserva de deslizamiento, considerando los parciales previstos.</p>}<div className="form-grid">
                 {strategyEntries(name, policy, include)
                   .map(([key, value]) => (
                     <PolicyField

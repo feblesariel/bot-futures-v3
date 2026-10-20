@@ -93,6 +93,10 @@ function episodeResetReason(record, strategies, result, features, now = Date.now
   if (outcome?.eligible === false || outcome?.status === 'DISABLED') return 'REGIME_NO_LONGER_ELIGIBLE';
   if (outcome?.direction && outcome.direction !== record.direction) return 'CONTEXT_DIRECTION_LOST';
   if (outcome?.reason?.includes('Invalidación atravesada')) return 'STRUCTURE_INVALIDATED';
+  if(record.features?.localSetup?.strategyRevision===require('./live-fees').REVISION){
+    const pending=strategies.alphaPending?.get(record.symbol+':'+record.strategy)?.raw;
+    return pending?.id===record.decisionHistory?.activeInstance&&pending.validUntil>now?null:'SEPTEMBER_SETUP_RELEASED';
+  }
   if (record.strategy === 'TREND_PULLBACK') {
     if(outcome?.reason?.includes('Recovery de pullback vencida o timestamp inválido')||outcome?.reason?.includes('SCALP_RECOVERY_EXPIRED'))return 'PULLBACK_RECOVERY_EXPIRED';
     const trace = strategies.pullbackTrace?.states.get(record.symbol), stored = record.decisionHistory?.episode?.structure || episodeStructure(record);

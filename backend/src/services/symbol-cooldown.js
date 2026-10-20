@@ -4,6 +4,7 @@ const protectedReasons = new Set(['TAKE_PROFIT', 'TRAILING_STOP', 'PROTECTED_STO
 // a fallback, never an additional wait after the symbol cooldown.
 function cooldownMinutes(position, policy = position?.policySnapshot || {}) {
   const base = Number(policy.symbolCooldownMinutes ?? policy.strategyPolicies?.MEAN_REVERSION?.cooldownMinutes ?? 20);
+  if(policy.strategyRevision===require('./live-fees').REVISION)return base;
   if (protectedReasons.has(position?.closeReason)) return Math.min(base, protectedCloseCooldownMinutes);
   return base;
 }
