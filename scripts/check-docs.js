@@ -19,31 +19,10 @@ const text = new TextDecoder("utf-8", { fatal: true }).decode(
   fs.readFileSync(path.join(root, "README.md")),
 );
 for (const title of [
-  "1. Qué hace",
-  "2. Arranque del bot",
-  "3. Universo y scanner",
-  "4. Market data y timeframes",
-  "5. Régimen",
-  "6. Selector de estrategias",
-  "7. Mean Reversion",
-  "8. Trend Pullback",
-  "9. Breakout",
-  "10. Opportunity / episodio",
-  "11. Confirmación",
-  "12. Score",
-  "13. Batch / selección",
-  "14. Risk / portfolio",
-  "15. Sizing",
-  "16. Leverage y margin",
-  "17. Ejecución PAPER",
-  "18. Ejecución LIVE",
-  "19. Exit manager",
-  "20. Formas de cierre",
-  "21. Contabilidad",
-  "22. Restart / recovery",
-  "23. Learning",
-  "24. Ejemplo completo",
-  "25. Resumen visual",
+  '1. Arquitectura','2. Instalaci\u00f3n e inicio','3. Entorno y configuraci\u00f3n','4. PAPER y LIVE','5. Universo, scanner y Watch',
+  '6. Estrategias actuales','7. Score, economics y volatilidad','8. Sizing, margen y Risk','9. Parcial y TP final',
+  '10. Protecci\u00f3n, tiempo y recuperaci\u00f3n','11. Persistencia y observabilidad','12. Carpetas','13. Actualizaci\u00f3n controlada',
+  '14. Validaci\u00f3n y mantenimiento','15. Diagn\u00f3stico seguro'
 ])
   if (!text.includes("## " + title + "\n"))
     errors.push("Falta sección: " + title);

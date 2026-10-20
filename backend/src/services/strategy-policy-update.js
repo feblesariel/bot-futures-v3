@@ -19,12 +19,14 @@ function assertCurrent(policy) {
 function configuration(policy) {
   const factory = require('./policy').factoryPolicy();
   const local = policy?.strategyModel === MODEL && policy?.strategyRevision===require('./live-fees').REVISION;
+  const recovered=policy?.strategyRevision==='SEPTEMBER_RULES_C54C5D7';
+  const managementFields=new Set(['targetR','partialAtR','partialFraction','breakEvenAtR','breakEvenAfterPartial','trailingAtR','maxHoldingMinutes','strictHoldingLimit']);
   const strategyPolicies = Object.fromEntries(Object.entries(factory.strategyPolicies).map(([name, defaults]) => [name,
     Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,
-      (local || key === 'enabled') && policy?.strategyPolicies?.[name]?.[key] != null ? policy.strategyPolicies[name][key] : value]))]));
-  return { strategyPolicies, minScore:local?policy.minScore:factory.minScore,
-    opportunityTtlMinutes:local?policy.opportunityTtlMinutes:factory.opportunityTtlMinutes,
-    symbolCooldownMinutes:local?policy.symbolCooldownMinutes:factory.symbolCooldownMinutes, marginReservePct: policy?.marginReservePct ?? factory.marginReservePct,
+      (local || key === 'enabled' || recovered&&!managementFields.has(key)) && policy?.strategyPolicies?.[name]?.[key] != null ? policy.strategyPolicies[name][key] : value]))]));
+  return { strategyPolicies, minScore:(local||recovered)?policy.minScore:factory.minScore,
+    opportunityTtlMinutes:(local||recovered)?policy.opportunityTtlMinutes:factory.opportunityTtlMinutes,
+    symbolCooldownMinutes:(local||recovered)?policy.symbolCooldownMinutes:factory.symbolCooldownMinutes, marginReservePct: policy?.marginReservePct ?? factory.marginReservePct,
     positionMarginTargetPct: policy?.positionMarginTargetPct ?? factory.positionMarginTargetPct };
 }
 function updatedPolicy(previous, patch = {}) {

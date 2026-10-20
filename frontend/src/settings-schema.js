@@ -322,7 +322,7 @@ const strategyMetadata = {
   maxRangePositionLong: ["Posición máxima en rango LONG", "Máxima fracción (precio − mínimo) / amplitud para LONG. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
   minRangePositionShort: ["Posición mínima en rango SHORT", "Mínima fracción (precio − mínimo) / amplitud para SHORT. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
   stopAtrBuffer: ["Margen del Stop Loss", "Buffer ATR15m añadido al swing TP/MR o nivel roto BO. MR conserva además su distancia mínima canónica.", "number", "ATR15m"],
-  targetR: ["Objetivo de beneficio", "Objetivo fijo desde el riesgo inicial: fábrica 2,2R Pullback, 2R Reversión y 2,3R Ruptura. La admisión usa precio actual y costos del plan completo.", "number", "R"],
+  targetR: ["Objetivo de beneficio", "TP final de 1,25R respecto del riesgo inicial del fill; cierra toda la cantidad restante después del parcial del 50% en 0,75R.", "number", "R"],
   exitMode: ["Gestión de salida", "Objetivo fijo o target protector distante para PARTIAL_RUNNER. No cambia los niveles de parcial, BE o trailing.", "enum", "opción"],
   safetyTargetR: ["Objetivo de seguridad", "Target protector usado sólo en PARTIAL_RUNNER de TP/BO; no está activo con objetivo fijo.", "number", "R"],
   partialAtR: ["Nivel de cierre parcial", "Movimiento favorable en R de precio requerido para habilitar el cierre parcial.", "number", "R"],
@@ -330,7 +330,7 @@ const strategyMetadata = {
   breakEvenAtR: ["Nivel para proteger la entrada", "Movimiento favorable en R de precio que habilita llevar el Stop a entrada segura, respetando la secuencia de gestión.", "number", "R"],
   breakEvenAfterPartial: ["Break-even después del parcial", "Exige una reducción parcial confirmada antes de habilitar BE. Un intento pendiente o rechazado conserva el Stop anterior.", "boolean", "activado / desactivado"],
   trailingMode: ["Tipo de Stop dinámico", "SWING usa estructura 15m con buffer canónico; ATR usa el múltiplo configurado; R_BASED bloquea ganancias por escalones de R.", "enum", "opción"],
-  trailingAtR: ["Nivel para activar Stop dinámico", "Movimiento favorable en R de precio necesario para evaluar mejoras del Stop dinámico.", "number", "R"],
+  trailingAtR: ["Nivel para activar Stop dinámico", "Cero desactiva trailing en el plan actual; la protección del remanente se evalúa después del parcial confirmado.", "number", "R"],
   trailingAtr: ["Distancia del Stop dinámico ATR", "Múltiplo ATR15m en gestión ATR; Pullback utiliza swing 15m. El stop sólo mejora.", "number", "ATR15m"],
   timeStopHours: ["Plazo de evaluación temporal", "Pasado este tiempo se cierra sólo si el R actual de precio es menor que 0,25; no es una duración máxima absoluta.", "number", "h"],
   maxHoldingHours: ["Permanencia máxima", "Pasado este plazo se solicita el cierre por el mecanismo habitual, incluso con beneficio. Cero desactiva este límite; depende de mercado fresco y ejecución confirmada.", "number", "h"],
@@ -348,7 +348,7 @@ Object.assign(strategyMetadata,{
   microMinVolumeRatio:["Referencia de participación 1m","Volumen relativo usado en Score. La participación mínima operativa se comprueba en el setup 5m.","number","ratio"],
   microMaxAgeSeconds:["Vigencia máxima del certificado","Edad del cierre y de su recepción; siempre exige cruce posterior actual.","number","s"],
   timeStopMinutes:["Estancamiento","Solicita cierre si el R actual es inferior a 0,25 después de este plazo.","number","min"],
-  maxHoldingMinutes:["Permanencia máxima experimental","Plazo objetivo de permanencia; sólo admite la extensión configurada con continuidad y BE confirmado. El cierre requiere backend, precio fresco y conciliación.","number","min"],
+  maxHoldingMinutes:["Permanencia máxima","180 minutos desde el fill inicial, sin extensiones ni reinicio por parciales o restart. El cierre requiere backend, precio fresco y conciliación.","number","min"],
   continuationReviewMinutes:["Revisión sin continuación","Cierre si sigue en pérdida y nunca llegó al MFE mínimo observado.","number","min"],
   continuationMinMfeR:["Progreso mínimo observado","MFE requerido para superar la revisión temprana.","number","R"],
   trailingTimeframe:["Temporalidad del trailing","Referencia local fresca 5m; si falta, conserva el stop confirmado.","enum","timeframe"],
@@ -363,11 +363,11 @@ export const strategySections = [
 export const strategyFlowHelp = {
   TREND_PULLBACK: "Tendencia EMA20/50 y pendientes 1h/4h alineadas, cercanía a EMA20 15m, estructura compatible y recuperación EMA/ROC/RSI con volumen 5m. Sin certificado 1m adicional.",
   BREAKOUT: "Ruptura del rango previo 15m a favor de la tendencia, con compresión, volumen, expansión ATR y extensión limitada. Sin secuencia adicional de aceptación o retest.",
-  MEAN_REVERSION: "RANGE habilita RSI14 5m: salida y nueva entrada en 25/75, extremo observado y recuperación dinámica de 5/8/10 puntos. Target de fábrica 2R con stop estructural 15m.",
+  MEAN_REVERSION: "RANGE habilita RSI14 5m: salida y nueva entrada en 25/75, extremo observado y recuperación dinámica de 5/8/10 puntos. Stop estructural 15m y gestión común de parcial y TP.",
 };
 export function strategyEntries(name, policy, include = () => true) {
   return Object.entries(policy)
-    .filter(([key])=>(!["timeStopHours","maxHoldingHours","stopAtrBuffer","minPullbackDepthAtr","pullbackAtr","viabilityCloseLocation","minBodyToRange","minCloseLocation","recoveryRsiLong","recoveryRsiShort","confirmationMode","exitMode","safetyTargetR","trailingMode","trailingTimeframe"].includes(key)&&!(policy.partialAtR===0&&['partialFraction','breakEvenAfterPartial'].includes(key))))
+    .filter(([key])=>(!["strictHoldingLimit","timeStopHours","maxHoldingHours","stopAtrBuffer","minPullbackDepthAtr","pullbackAtr","viabilityCloseLocation","minBodyToRange","minCloseLocation","recoveryRsiLong","recoveryRsiShort","confirmationMode","exitMode","safetyTargetR","trailingMode","trailingTimeframe"].includes(key)&&!(policy.partialAtR===0&&['partialFraction','breakEvenAfterPartial'].includes(key))))
     .filter(([key]) => !["requireStructuralSwing", "requireLocalMomentumAlignment", "requireUnambiguousStructure", "allowEma50StructureFallback", "confirmationSeconds", "cooldownMinutes"].includes(key) && !(name === "MEAN_REVERSION" && ["targetR", "safetyTargetR", "weakTrendAllowed"].includes(key)) && include(key))
     .sort(([ka, a], [kb, b]) => ka === "enabled" ? -1 : kb === "enabled" ? 1 : Number(typeof b === "boolean") - Number(typeof a === "boolean"));
 }

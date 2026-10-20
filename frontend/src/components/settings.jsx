@@ -457,20 +457,12 @@ export function FuturesSettings({ connections }) {
         description="Activá las estrategias y revisá sus parámetros."
         className="strategy-settings-card"
       >
-        <section className="strategy-model" aria-labelledby="strategy-model-title">
-          <div className="strategy-model-copy">
-            <h3 id="strategy-model-title">Trading intradía activo</h3>
-            <p className="strategy-model-description">Tres estrategias con las reglas recuperadas de septiembre: contexto 1h/4h, estructura 15m y confirmación mediante condiciones observadas de 5m. Costos y límites financieros se comprueban antes de ejecutar.</p>
-            <p className="strategy-model-note">Los cambios del formulario se aplican sólo al guardar y a nuevas entradas.</p>
-            {c.strategyConfiguration?.updateRequired && <p className="strategy-update-note" role="status">Actualización estratégica pendiente de guardar. Las nuevas entradas requieren confirmar esta configuración con el motor detenido. Las posiciones existentes conservan sus reglas originales.</p>}
-          </div>
-        </section>
         <section className="strategy-margin" aria-labelledby="strategy-margin-title">
           <h3 id="strategy-margin-title">Gestión del margen</h3>
           <p className="strategy-margin-intro">Estos porcentajes distribuyen el margen; no fijan el riesgo de pérdida ni obligan a consumir capital.</p>
           <div className="form-grid">{[
-            ['marginReservePct','Reserva libre prudencial',15,30,'Porcentaje del capital que el sistema intenta mantener libre para próximas oportunidades.'],
-            ['positionMarginTargetPct','Objetivo de margen por posición',20,35,'Techo objetivo de margen reservado por posición, sujeto a Risk, apalancamiento y capacidad de la cuenta.'],
+            ['marginReservePct','Reserva libre prudencial',15,30,'Margen que se preserva para próximas oportunidades. En el último slot se libera la reserva futura, manteniendo un colchón operativo para costos.'],
+            ['positionMarginTargetPct','Objetivo de margen por posición',20,35,'Asignación normal de margen. El último slot puede superarla si Risk, profundidad y capacidad real de la cuenta lo permiten. No obliga a consumir margen.'],
           ].map(([key,label,min,max,description])=><PolicyField key={key} name={key} value={draft[key]} set={v=>set(key,v)} defaults={c.factoryPolicy[key]} meta={{label,description,unit:'%'}} limits={{min,max}} disabled={disabled}/>)}</div>
         </section>
         <div className="strategy-list">
@@ -480,7 +472,7 @@ export function FuturesSettings({ connections }) {
               description={policy.enabled ? "Habilitada" : "Desactivada"}
               key={name}
             >
-              {strategySections.map(([section, include]) => <section className="strategy-parameter-section" key={section}><h3>{section}</h3>{section === "Confirmación" && <p className="muted">{strategyFlowHelp[name]}</p>}{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Target de fábrica: 2R desde el stop estructural 15m. Se exige R:R geométrico mínimo 1,5 y beneficio potencial positivo después de comisiones y reserva de deslizamiento, considerando los parciales previstos.</p>}<div className="form-grid">
+              {strategySections.map(([section, include]) => <section className="strategy-parameter-section" key={section}><h3>{section}</h3>{section === "Confirmación" && <p className="muted">{strategyFlowHelp[name]}</p>}{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Parcial del 50% inicial en +0,75R; TP final del remanente en +1,25R. Economics evalúa ambos cierres y sus costos, sin un mínimo geométrico adicional de 1,5R.</p>}<div className="form-grid">
                 {strategyEntries(name, policy, include)
                   .map(([key, value]) => (
                     <PolicyField

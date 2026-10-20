@@ -108,10 +108,10 @@ test('strategy margin, accordions, empty Opportunities, keyboard and isolated sa
     if(!baseline){
       await evaluate('document.querySelector(".save-bar button").click()');await until('!!document.querySelector(".saved-note")');
       assert.equal(writes.length,1);assert.deepEqual(writes[0].policy,{},'unchanged fields do not enter the patch');
-      await evaluate('(()=>{const e=document.querySelector("[name=\\"strategyPolicies.TREND_PULLBACK.maxHoldingMinutes\\"]");e.focus();})()');
-      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});await call('Input.insertText',{text:'121'});await evaluate('document.activeElement.blur()');await pause(80);
-      await evaluate('document.querySelector(".save-bar button").click()');await until('document.querySelector("[name=\\"strategyPolicies.TREND_PULLBACK.maxHoldingMinutes\\"]").value==="121"');
-      for(let i=0;i<100&&writes.length<2;i++)await pause(50);assert.equal(writes.length,2);assert.equal(saved.strategyPolicies.TREND_PULLBACK.maxHoldingMinutes,121);assert.equal(saved.marginReservePct,20);assert.equal(saved.positionMarginTargetPct,30);
+      await evaluate('(()=>{const e=document.querySelector("[name=\\"strategyPolicies.TREND_PULLBACK.minVolumeRatio\\"]");e.focus();})()');
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});await call('Input.insertText',{text:'0.4'});await evaluate('document.activeElement.blur()');await pause(80);
+      await evaluate('document.querySelector(".save-bar button").click()');await until('document.querySelector("[name=\\"strategyPolicies.TREND_PULLBACK.minVolumeRatio\\"]").value==="0.4"');
+      for(let i=0;i<100&&writes.length<2;i++)await pause(50);assert.equal(writes.length,2);assert.equal(saved.strategyPolicies.TREND_PULLBACK.minVolumeRatio,.4);assert.equal(saved.marginReservePct,20);assert.equal(saved.positionMarginTargetPct,30);
       for(const key of require('../../backend/src/services/risk-profiles').controlledFields)assert.equal(saved[key],factory[key],'Risk unchanged '+key);
     }
     await call('Page.navigate',{url:origin+'/__layout-test.html?view=opportunities'});await until('!!document.querySelector(".opportunities-card .empty-state")');
@@ -131,14 +131,14 @@ test('strategy margin, accordions, empty Opportunities, keyboard and isolated sa
     const beforeLoad=structuredClone(legacy),writesBeforeLoad=writes.length;
     editable=true;saved=structuredClone(legacy);revision++;
     await call('Page.navigate',{url:origin+'/__layout-test.html?pendingUpdate=1'});
-    await until('!!document.querySelector(".strategy-update-note")');
+    await until('!!document.querySelector("[name=marginReservePct]")');
     for(const width of [320,375,430,768,1366,1920]){
       await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});
       await evaluate('document.activeElement.blur();document.querySelector(".strategy-settings-card").scrollIntoView({block:"start"})');await pause(60);
       await shot((baseline?'before':'after')+'-pending-update-'+width,'.strategy-list');
       assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),true,'pending update overflow '+width);
       assert.equal(await evaluate('document.querySelector(".strategy-settings-card button")===null'),true,'no model/preset action');
-      assert.equal(await evaluate('document.querySelector(".strategy-model").textContent.includes("Intradía anterior")'),false);
+      assert.equal(await evaluate('document.querySelector(".strategy-model")===null'),true,'obsolete information card removed');
       assert.deepEqual(await evaluate('[...document.querySelectorAll(".strategy-margin input")].map(e=>e.value)'),['20','30']);
       assert.equal(writes.length,writesBeforeLoad);assert.deepEqual(saved,beforeLoad);
     }
@@ -157,7 +157,7 @@ test('strategy margin, accordions, empty Opportunities, keyboard and isolated sa
     await call('Page.navigate',{url:origin+'/__layout-test.html'});await until('!!document.querySelector("[name=marginReservePct]")');
     assert.equal(await evaluate('document.querySelector(".strategy-update-note")===null'),true,'saved update survives reload');
     saved=structuredClone(legacy);revision++;editable=false;await call('Page.navigate',{url:origin+'/__layout-test.html?pendingUpdate=locked'});
-    await until('!!document.querySelector(".strategy-update-note")');
+    await until('!!document.querySelector("[name=marginReservePct]")');
     assert.equal(await evaluate('document.querySelector("[name=marginReservePct]").disabled'),true);
     assert.equal(await evaluate('document.querySelector(".save-bar button").disabled'),true);assert.equal(writes.length,writesBeforeLoad+1);
     assert.deepEqual(errors,[]);assert.ok(requests.every(p=>['/api/overview','/api/config','/api/decision-opportunities/counts','/api/decision-opportunities'].includes(p)));

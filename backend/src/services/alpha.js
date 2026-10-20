@@ -10,7 +10,7 @@ function observed(op,f,market,p,now){
  return {...op,entryReference:price,scoreExpectedRR:(op.referenceTarget-price)*sign/((price-op.stopPrice)*sign),expectedRR:(op.referenceTarget-price)*sign/((price-op.stopPrice)*sign),
   stopDistancePct:Math.abs(price-op.stopPrice)/price*100,volatility:m.atrPct,spreadPct:market.spreadPct,quoteVolume:market.quoteVolume,liquidity:market.liquidityProxy??market.quoteVolume,
   signalStage:'CONFIRMED',confirmation:{mode:'CURRENT_CONDITIONS',conditionValidSince:op.timestamp,confirmationAt:op.timestamp,requiredMs:0,observedAt:m.lastUpdated},
-  featuresSnapshot:{...f,originalQualities:{...qualities(op),holdingHorizonHours:op.holdingHorizonHours},exchangeFilters:market.filters||op.featuresSnapshot?.exchangeFilters||[],localSetup:op.localSetup,meanReversionEvidence:op.meanReversionEvidence,breakoutEvidence:op.breakoutEvidence,exitPolicy:op.exitPolicy,policyFingerprint:p.policyFingerprint},
+  featuresSnapshot:{...f,volatilityRegime:op.volatilityRegime,originalQualities:{...qualities(op),holdingHorizonHours:op.holdingHorizonHours},exchangeFilters:market.filters||op.featuresSnapshot?.exchangeFilters||[],localSetup:op.localSetup,meanReversionEvidence:op.meanReversionEvidence,breakoutEvidence:op.breakoutEvidence,exitPolicy:op.exitPolicy,policyFingerprint:p.policyFingerprint},
   revalidation:{at:now,source:'FRESH_PRICE_FROZEN_SEPTEMBER_PLAN'}};
 }
 function detect(engine,symbol,regime,f,market,rawPolicy,now){
@@ -27,7 +27,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   if(!op){outcomes.push({...selected,status:'NO_SETUP',reason:result.reason,...evidence});continue;}
   const valid=checks(op,regime,f,p,now);
   if(!valid.valid){engine.alphaPending.delete(key);outcomes.push({...selected,status:'NO_SETUP',reason:valid.reasons.join('; '),viabilityEvidence:valid.viabilityEvidence,...evidence});continue;}
-  const raw=observed(op,f,market,p,now);raw.featuresSnapshot.signalConfirmation=raw.confirmation;raw.featuresSnapshot.viabilityEvidence=valid.viabilityEvidence;
+  const raw=observed({...op,volatilityRegime:regime.volatility},f,market,p,now);raw.featuresSnapshot.signalConfirmation=raw.confirmation;raw.featuresSnapshot.viabilityEvidence=valid.viabilityEvidence;
   engine.alphaPending.set(key,{since:raw.timestamp,raw});opportunities.push(raw);
   outcomes.push({...selected,direction:raw.direction,status:'CONFIRMED',reason:'Condiciones originales observadas en 5m.',...evidence});
  }
@@ -39,7 +39,7 @@ function revalidate(op,regime,f,rawPolicy,now=Date.now()){
  if(!op.confirmation?.confirmationAt||op.confirmation.confirmationAt>now||op.confirmation.mode!=='CURRENT_CONDITIONS')result.reasons.push('SETUP_CONFIRMATION_INVALID');
  if(result.reasons.length)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:result.reasons.join('; '),viabilityEvidence:result.viabilityEvidence};
  const market={spreadPct:op.spreadPct,quoteVolume:op.quoteVolume,liquidityProxy:op.liquidity};
- const copy=observed(op,f,market,p,now);copy.signalStage='EXECUTABLE';copy.featuresSnapshot.signalConfirmation={...copy.confirmation,stage:'EXECUTABLE'};copy.featuresSnapshot.viabilityEvidence=result.viabilityEvidence;
+ const copy=observed({...op,volatilityRegime:regime.volatility},f,market,p,now);copy.signalStage='EXECUTABLE';copy.featuresSnapshot.signalConfirmation={...copy.confirmation,stage:'EXECUTABLE'};copy.featuresSnapshot.viabilityEvidence=result.viabilityEvidence;
  return {valid:true,opportunity:copy};
 }
 function restore(record,now=Date.now()){

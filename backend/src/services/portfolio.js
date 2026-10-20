@@ -192,7 +192,7 @@ class PortfolioRiskEngine {
     const economicRule=require('./live-fees').criterion(policy,opportunity.strategy);
     // Risk sizes the already evaluated plan; it does not introduce another
     // geometric quality floor. Full cost admission is checked on the final size.
-    if(economicRule.kind!=='NET_GAIN_LOSS'&&(opportunity.scoreExpectedRR??opportunity.expectedRR) < (policy.minRiskReward??require('./policy').defaults.minRiskReward)) return reject('REJECTED_LOW_RR', 'Relación beneficio/riesgo insuficiente.');
+    if(!['NET_GAIN_LOSS','WEIGHTED_EXIT_PLAN_POSITIVE_NET'].includes(economicRule.kind)&&(opportunity.scoreExpectedRR??opportunity.expectedRR) < (policy.minRiskReward??require('./policy').defaults.minRiskReward)) return reject('REJECTED_LOW_RR', 'Relación beneficio/riesgo insuficiente.');
     const stopPct = Math.abs(opportunity.entryReference - opportunity.invalidationPrice) / opportunity.entryReference;
     if (![opportunity.entryReference, opportunity.invalidationPrice, portfolio.riskBasis, policy.maxLeverage].every(v => Number.isFinite(Number(v)) && Number(v) > 0) || !Number.isInteger(Number(policy.maxLeverage)) || !Number.isFinite(Number(opportunity.expectedRR))) return reject('REJECTED_RISK', 'Entradas de sizing inválidas.');
     if (![portfolio.freeCapital, portfolio.capital].every(v => v != null && Number.isFinite(Number(v)) && Number(v) >= 0)) return reject('REJECTED_RISK', 'Capital de sizing ausente o inválido.');
@@ -263,7 +263,9 @@ class PortfolioRiskEngine {
         authorizedDepthQuantity:depth.quantity,maxParticipation:depth.maxParticipation,maxSlippagePct:depth.maxSlippagePct};
       if(notional<riskUsd/stopPct){sizing.bindingConstraint='EXECUTABLE_DEPTH';sizing.bindingConstraints.push('EXECUTABLE_DEPTH');}
     }
-    const free = scalp.marginBudget(policy,portfolio);
+    const allocation=scalp.marginAllocation(policy,portfolio,positions.filter(p=>!isExternal(p)).length);
+    sizing.marginAllocation=allocation;
+    const free = allocation.budget;
     let leverage = 1;
     while (notional / leverage > free && leverage < n(policy.maxLeverage)) leverage += 1;
     if (notional / leverage > free) {
@@ -313,7 +315,7 @@ class PortfolioRiskEngine {
   prepareAdmissionPlan(op, plan, policy, portfolio, positions, featureMap, exchange = {}) {
     if (!plan.accepted) return plan;
     const mode=exchange.mode??portfolio.mode??'LIVE';
-    const economic = require('./live-fees').economicViability(op, policy, {mode,quantity:plan.quantity,liquidity:op.executionLiquidity,feeEstimate:exchange.accountCapabilities?.feeEstimate});
+    const economic = require('./live-fees').economicViability(op, policy, {mode,quantity:plan.quantity,liquidity:op.executionLiquidity,feeEstimate:exchange.accountCapabilities?.feeEstimate,exchange});
     if(!economic.accepted)return {...plan,accepted:false,reason:economic.reason,economicViability:economic.evidence};
     const cost = {price:economic.evidence.expectedEntryPrice,model:'CANONICAL_ADMISSION',feeRatePct:economic.evidence.feeRatePct};
     const fill = cost.price, stop = n(op.stopPrice || op.invalidationPrice), unit = Math.abs(fill - stop);
@@ -340,7 +342,8 @@ class PortfolioRiskEngine {
     const capitalQty = Math.max(0,Math.min(n(portfolio.freeCapital),n(portfolio.capital)-n(portfolio.usedMargin))) / (fill/plan.leverage+debitPerQty);
     if(capitalQty<qty){qty=capitalQty;constraint='AVAILABLE_CAPITAL';}
     {
-      const reserve=policy.marginReservePct/100,target=policy.positionMarginTargetPct/100;
+      const allocation=require('./scalping').marginAllocation(policy,portfolio,positions.filter(p=>!isExternal(p)).length);
+      const reserve=allocation.reserveFraction,target=allocation.targetFraction;
       const prudent=Math.min(Math.max(0,n(portfolio.freeCapital)-budgetBase*reserve)/(fill/plan.leverage+debitPerQty*(1-reserve)),budgetBase*target/(fill/plan.leverage+debitPerQty*target));
       if(prudent<qty){qty=prudent;constraint='PRUDENT_MARGIN_RESERVE';}
     }
@@ -358,7 +361,7 @@ class PortfolioRiskEngine {
     const sizingPrice=mode==='PAPER'?fill:op.entryReference;
     Object.assign(sizing,{leverage,margin:qty*sizingPrice/leverage});
     const result={...plan,quantity:qty,notional:qty*sizingPrice,margin:sizing.margin,leverage,riskUsd:authorizedRiskUsd,riskPct:sizing.effectiveRiskPct,sizing};
-    const checked=this.validatePostFill({op,plan:result,fillPrice:fill,quantity:qty,leverage,entryCommission:fill*qty*cost.feeRatePct/100,policy,portfolio,positions,featureMap,exchange});
+    const checked=this.validatePostFill({op:{...op,referenceTarget:economic.evidence.targetPrice,targetCandidates:[economic.evidence.targetPrice]},plan:result,fillPrice:fill,quantity:qty,leverage,entryCommission:fill*qty*cost.feeRatePct/100,policy,portfolio,positions,featureMap,exchange});
     if(!checked.accepted)return {...result,accepted:false,reason:checked.reason,detail:`Admisión estimada insegura: ${checked.violations.join(', ')}.`,estimatedPostFill:checked};
     return {...result,estimatedPostFill:checked,reason:`Riesgo solicitado ${sizing.requestedRiskUsd.toFixed(4)}, autorizado ${authorizedRiskUsd.toFixed(4)} (${constraint}); costos de admisión reservados; leverage mínimo ${leverage}x.`};
   }
@@ -384,7 +387,7 @@ class PortfolioRiskEngine {
     // The common pre-POST authority admits W/L on the final projected size.
     // Once filled, W/L deterioration is diagnostic, not an automatic financial
     // liquidation. Stop side, target side and all monetary caps remain hard.
-    const economicValid=economicRule.kind==='NET_GAIN_LOSS'
+    const economicValid=['NET_GAIN_LOSS','WEIGHTED_EXIT_PLAN_POSITIVE_NET'].includes(economicRule.kind)
       ? actualRR>0
       : actualRR >= (policy.minRiskReward??require('./policy').defaults.minRiskReward);
     if (!(target > 0) || (candidate.direction === 'LONG' ? target <= n(fillPrice) : target >= n(fillPrice)) || !Number.isFinite(actualRR) || !economicValid) violations.push('INVALID_TARGET_OR_RR');
@@ -420,7 +423,7 @@ class PortfolioRiskEngine {
     if (exposure.strategyRisk + actualRisk > strategyCap + 1e-8) violations.push('MAX_STRATEGY_RISK');
     if (exposure.correlatedRisk + actualRisk > correlatedCap + 1e-8) violations.push('MAX_CORRELATED_RISK');
     if (margin > freeAfterFill + 1e-8 || margin > capitalAfterFill + 1e-8 || actualNotional > capitalAfterFill * n(policy.maxLeverage) + 1e-8) violations.push('OPERATING_CAPITAL');
-    if(require('./historical-policy').hasPrudentMargin(policy)&&margin>require('./scalping').marginBudget(policy,{...portfolio,capital:capitalAfterFill,freeCapital:freeAfterFill})+1e-8)violations.push('PRUDENT_MARGIN_RESERVE');
+    if(require('./historical-policy').hasPrudentMargin(policy)&&margin>require('./scalping').marginBudget(policy,{...portfolio,capital:capitalAfterFill,freeCapital:freeAfterFill},positions.filter(p=>!isExternal(p)).length)+1e-8)violations.push('PRUDENT_MARGIN_RESERVE');
     if (n(leverage) > n(policy.maxLeverage) || limits.bracket && n(leverage) > n(limits.bracket.initialLeverage)) violations.push('MAX_LEVERAGE');
     if (limits.bracket && actualNotional >= n(limits.bracket.notionalCap)) violations.push('LEVERAGE_BRACKET_NOTIONAL');
     if (exchange.brackets?.length && !limits.bracket) violations.push('LEVERAGE_BRACKET_NOTIONAL');

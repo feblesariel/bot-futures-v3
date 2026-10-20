@@ -422,7 +422,9 @@ class ExitManager {
   }
   holdingDue(position,rules,r,now,features){
     const limit=holdingLimitMs(rules),age=now-entryAt(position,rules);
-    if(!(limit>0)||!Number.isFinite(age)||age<=limit)return false;
+    if(!(limit>0)||!Number.isFinite(age))return false;
+    if(rules.strictHoldingLimit===true)return age>=limit;
+    if(age<=limit)return false;
     const grace=n(rules.continuationGraceMinutes)*60000,m=features?.['5m'],sign=position.side==='LONG'?1:-1;
     const continued=grace>0&&age<=limit+grace&&r>=1&&position.status==='OPEN_PROTECTED'&&
       breakEvenApplied(position)&&n(position.currentStop)>0&&(n(position.currentStop)-n(position.entryPrice))*sign>=0&&
@@ -440,7 +442,7 @@ class ExitManager {
     );
   }
   localExitReason(position,rules,r,excursion,features,now){
-    if(!Object.hasOwn(rules,'maxHoldingMinutes'))return null;
+    if(rules.strictHoldingLimit===true||!Object.hasOwn(rules,'maxHoldingMinutes'))return null;
     const filled=entryAt(position,rules),age=now-filled,m=features?.['5m'];
     if(!Number.isFinite(filled)||age<0||!m||!Number.isFinite(m.lastUpdated)||now-m.lastUpdated<0||now-m.lastUpdated>60000)return null;
     const candles=(features.microCandles||[]).filter(c=>c.closed===true&&c.openTime>=filled&&c.closeTime===c.openTime+60000&&c.closeTime<=now&&c.eventTime>=c.closeTime&&c.eventTime<=now&&c.receivedAt>=c.closeTime&&c.receivedAt<=now&&now-c.receivedAt<=120000&&Number.isFinite(c.close)).slice(-2);
@@ -518,6 +520,7 @@ class ExitManager {
           stop = n(position.currentStop) || n(position.stopPrice),
           target = n(position.targetPrice);
         const maxHoldingReached = this.holdingDue(position,rules,r,now,currentFeatures);
+        const triggerR=rules.strictHoldingLimit===true?r:acquiredR;
         const localExit=this.localExitReason(position,rules,r,excursion,currentFeatures,now);
         if (position.mode === "PAPER") {
           const mark=this.markObservation(symbol,now);
@@ -541,7 +544,7 @@ class ExitManager {
           }
           if (
             rules.partialAtR &&
-            acquiredR >= n(rules.partialAtR) &&
+            triggerR >= n(rules.partialAtR) &&
             !position.partialTaken
           ) {
             await this.flush(position);
@@ -590,7 +593,7 @@ class ExitManager {
           }
           if (
             rules.partialAtR &&
-            acquiredR >= n(rules.partialAtR) &&
+            triggerR >= n(rules.partialAtR) &&
             !position.partialTaken
           ) {
             await this.flush(position);

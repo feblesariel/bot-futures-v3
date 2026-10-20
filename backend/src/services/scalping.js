@@ -5,10 +5,11 @@ const SOURCE_COMMIT='c54c5d7b0117cb97e7cda32bd8d743147acf516b';
 const n=value=>Number(value||0);
 const clamp=x=>Math.max(0,Math.min(100,Number(x)||0));
 const weights=Object.freeze({regime:14,setup:12,structure:12,momentum:10,volume:8,liquidity:9,volatility:8,rewardRisk:12,spread:7,funding:4,correlation:4});
+const management={targetR:1.25,partialAtR:.75,partialFraction:.5,breakEvenAtR:.75,breakEvenAfterPartial:true,trailingAtR:0,maxHoldingMinutes:180,strictHoldingLimit:true};
 const overrides={
-  MEAN_REVERSION:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',overbought:75,oversold:25,dynamicEnabled:true,fixedTrail:5,shortMediumThreshold:80,shortExtremeThreshold:85,longMediumThreshold:20,longExtremeThreshold:15,trailMin:5,trailMed:8,trailMax:10,extremeValidityMinutes:15,cooldownMinutes:30,stopAtrBuffer:.35,targetR:2,partialAtR:1,partialFraction:.5,breakEvenAtR:1,trailingMode:'ATR',trailingAtR:2,trailingAtr:2,timeStopHours:8},
-  TREND_PULLBACK:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',pullbackAtr:1.1,recoveryRsiLong:48,recoveryRsiShort:52,minVolumeRatio:.35,stopAtrBuffer:.45,targetR:2.2,partialAtR:1.5,partialFraction:.33,breakEvenAtR:1.5,trailingMode:'SWING',trailingAtR:2,trailingAtr:2.5,timeStopHours:36},
-  BREAKOUT:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',maxCompression:1,minVolumeRatio:1.25,maxExtensionAtr:1.8,stopAtrBuffer:.6,targetR:2.3,partialAtR:1,partialFraction:.33,breakEvenAtR:1,trailingMode:'ATR',trailingAtR:1.5,trailingAtr:2,timeStopHours:12}
+  MEAN_REVERSION:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',overbought:75,oversold:25,dynamicEnabled:true,fixedTrail:5,shortMediumThreshold:80,shortExtremeThreshold:85,longMediumThreshold:20,longExtremeThreshold:15,trailMin:5,trailMed:8,trailMax:10,extremeValidityMinutes:15,cooldownMinutes:30,stopAtrBuffer:.35,targetR:2,partialAtR:1,partialFraction:.5,breakEvenAtR:1,trailingMode:'ATR',trailingAtR:2,trailingAtr:2,timeStopHours:8,...management},
+  TREND_PULLBACK:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',pullbackAtr:1.1,recoveryRsiLong:48,recoveryRsiShort:52,minVolumeRatio:.35,stopAtrBuffer:.45,targetR:2.2,partialAtR:1.5,partialFraction:.33,breakEvenAtR:1.5,trailingMode:'SWING',trailingAtR:2,trailingAtr:2.5,timeStopHours:36,...management},
+  BREAKOUT:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',maxCompression:1,minVolumeRatio:1.25,maxExtensionAtr:1.8,stopAtrBuffer:.6,targetR:2.3,partialAtR:1,partialFraction:.33,breakEvenAtR:1,trailingMode:'ATR',trailingAtR:1.5,trailingAtr:2,timeStopHours:12,...management}
 };
 function localFeatures(candles,atr,now,duration){
   const closed=candles.filter(c=>c.openTime+duration<=now),bars=closed.slice(-12);if(bars.length<12||!(atr>0))return null;
@@ -40,9 +41,22 @@ function reversionRange(f){
   const range=f['15m']?.closedRange;
   return range?.valid?range:{...f['5mClosed']?.local,rangeSource:'PRIOR_12_CLOSED_5M'};
 }
-function marginBudget(p,portfolio){return Math.max(0,Math.min(Number(portfolio.freeCapital)-Number(portfolio.capital)*p.marginReservePct/100,Number(portfolio.capital)*p.positionMarginTargetPct/100));}
+// One allocation authority for initial sizing, cost reservation and post-fill.
+function marginAllocation(p,portfolio,positionCount=portfolio.ownPositionCount){
+  const count=Number.isFinite(Number(positionCount))?Number(positionCount):0;
+  const dynamic=p.strategyRevision===require('./live-fees').REVISION;
+  const lastSlot=dynamic&&count+1>=Number(p.maxOpenPositions);
+  // Preserve a cost-based operating cushion even when no future slot remains.
+  const fee=Math.max(Number(p.liveFeeEstimatePct||0),Number(p.paperFeePct||0));
+  const operatingPct=Number(p.maxLeverage)*(2*fee+Number(p.paperSlippagePct||0)+Number(p.paperAdaptiveSlippageMaxPct||0));
+  const reserveFraction=lastSlot?Math.min(1,operatingPct/100):Math.max(Number(p.marginReservePct)/100,dynamic?operatingPct/100:0);
+  const targetFraction=lastSlot?1:Number(p.positionMarginTargetPct)/100;
+  const budget=Math.max(0,Math.min(Number(portfolio.freeCapital)-Number(portfolio.capital)*reserveFraction,Number(portfolio.capital)*targetFraction));
+  return {budget,reserveFraction,targetFraction,operatingPct,lastSlot,ownPositionCount:count,slotsAfterEntry:Math.max(0,Number(p.maxOpenPositions)-count-1)};
+}
+function marginBudget(p,portfolio,positionCount){return marginAllocation(p,portfolio,positionCount).budget;}
 function qualityMultiplier(score,minimum){return Math.max(.4,Math.min(1,.4+.6*(score-minimum)/Math.max(1,85-minimum)));}
-function historicalRegime(f){const h=f['1h'],four=f['4h'];if(!h||!four)return {name:'UNCERTAIN',confidence:0,evidence:['Faltan timeframes de contexto.']};const bullish=h.ema20>h.ema50&&four.ema20>four.ema50&&h.ema20Slope>0&&four.ema20Slope>0;const bearish=h.ema20<h.ema50&&four.ema20<four.ema50&&h.ema20Slope<0&&four.ema20Slope<0;const highVol=h.atrPercentile>=85||h.atrPct>=5;const lowVol=h.atrPercentile<=20;let name='UNCERTAIN',confidence=40,evidence=[];if(bullish||bearish){name=bullish?'TREND_UP':'TREND_DOWN';confidence=Math.min(95,60+Math.round(Math.abs(h.ema20Slope)*15+Math.abs(four.ema20Slope)*10));evidence.push(`EMA 20/50 alineadas en 1h y 4h (${name==='TREND_UP'?'alcistas':'bajistas'}).`,'Pendiente EMA del contexto confirma dirección.');}else if(Math.abs(h.ema20Slope)<.25&&Math.abs(four.ema20Slope)<.5&&h.atrPercentile<85){name='RANGE';confidence=65;evidence.push('Pendientes EMA débiles en 1h y 4h; sin tendencia alineada.');}else evidence.push('Timeframes sin alineación suficiente; no se fuerza operación.');if(highVol)evidence.push('Volatilidad alta: ATR relativo o percentil elevado.');if(lowVol)evidence.push('Volatilidad baja: ATR en percentil bajo.');return {name,confidence,volatility:highVol?'HIGH_VOLATILITY':lowVol?'LOW_VOLATILITY':'NORMAL',evidence};}
+function historicalRegime(f){const h=f['1h'],four=f['4h'];if(!h||!four)return {name:'UNCERTAIN',confidence:0,evidence:['Faltan timeframes de contexto.']};const bullish=h.ema20>h.ema50&&four.ema20>four.ema50&&h.ema20Slope>0&&four.ema20Slope>0;const bearish=h.ema20<h.ema50&&four.ema20<four.ema50&&h.ema20Slope<0&&four.ema20Slope<0;const highVol=h.atrPercentile>=85||h.atrPct>=5;const lowVol=h.atrPercentile<=20;let name='UNCERTAIN',confidence=40,evidence=[];if(bullish||bearish){name=bullish?'TREND_UP':'TREND_DOWN';confidence=Math.min(95,60+Math.round(Math.abs(h.ema20Slope)*15+Math.abs(four.ema20Slope)*10));evidence.push(`EMA 20/50 alineadas en 1h y 4h (${name==='TREND_UP'?'alcistas':'bajistas'}).`,'Pendiente EMA del contexto confirma dirección.');}else if(Math.abs(h.ema20Slope)<.25&&Math.abs(four.ema20Slope)<.5){name='RANGE';confidence=65;evidence.push('Pendientes EMA débiles en 1h y 4h; sin tendencia alineada.');}else evidence.push('Timeframes sin alineación suficiente; no se fuerza operación.');if(highVol)evidence.push('Volatilidad alta: ATR relativo o percentil elevado.');if(lowVol)evidence.push('Volatilidad baja: ATR en percentil bajo.');return {name,confidence,volatility:highVol?'HIGH_VOLATILITY':lowVol?'LOW_VOLATILITY':'NORMAL',evidence};}
 function classify(f){
   const r=historicalRegime(f);
   return {...r,regimeQuality:r.confidence,authority:MODEL,rangeContext:{valid:r.name==='RANGE',quality:r.confidence}};
@@ -98,9 +112,9 @@ function createSignal(engine,symbol,selected,regime,f,market,p,now){
   }
   const op=require('./strategies').opportunity({symbol,strategy,direction,regime,features:f,market,entry:m.close,stop,target,quality,reasons,policy:p,now});
   if(!op)return {reason:'STRATEGIC_PLAN_INVALID',...observation};
-  Object.assign(op,{referenceTarget:target,localSetup:{model:MODEL,strategyRevision:p.strategyRevision,sourceCommit:SOURCE_COMMIT,structureSource:'SEPTEMBER_15M'},meanReversionEvidence,breakoutEvidence,
+  Object.assign(op,{volatilityRegime:regime.volatility,referenceTarget:target,localSetup:{model:MODEL,strategyRevision:p.strategyRevision,sourceCommit:SOURCE_COMMIT,structureSource:'SEPTEMBER_15M'},meanReversionEvidence,breakoutEvidence,
     exitPolicy:{mode:'HARD_TARGET',targetR:c.targetR,hardStopRequired:true,hardTargetRole:'FINAL',partialRequired:c.partialAtR>0}});
-  op.featuresSnapshot={...op.featuresSnapshot,originalQualities:{...qualities(op),holdingHorizonHours:op.holdingHorizonHours},localSetup:op.localSetup,meanReversionEvidence,breakoutEvidence,exitPolicy:op.exitPolicy};
+  op.featuresSnapshot={...op.featuresSnapshot,volatilityRegime:regime.volatility,originalQualities:{...qualities(op),holdingHorizonHours:op.holdingHorizonHours},localSetup:op.localSetup,meanReversionEvidence,breakoutEvidence,exitPolicy:op.exitPolicy};
   return {opportunity:op,...observation};
 }
 // Final checks preserve eligibility, frozen levels and fresh executable price;
@@ -124,4 +138,4 @@ function checks(op,regime,f,p,now,v){
     rewardRisk:{grossRR:rr,entryReference:m?.close,stopPrice:op.stopPrice,targetPrice:op.referenceTarget,initialRiskPerUnit:risk,observedAt:now}}};
 }
 function qualities(op){return {setupQuality:op.setupQuality,structureQuality:op.structureQuality,momentumQuality:op.momentumQuality,volatilitySuitability:op.volatilitySuitability};}
-module.exports={MODEL,SOURCE_COMMIT,weights,overrides,localFeatures,closedReversionRange,reversionRange,context,classify,meanReversionEligible,regimeForOpportunity,marginBudget,qualityMultiplier,createSignal,checks,qualities};
+module.exports={MODEL,SOURCE_COMMIT,weights,overrides,localFeatures,closedReversionRange,reversionRange,context,classify,meanReversionEligible,regimeForOpportunity,marginAllocation,marginBudget,qualityMultiplier,createSignal,checks,qualities};

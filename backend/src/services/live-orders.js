@@ -31,6 +31,15 @@ function protectiveOrders(row,orders,position){
   };
 }
 
+// Resolve the agreed R target once at the initial fill; never after a partial.
+function initialTarget(entry,stop,direction,policy,strategy,exchange={},fallback){
+  if(policy?.strategyRevision!==require('./live-fees').REVISION)return Number(fallback);
+  const sign=direction==='LONG'?1:-1,risk=(Number(entry)-Number(stop))*sign;
+  if(!(risk>0))return NaN;
+  const target=Number(entry)+sign*risk*Number(policy.strategyPolicies[strategy].targetR);
+  const tick=exchange.tick||exchange.filters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize;
+  return tick?Number(require('./binance').quantize(target,tick,'round')):target;
+}
 // Quantities entering this handoff have already been lot-quantized. Normalize
 // Number's insignificant representation digits, then compare integer lot units
 // with exact decimal arithmetic. A genuinely fractional lot fails closed.
@@ -78,6 +87,15 @@ function reductionQuantity(position, fraction) {
     throw Object.assign(Error('Reducción fuera de LOT_SIZE.'),{code:'EXCHANGE_FILTER'});
   return {...quantity,remainingQuantity:Number((remaining.quantity-quantity.quantity).toPrecision(15))};
 }
+// A strategy partial is measured against initial quantity, never residual R.
+function strategyPartialQuantity(position,fraction){
+  const initial=Number(position.quantity),remaining=Number(position.remainingQuantity);
+  if(!(initial>0&&remaining>0&&Number(fraction)>0&&Number(fraction)<1))throw Object.assign(Error('Invalid partial quantity.'),{code:'EXCHANGE_FILTER'});
+  const result=reductionQuantity(position,initial*Number(fraction)/remaining);
+  const lot=position.exchangeSnapshot?.filters?.find(f=>f.filterType==='MARKET_LOT_SIZE'&&Number(f.stepSize)>0)||position.exchangeSnapshot?.filters?.find(f=>f.filterType==='LOT_SIZE');
+  if(!(result.remainingQuantity>0)||result.remainingQuantity<Number(lot?.minQty||0))throw Object.assign(Error('Partial would leave invalid residual.'),{code:'EXCHANGE_FILTER'});
+  return result;
+}
 // Only preparation/check failures that explicitly prove zero dispatch may
 // settle another downsize. Never retry an exchange POST or a committed fill.
 async function settleFinalAdmission(check,commit,onPrepared=()=>{}) {
@@ -95,4 +113,4 @@ async function settleFinalAdmission(check,commit,onPrepared=()=>{}) {
     }
   }
 }
-module.exports={protectiveOrders,coversPosition,orderClientId,lotQuantity,entryProtection,reductionQuantity,settleFinalAdmission};
+module.exports={protectiveOrders,coversPosition,orderClientId,lotQuantity,entryProtection,initialTarget,reductionQuantity,strategyPartialQuantity,settleFinalAdmission};

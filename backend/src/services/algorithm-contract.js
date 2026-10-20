@@ -1,7 +1,7 @@
 // Decision rules that are deliberately not user-configurable. Shadow settings
 // are excluded: they do not change strategy, sizing or execution decisions.
 module.exports = Object.freeze({
-  operatingStrategyContract: 'SINGLE_SEPTEMBER_STRATEGIES_C54C5D7',
+  operatingStrategyContract: 'SINGLE_SEPTEMBER_SIGNALS_PARTIAL_MANAGEMENT',
   entryPlanConstruction: 'SEPTEMBER_15M_STRUCTURE_AND_5M_TIMING',
   structuralObjectiveModel: 'SEPTEMBER_FIXED_R_FROM_15M_INVALIDATION',
   entryRecoveryCoherence: 'FROZEN_LEVELS_TTL_CONTEXT_AND_STOP',
@@ -14,7 +14,7 @@ module.exports = Object.freeze({
   localSetupBars: 12,
   localScalpingBatchMs: 500,
   localScalpingAuthority: 'SEPTEMBER_1H_4H_CONTEXT_15M_SETUP_5M_CONFIRMATION',
-  localScalpingEconomics: 'NOMINAL_GROSS_FLOOR_POSITIVE_WEIGHTED_NET',
+  localScalpingEconomics: 'POSITIVE_NET_QUANTIZED_TWO_LEG_PLAN',
   localScalpingLifecycle: 'FROZEN_THESIS_TRANSIENT_ADMISSION_V2',
   localScalpingCertificate: 'CURRENT_OBSERVED_5M_CONDITIONS',
   localScalpingEarlyEconomics: 'NO_ADDITIONAL_ECONOMIC_GATE',
@@ -31,7 +31,7 @@ module.exports = Object.freeze({
   confirmationModel: 'CURRENT_OBSERVED_5M_CONDITIONS',
   protectedCloseCooldownMinutes: 10,
   watchSelectionModel: 'ELIGIBLE_RANGE_COVERAGE_4_OF_25_RESIDENCE_V1',
-  intradayExitModel: 'SNAPSHOT_MAX_AGE_CONFIRMED_PARTIAL_BE_V1',
+  intradayExitModel: 'INITIAL_R_HALF_075_FINAL_125_STRICT_FILL_180',
   microEntryModel: 'HISTORICAL_CLOSED_1M_INTERPRETER_ONLY',
   breakoutEntryPaths: 'CURRENT_5M_RANGE_BREAK',
   breakoutOverexpansionAtr: 2,

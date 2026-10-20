@@ -264,7 +264,7 @@ class ExecutionService {
       try{check=await this.entryAdmission(position,params,intent);}
       catch(error){throw Object.assign(error,{postNotSent:true});}
       await require('./live-orders').settleFinalAdmission(check,()=>this.commitPaperFill(position,op,plan,policy,intent,params,check));
-      const risk=this.portfolio?.validatePostFill({...check.riskContext,op,fillPrice:position.entryPrice,quantity:position.quantity,
+      const risk=this.portfolio?.validatePostFill({...check.riskContext,op:{...op,referenceTarget:Number(position.targetPrice),targetCandidates:[Number(position.targetPrice)]},fillPrice:position.entryPrice,quantity:position.quantity,
         leverage:position.leverage,entryCommission:position.entryFee,policy,plan});
       if(risk){await position.update({thesis:{...position.thesis,postFillRisk:risk}});
         if(!risk.accepted){await this.closePaper(position,op.entryReference,'POST_FILL_RISK',1,op);
@@ -310,6 +310,7 @@ class ExecutionService {
         {
           quantity:qty,remainingQuantity:qty,
           entryPrice: entry,
+          targetPrice:require('./live-orders').initialTarget(entry,op.stopPrice,op.direction,policy,op.strategy,position.exchangeSnapshot,op.targetCandidates[0]),
           actualSlippagePct: fill.slippagePct,
           notional: entry * qty,
           margin: (entry * qty) / n(plan.leverage),
@@ -336,7 +337,7 @@ class ExecutionService {
       await intent.update({status:'FILLED',quantity:qty,filledQuantity:qty,averagePrice:entry},{transaction});
       for (const [kind, price, status] of [
         ["SL", op.stopPrice, "ACTIVE"],
-        ["TP", op.targetCandidates[0], "ACTIVE"],
+        ["TP", position.targetPrice, "ACTIVE"],
       ]) {
         const order = await db.Order.create(
           {
@@ -507,10 +508,10 @@ class ExecutionService {
         (exchange.filters || []).find((x) => x.filterType === "PRICE_FILTER")
           ?.tickSize || ".01",
       stop = quantize(op.stopPrice, tick, "round"),
-      target = quantize(op.targetCandidates[0], tick, "round"),
+      target = quantize(require('./live-orders').initialTarget(actual,stop,op.direction,position.policySnapshot,op.strategy,exchange,op.targetCandidates[0]), tick, "round"),
       checked = this.portfolio?.validatePostFill({
         ...riskContext,
-        op: { ...op, stopPrice: stop, targetCandidates: [target] },
+        op: { ...op, stopPrice: stop, referenceTarget: target, targetCandidates: [target] },
         fillPrice: actual,
         quantity: qty,
         leverage: plan.leverage,
@@ -639,7 +640,8 @@ class ExecutionService {
         current = await db.Position.findByPk(position.id, { transaction, lock: transaction.LOCK.UPDATE });
         if (!current || current.managedByBot === false || current.strategy === 'IMPORTED' || current.mode !== 'PAPER' || current.status !== 'OPEN_PROTECTED') return false;
         if(reason==='PARTIAL_TAKE_PROFIT'&&current.partialTaken)return false;
-        const reduction=require('./live-orders').reductionQuantity(current,fraction);
+        const reduction=reason==='PARTIAL_TAKE_PROFIT'&&current.policySnapshot?.strategyRevision===require('./live-fees').REVISION
+          ? require('./live-orders').strategyPartialQuantity(current,fraction) : require('./live-orders').reductionQuantity(current,fraction);
         const remaining = n(current.remainingQuantity), qty = reduction.quantity;
         if (qty <= 0) return false;
         const policy = current.policySnapshot || {},
@@ -805,7 +807,9 @@ class ExecutionService {
       if (current.partialTaken || current.status !== 'OPEN_PROTECTED' || require('./stop-replacement').active(current.thesis?.stopReplacement)) return false;
       if((await db.Order.findAll({where:{...liveExecutionState.pendingWhere,positionId:current.id},attributes:['kind','status']})).some(liveExecutionState.unresolved))return false;
       const contract=await this.binance.exchange(current.symbol,{requireTrading:false});
-      const qty = require('./live-orders').reductionQuantity({...current.toJSON(),exchangeSnapshot:contract},fraction).text;
+      const reductionPosition={...current.toJSON(),exchangeSnapshot:contract};
+      const qty = (reason==='PARTIAL_TAKE_PROFIT'&&current.policySnapshot?.strategyRevision===require('./live-fees').REVISION
+        ? require('./live-orders').strategyPartialQuantity(reductionPosition,fraction) : require('./live-orders').reductionQuantity(reductionPosition,fraction)).text;
       if (n(qty) <= 0) throw Error("Cantidad parcial inválida.");
       // A confirmed intent survives a crash before the Position update. Reuse it;
       // the deterministic identity also makes an ambiguous intent lookup-only.

@@ -1,0 +1,151 @@
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const {service,currentPolicy,resetModels,row,noNetwork}=require('./helpers');
+const scalp=service('scalping'),fees=service('live-fees'),orders=service('live-orders');
+const Exit=service('exit'),Execution=service('execution'),{PortfolioRiskEngine}=service('portfolio');
+const policy=()=>currentPolicy({...service('risk-profiles').presets.AGGRESSIVE,allocatedCapital:300});
+const exchange={tick:'0.0001',step:'0.001',filters:[{filterType:'PRICE_FILTER',tickSize:'0.0001'},{filterType:'LOT_SIZE',stepSize:'0.001',minQty:'0.001',maxQty:'100000'}],brackets:[{notionalFloor:0,notionalCap:1e7,initialLeverage:5,maintMarginRatio:.005}]};
+const port=(count=0)=>({mode:'LIVE',capital:300,riskBasis:300,botEquity:300,accountEquity:300,freeCapital:300-count*60,usedMargin:count*60,ownPositionCount:count,availableRisk:9,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},state:'NORMAL',multiplier:1,externalExposure:{count:0}});
+function opportunity(side='LONG',strategy='TREND_PULLBACK'){
+  const sign=side==='LONG'?1:-1;
+  return {id:'isolated',symbol:'TESTUSDT',direction:side,strategy,entryReference:100,stopPrice:100-sign*2,invalidationPrice:100-sign*2,targetCandidates:[100+sign*2.5],referenceTarget:100+sign*2.5,expectedRR:1.25,score:80,spreadPct:.01,quoteVolume:1e9,liquidity:1e9,volatility:1,funding:0,validUntil:Date.now()+60000,featuresSnapshot:{exchangeFilters:exchange.filters}};
+}
+for(const strategy of Object.keys(scalp.overrides))for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: coherent weighted economics and PAPER/LIVE admission`,()=>{
+  const p=policy(),op=opportunity(side,strategy),sign=side==='LONG'?1:-1;
+  for(const mode of ['PAPER','LIVE']){
+    const e=fees.economicViability(op,p,{mode,quantity:10,fillPrice:100,exchange});
+    assert.equal(e.accepted,true,e.reason);assert.ok(Math.abs(e.evidence.grossRiskReward-1)<1e-10);
+    assert.equal(e.evidence.exitPlan.legs[0].quantity,5);assert.equal(e.evidence.exitPlan.legs[1].quantity,5);
+    assert.ok(e.evidence.netOutcomes.breakEvenWinRatePct>50);
+    assert.ok(e.evidence.exitPlan.partialThenOriginalStopNetR<-.125);
+    assert.ok(e.evidence.expectedNetTargetProfitUsd<20);
+    assert.equal(e.evidence.admissionCriterion.kind,'WEIGHTED_EXIT_PLAN_POSITIVE_NET');
+    assert.equal(orders.initialTarget(100,100-sign*2,side,p,strategy,exchange,999),100+sign*2.5);
+    const risk=new PortfolioRiskEngine(),plan=risk.plan(op,p,port(),[],new Map(),{...exchange,mode});
+    assert.equal(plan.accepted,true,plan.reason);assert.ok(plan.riskUsd<=3);
+    const admission=risk.prepareAdmissionPlan(op,plan,p,port(),[],new Map(),{...exchange,mode});
+    assert.equal(admission.accepted,true,JSON.stringify(admission));assert.ok(admission.riskUsd<=3);
+  }
+});
+test('costs can consume the plan: reject before any order transport',()=>{
+  const op=opportunity();op.stopPrice=op.invalidationPrice=99.99;
+  const result=fees.economicViability(op,policy(),{quantity:10,exchange});
+  assert.equal(result.accepted,false);assert.equal(result.reason,'NET_RISK_REWARD_INSUFFICIENT');
+});
+test('quantity rounding and minimum residual are common to economics and execution',()=>{
+  const op=opportunity(),e=fees.economicViability(op,policy(),{quantity:.003,exchange,fillPrice:100});
+  assert.equal(e.accepted,true);assert.equal(e.evidence.exitPlan.partialQuantity,.001);
+  assert.ok(Math.abs(e.evidence.exitPlan.partialFraction-1/3)<1e-12);
+  assert.ok(Math.abs(e.evidence.grossRiskReward-(.75/3+1.25*2/3))<1e-9);
+  assert.equal(fees.economicViability(op,policy(),{quantity:.001,exchange}).reason,'ECONOMIC_PARTIAL_QUANTITY_INVALID');
+  assert.equal(fees.economicViability({...op,featuresSnapshot:{exchangeFilters:[{filterType:'LOT_SIZE',minQty:100,stepSize:100}]}},policy()).accepted,true,'unit diagnosis must not quantize a fictitious size');
+  assert.equal(orders.strategyPartialQuantity({quantity:10,remainingQuantity:8,exchangeSnapshot:exchange},.5).quantity,5);
+});
+for(const side of ['LONG','SHORT'])test(`${side}: target uses actual fill and economics matches quantized protection`,()=>{
+  const p=policy(),op=opportunity(side),fill=side==='LONG'?100.08:99.92,sign=side==='LONG'?1:-1;
+  const target=orders.initialTarget(fill,op.stopPrice,side,p,op.strategy,exchange,op.referenceTarget);
+  assert.ok(Math.abs((target-fill)*sign/Math.abs(fill-op.stopPrice)-1.25)<.0001);
+  assert.equal(fees.economicViability(op,p,{quantity:10,fillPrice:fill,exchange}).evidence.targetPrice,target);
+  const old={...p,strategyRevision:'SEPTEMBER_RULES_C54C5D7'};
+  assert.equal(orders.initialTarget(fill,op.stopPrice,side,old,op.strategy,exchange,op.referenceTarget),op.referenceTarget);
+});
+for(const count of [0,1,2,3])test(`dynamic margin slot ${count+1}: reserves only future capacity`,()=>{
+  const a=scalp.marginAllocation(policy(),port(count));
+  assert.equal(a.lastSlot,count===3);assert.equal(a.slotsAfterEntry,3-count);
+  if(count<3){assert.equal(a.reserveFraction,.2);assert.equal(a.targetFraction,.3);assert.ok(a.budget<=90);}
+  else{assert.ok(a.reserveFraction>0&&a.reserveFraction<.2);assert.equal(a.targetFraction,1);assert.ok(a.budget>90);assert.ok(a.budget<port(3).freeCapital);}
+  assert.equal(scalp.marginBudget(policy(),{...port(count),freeCapital:0}),0);
+});
+test('last slot still rejects concentration, max positions and insufficient depth',()=>{
+  const p=policy(),op=opportunity(),r=new PortfolioRiskEngine();
+  const positions=Array.from({length:4},(_,i)=>({symbol:'X'+i,managedByBot:true,side:'LONG',strategy:'TREND_PULLBACK',plannedRiskUsd:.1}));
+  assert.equal(r.plan(op,p,port(4),positions,new Map(),exchange).reason,'REJECTED_MAX_POSITIONS');
+  op.executionLiquidity={accepted:false,sizingModel:'PUBLIC_DEPTH_CAPPED_QUANTITY_V1'};assert.equal(r.plan(op,p,port(3),positions.slice(0,3),new Map(),exchange).reason,'REJECTED_EXECUTION_LIQUIDITY');
+  assert.equal(p.maxRiskPerTradePct,1);assert.equal(p.maxTotalOpenRiskPct,3);assert.equal(p.maxLeverage,5);assert.equal(p.maxOpenPositions,4);
+});
+for(const mode of ['PAPER','LIVE'])test(`${mode}: last-slot allocation is consistent before and after costs/fill`,()=>{
+  const p=policy(),op=opportunity(),r=new PortfolioRiskEngine();
+  const positions=Array.from({length:3},(_,i)=>({id:i+1,symbol:'X'+i,managedByBot:true,status:'OPEN_PROTECTED',side:i%2?'SHORT':'LONG',strategy:i?'BREAKOUT':'MEAN_REVERSION',plannedRiskUsd:.05,margin:60}));
+  const before=r.plan(op,p,port(3),positions,new Map(),{...exchange,mode});assert.equal(before.accepted,true,before.reason);
+  assert.equal(before.sizing.marginAllocation.lastSlot,true);
+  const after=r.prepareAdmissionPlan(op,before,p,port(3),positions,new Map(),{...exchange,mode});
+  assert.equal(after.accepted,true,JSON.stringify(after));assert.ok(after.quantity<=before.quantity);assert.ok(after.margin<port(3).freeCapital);
+});
+test('HIGH label neither vetoes trends nor prevents a neutral RANGE',()=>{
+  const frame={ema20:101,ema50:100,ema20Slope:.1,atrPercentile:99,atrPct:6};
+  const selector=new (service('selector'))();
+  for(const sign of [1,-1]){
+    const h={...frame,ema20:100+sign,ema20Slope:sign*.1},r=scalp.classify({'1h':h,'4h':h});
+    assert.equal(r.volatility,'HIGH_VOLATILITY');
+    assert.equal(selector.select({regime:r,policy:policy()}).filter(x=>x.eligible).length,2);
+  }
+  const h={...frame,ema20:100,ema50:100,ema20Slope:0},r=scalp.classify({'1h':h,'4h':h});
+  assert.equal(r.name,'RANGE');assert.equal(r.volatility,'HIGH_VOLATILITY');
+  assert.equal(selector.select({regime:r,policy:policy()}).find(x=>x.strategy==='MEAN_REVERSION').eligible,true);
+});
+test('explicit adoption preserves recovered entry parameters and old snapshots',()=>{
+  const old=policy();old.strategyRevision='SEPTEMBER_RULES_C54C5D7';old.strategyPolicies.TREND_PULLBACK.pullbackAtr=.95;
+  old.strategyPolicies.TREND_PULLBACK.targetR=2.2;old.strategyPolicies.TREND_PULLBACK.partialAtR=1.5;
+  const saved=structuredClone(old),next=service('strategy-policy-update').updatedPolicy(old);
+  assert.deepEqual(old,saved);assert.equal(next.strategyPolicies.TREND_PULLBACK.pullbackAtr,.95);
+  assert.equal(next.strategyPolicies.TREND_PULLBACK.targetR,1.25);assert.equal(next.strategyPolicies.TREND_PULLBACK.maxHoldingMinutes,180);
+  assert.equal(fees.criterion(old,'TREND_PULLBACK').kind,'SEPTEMBER_GEOMETRIC_COST_AWARE');
+  assert.equal(scalp.marginAllocation(old,port(3)).targetFraction,.3);
+});
+for(const side of ['LONG','SHORT'])test(`${side}: clock survives restart/partial and BE requires confirmed fill`,()=>{
+  const manager=new Exit({},{}),p=policy(),rules=p.strategyPolicies.BREAKOUT,now=Date.now(),sign=side==='LONG'?1:-1;
+  const position={mode:'PAPER',side,entryPrice:100,stopPrice:100-sign*2,quantity:10,remainingQuantity:10,entryFee:.6,policySnapshot:p,strategy:'BREAKOUT',openedAt:new Date(now),thesis:{entryFilledAt:new Date(now-180*60000).toISOString()},exitState:{}};
+  assert.equal(service('stop-improvement').breakEvenEligible(position,1,rules),false);
+  assert.equal(manager.holdingDue(position,rules,10,now-1),false);assert.equal(manager.holdingDue(position,rules,10,now),true);
+  position.partialTaken=true;position.remainingQuantity=5;
+  assert.equal(new Exit({},{}).holdingDue(position,rules,10,now),true);
+  assert.equal(service('stop-improvement').breakEvenEligible(position,0,rules),true);
+  const buffer=fees.breakEvenBuffer(position);assert.ok(buffer>.12);assert.ok(Number.isFinite(buffer));
+  assert.equal(service('stop-improvement').improvedStop({...position,currentStop:100+sign*buffer},100-sign*.01),null);
+});
+for(const side of ['LONG','SHORT'])test(`${side}: real PAPER close adapter applies one initial 50% partial and residual TP`,async()=>{
+  const p=policy(),sign=side==='LONG'?1:-1,now=Date.now(),position=row({id:101,symbol:'TESTUSDT',settlementAsset:'USDT',mode:'PAPER',managedByBot:true,status:'OPEN_PROTECTED',strategy:'BREAKOUT',side,entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*2.5,quantity:10,remainingQuantity:10,initialRiskUsd:20,plannedRiskUsd:20,margin:100,notional:1000,fees:.45,entryFee:.45,netPnl:-.45,grossPnl:0,funding:0,fundingState:{accountingStatus:'KNOWN'},openedAt:new Date(now-1000),thesis:{entryFilledAt:new Date(now-1000).toISOString()},policySnapshot:p,exchangeSnapshot:exchange,exitState:{stopUpdates:[]}});
+  const fills=[],created=[],bot=row({mode:'PAPER',state:'RUNNING',paperBalance:300});
+  resetModels({Configuration:{findOne:async()=>bot},Position:{findByPk:async()=>position},Order:{create:async v=>{const o=row({id:created.length+1,...v});created.push(o);return o;},update:async()=>{}},Fill:{create:async v=>fills.push(v)}});
+  const execution=new Execution(noNetwork,{add:async()=>{}},noNetwork);execution.paperTransaction=fn=>fn({LOCK:{UPDATE:'UPDATE'}});
+  assert.equal(await execution.closePaper(position,100+sign*1.5,'PARTIAL_TAKE_PROFIT',.5),true);
+  assert.equal(position.remainingQuantity,5);assert.equal(position.initialRiskUsd,20);assert.equal(position.partialTaken,true);
+  assert.equal(await execution.closePaper(position,100+sign*1.5,'PARTIAL_TAKE_PROFIT',.5),false);
+  const restarted=new Execution(noNetwork,{add:async()=>{}},noNetwork);restarted.paperTransaction=execution.paperTransaction;
+  assert.equal(await restarted.closePaper(position,100+sign*1.6,'PARTIAL_TAKE_PROFIT',.5),false);
+  assert.equal(await restarted.closePaper(position,position.targetPrice,'TAKE_PROFIT',1),true);
+  assert.deepEqual(fills.map(f=>f.quantity),[5,5]);assert.equal(position.remainingQuantity,0);assert.equal(position.status,'CLOSED');
+  assert.ok(position.grossPnl<20);assert.ok(position.netPnl<position.grossPnl);assert.equal(created.length,2);
+});
+for(const side of ['LONG','SHORT'])test(`${side}: LIVE simulated transport confirms one 50% partial and recovers its intent`,async()=>{
+  const position=row({id:301,symbol:'TESTUSDT',mode:'LIVE',managedByBot:true,status:'OPEN_PROTECTED',strategy:'BREAKOUT',side,quantity:10,remainingQuantity:10,partialTaken:false,policySnapshot:policy(),thesis:{},exitState:{}}),durable=[];
+  resetModels({Position:{findByPk:async()=>position},Order:{findAll:async()=>durable}});
+  const execution=new Execution(noNetwork,{add:async()=>{}},noNetwork);let posts=0;
+  execution.binance={exchange:async()=>exchange};
+  execution.order=async(_position,kind,params,identity)=>{
+    assert.equal(kind,'PARTIAL');assert.equal(identity,'strategy-partial');assert.equal(params.reduceOnly,true);assert.equal(Number(params.quantity),5);posts++;
+    durable.push(row({kind:'PARTIAL',status:'FILLED',filledQuantity:5,exchangeOrderId:'simulated'}));
+    return {remote:{status:'FILLED',executedQty:5,orderId:'simulated'}};
+  };
+  await execution.closeLiveFraction(position,.5,'PARTIAL_TAKE_PROFIT',.75);
+  assert.equal(position.remainingQuantity,5);assert.equal(position.exitState.breakEven.eligible,true);
+  assert.equal(await execution.closeLiveFraction(position,.5,'PARTIAL_TAKE_PROFIT',.75),false);
+  position.status='OPEN_PROTECTED';position.partialTaken=false;position.remainingQuantity=10;
+  const restarted=new Execution(noNetwork,{add:async()=>{}},noNetwork);restarted.binance=execution.binance;restarted.order=()=>assert.fail('durable filled partial must not be sent again');
+  await restarted.closeLiveFraction(position,.5,'PARTIAL_TAKE_PROFIT',.75);
+  assert.equal(position.remainingQuantity,5);assert.equal(posts,1);assert.equal(durable.length,1);
+});
+for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])test(`${mode} ${side}: TIME_STOP dispatches remaining close at exactly 180min`,async()=>{
+  const now=Date.now(),sign=side==='LONG'?1:-1,p=policy(),position=row({id:201,symbol:'TESTUSDT',mode,managedByBot:true,status:'OPEN_PROTECTED',strategy:'BREAKOUT',side,entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*2.5,quantity:10,remainingQuantity:5,initialRiskUsd:20,partialTaken:true,openedAt:new Date(now-60000),thesis:{entryFilledAt:new Date(now-180*60000).toISOString()},policySnapshot:p,exitState:{breakEven:{applied:true}},highestPrice:100,lowestPrice:100});
+  resetModels({Configuration:{findOne:async()=>({mode})},Position:{findAll:async()=>[position]}});
+  const calls=[],manager=new Exit({closePaper:async(_p,_price,reason,fraction)=>{calls.push({reason,fraction});return true;},closeLive:async(_p,reason)=>{calls.push({reason,fraction:1});return true;}},{add:async()=>{}});
+  manager.flush=async()=>{};manager.recoveryGate=async()=>false;manager.applyFunding=async p=>p;
+  await manager.onPrice(position.symbol,100-sign*.1,now);
+  assert.deepEqual(calls,[{reason:'TIME_STOP',fraction:1}]);assert.equal(position.remainingQuantity,5,'only confirmed execution may update exposure');
+});
+for(const strategy of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: HIGH detector reaches original confirmation without another veto`,()=>{
+  const now=Date.now(),sign=side==='LONG'?1:-1,base={close:100,ema20:100-sign*.5,ema50:100-sign,ema20Slope:sign*.1,atr:1,atrPct:1,atrPercentile:99,roc5:sign,rsi:side==='LONG'?55:45,volumeRatio:2,rangeHigh:99.5,rangeLow:100.5,recentLow:99,recentHigh:101,compression:.8,lastUpdated:now},f=Object.fromEntries(['5m','15m','1h','4h'].map(k=>[k,{...base}]));
+  const p=policy(),regime=scalp.classify(f),engine=new (service('strategies').StrategyEngine)();
+  const result=engine.detectDetailed('TESTUSDT',regime,f,{spreadPct:.01,quoteVolume:1e9,liquidityProxy:1e9,filters:exchange.filters},p,now);
+  const op=result.opportunities.find(o=>o.strategy===strategy);assert.ok(op,JSON.stringify(result.outcomes));
+  assert.equal(op.signalStage,'CONFIRMED');assert.equal(op.featuresSnapshot.volatilityRegime,'HIGH_VOLATILITY');
+});
