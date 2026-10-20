@@ -1,4 +1,4 @@
-// Entry rules recovered from c54c5d7 (2026-09-28), one operational authority.
+// September trading philosophy adapted to local 5m structure, one authority.
 // MODEL is internal cohort metadata, never a strategy selector.
 const MODEL='DYNAMIC_INTRADAY_V1';
 const SOURCE_COMMIT='c54c5d7b0117cb97e7cda32bd8d743147acf516b';
@@ -7,25 +7,12 @@ const clamp=x=>Math.max(0,Math.min(100,Number(x)||0));
 const weights=Object.freeze({regime:14,setup:12,structure:12,momentum:10,volume:8,liquidity:9,volatility:8,rewardRisk:12,spread:7,funding:4,correlation:4});
 const profitPlans=require('./strategy-profit-plan').plans;
 const overrides={
-  MEAN_REVERSION:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',overbought:75,oversold:25,dynamicEnabled:true,fixedTrail:5,shortMediumThreshold:80,shortExtremeThreshold:85,longMediumThreshold:20,longExtremeThreshold:15,trailMin:5,trailMed:8,trailMax:10,extremeValidityMinutes:15,cooldownMinutes:30,stopAtrBuffer:.35,trailingMode:'ATR',trailingAtr:2,timeStopHours:8,...profitPlans.MEAN_REVERSION},
-  TREND_PULLBACK:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',pullbackAtr:1.1,recoveryRsiLong:48,recoveryRsiShort:52,minVolumeRatio:.35,stopAtrBuffer:.45,trailingMode:'SWING',trailingAtr:2.5,timeStopHours:36,...profitPlans.TREND_PULLBACK},
-  BREAKOUT:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',maxCompression:1,minVolumeRatio:1.25,maxExtensionAtr:1.8,stopAtrBuffer:.6,trailingMode:'ATR',trailingAtr:2,timeStopHours:12,...profitPlans.BREAKOUT}
+  MEAN_REVERSION:{enabled:true,setupTimeframe:'5m',minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',overbought:75,oversold:25,dynamicEnabled:true,fixedTrail:5,shortMediumThreshold:80,shortExtremeThreshold:85,longMediumThreshold:20,longExtremeThreshold:15,trailMin:5,trailMed:8,trailMax:10,extremeValidityMinutes:15,cooldownMinutes:30,stopAtrBuffer:.35,trailingMode:'ATR',trailingAtr:2,timeStopHours:8,...profitPlans.MEAN_REVERSION},
+  TREND_PULLBACK:{enabled:true,setupTimeframe:'5m',minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',pullbackAtr:1.1,minVolumeRatio:.35,stopAtrBuffer:.25,trailingMode:'SWING',trailingAtr:2.5,timeStopHours:36,...profitPlans.TREND_PULLBACK},
+  BREAKOUT:{enabled:true,setupTimeframe:'5m',minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',maxCompression:1.2,minVolumeRatio:1.25,maxExtensionAtr:1,stopAtrBuffer:.35,trailingMode:'ATR',trailingAtr:2,timeStopHours:12,...profitPlans.BREAKOUT}
 };
 function localFeatures(candles,atr,now,duration){
-  const closed=candles.filter(c=>c.openTime+duration<=now),bars=closed.slice(-12);if(bars.length<12||!(atr>0))return null;
-  if(bars.some((c,i)=>i>0&&c.openTime!==bars[i-1].openTime+duration))return null;
-  const ranges=bars.map(c=>c.high-c.low),mean=a=>a.reduce((s,v)=>s+v,0)/a.length,prior=bars.slice(-6,-3),recent=bars.slice(-3);
-  const high=Math.max(...bars.map(c=>c.high)),low=Math.min(...bars.map(c=>c.low));
-  const travel=bars.slice(1).reduce((s,c,i)=>s+Math.abs(c.close-bars[i].close),0);
-  return {source:'PRIOR_12_CLOSED',bars:12,lastCloseAt:bars.at(-1).openTime+duration,
-    rangeLow:Math.min(...bars.map(c=>c.low)),rangeHigh:Math.max(...bars.map(c=>c.high)),
-    upperTouches:bars.filter(c=>c.high>=high-.2*atr).length,lowerTouches:bars.filter(c=>c.low<=low+.2*atr).length,
-    compression:mean(ranges.slice(-3))/Math.max(mean(ranges.slice(0,-3)),1e-12),efficiency:travel?Math.abs(bars.at(-1).close-bars[0].close)/travel:0,
-    swingLow:Math.min(...recent.map(c=>c.low)),swingHigh:Math.max(...recent.map(c=>c.high)),
-    higherLow:Math.min(...recent.map(c=>c.low))>Math.min(...prior.map(c=>c.low)),
-    lowerHigh:Math.max(...recent.map(c=>c.high))<Math.max(...prior.map(c=>c.high)),
-    impulseLongAtr:(Math.max(...bars.map(c=>c.high))-bars[0].close)/atr,
-    impulseShortAtr:(bars[0].close-Math.min(...bars.map(c=>c.low)))/atr};
+  return require('./intraday-setup').summary(candles,atr,now,duration);
 }
 function closedReversionRange(candles,atr,now){
   const bars=candles.filter(c=>c.openTime+900000<=now).slice(-8);
@@ -38,8 +25,7 @@ function closedReversionRange(candles,atr,now){
 function reversionRange(f){
   // Select by observed structure BEFORE RSI, target or cost evaluation. Never
   // switch ranges inside an armed candidate to repair its economics.
-  const range=f['15m']?.closedRange;
-  return range?.valid?range:{...f['5mClosed']?.local,rangeSource:'PRIOR_12_CLOSED_5M'};
+  return {...require('./intraday-setup').local(f),rangeSource:'PRIOR_16_CLOSED_5M'};
 }
 // One allocation authority for initial sizing, cost reservation and post-fill.
 function marginAllocation(p,portfolio,positionCount=portfolio.ownPositionCount){
@@ -56,65 +42,66 @@ function marginAllocation(p,portfolio,positionCount=portfolio.ownPositionCount){
 }
 function marginBudget(p,portfolio,positionCount){return marginAllocation(p,portfolio,positionCount).budget;}
 function qualityMultiplier(score,minimum){return Math.max(.4,Math.min(1,.4+.6*(score-minimum)/Math.max(1,85-minimum)));}
-function historicalRegime(f){const h=f['1h'],four=f['4h'];if(!h||!four)return {name:'UNCERTAIN',confidence:0,evidence:['Faltan timeframes de contexto.']};const bullish=h.ema20>h.ema50&&four.ema20>four.ema50&&h.ema20Slope>0&&four.ema20Slope>0;const bearish=h.ema20<h.ema50&&four.ema20<four.ema50&&h.ema20Slope<0&&four.ema20Slope<0;const highVol=h.atrPercentile>=85||h.atrPct>=5;const lowVol=h.atrPercentile<=20;let name='UNCERTAIN',confidence=40,evidence=[];if(bullish||bearish){name=bullish?'TREND_UP':'TREND_DOWN';confidence=Math.min(95,60+Math.round(Math.abs(h.ema20Slope)*15+Math.abs(four.ema20Slope)*10));evidence.push(`EMA 20/50 alineadas en 1h y 4h (${name==='TREND_UP'?'alcistas':'bajistas'}).`,'Pendiente EMA del contexto confirma dirección.');}else if(Math.abs(h.ema20Slope)<.25&&Math.abs(four.ema20Slope)<.5){name='RANGE';confidence=65;evidence.push('Pendientes EMA débiles en 1h y 4h; sin tendencia alineada.');}else evidence.push('Timeframes sin alineación suficiente; no se fuerza operación.');if(highVol)evidence.push('Volatilidad alta: ATR relativo o percentil elevado.');if(lowVol)evidence.push('Volatilidad baja: ATR en percentil bajo.');return {name,confidence,volatility:highVol?'HIGH_VOLATILITY':lowVol?'LOW_VOLATILITY':'NORMAL',evidence};}
 function classify(f){
-  const r=historicalRegime(f);
-  return {...r,regimeQuality:r.confidence,authority:MODEL,rangeContext:{valid:r.name==='RANGE',quality:r.confidence}};
+  const m=f?.['5m'],s=require('./intraday-setup').local(f),h=f?.['1h'];
+  const bullish=m?.ema20>m?.ema50&&m?.ema20Slope>0,bearish=m?.ema20<m?.ema50&&m?.ema20Slope<0;
+  const range=Boolean(s?.valid&&!(m?.atrExpansionRatio>require('./intraday-setup').rules.maxExpansion&&m?.directionalEfficiency>.6));
+  const name=bullish?'TREND_UP':bearish?'TREND_DOWN':range?'RANGE':'UNCERTAIN';
+  const confidence=bullish||bearish?Math.min(95,65+Math.abs(m.ema20Slope)*15):range?65:40;
+  const high=h?.atrPercentile>=85||h?.atrPct>=5,low=h?.atrPercentile<=20;
+  return {name,confidence,regimeQuality:confidence,authority:MODEL,operatingTimeframe:'5m',
+    volatility:high?'HIGH_VOLATILITY':low?'LOW_VOLATILITY':'NORMAL',
+    rangeContext:{valid:range,quality:range?65:0},consolidationContext:{valid:Boolean(s&&s.rangeHigh>s.rangeLow),quality:65},
+    evidence:['Dirección EMA20/50 y pendiente 5m; rango corroborado en 16 cierres 5m.','1h/15m sólo oposición fuerte; 4h informativo.']};
 }
-function context(f,p,direction){
-  if(!f?.['1h']||!f?.['4h'])return {valid:false,code:'LOCAL_CONTEXT_INCOMPLETE'};
-  const r=classify(f),wanted=direction==='LONG'?'TREND_UP':'TREND_DOWN';
-  return {valid:r.name===wanted,code:r.name===wanted?'PASS':'CONTEXT_DIRECTION_LOST'};
-}
-const meanReversionEligible=r=>r?.name==='RANGE';
+function context(f,p,direction){return require('./intraday-setup').opposition(f,direction);}
+const meanReversionEligible=r=>Boolean(r?.rangeContext?.valid);
 const regimeForOpportunity=r=>r;
 function createSignal(engine,symbol,selected,regime,f,market,p,now){
-  const strategy=selected.strategy,c=p.strategyPolicies[strategy],m=f['5m'],s=f['15m'];
-  if(!m||!s||![m.close,m.atr,s.atr].every(Number.isFinite)||!(m.close>0&&m.atr>0&&s.atr>0))return {reason:'FEATURES_INCOMPLETE'};
-  let direction=selected.direction,stop,target,quality,reasons,observation={},meanReversionEvidence,breakoutEvidence,exitTargetConstraint;
+  const setup=require('./intraday-setup'),strategy=selected.strategy,c=p.strategyPolicies[strategy],m=f['5m'],s=setup.local(f,now);
+  if(!m||!s||![m.close,m.atr,m.lastUpdated].every(Number.isFinite)||!(m.close>0&&m.atr>0)||m.lastUpdated>now||now-m.lastUpdated>60000)return {reason:'FEATURES_INCOMPLETE'};
+  let direction=selected.direction,stop,target,quality,reasons,observation={},meanReversionEvidence,breakoutEvidence,entryEvidence,exitTargetConstraint;
   if(strategy==='MEAN_REVERSION'){
     const state=engine.context(symbol),config={...c,maxExtremeTimeMs:c.extremeValidityMinutes*60000,allowLong:true,allowShort:true};
     const signal=state.evaluate({symbol,rsi:m.rsi},config,now);
     observation={transition:signal.transition,armed:signal.armed,expired:signal.expired,strategyState:state.snapshot(m.rsi,config,now)};
+    // Freeze the local box when the original RSI candidate arms. Updating the
+    // range after its trail would select geometry using later information.
+    if(signal.armed)state.intradayRange={...s};
     if(signal.action==='NONE')return {reason:signal.reason,...observation};
-    direction=signal.action;const long=direction==='LONG';
-    stop=long?Math.min(s.recentLow-s.atr*c.stopAtrBuffer,m.close-s.atr):Math.max(s.recentHigh+s.atr*c.stopAtrBuffer,m.close+s.atr);
+    direction=signal.action;const long=direction==='LONG',range=state.intradayRange;
+    if(!range?.valid||range.lastCloseAt>now)return {reason:'MR_ORIGINAL_RANGE_UNAVAILABLE',...observation};
+    if(!(m.close>range.rangeLow&&m.close<range.rangeHigh))return {reason:'MR_RANGE_INVALIDATED',...observation};
+    if((long?m.close>=(range.rangeHigh+range.rangeLow)/2:m.close<=(range.rangeHigh+range.rangeLow)/2))return {reason:'MR_RECOVERY_PAST_RANGE_MIDPOINT',...observation};
+    const opposition=context(f,p,direction);if(!opposition.valid)return {reason:opposition.code,...observation};
+    stop=(long?range.rangeLow:range.rangeHigh)+(long?-1:1)*m.atr*c.stopAtrBuffer;
     target=m.close+(long?1:-1)*c.targetR*Math.abs(m.close-stop);
-    exitTargetConstraint=require('./strategy-profit-plan').targetConstraint(f,direction,m.close,now);
-    if(exitTargetConstraint)target=long?Math.min(target,exitTargetConstraint.price):Math.max(target,exitTargetConstraint.price);
+    const boundary={price:long?range.rangeHigh:range.rangeLow,knownAt:range.lastCloseAt,observedAt:now,source:'FROZEN_LOCAL_RANGE',timeframe:'5m'};
+    const reference=require('./strategy-profit-plan').targetConstraint(f,direction,m.close,now);
+    exitTargetConstraint=reference&&(long?reference.price<boundary.price:reference.price>boundary.price)?reference:boundary;
+    target=long?Math.min(target,exitTargetConstraint.price):Math.max(target,exitTargetConstraint.price);
     quality={setup:82,structure:70,momentum:Math.min(100,60+signal.metadata.actualPullback*4)};
-    meanReversionEvidence={...signal.metadata,at:signal.metadata.signalAt};
-    reasons=['Rango compatible con reversi\u00f3n a la media.','Recuperaci\u00f3n del RSI desde su extremo observado.'];
+    meanReversionEvidence={...signal.metadata,at:signal.metadata.signalAt,rangeLow:range.rangeLow,rangeHigh:range.rangeHigh,rangeKnownAt:range.lastCloseAt};
+    entryEvidence={mode:'RSI_TRAIL',confirmationAt:now};
+    reasons=['Rango corroborado de 16 cierres 5m.','Recuperación dinámica RSI desde el extremo observado; sin segunda confirmación.'];
   }else if(strategy==='TREND_PULLBACK'){
-    const long=direction==='LONG',structure=long?s.close>s.recentLow&&(s.higherLow||s.close>s.ema50):s.close<s.recentHigh&&(s.lowerHigh||s.close<s.ema50);
-    const distance=Math.abs(s.close-s.ema20)/Math.max(s.atr,1e-12),recovery=long?m.close>m.ema20&&m.roc5>0&&m.rsi>=c.recoveryRsiLong:m.close<m.ema20&&m.roc5<0&&m.rsi<=c.recoveryRsiShort;
-    const missing=[];
-    if(!structure)missing.push('estructura 15m no preserva la tendencia');
-    if(!(distance<=c.pullbackAtr))missing.push('precio demasiado lejos de EMA20 15m');
-    if(!recovery)missing.push('momentum 5m a\u00fan no recuper\u00f3 direcci\u00f3n');
-    if(!(m.volumeRatio>=c.minVolumeRatio))missing.push('actividad de volumen insuficiente');
-    if(missing.length)return {reason:missing.join('; ')};
-    stop=long?Math.min(s.recentLow-s.atr*c.stopAtrBuffer,m.close-s.atr):Math.max(s.recentHigh+s.atr*c.stopAtrBuffer,m.close+s.atr);
-    target=m.close+(long?1:-1)*c.targetR*Math.abs(m.close-stop);
-    quality={setup:85,structure:88,momentum:75+Math.min(20,Math.abs(m.roc5)*10)};
-    reasons=['Tendencia 1h/4h alineada.','Precio pr\u00f3ximo a EMA20 15m y estructura preservada.','Momentum 5m recuperado.'];
+    const opposition=context(f,p,direction);if(!opposition.valid)return {reason:opposition.code};
+    const result=setup.pullback(engine,symbol,direction,f,c,now);if(result.reason)return result;
+    stop=result.stop;entryEvidence=result.evidence;
+    target=m.close+(direction==='LONG'?1:-1)*c.targetR*Math.abs(m.close-stop);
+    quality={setup:85,structure:88,momentum:75+Math.min(20,Math.abs(m.roc5||0)*10)};
+    reasons=['Tendencia y corrección 5m observadas.','Recuperación sostenida por un precio posterior real.'];
   }else{
-    const long=direction==='LONG',level=long?s.rangeHigh:s.rangeLow,extension=Math.abs(m.close-level)/Math.max(m.atr,1e-12),missing=[];
-    if(!(long?m.close>level:m.close<level))missing.push('sin ruptura del rango 15m');
-    if(!(s.compression<=c.maxCompression))missing.push('sin compresi\u00f3n suficiente');
-    if(!(m.volumeRatio>=c.minVolumeRatio))missing.push('volumen de ruptura insuficiente');
-    if(!(m.atrPct>=f['1h'].atrPct*.45))missing.push('sin expansi\u00f3n de volatilidad');
-    if(!(extension<=c.maxExtensionAtr))missing.push('ruptura demasiado extendida');
-    if(missing.length)return {reason:missing.join('; ')};
-    stop=level+(long?-1:1)*s.atr*c.stopAtrBuffer;
-    target=m.close+(long?1:-1)*c.targetR*Math.abs(m.close-stop);
-    breakoutEvidence={level,rangeHigh:s.rangeHigh,rangeLow:s.rangeLow,compression:s.compression,extensionAtr:extension,observedAt:now};
+    const result=setup.breakout(engine,symbol,f,c,now);if(result.reason)return result;
+    direction=result.direction;const opposition=context(f,p,direction);if(!opposition.valid)return {reason:opposition.code};
+    stop=result.stop;breakoutEvidence=result.evidence;entryEvidence=breakoutEvidence;
+    target=m.close+(direction==='LONG'?1:-1)*c.targetR*Math.abs(m.close-stop);
     quality={setup:88,structure:90,momentum:80,volatility:85};
-    reasons=['Ruptura del rango histórico 15m a favor del contexto.','Compresión, volumen y expansión válidos.'];
+    reasons=['Consolidación de 16 cierres 5m, excluida la vela de ruptura.','Ruptura directa o retest aceptado con participación temporalmente normalizada.'];
   }
   const op=require('./strategies').opportunity({symbol,strategy,direction,regime,features:f,market,entry:m.close,stop,target,quality,reasons,policy:p,now});
   if(!op)return {reason:'STRATEGIC_PLAN_INVALID',...observation};
-  Object.assign(op,{volatilityRegime:regime.volatility,referenceTarget:target,localSetup:{model:MODEL,strategyRevision:p.strategyRevision,sourceCommit:SOURCE_COMMIT,structureSource:'SEPTEMBER_15M'},meanReversionEvidence,breakoutEvidence,exitTargetConstraint,
+  Object.assign(op,{volatilityRegime:regime.volatility,referenceTarget:target,localSetup:{model:MODEL,strategyRevision:p.strategyRevision,sourceCommit:SOURCE_COMMIT,structureSource:'CLOSED_5M',entryTimeframe:'5m',confirmation:entryEvidence},meanReversionEvidence,breakoutEvidence,exitTargetConstraint,
     exitPolicy:{mode:'HARD_TARGET',targetR:c.targetR,hardStopRequired:true,hardTargetRole:'FINAL',partialRequired:c.partialAtR>0}});
   op.featuresSnapshot={...op.featuresSnapshot,volatilityRegime:regime.volatility,originalQualities:{...qualities(op),holdingHorizonHours:op.holdingHorizonHours},localSetup:op.localSetup,meanReversionEvidence,breakoutEvidence,exitTargetConstraint,exitPolicy:op.exitPolicy};
   return {opportunity:op,...observation};
@@ -126,17 +113,31 @@ function checks(op,regime,f,p,now,v){
   if(!m||!Number.isFinite(m.close)||!Number.isFinite(m.lastUpdated)||m.lastUpdated>now||now-m.lastUpdated>60000)reasons.push('FEATURES_INCOMPLETE');
   if(![op.timestamp,op.validUntil,op.stopPrice,op.referenceTarget].every(Number.isFinite)||!(op.stopPrice>0&&op.referenceTarget>0))reasons.push('STRATEGIC_PLAN_INVALID');
   if(op.timestamp>now||now>=op.validUntil)reasons.push('OPPORTUNITY_TTL_REACHED');
-  if(op.localSetup?.strategyRevision!==p.strategyRevision)reasons.push('STRATEGY_POLICY_UPDATE_REQUIRED');
+  if(op.localSetup?.strategyRevision!==p.strategyRevision||op.localSetup?.entryTimeframe!=='5m')reasons.push('STRATEGY_POLICY_UPDATE_REQUIRED');
   const selection=new (require('./selector'))().select({regime,features:f,policy:p}).find(x=>x.strategy===op.strategy);
-  if(regime.name!==op.regime||!selection?.eligible||(selection.direction&&selection.direction!==op.direction))reasons.push('REGIME_NO_LONGER_ELIGIBLE');
+  if(!selection?.eligible||(selection.direction&&selection.direction!==op.direction)||!context(f,p,op.direction).valid)reasons.push('REGIME_NO_LONGER_ELIGIBLE');
   if((m?.close-op.stopPrice)*sign<=0)reasons.push('SCALP_STOP_INVALIDATED');
   // A causally observed stop breach cannot be resurrected by a later quote.
   // This consumes existing cached observations, not a new confirmation/REST.
   const crossed=require('./micro-entry').closedCandles(f,op.timestamp,now,false,480000).some(c=>sign>0?c.low<=op.stopPrice:c.high>=op.stopPrice);
   if(crossed&&!reasons.includes('SCALP_STOP_INVALIDATED'))reasons.push('SCALP_STOP_INVALIDATED');
   if((op.referenceTarget-m?.close)*sign<=0)reasons.push('SCALP_TARGET_ALREADY_REACHED');
+  const evidence=op.localSetup?.confirmation,atr=m?.atr;
+  const milestone=op.strategy==='TREND_PULLBACK'?evidence?.recoveryAt:op.strategy==='BREAKOUT'?evidence?.breakAt:op.meanReversionEvidence?.enteredAt;
+  if(!evidence||![evidence.confirmationAt,milestone].every(Number.isFinite)||evidence.confirmationAt>op.timestamp||
+    !(evidence.confirmationAt>milestone)||m?.lastUpdated<evidence.confirmationAt||
+    op.strategy!=='MEAN_REVERSION'&&!(evidence.structureKnownAt<=milestone))reasons.push('SETUP_CONFIRMATION_INVALID');
+  if(op.strategy==='TREND_PULLBACK'&&evidence){
+    if((m?.close-evidence.extreme)*sign<=0)reasons.push('SCALP_RECOVERY_INVALIDATED');
+    else if((m?.close-evidence.extreme)*sign/atr>require('./intraday-setup').rules.maxRecoveryExtensionAtr||
+      (m?.close-evidence.recoveryPrice)*sign<0)reasons.push('INTRADAY_ENTRY_PRICE_OUTSIDE_WINDOW');
+  }
+  if(op.strategy==='BREAKOUT'&&evidence){
+    const extension=(m?.close-evidence.level)*sign/atr;
+    if(extension<require('./intraday-setup').rules.minBreakoutAtr||extension>p.strategyPolicies.BREAKOUT.maxExtensionAtr)reasons.push('INTRADAY_ENTRY_PRICE_OUTSIDE_WINDOW');
+  }
   const risk=(m?.close-op.stopPrice)*sign,rr=(op.referenceTarget-m?.close)*sign/risk;
-  return {valid:!reasons.length,reasons,rr,volume:v,viabilityEvidence:{at:now,strategy:op.strategy,sourceCommit:SOURCE_COMMIT,
+  return {valid:!reasons.length,reasons,transient:reasons.length>0&&reasons.every(code=>code==='INTRADAY_ENTRY_PRICE_OUTSIDE_WINDOW'),rr,volume:v,viabilityEvidence:{at:now,strategy:op.strategy,sourceCommit:SOURCE_COMMIT,
     rewardRisk:{grossRR:rr,entryReference:m?.close,stopPrice:op.stopPrice,targetPrice:op.referenceTarget,initialRiskPerUnit:risk,observedAt:now}}};
 }
 function qualities(op){return {setupQuality:op.setupQuality,structureQuality:op.structureQuality,momentumQuality:op.momentumQuality,volatilitySuitability:op.volatilitySuitability};}

@@ -9,8 +9,8 @@ function rangeCandidate(row) {
     row.selector?.some(item => item.strategy === 'MEAN_REVERSION' && item.eligible === true) &&
     ['5m','15m','1h','4h'].every(tf => Number.isFinite(row.features?.[tf]?.close) && row.features[tf].close > 0 &&
       Number.isFinite(row.features[tf].atr) && row.features[tf].atr > 0) &&
-    Number.isFinite(row.features['15m'].rangeLow) && Number.isFinite(row.features['15m'].rangeHigh) && row.features['15m'].rangeLow > 0 &&
-    row.features['15m'].rangeHigh > row.features['15m'].rangeLow;
+    Number.isFinite(row.features['5m'].local?.rangeLow) && Number.isFinite(row.features['5m'].local?.rangeHigh) && row.features['5m'].local.rangeLow > 0 &&
+    row.features['5m'].local.rangeHigh > row.features['5m'].local.rangeLow;
 }
 function universePriority(market) {
   const range = n(market.rangePct24h);

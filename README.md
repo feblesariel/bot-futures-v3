@@ -1,7 +1,7 @@
 # Trading Bot V3
 
 Bot de Binance USD-M Futures con **Trend Pullback, Mean Reversion y Breakout**.
-Una sola configuración operativa: señales recuperadas de septiembre y gestión
+Una sola configuración operativa: filosofía de septiembre adaptada a 5m y gestión
 de hasta tres horas. No hay frecuencia ni rentabilidad demostradas.
 
 ## 1. Arquitectura
@@ -42,7 +42,8 @@ Las credenciales Binance se administran mediante la aplicación, sin permisos de
 La policy guardada prevalece sobre defaults compatibles.
 Guardar Estrategias requiere STOPPED, autorización y ausencia de transiciones.
 No hay adopción automática durante PLAY, restart ni consultas GET.
-El plan común anterior requiere adopción explícita del nuevo plan por estrategia.
+La adaptación 5m y los planes de salida requieren adopción explícita en STOPPED.
+`setupTimeframe: '5m'` es fijo; las policies anteriores no se convierten al leerlas.
 Una revisión incompatible bloquea entradas hasta su actualización explícita.
 Las posiciones abiertas conservan su `policySnapshot` original.
 
@@ -67,18 +68,34 @@ No se usan precios futuros ni cierres históricos como fills ejecutables.
 
 ## 6. Estrategias actuales
 
-Detección recuperada de `c54c5d7b0117cb97e7cda32bd8d743147acf516b`, 28/09/2026.
-EMA20/50 y pendientes alineadas1h/4h definen TREND_UP/DOWN.
-Sin alineación, pendientes débiles permiten RANGE; el percentil ATR no lo veta.
-La gestión común de esta documentación sustituye objetivos y tiempos históricos.
+Filosofía recuperada de `c54c5d7b0117cb97e7cda32bd8d743147acf516b`, 28/09/2026,
+con autoridad operativa **5m**: EMA20/50 y pendiente definen dirección local.
+Estructura de16 cierres5m (80min), contiguos y anteriores a la vela actual.
+15m/1h sólo vetan oposición corroborada: EMA contraria, slope≥0,25% en contra,
+separación≥0,4ATR y eficiencia≥0,35 simultáneamente. 4h es informativo.
+No exige certificado1m adicional: cada estrategia tiene un disparador causal.
 
 | Estrategia | Setup y confirmación | SL técnico |
 | --- | --- | --- |
-| Pullback | Tendencia1h/4h; distancia EMA20 15m≤1,1ATR; estructura compatible; EMA/ROC/RSI5m recuperados; volumen≥0,35 | Swing15m±0,45ATR; distancia al menos1ATR15m |
-| Mean Reversion | RANGE; RSI14 75/25, reset/cruce nuevo y recuperación dinámica5/8/10 puntos | Swing15m±0,35ATR; distancia al menos1ATR15m |
-| Breakout | Ruptura de rango previo20 velas15m; compresión≤1; volumen≥1,25; ATR%5m≥0,45×ATR%1h; extensión≤1,8ATR5m | Nivel roto±0,60ATR15m |
+| Pullback | Tendencia5m; impulso≥0,8ATR; corrección0,30–1,20ATR; extremo a≤1,1ATR de EMA20; participación≥0,35 | Extremo real de corrección±0,25ATR5m |
+| Mean Reversion | Rango5m corroborado, RSI14 75/25 y trail5/8/10; entrada en mitad correspondiente del rango | Extremo del rango congelado±0,35ATR5m |
+| Breakout | 16 cierres5m; compresión≤1,20; participación≥1,25; extensión0,10–1ATR5m | Vela cerrada reciente del borde o retest real±0,35ATR5m |
 
-LONG/SHORT simétricos. Pullback usa RSI≥48 LONG o≤52 SHORT.
+LONG/SHORT simétricos. Pullback observa un giro cronológico y recuperación≥0,1ATR
+con cierre actual mejor que el último cerrado, seguida de otro precio observado que
+la sostenga; sin esperas artificiales. Persecución máxima0,8ATR desde el extremo.
+Breakout acepta ruptura directa o retest recuperado: precio posterior real y3s
+desde la ruptura, sin exigir ambas rutas ni otra vela5m. Un retest de al menos0,2ATR
+puede definir su invalidación; si es menor conserva la referencia cerrada original.
+La ruptura directa requiere una vela entre las últimas3 que toque el borde
+(tolerancia0,2ATR) y cuya invalidación diste≤1,5ATR del nivel. Si falta,
+espera retest: no utiliza automáticamente el extremo opuesto del rango.
+La participación usa volumen relativo dividido por fracción transcurrida; sólo con
+al menos60s de la vela en formación (o vela cerrada), evitando ratios inmaduros.
+MR requiere eficiencia≤0,40 y dos contactos por extremo, sin expansión local
+peligrosa (ATR/ATR previo>1,5 junto con eficiencia direccional>0,6).
+Congela rango al armar RSI; no elige otro para reparar costos. Su propio trail
+confirma; no exige1m, EMA/ROC recuperados ni neutralidad4h.
 MR usa RSI14 Wilder de 5m (incluye la vela en formación observada por WS).
 Requiere15 valores de precio para el indicador; el pipeline exige60 barras, hidrata120
 y conserva hasta200. Usa el historial disponible, sin duplicar la vela actual.
@@ -89,9 +106,9 @@ Trail SHORT: máximo observado <80→5, [80,85)→8, ≥85→10 puntos.
 Arma sólo tras salir y volver a entrar en 25/75; el extremo observado determina
 la recuperación, sin repetir señales. Candidato válido15min desde el cruce,
 sin renovar el reloj al profundizar el extremo. Restart exige reset/cruce nuevo.
-RANGE es clasificación de pendientes 1h/4h, no prueba de contactos de una caja.
+RANGE operativo se fundamenta en la caja local5m, no en pendientes1h/4h.
 MR no exige otro patrón de precio1m; el trail RSI es su confirmación vigente.
-No se añade certificado1m, retest obligatorio ni reconstrucción V8 del impulso.
+No se encadenan otras confirmaciones después del disparador propio.
 Opportunity conserva identidad, SL y TTL5min de fábrica; cooldown30min.
 Los setups publicados no renuevan TTL ni cambian invalidación para aprobar.
 
@@ -102,8 +119,8 @@ volatilidad, R:R, spread, funding y correlación. Learning limita su ajuste a±2
 Score no autoriza exceder Risk ni sustituye una señal válida.
 
 HIGH_VOLATILITY sigue visible: percentil ATR1h≥85 o ATR/precio1h≥5%.
-**La etiqueta sola no bloquea ninguna estrategia.** MR aún exige RANGE;
-Pullback y Breakout exigen dirección. No existe otro veto equivalente.
+**La etiqueta sola no bloquea ninguna estrategia.** MR exige rango local seguro,
+Pullback tendencia5m y Breakout dirección por el borde roto, también desde RANGE.
 Se guarda la etiqueta separada de rechazos estratégicos, económicos y financieros.
 
 Economics pondera ambos cierres según la estrategia: **1,35R /1,125R /1,625R brutos**
@@ -160,7 +177,8 @@ No se libera margen comprometido ni se resetean pérdidas/locks.
 
 Cantidades cuantizadas hacia abajo; BE sólo tras parcial confirmado, trailing apagado,
 y máximo180min desde el fill inicial en las tres estrategias.
-MR limita el TP al primer soporte/resistencia significativo ya corroborado en5m/15m.
+MR limita el TP al borde opuesto del rango local y al primer soporte/resistencia
+significativo ya corroborado en5m/15m, el que deje menor recorrido.
 Esa referencia queda congelada con el setup; no se mueve para reparar economics.
 Si impide el parcial0,75R o el beneficio neto positivo, el plan no se admite.
 
@@ -235,6 +253,7 @@ Los tests sustituyen DB/transportes y no envían órdenes reales.
 
 ```sh
 node --test backend/test/intraday-management.test.js
+node --test backend/test/intraday-5m.test.js backend/test/mean-reversion-rsi.test.js
 npm run docs:check
 git diff --check
 ```

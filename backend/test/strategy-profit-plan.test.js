@@ -37,8 +37,8 @@ for(const side of ['LONG','SHORT'])test(`${side}: an obstacle before the partial
 
 test('MR freezes only known corroborated references; later features cannot change the exit limit, including restore',()=>{
   const p=policy(),engine=new(service('strategies').StrategyEngine)();
-  const base={close:100,ema20:100,ema50:100,ema20Slope:0,atr:1,atrPct:1,atrPercentile:99,volumeRatio:2,rsi:50,recentLow:98,recentHigh:102};
-  const f=Object.fromEntries(['5m','15m','1h','4h'].map(k=>[k,{...base,lastUpdated:at}]));
+  const f=require('./fixtures/intraday-5m').features(at);
+  f['5m'].close=100;f['5m'].local.rangeLow=98;f['5m'].local.rangeHigh=104;
   f['15m'].structuralReferences=[{side:'RESISTANCE',price:102.5,knownAt:at-60000,source:'CORROBORATED_TURNS_FIRST_REFERENCE_V2',tests:2,timeframe:'15m'},
     {side:'RESISTANCE',price:100.2,knownAt:at+60000}];
   const tick=(rsi,now)=>{f['5m'].rsi=rsi;for(const frame of Object.values(f))frame.lastUpdated=now;return engine.detect('TESTUSDT',service('scalping').classify(f),f,{quoteVolume:1e9,liquidityProxy:1e9,spreadPct:.01,filters:exchange.filters},p,now);};

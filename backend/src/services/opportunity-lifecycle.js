@@ -23,7 +23,10 @@ function identity(context, op) {
 }
 function episodeStructure(op) {
   const f = op.featuresSnapshot || op.features || {}, trace = op.setupTrace || f.setupTrace;
-  if (op.strategy === 'TREND_PULLBACK') return { regime: op.regime, trend: trace?.trendDetectedAt, pullback: trace?.pullbackStartedAt };
+  if (op.strategy === 'TREND_PULLBACK') {
+    const setup=op.localSetup||f.localSetup,e=setup?.entryTimeframe==='5m'?setup.confirmation:null;
+    return e?{regime:op.regime,trend:e.peakAt,pullback:e.correctionAt,extreme:e.extreme}:{regime:op.regime,trend:trace?.trendDetectedAt,pullback:trace?.pullbackStartedAt};
+  }
   if (op.strategy === 'MEAN_REVERSION') return { regime: op.regime, candidate: (op.meanReversionEvidence || f.meanReversionEvidence)?.candidateId };
   const breakout = op.breakoutEvidence || f.breakoutEvidence;
   return { regime: op.regime, level: breakout?.level, rangeHigh: breakout?.rangeHigh, rangeLow: breakout?.rangeLow };
@@ -68,6 +71,7 @@ transientCodes.add('BREAKOUT_CLOSE_QUALITY_LOST');
 for(const code of ['BREAKOUT_OVEREXPANDED_RETEST_REQUIRED','KNOWN_CURRENT_5M_RANGE_UNAVAILABLE','MICRO_TRIGGER_NOT_CROSSED','MICRO_CANDLE_STALE_OR_MISSING'])transientCodes.add(code);
 const localTransientCodes=new Set(['SCALP_STOP_BELOW_FINANCIAL_MINIMUM','SCALP_CONTEXT_INCOMPLETE','SCALP_CONTEXT_STALE','SCALP_CLOSED_LOCAL_WINDOW_STALE','SCALP_GEOMETRY_INVALID','SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON','SCALP_TARGET_TOO_DISTANT','SCALP_PARTICIPATION_INSUFFICIENT','SCALP_RECOVERY_OR_EXTENSION_INVALID','SCALP_RANGE_EXTREME_LOST','SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID','SCALP_MICRO_QUALITY_OR_AGE','SCALP_REGIME_UNCERTAIN','MICRO_CONFIRMATION_MISSING','MICRO_STREAM_STALE','SCALP_FEE_ONLY_INSUFFICIENT']);
 localTransientCodes.add('STRUCTURAL_TARGET_OBSTRUCTED');localTransientCodes.add('PULLBACK_ENTRY_OUTSIDE_RECOVERY');
+localTransientCodes.add('INTRADAY_ENTRY_PRICE_OUTSIDE_WINDOW');
 for(const code of ['ENTRY_WINDOW_EMPTY','ENTRY_WINDOW_NET_INSUFFICIENT','ENTRY_WINDOW_INPUT_INVALID','ENTRY_WINDOW_COST_CONTEXT_MISSING','ENTRY_WINDOW_FINANCIAL_STOP_MAXIMUM','ENTRY_WINDOW_TARGET_PRICE_INVALID','ENTRY_WINDOW_TRIGGER_OUTSIDE'])localTransientCodes.add(code);
 function localTransient(reasons,op){
   return reasons.length>0&&reasons.every(code=>localTransientCodes.has(code)||transientCodes.has(code)||code==='SCALP_LOCAL_TREND_REQUIRED'||code==='SCALP_TRIGGER_PRICE_NOT_POST_CLOSE'||['SCALP_LOCAL_DIRECTION_INVALID','LOCAL_DIRECTION_INVALID'].includes(code)&&['BREAKOUT','TREND_PULLBACK'].includes(op?.strategy));

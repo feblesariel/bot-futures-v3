@@ -20,13 +20,13 @@ test('all three strategies expose identical stop/management fields and units, re
   for(const name of names){
     const p=factory.strategyPolicies[name];
     for(const [title,include] of Object.entries(sections()))assert.deepEqual(schema.strategyEntries(name,p,include).map(([k])=>k),expected[title]);
-    assert.equal(schema.strategyField('stopAtrBuffer',p.stopAtrBuffer,name).unit,'ATR15m');
+    assert.equal(schema.strategyField('stopAtrBuffer',p.stopAtrBuffer,name).unit,'ATR5m');
     assert.equal(schema.strategyField('stopAtrBuffer',p.stopAtrBuffer,name).readOnly,false);
     assert.equal(schema.strategyField('partialFraction',p.partialFraction,name).scale,100);
     assert.equal(schema.strategyField('maxHoldingMinutes',p.maxHoldingMinutes,name).unit,'min');
     assert.ok(!schema.strategyEntries(name,p).some(([k])=>['trailingAtr','timeStopHours','maxHoldingHours'].includes(k)));
   }
-  assert.deepEqual(names.map(n=>factory.strategyPolicies[n].stopAtrBuffer),[.35,.45,.6]);
+  assert.deepEqual(names.map(n=>factory.strategyPolicies[n].stopAtrBuffer),[.35,.25,.35]);
   assert.notEqual(schema.strategyStopCriteria.TREND_PULLBACK.value,schema.strategyStopCriteria.BREAKOUT.value);
 });
 test('read-only management matches backend equality validation; editable stop values survive the existing policy patch',()=>{

@@ -56,7 +56,7 @@ function mergePolicy(policy={}){
   const merged={...defaults,...policy,strategyModel:policy.strategyModel,strategyRevision:policy.strategyRevision,scoreWeights:SCORE_WEIGHTS,strategyPolicies:{}};
   for(const [name,value] of Object.entries(strategyDefaults)){
     const saved=policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{};
-    merged.strategyPolicies[name]=Object.fromEntries(Object.entries(value).map(([key,defaultValue])=>[key,Object.hasOwn(saved,key)?saved[key]:defaultValue]));
+    merged.strategyPolicies[name]=Object.fromEntries(Object.entries(value).map(([key,defaultValue])=>[key,key==='setupTimeframe'?saved[key]:Object.hasOwn(saved,key)?saved[key]:defaultValue]));
   }
   delete merged.strategyPolicies.MEAN_REVERSION.weakTrendAllowed;delete merged.correlationScorePenalty;
   merged.exitRules=merged.strategyPolicies;merged.algorithmContract=require('./algorithm-contract');merged.policyFingerprint=policyFingerprint(merged);return merged;

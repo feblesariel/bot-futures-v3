@@ -75,11 +75,11 @@ test('HIGH label neither vetoes trends nor prevents a neutral RANGE',()=>{
   const frame={ema20:101,ema50:100,ema20Slope:.1,atrPercentile:99,atrPct:6};
   const selector=new (service('selector'))();
   for(const sign of [1,-1]){
-    const h={...frame,ema20:100+sign,ema20Slope:sign*.1},r=scalp.classify({'1h':h,'4h':h});
+    const h={...frame,ema20:100+sign,ema20Slope:sign*.1},r=scalp.classify({...require('./fixtures/intraday-5m').features(Date.now(),'TREND_PULLBACK',sign>0?'LONG':'SHORT'), '1h':h});
     assert.equal(r.volatility,'HIGH_VOLATILITY');
     assert.equal(selector.select({regime:r,policy:policy()}).filter(x=>x.eligible).length,2);
   }
-  const h={...frame,ema20:100,ema50:100,ema20Slope:0},r=scalp.classify({'1h':h,'4h':h});
+  const h={...frame,ema20:100,ema50:100,ema20Slope:0},r=scalp.classify({...require('./fixtures/intraday-5m').features(Date.now()),'1h':h});
   assert.equal(r.name,'RANGE');assert.equal(r.volatility,'HIGH_VOLATILITY');
   assert.equal(selector.select({regime:r,policy:policy()}).find(x=>x.strategy==='MEAN_REVERSION').eligible,true);
 });
@@ -145,9 +145,11 @@ for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])test(`${mo
   assert.deepEqual(calls,[{reason:'TIME_STOP',fraction:1}]);assert.equal(position.remainingQuantity,5,'only confirmed execution may update exposure');
 });
 for(const strategy of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: HIGH detector reaches original confirmation without another veto`,()=>{
-  const now=Date.now(),sign=side==='LONG'?1:-1,base={close:100,ema20:100-sign*.5,ema50:100-sign,ema20Slope:sign*.1,atr:1,atrPct:1,atrPercentile:99,roc5:sign,rsi:side==='LONG'?55:45,volumeRatio:2,rangeHigh:99.5,rangeLow:100.5,recentLow:99,recentHigh:101,compression:.8,lastUpdated:now},f=Object.fromEntries(['5m','15m','1h','4h'].map(k=>[k,{...base}]));
-  const p=policy(),regime=scalp.classify(f),engine=new (service('strategies').StrategyEngine)();
-  const result=engine.detectDetailed('TESTUSDT',regime,f,{spreadPct:.01,quoteVolume:1e9,liquidityProxy:1e9,filters:exchange.filters},p,now);
+  const now=Date.now(),f=require('./fixtures/intraday-5m').features(now,strategy,side,true);
+  const p=policy(),engine=new (service('strategies').StrategyEngine)(),market={spreadPct:.01,quoteVolume:1e9,liquidityProxy:1e9,filters:exchange.filters};
+  engine.detectDetailed('TESTUSDT',scalp.classify(f),f,market,p,now);
+  require('./fixtures/intraday-5m').update(f,now+3001,side==='LONG'?.01:-.01);
+  const result=engine.detectDetailed('TESTUSDT',scalp.classify(f),f,market,p,now+3001);
   const op=result.opportunities.find(o=>o.strategy===strategy);assert.ok(op,JSON.stringify(result.outcomes));
   assert.equal(op.signalStage,'CONFIRMED');assert.equal(op.featuresSnapshot.volatilityRegime,'HIGH_VOLATILITY');
 });

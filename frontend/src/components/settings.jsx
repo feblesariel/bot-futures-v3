@@ -122,7 +122,7 @@ export function StrategyParameters({name,policy,defaults={},limits={},rsiLimits=
     {section==='Confirmación'&&<p className="muted">{strategyFlowHelp[name]}</p>}
     {section==='Stop y target'&&<p className="muted">TP parcial: {num(policy.partialFraction==null?null:policy.partialFraction*100)}% inicial a +{num(policy.partialAtR)}R; TP final del remanente a +{num(policy.targetR)}R. Economics evalúa ambos cierres y sus costos, con cantidades cuantizadas.</p>}
     <div className="form-grid">
-      {section==='Stop y target'&&criterion&&<FormField controlId={`${id}-stop`} label="Criterio del Stop Loss" unit="ATR15m" description={criterion.description}>
+      {section==='Stop y target'&&criterion&&<FormField controlId={`${id}-stop`} label="Criterio del Stop Loss" unit="ATR5m" description={criterion.description}>
         <output id={`${id}-stop`}>{criterion.value}</output>
       </FormField>}
       {strategyEntries(name,policy,include).map(([key,value])=>{
