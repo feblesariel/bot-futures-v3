@@ -4,6 +4,8 @@ const {projectPositionHistory}=service('position-history'),Exit=service('exit');
 const at=Date.UTC(2026,9,20,2,50,53,392);
 function position(side='LONG',strategy='TREND_PULLBACK'){
   const sign=side==='LONG'?1:-1,policy=currentPolicy();
+  // Existing positions keep the previously adopted common management snapshot.
+  for(const rules of Object.values(policy.strategyPolicies))Object.assign(rules,{targetR:1.25,partialFraction:.5});
   return {id:1,symbol:'TESTUSDT',mode:'PAPER',strategy,side,status:'OPEN_PROTECTED',managedByBot:true,
     entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*2.5,
     quantity:10,remainingQuantity:10,notional:1000,margin:500,leverage:2,initialRiskUsd:20,

@@ -310,7 +310,7 @@ class ExecutionService {
         {
           quantity:qty,remainingQuantity:qty,
           entryPrice: entry,
-          targetPrice:require('./live-orders').initialTarget(entry,op.stopPrice,op.direction,policy,op.strategy,position.exchangeSnapshot,op.targetCandidates[0]),
+          targetPrice:require('./live-orders').initialTarget(entry,op.stopPrice,op.direction,policy,op.strategy,position.exchangeSnapshot,op.targetCandidates[0],op.exitTargetConstraint??op.featuresSnapshot?.exitTargetConstraint),
           actualSlippagePct: fill.slippagePct,
           notional: entry * qty,
           margin: (entry * qty) / n(plan.leverage),
@@ -508,7 +508,7 @@ class ExecutionService {
         (exchange.filters || []).find((x) => x.filterType === "PRICE_FILTER")
           ?.tickSize || ".01",
       stop = quantize(op.stopPrice, tick, "round"),
-      target = quantize(require('./live-orders').initialTarget(actual,stop,op.direction,position.policySnapshot,op.strategy,exchange,op.targetCandidates[0]), tick, "round"),
+      target = quantize(require('./live-orders').initialTarget(actual,stop,op.direction,position.policySnapshot,op.strategy,exchange,op.targetCandidates[0],op.exitTargetConstraint??op.featuresSnapshot?.exitTargetConstraint), tick, "round"),
       checked = this.portfolio?.validatePostFill({
         ...riskContext,
         op: { ...op, stopPrice: stop, referenceTarget: target, targetCandidates: [target] },

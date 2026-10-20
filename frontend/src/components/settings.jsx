@@ -2,7 +2,7 @@ import {inputLimits,limitsText} from '../input-limits.mjs';
 import React, { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
 import { useApiResource, useTrading } from "../trading-context";
-import { futuresFields, strategyField, strategyEntries, strategySections, strategyFlowHelp, rootSections, generalFields, policyPatch } from "../settings-schema";
+import { futuresFields, strategyField, strategyEntries, strategySections, strategyFlowHelp, fixedStrategyFields, strategyStopCriteria, rootSections, generalFields, policyPatch } from "../settings-schema";
 import { num, bps, elapsed, money } from "../format";
 import {
   PageHeader,
@@ -114,6 +114,26 @@ export function PolicyField({
       )}
     </FormField>
   );
+}
+export function StrategyParameters({name,policy,defaults={},limits={},rsiLimits={},disabled=false,onChange}) {
+  const id=useId(),criterion=strategyStopCriteria[name];
+  return strategySections.map(([section,include])=><section className="strategy-parameter-section" key={section}>
+    <h3>{section}</h3>
+    {section==='Confirmación'&&<p className="muted">{strategyFlowHelp[name]}</p>}
+    {section==='Stop y target'&&<p className="muted">TP parcial: {num(policy.partialFraction==null?null:policy.partialFraction*100)}% inicial a +{num(policy.partialAtR)}R; TP final del remanente a +{num(policy.targetR)}R. Economics evalúa ambos cierres y sus costos, con cantidades cuantizadas.</p>}
+    <div className="form-grid">
+      {section==='Stop y target'&&criterion&&<FormField controlId={`${id}-stop`} label="Criterio del Stop Loss" unit="ATR15m" description={criterion.description}>
+        <output id={`${id}-stop`}>{criterion.value}</output>
+      </FormField>}
+      {strategyEntries(name,policy,include).map(([key,value])=>{
+        const meta=strategyField(key,value,name),fixed=fixedStrategyFields.has(key)&&typeof defaults[key]==='number';
+        return <PolicyField key={key} name={`strategyPolicies.${name}.${key}`} value={value}
+          set={v=>onChange(key,v)} defaults={defaults[key]} meta={meta}
+          limits={fixed?{min:defaults[key],max:defaults[key]}:{...limits[key],...(policy.maxHoldingMinutes&&key==='minPullbackDurationSeconds'?{min:0}:{}),...(name==='MEAN_REVERSION'?rsiLimits[key]:{})}}
+          values={policy} disabled={disabled||meta.readOnly}/>;
+      })}
+    </div>
+  </section>);
 }
 function Environment({ mode, onChange, disabled = false }) {
   return (
@@ -472,27 +492,9 @@ export function FuturesSettings({ connections }) {
               description={policy.enabled ? "Habilitada" : "Desactivada"}
               key={name}
             >
-              {strategySections.map(([section, include]) => <section className="strategy-parameter-section" key={section}><h3>{section}</h3>{section === "Confirmación" && <p className="muted">{strategyFlowHelp[name]}</p>}{name === "MEAN_REVERSION" && section === "Stop y target" && <p className="muted">Parcial del 50% inicial en +0,75R; TP final del remanente en +1,25R. Economics evalúa ambos cierres y sus costos, sin un mínimo geométrico adicional de 1,5R.</p>}<div className="form-grid">
-                {strategyEntries(name, policy, include)
-                  .map(([key, value]) => (
-                    <PolicyField
-                      key={`strategyPolicies.${name}.${key}`}
-                      name={`strategyPolicies.${name}.${key}`}
-                      value={value}
-                      set={(v) =>
-                        set("strategyPolicies", {
-                          ...draft.strategyPolicies,
-                          [name]: { ...policy, [key]: v },
-                        })
-                      }
-                      defaults={strategicDefaults.strategyPolicies[name][key]}
-                      meta={strategyField(key, value, name)}
-                      limits={{...c.strategyLimits?.[key],...(policy.maxHoldingMinutes&&key==="minPullbackDurationSeconds"?{min:0}:{}),...(name==="MEAN_REVERSION"?c.strategyRsiLimits?.[key]:{}),}}
-                      values={policy}
-                      disabled={disabled || strategyField(key, value, name).readOnly}
-                    />
-                  ))}
-              </div></section>)}
+              <StrategyParameters name={name} policy={policy} defaults={strategicDefaults.strategyPolicies[name]}
+                limits={c.strategyLimits} rsiLimits={c.strategyRsiLimits} disabled={disabled}
+                onChange={(key,value)=>set('strategyPolicies',{...draft.strategyPolicies,[name]:{...policy,[key]:value}})}/>
             </AdvancedSection>
           ))}
         </div>

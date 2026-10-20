@@ -50,7 +50,8 @@ function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
       if(typeof value!=='number'||!Number.isFinite(value)||(limit.min!=null&&value<limit.min)||(limit.max!=null&&value>limit.max)||(limit.exclusiveMinimum!=null&&value<=limit.exclusiveMinimum)||(limit.exclusiveMaximum!=null&&value>=limit.exclusiveMaximum))issue(name+'.'+field,'Invalid strategic parameter.');
     }
     if(c.confirmationMode!=='CURRENT_CONDITIONS'||c.exitMode!=='HARD_TARGET'||!['ATR','SWING'].includes(c.trailingMode))issue(name,'Use current 5m conditions, native final target and structural/ATR trailing.');
-    if(c.targetR!==1.25||c.partialAtR!==.75||c.partialFraction!==.5||c.maxHoldingMinutes!==180||c.strictHoldingLimit!==true||c.breakEvenAfterPartial!==true||c.breakEvenAtR!==.75||c.trailingAtR!==0)issue(name,'Required management: 50% at .75R, final 1.25R, confirmed partial BE, strict 180 minutes.');
+    const plan=require('./strategy-profit-plan').plans[name];
+    if(Object.keys(plan).some(key=>c[key]!==plan[key]))issue(name,'Required strategy exit plan: configured initial-R partial/final, confirmed partial BE, trailing disabled and strict 180 minutes.');
     if(!(c.targetR>c.partialAtR))issue(name+'.partialAtR','Partial must precede the final target.');
     if(name==='MEAN_REVERSION'&&!(0<=c.longExtremeThreshold&&c.longExtremeThreshold<c.longMediumThreshold&&
       c.longMediumThreshold<c.oversold&&c.oversold<c.overbought&&c.overbought<c.shortMediumThreshold&&

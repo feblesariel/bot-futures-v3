@@ -6,20 +6,21 @@ const policy=()=>currentPolicy({...service('risk-profiles').presets.AGGRESSIVE,a
 const exchange={tick:'0.0001',step:'0.001',filters:[{filterType:'PRICE_FILTER',tickSize:'0.0001'},{filterType:'LOT_SIZE',stepSize:'0.001',minQty:'0.001',maxQty:'100000'}],brackets:[{notionalFloor:0,notionalCap:1e7,initialLeverage:5,maintMarginRatio:.005}]};
 const port=(count=0)=>({mode:'LIVE',capital:300,riskBasis:300,botEquity:300,accountEquity:300,freeCapital:300-count*60,usedMargin:count*60,ownPositionCount:count,availableRisk:9,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},state:'NORMAL',multiplier:1,externalExposure:{count:0}});
 function opportunity(side='LONG',strategy='TREND_PULLBACK'){
-  const sign=side==='LONG'?1:-1;
-  return {id:'isolated',symbol:'TESTUSDT',direction:side,strategy,entryReference:100,stopPrice:100-sign*2,invalidationPrice:100-sign*2,targetCandidates:[100+sign*2.5],referenceTarget:100+sign*2.5,expectedRR:1.25,score:80,spreadPct:.01,quoteVolume:1e9,liquidity:1e9,volatility:1,funding:0,validUntil:Date.now()+60000,featuresSnapshot:{exchangeFilters:exchange.filters}};
+  const sign=side==='LONG'?1:-1,targetR=policy().strategyPolicies[strategy].targetR;
+  return {id:'isolated',symbol:'TESTUSDT',direction:side,strategy,entryReference:100,stopPrice:100-sign*2,invalidationPrice:100-sign*2,targetCandidates:[100+sign*2*targetR],referenceTarget:100+sign*2*targetR,expectedRR:targetR,score:80,spreadPct:.01,quoteVolume:1e9,liquidity:1e9,volatility:1,funding:0,validUntil:Date.now()+60000,featuresSnapshot:{exchangeFilters:exchange.filters}};
 }
 for(const strategy of Object.keys(scalp.overrides))for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: coherent weighted economics and PAPER/LIVE admission`,()=>{
   const p=policy(),op=opportunity(side,strategy),sign=side==='LONG'?1:-1;
+  const [fraction,targetR,weightedR]={TREND_PULLBACK:[.4,1.75,1.35],MEAN_REVERSION:[.5,1.5,1.125],BREAKOUT:[.3,2,1.625]}[strategy];
   for(const mode of ['PAPER','LIVE']){
     const e=fees.economicViability(op,p,{mode,quantity:10,fillPrice:100,exchange});
-    assert.equal(e.accepted,true,e.reason);assert.ok(Math.abs(e.evidence.grossRiskReward-1)<1e-10);
-    assert.equal(e.evidence.exitPlan.legs[0].quantity,5);assert.equal(e.evidence.exitPlan.legs[1].quantity,5);
-    assert.ok(e.evidence.netOutcomes.breakEvenWinRatePct>50);
+    assert.equal(e.accepted,true,e.reason);assert.ok(Math.abs(e.evidence.grossRiskReward-weightedR)<1e-10);
+    assert.equal(e.evidence.exitPlan.legs[0].quantity,10*fraction);assert.equal(e.evidence.exitPlan.legs[1].quantity,10*(1-fraction));
+    assert.ok(e.evidence.netOutcomes.breakEvenWinRatePct>0&&e.evidence.netOutcomes.breakEvenWinRatePct<100);
     assert.ok(e.evidence.exitPlan.partialThenOriginalStopNetR<-.125);
-    assert.ok(e.evidence.expectedNetTargetProfitUsd<20);
+    assert.ok(e.evidence.expectedNetTargetProfitUsd<20*weightedR);
     assert.equal(e.evidence.admissionCriterion.kind,'WEIGHTED_EXIT_PLAN_POSITIVE_NET');
-    assert.equal(orders.initialTarget(100,100-sign*2,side,p,strategy,exchange,999),100+sign*2.5);
+    assert.equal(orders.initialTarget(100,100-sign*2,side,p,strategy,exchange,999),100+sign*2*targetR);
     const risk=new PortfolioRiskEngine(),plan=risk.plan(op,p,port(),[],new Map(),{...exchange,mode});
     assert.equal(plan.accepted,true,plan.reason);assert.ok(plan.riskUsd<=3);
     const admission=risk.prepareAdmissionPlan(op,plan,p,port(),[],new Map(),{...exchange,mode});
@@ -35,7 +36,7 @@ test('quantity rounding and minimum residual are common to economics and executi
   const op=opportunity(),e=fees.economicViability(op,policy(),{quantity:.003,exchange,fillPrice:100});
   assert.equal(e.accepted,true);assert.equal(e.evidence.exitPlan.partialQuantity,.001);
   assert.ok(Math.abs(e.evidence.exitPlan.partialFraction-1/3)<1e-12);
-  assert.ok(Math.abs(e.evidence.grossRiskReward-(.75/3+1.25*2/3))<1e-9);
+  assert.ok(Math.abs(e.evidence.grossRiskReward-(.75/3+1.75*2/3))<1e-9);
   assert.equal(fees.economicViability(op,policy(),{quantity:.001,exchange}).reason,'ECONOMIC_PARTIAL_QUANTITY_INVALID');
   assert.equal(fees.economicViability({...op,featuresSnapshot:{exchangeFilters:[{filterType:'LOT_SIZE',minQty:100,stepSize:100}]}},policy()).accepted,true,'unit diagnosis must not quantize a fictitious size');
   assert.equal(orders.strategyPartialQuantity({quantity:10,remainingQuantity:8,exchangeSnapshot:exchange},.5).quantity,5);
@@ -43,7 +44,7 @@ test('quantity rounding and minimum residual are common to economics and executi
 for(const side of ['LONG','SHORT'])test(`${side}: target uses actual fill and economics matches quantized protection`,()=>{
   const p=policy(),op=opportunity(side),fill=side==='LONG'?100.08:99.92,sign=side==='LONG'?1:-1;
   const target=orders.initialTarget(fill,op.stopPrice,side,p,op.strategy,exchange,op.referenceTarget);
-  assert.ok(Math.abs((target-fill)*sign/Math.abs(fill-op.stopPrice)-1.25)<.0001);
+  assert.ok(Math.abs((target-fill)*sign/Math.abs(fill-op.stopPrice)-1.75)<.0001);
   assert.equal(fees.economicViability(op,p,{quantity:10,fillPrice:fill,exchange}).evidence.targetPrice,target);
   const old={...p,strategyRevision:'SEPTEMBER_RULES_C54C5D7'};
   assert.equal(orders.initialTarget(fill,op.stopPrice,side,old,op.strategy,exchange,op.referenceTarget),op.referenceTarget);
@@ -87,7 +88,7 @@ test('explicit adoption preserves recovered entry parameters and old snapshots',
   old.strategyPolicies.TREND_PULLBACK.targetR=2.2;old.strategyPolicies.TREND_PULLBACK.partialAtR=1.5;
   const saved=structuredClone(old),next=service('strategy-policy-update').updatedPolicy(old);
   assert.deepEqual(old,saved);assert.equal(next.strategyPolicies.TREND_PULLBACK.pullbackAtr,.95);
-  assert.equal(next.strategyPolicies.TREND_PULLBACK.targetR,1.25);assert.equal(next.strategyPolicies.TREND_PULLBACK.maxHoldingMinutes,180);
+  assert.equal(next.strategyPolicies.TREND_PULLBACK.targetR,1.75);assert.equal(next.strategyPolicies.TREND_PULLBACK.maxHoldingMinutes,180);
   assert.equal(fees.criterion(old,'TREND_PULLBACK').kind,'SEPTEMBER_GEOMETRIC_COST_AWARE');
   assert.equal(scalp.marginAllocation(old,port(3)).targetFraction,.3);
 });
@@ -102,37 +103,38 @@ for(const side of ['LONG','SHORT'])test(`${side}: clock survives restart/partial
   const buffer=fees.breakEvenBuffer(position);assert.ok(buffer>.12);assert.ok(Number.isFinite(buffer));
   assert.equal(service('stop-improvement').improvedStop({...position,currentStop:100+sign*buffer},100-sign*.01),null);
 });
-for(const side of ['LONG','SHORT'])test(`${side}: real PAPER close adapter applies one initial 50% partial and residual TP`,async()=>{
-  const p=policy(),sign=side==='LONG'?1:-1,now=Date.now(),position=row({id:101,symbol:'TESTUSDT',settlementAsset:'USDT',mode:'PAPER',managedByBot:true,status:'OPEN_PROTECTED',strategy:'BREAKOUT',side,entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*2.5,quantity:10,remainingQuantity:10,initialRiskUsd:20,plannedRiskUsd:20,margin:100,notional:1000,fees:.45,entryFee:.45,netPnl:-.45,grossPnl:0,funding:0,fundingState:{accountingStatus:'KNOWN'},openedAt:new Date(now-1000),thesis:{entryFilledAt:new Date(now-1000).toISOString()},policySnapshot:p,exchangeSnapshot:exchange,exitState:{stopUpdates:[]}});
+for(const strategy of Object.keys(scalp.overrides))for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: real PAPER close adapter applies one strategy partial and residual TP`,async()=>{
+  const p=policy(),rules=p.strategyPolicies[strategy],fraction=rules.partialFraction,remaining=10*(1-fraction),sign=side==='LONG'?1:-1,now=Date.now(),position=row({id:101,symbol:'TESTUSDT',settlementAsset:'USDT',mode:'PAPER',managedByBot:true,status:'OPEN_PROTECTED',strategy,side,entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*2*rules.targetR,quantity:10,remainingQuantity:10,initialRiskUsd:20,plannedRiskUsd:20,margin:100,notional:1000,fees:.45,entryFee:.45,netPnl:-.45,grossPnl:0,funding:0,fundingState:{accountingStatus:'KNOWN'},openedAt:new Date(now-1000),thesis:{entryFilledAt:new Date(now-1000).toISOString()},policySnapshot:p,exchangeSnapshot:exchange,exitState:{stopUpdates:[]}});
   const fills=[],created=[],bot=row({mode:'PAPER',state:'RUNNING',paperBalance:300});
   resetModels({Configuration:{findOne:async()=>bot},Position:{findByPk:async()=>position},Order:{create:async v=>{const o=row({id:created.length+1,...v});created.push(o);return o;},update:async()=>{}},Fill:{create:async v=>fills.push(v)}});
   const execution=new Execution(noNetwork,{add:async()=>{}},noNetwork);execution.paperTransaction=fn=>fn({LOCK:{UPDATE:'UPDATE'}});
-  assert.equal(await execution.closePaper(position,100+sign*1.5,'PARTIAL_TAKE_PROFIT',.5),true);
-  assert.equal(position.remainingQuantity,5);assert.equal(position.initialRiskUsd,20);assert.equal(position.partialTaken,true);
-  assert.equal(await execution.closePaper(position,100+sign*1.5,'PARTIAL_TAKE_PROFIT',.5),false);
+  assert.equal(await execution.closePaper(position,100+sign*1.5,'PARTIAL_TAKE_PROFIT',fraction),true);
+  assert.equal(position.remainingQuantity,remaining);assert.equal(position.initialRiskUsd,20);assert.equal(position.partialTaken,true);
+  assert.equal(await execution.closePaper(position,100+sign*1.5,'PARTIAL_TAKE_PROFIT',fraction),false);
   const restarted=new Execution(noNetwork,{add:async()=>{}},noNetwork);restarted.paperTransaction=execution.paperTransaction;
-  assert.equal(await restarted.closePaper(position,100+sign*1.6,'PARTIAL_TAKE_PROFIT',.5),false);
+  assert.equal(await restarted.closePaper(position,100+sign*1.6,'PARTIAL_TAKE_PROFIT',fraction),false);
   assert.equal(await restarted.closePaper(position,position.targetPrice,'TAKE_PROFIT',1),true);
-  assert.deepEqual(fills.map(f=>f.quantity),[5,5]);assert.equal(position.remainingQuantity,0);assert.equal(position.status,'CLOSED');
-  assert.ok(position.grossPnl<20);assert.ok(position.netPnl<position.grossPnl);assert.equal(created.length,2);
+  assert.deepEqual(fills.map(f=>f.quantity),[10*fraction,remaining]);assert.equal(position.remainingQuantity,0);assert.equal(position.status,'CLOSED');
+  assert.ok(position.grossPnl<20*(fraction*.75+(1-fraction)*rules.targetR));assert.ok(position.netPnl<position.grossPnl);assert.equal(created.length,2);
 });
-for(const side of ['LONG','SHORT'])test(`${side}: LIVE simulated transport confirms one 50% partial and recovers its intent`,async()=>{
-  const position=row({id:301,symbol:'TESTUSDT',mode:'LIVE',managedByBot:true,status:'OPEN_PROTECTED',strategy:'BREAKOUT',side,quantity:10,remainingQuantity:10,partialTaken:false,policySnapshot:policy(),thesis:{},exitState:{}}),durable=[];
+for(const strategy of Object.keys(scalp.overrides))for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: LIVE simulated transport confirms one strategy partial and recovers its intent`,async()=>{
+  const fraction=policy().strategyPolicies[strategy].partialFraction,q=10*fraction,remaining=10-q;
+  const position=row({id:301,symbol:'TESTUSDT',mode:'LIVE',managedByBot:true,status:'OPEN_PROTECTED',strategy,side,quantity:10,remainingQuantity:10,partialTaken:false,policySnapshot:policy(),thesis:{},exitState:{}}),durable=[];
   resetModels({Position:{findByPk:async()=>position},Order:{findAll:async()=>durable}});
   const execution=new Execution(noNetwork,{add:async()=>{}},noNetwork);let posts=0;
   execution.binance={exchange:async()=>exchange};
   execution.order=async(_position,kind,params,identity)=>{
-    assert.equal(kind,'PARTIAL');assert.equal(identity,'strategy-partial');assert.equal(params.reduceOnly,true);assert.equal(Number(params.quantity),5);posts++;
-    durable.push(row({kind:'PARTIAL',status:'FILLED',filledQuantity:5,exchangeOrderId:'simulated'}));
-    return {remote:{status:'FILLED',executedQty:5,orderId:'simulated'}};
+    assert.equal(kind,'PARTIAL');assert.equal(identity,'strategy-partial');assert.equal(params.reduceOnly,true);assert.equal(Number(params.quantity),q);posts++;
+    durable.push(row({kind:'PARTIAL',status:'FILLED',filledQuantity:q,exchangeOrderId:'simulated'}));
+    return {remote:{status:'FILLED',executedQty:q,orderId:'simulated'}};
   };
-  await execution.closeLiveFraction(position,.5,'PARTIAL_TAKE_PROFIT',.75);
-  assert.equal(position.remainingQuantity,5);assert.equal(position.exitState.breakEven.eligible,true);
-  assert.equal(await execution.closeLiveFraction(position,.5,'PARTIAL_TAKE_PROFIT',.75),false);
+  await execution.closeLiveFraction(position,fraction,'PARTIAL_TAKE_PROFIT',.75);
+  assert.equal(position.remainingQuantity,remaining);assert.equal(position.exitState.breakEven.eligible,true);
+  assert.equal(await execution.closeLiveFraction(position,fraction,'PARTIAL_TAKE_PROFIT',.75),false);
   position.status='OPEN_PROTECTED';position.partialTaken=false;position.remainingQuantity=10;
   const restarted=new Execution(noNetwork,{add:async()=>{}},noNetwork);restarted.binance=execution.binance;restarted.order=()=>assert.fail('durable filled partial must not be sent again');
-  await restarted.closeLiveFraction(position,.5,'PARTIAL_TAKE_PROFIT',.75);
-  assert.equal(position.remainingQuantity,5);assert.equal(posts,1);assert.equal(durable.length,1);
+  await restarted.closeLiveFraction(position,fraction,'PARTIAL_TAKE_PROFIT',.75);
+  assert.equal(position.remainingQuantity,remaining);assert.equal(posts,1);assert.equal(durable.length,1);
 });
 for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])test(`${mode} ${side}: TIME_STOP dispatches remaining close at exactly 180min`,async()=>{
   const now=Date.now(),sign=side==='LONG'?1:-1,p=policy(),position=row({id:201,symbol:'TESTUSDT',mode,managedByBot:true,status:'OPEN_PROTECTED',strategy:'BREAKOUT',side,entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*2.5,quantity:10,remainingQuantity:5,initialRiskUsd:20,partialTaken:true,openedAt:new Date(now-60000),thesis:{entryFilledAt:new Date(now-180*60000).toISOString()},policySnapshot:p,exitState:{breakEven:{applied:true}},highestPrice:100,lowestPrice:100});

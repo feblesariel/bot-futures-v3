@@ -42,6 +42,7 @@ Las credenciales Binance se administran mediante la aplicación, sin permisos de
 La policy guardada prevalece sobre defaults compatibles.
 Guardar Estrategias requiere STOPPED, autorización y ausencia de transiciones.
 No hay adopción automática durante PLAY, restart ni consultas GET.
+El plan común anterior requiere adopción explícita del nuevo plan por estrategia.
 Una revisión incompatible bloquea entradas hasta su actualización explícita.
 Las posiciones abiertas conservan su `policySnapshot` original.
 
@@ -105,7 +106,8 @@ HIGH_VOLATILITY sigue visible: percentil ATR1h≥85 o ATR/precio1h≥5%.
 Pullback y Breakout exigen dirección. No existe otro veto equivalente.
 Se guarda la etiqueta separada de rechazos estratégicos, económicos y financieros.
 
-Economics evalúa ambos cierres: 50% a0,75R + remanente a1,25R = **1R bruto**.
+Economics pondera ambos cierres según la estrategia: **1,35R /1,125R /1,625R brutos**
+en Pullback/MR/Breakout si se ejecutan ambos objetivos; no son expectancy.
 Incluye entrada adversa, fees, spread/slippage y cantidades cuantizadas.
 Exige beneficio favorable neto positivo y pérdida estimada al SL válida.
 No aplica un mínimo geométrico/neto oculto de1,5R al plan actual.
@@ -113,7 +115,9 @@ Ese campo permanece sólo para interpretar snapshots anteriores.
 Si parcial o remanente incumplen lotes mínimos, no se autoriza ese tamaño.
 
 Registra ganancia neta, pérdida neta al SL, W/L, equilibrio y sensibilidades,
-incluyendo parcial seguido del SL original o retorno a entrada.
+incluyendo parcial seguido del SL original, retorno a entrada o BE ajustado por costos.
+Funding: reserva débitos de la cotización/calendario conocidos hasta180min; si faltan,
+lo declara desconocido. No presume futuros créditos ni garantiza la tasa futura.
 W/L puede ser menor que uno: el escenario binario requiere más del50% de acierto.
 BE, time stops, gaps y funding cambian el resultado; esto no demuestra expectancy.
 
@@ -148,13 +152,17 @@ No se libera margen comprometido ni se resetean pérdidas/locks.
 
 ## 9. Parcial y TP final
 
-| Todas las estrategias | Valor |
-| --- | --- |
-| Parcial | +0,75R; 50% inicial, cuantizado hacia abajo |
-| TP final | +1,25R; toda la cantidad restante |
-| BE | Sólo después del parcial confirmado |
-| Trailing | Desactivado en este plan |
-| Permanencia máxima | 180min desde el fill inicial |
+| Estrategia | Parcial a +0,75R | TP final nominal | Remanente | Total bruto nominal |
+| --- | --- | --- | --- | --- |
+| Trend Pullback | 40% inicial | +1,75R | 60% | 1,35R |
+| Mean Reversion | 50% inicial | +1,50R | 50% | 1,125R |
+| Breakout | 30% inicial | +2R | 70% | 1,625R |
+
+Cantidades cuantizadas hacia abajo; BE sólo tras parcial confirmado, trailing apagado,
+y máximo180min desde el fill inicial en las tres estrategias.
+MR limita el TP al primer soporte/resistencia significativo ya corroborado en5m/15m.
+Esa referencia queda congelada con el setup; no se mueve para reparar economics.
+Si impide el parcial0,75R o el beneficio neto positivo, el plan no se admite.
 
 R usa entrada real y SL inicial, nunca cantidad residual ni stop movido.
 El TP se calcula una vez desde el fill inicial, sujeto a PRICE_FILTER.
@@ -167,7 +175,7 @@ Un salto directo al TP puede cerrar todo antes del parcial; no se inventa ese fi
 
 BE asigna fee de entrada al remanente y reserva fees/slippage de su salida.
 No garantiza neto cero con gaps/funding. Si está cruzado o no mejora, conserva el SL.
-Trailing desactivado: entre1R y1,25R no hay evidencia de utilidad suficiente.
+Trailing desactivado por contrato. BE del remanente no garantiza beneficio neto total.
 
 Se conserva reemplazo: **cancelar SL anterior, crear y confirmar el nuevo**.
 Existe una ventana sin SL; intents, recovery e incidentes gestionan los fallos.

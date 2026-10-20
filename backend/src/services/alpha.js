@@ -10,7 +10,7 @@ function observed(op,f,market,p,now){
  return {...op,entryReference:price,scoreExpectedRR:(op.referenceTarget-price)*sign/((price-op.stopPrice)*sign),expectedRR:(op.referenceTarget-price)*sign/((price-op.stopPrice)*sign),
   stopDistancePct:Math.abs(price-op.stopPrice)/price*100,volatility:m.atrPct,spreadPct:market.spreadPct,quoteVolume:market.quoteVolume,liquidity:market.liquidityProxy??market.quoteVolume,
   signalStage:'CONFIRMED',confirmation:{mode:'CURRENT_CONDITIONS',conditionValidSince:op.timestamp,confirmationAt:op.timestamp,requiredMs:0,observedAt:m.lastUpdated},
-  featuresSnapshot:{...f,volatilityRegime:op.volatilityRegime,originalQualities:{...qualities(op),holdingHorizonHours:op.holdingHorizonHours},exchangeFilters:market.filters||op.featuresSnapshot?.exchangeFilters||[],localSetup:op.localSetup,meanReversionEvidence:op.meanReversionEvidence,breakoutEvidence:op.breakoutEvidence,exitPolicy:op.exitPolicy,policyFingerprint:p.policyFingerprint},
+  featuresSnapshot:{...f,volatilityRegime:op.volatilityRegime,originalQualities:{...qualities(op),holdingHorizonHours:op.holdingHorizonHours},exchangeFilters:market.filters||op.featuresSnapshot?.exchangeFilters||[],localSetup:op.localSetup,meanReversionEvidence:op.meanReversionEvidence,breakoutEvidence:op.breakoutEvidence,exitTargetConstraint:op.exitTargetConstraint,exitPolicy:op.exitPolicy,policyFingerprint:p.policyFingerprint},
   revalidation:{at:now,source:'FRESH_PRICE_FROZEN_SEPTEMBER_PLAN'}};
 }
 function detect(engine,symbol,regime,f,market,rawPolicy,now){
@@ -50,7 +50,7 @@ function restore(record,now=Date.now()){
   createdAt:new Date(timestamp).toISOString(),timestamp,validUntil:until,entryReference:Number(record.entryReference),stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),targetCandidates:[Number(record.targetPrice)],referenceTarget:Number(record.targetPrice),
   holdingHorizonHours:f.originalQualities?.holdingHorizonHours,policyFingerprint:f.policyFingerprint,
   setupQuality:f.originalQualities?.setupQuality??70,structureQuality:f.originalQualities?.structureQuality??70,momentumQuality:f.originalQualities?.momentumQuality??70,volatilitySuitability:f.originalQualities?.volatilitySuitability??70,
-  featuresSnapshot:f,localSetup:setup,meanReversionEvidence:f.meanReversionEvidence,breakoutEvidence:f.breakoutEvidence,exitPolicy:f.exitPolicy,signalStage:'DETECTED',confirmation:{...f.signalConfirmation,confirmationAt:null},reasons:record.reasons?.items||[],risks:record.risks?.items||[],warnings:record.warnings?.items||[]};
+  featuresSnapshot:f,localSetup:setup,meanReversionEvidence:f.meanReversionEvidence,breakoutEvidence:f.breakoutEvidence,exitTargetConstraint:f.exitTargetConstraint,exitPolicy:f.exitPolicy,signalStage:'DETECTED',confirmation:{...f.signalConfirmation,confirmationAt:null},reasons:record.reasons?.items||[],risks:record.risks?.items||[],warnings:record.warnings?.items||[]};
 }
 function preview(engine,symbol,regime,f,policy){
  const s={...f['5mClosed'],...f['5mClosed']?.local},m=f['5m'],trace=engine.pullbackTrace.states.get(symbol),selections=engine.selectorResult(regime,f,policy);

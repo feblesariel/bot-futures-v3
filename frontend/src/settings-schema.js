@@ -321,16 +321,16 @@ const strategyMetadata = {
   cooldownMinutes: ["Espera RSI legacy", "Fallback legacy del estado RSI de cualquier estrategia. Comparte el cooldown del símbolo: protegido máximo 10 min; STOP_LOSS espera global, 20 min de fábrica.", "number", "min"],
   maxRangePositionLong: ["Posición máxima en rango LONG", "Máxima fracción (precio − mínimo) / amplitud para LONG. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
   minRangePositionShort: ["Posición mínima en rango SHORT", "Mínima fracción (precio − mínimo) / amplitud para SHORT. Se revalida antes del fill contra el rango congelado del extremo.", "number", "fracción del rango"],
-  stopAtrBuffer: ["Margen del Stop Loss", "Buffer ATR15m añadido al swing TP/MR o nivel roto BO. MR conserva además su distancia mínima canónica.", "number", "ATR15m"],
-  targetR: ["Objetivo de beneficio", "TP final de 1,25R respecto del riesgo inicial del fill; cierra toda la cantidad restante después del parcial del 50% en 0,75R.", "number", "R"],
+  stopAtrBuffer: ["Buffer estructural del Stop Loss", "Buffer ATR15m detrás del swing en Pullback/MR o del nivel roto en Breakout. Conserva la fórmula y el piso de distancia propios de cada estrategia.", "number", "ATR15m"],
+  targetR: ["TP final del remanente", "Objetivo respecto del riesgo geométrico inicial del fill. Cierra la cantidad restante después del TP parcial, sujeto a cuantización y ejecución.", "number", "R"],
   exitMode: ["Gestión de salida", "Objetivo fijo o target protector distante para PARTIAL_RUNNER. No cambia los niveles de parcial, BE o trailing.", "enum", "opción"],
   safetyTargetR: ["Objetivo de seguridad", "Target protector usado sólo en PARTIAL_RUNNER de TP/BO; no está activo con objetivo fijo.", "number", "R"],
-  partialAtR: ["Nivel de cierre parcial", "Movimiento favorable en R de precio requerido para habilitar el cierre parcial.", "number", "R"],
-  partialFraction: ["Porción del cierre parcial", "Porcentaje de cantidad cerrado al alcanzar el nivel parcial, sujeto a filtros de ejecución.", "number", "%"],
-  breakEvenAtR: ["Nivel para proteger la entrada", "Movimiento favorable en R de precio que habilita llevar el Stop a entrada segura, respetando la secuencia de gestión.", "number", "R"],
-  breakEvenAfterPartial: ["Break-even después del parcial", "Exige una reducción parcial confirmada antes de habilitar BE. Un intento pendiente o rechazado conserva el Stop anterior.", "boolean", "activado / desactivado"],
+  partialAtR: ["TP parcial", "Movimiento favorable respecto del riesgo geométrico inicial que habilita el cierre parcial. No garantiza el precio del fill.", "number", "R"],
+  partialFraction: ["Porción del TP parcial", "Porcentaje de la cantidad inicial que se cierra al alcanzar el parcial, sujeto a lotes y cuantización Binance.", "number", "%"],
+  breakEvenAtR: ["Nivel de break-even", "Referencia en R inicial para proteger la entrada; requiere además el parcial confirmado y contempla costos de salida.", "number", "R"],
+  breakEvenAfterPartial: ["Break-even después del parcial confirmado", "Una reducción parcial confirmada habilita evaluar BE. Un intento pendiente o rechazado conserva el Stop anterior; no implica que BE ya esté aplicado.", "boolean", "activado / desactivado"],
   trailingMode: ["Tipo de Stop dinámico", "SWING usa estructura 15m con buffer canónico; ATR usa el múltiplo configurado; R_BASED bloquea ganancias por escalones de R.", "enum", "opción"],
-  trailingAtR: ["Nivel para activar Stop dinámico", "Cero desactiva trailing en el plan actual; la protección del remanente se evalúa después del parcial confirmado.", "number", "R"],
+  trailingAtR: ["Activación del trailing", "Desactivado en el contrato actual (0R). El remanente conserva SL y la protección break-even posterior al parcial confirmado.", "number", "R"],
   trailingAtr: ["Distancia del Stop dinámico ATR", "Múltiplo ATR15m en gestión ATR; Pullback utiliza swing 15m. El stop sólo mejora.", "number", "ATR15m"],
   timeStopHours: ["Plazo de evaluación temporal", "Pasado este tiempo se cierra sólo si el R actual de precio es menor que 0,25; no es una duración máxima absoluta.", "number", "h"],
   maxHoldingHours: ["Permanencia máxima", "Pasado este plazo se solicita el cierre por el mecanismo habitual, incluso con beneficio. Cero desactiva este límite; depende de mercado fresco y ejecución confirmada.", "number", "h"],
@@ -365,18 +365,28 @@ export const strategyFlowHelp = {
   BREAKOUT: "Ruptura del rango previo 15m a favor de la tendencia, con compresión, volumen, expansión ATR y extensión limitada. Sin secuencia adicional de aceptación o retest.",
   MEAN_REVERSION: "RANGE habilita RSI14 5m: salida y nueva entrada en 25/75, extremo observado y recuperación dinámica de 5/8/10 puntos. Stop estructural 15m y gestión común de parcial y TP.",
 };
+// These fields are present in policy but equality-validated by the backend's
+// current operational contract. Display their real values without offering edits.
+export const fixedStrategyFields = new Set(['targetR','partialAtR','partialFraction','breakEvenAtR','breakEvenAfterPartial','trailingAtR','maxHoldingMinutes','strictHoldingLimit']);
+export const strategyStopCriteria = {
+  TREND_PULLBACK: {value:'Swing 15m con buffer y piso de 1 ATR15m',description:'LONG: mínimo reciente 15m menos buffer; SHORT: máximo reciente más buffer. El stop queda al menos a 1 ATR15m de la entrada.'},
+  MEAN_REVERSION: {value:'Extremo reciente 15m con buffer y piso de 1 ATR15m',description:'LONG: mínimo reciente 15m menos buffer; SHORT: máximo reciente más buffer. El stop queda al menos a 1 ATR15m de la entrada.'},
+  BREAKOUT: {value:'Nivel roto del rango 15m con buffer',description:'LONG: nivel de ruptura menos buffer ATR15m; SHORT: nivel de ruptura más buffer. No utiliza automáticamente el extremo opuesto del rango.'},
+};
+const managementOrder = ['stopAtrBuffer','targetR','partialAtR','partialFraction','breakEvenAfterPartial','breakEvenAtR','trailingAtR','maxHoldingMinutes'];
 export function strategyEntries(name, policy, include = () => true) {
   return Object.entries(policy)
-    .filter(([key])=>(!["strictHoldingLimit","timeStopHours","maxHoldingHours","stopAtrBuffer","minPullbackDepthAtr","pullbackAtr","viabilityCloseLocation","minBodyToRange","minCloseLocation","recoveryRsiLong","recoveryRsiShort","confirmationMode","exitMode","safetyTargetR","trailingMode","trailingTimeframe"].includes(key)&&!(policy.partialAtR===0&&['partialFraction','breakEvenAfterPartial'].includes(key))))
-    .filter(([key]) => !["requireStructuralSwing", "requireLocalMomentumAlignment", "requireUnambiguousStructure", "allowEma50StructureFallback", "confirmationSeconds", "cooldownMinutes"].includes(key) && !(name === "MEAN_REVERSION" && ["targetR", "safetyTargetR", "weakTrendAllowed"].includes(key)) && include(key))
-    .sort(([ka, a], [kb, b]) => ka === "enabled" ? -1 : kb === "enabled" ? 1 : Number(typeof b === "boolean") - Number(typeof a === "boolean"));
+    .filter(([key])=>(!["strictHoldingLimit","timeStopHours","maxHoldingHours","minPullbackDepthAtr","pullbackAtr","viabilityCloseLocation","minBodyToRange","minCloseLocation","recoveryRsiLong","recoveryRsiShort","confirmationMode","exitMode","safetyTargetR","trailingMode","trailingTimeframe"].includes(key)&&!(policy.partialAtR===0&&['partialFraction','breakEvenAfterPartial'].includes(key))&&!(policy.trailingAtR===0&&key==='trailingAtr')))
+    .filter(([key]) => !["requireStructuralSwing", "requireLocalMomentumAlignment", "requireUnambiguousStructure", "allowEma50StructureFallback", "confirmationSeconds", "cooldownMinutes", "weakTrendAllowed"].includes(key) && include(key))
+    .sort(([ka, a], [kb, b]) => ka === "enabled" ? -1 : kb === "enabled" ? 1 :
+      managementOrder.includes(ka)&&managementOrder.includes(kb) ? managementOrder.indexOf(ka)-managementOrder.indexOf(kb) : Number(typeof b === "boolean") - Number(typeof a === "boolean"));
 }
 export function strategyField(key, value, name) {
   const definition = strategyMetadata[key];
   if (!definition) return {label: `Parámetro no reconocido (${key})`, description: "Campo inesperado sin metadata verificada. No se puede editar desde esta pantalla.", unit: "—", type: typeof value, explicit: false, readOnly: true};
   const [label, description, type, baseUnit] = definition, unit=key==='trailingAtr'?'ATR15m':baseUnit;
-  return {...field(label, description, unit, "", "", key === "partialFraction" ? 100 : 1), type,
-    readOnly: ["requireStructuralSwing", "requireLocalMomentumAlignment", "requireUnambiguousStructure", "allowEma50StructureFallback", "confirmationSeconds", "cooldownMinutes"].includes(key)};
+  return {...field(label, description+(name==='MEAN_REVERSION'&&key==='targetR'?' En MR, una referencia estructural significativa conocida puede limitar el TP efectivo; economics evalúa ese precio, sin mover el stop.':'')+(fixedStrategyFields.has(key)?' Sólo lectura: valor fijado por el contrato operativo; Guardar cambios no lo modifica.':''), unit, "", "", key === "partialFraction" ? 100 : 1), type,
+    readOnly: fixedStrategyFields.has(key) || ["requireStructuralSwing", "requireLocalMomentumAlignment", "requireUnambiguousStructure", "allowEma50StructureFallback", "confirmationSeconds", "cooldownMinutes"].includes(key)};
 }
 export const rootSections = {
   risk: ["maxRiskPerTradePct", "maxTotalOpenRiskPct", "maxOpenPositions", "maxLeverage"],

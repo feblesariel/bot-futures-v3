@@ -5,11 +5,11 @@ const SOURCE_COMMIT='c54c5d7b0117cb97e7cda32bd8d743147acf516b';
 const n=value=>Number(value||0);
 const clamp=x=>Math.max(0,Math.min(100,Number(x)||0));
 const weights=Object.freeze({regime:14,setup:12,structure:12,momentum:10,volume:8,liquidity:9,volatility:8,rewardRisk:12,spread:7,funding:4,correlation:4});
-const management={targetR:1.25,partialAtR:.75,partialFraction:.5,breakEvenAtR:.75,breakEvenAfterPartial:true,trailingAtR:0,maxHoldingMinutes:180,strictHoldingLimit:true};
+const profitPlans=require('./strategy-profit-plan').plans;
 const overrides={
-  MEAN_REVERSION:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',overbought:75,oversold:25,dynamicEnabled:true,fixedTrail:5,shortMediumThreshold:80,shortExtremeThreshold:85,longMediumThreshold:20,longExtremeThreshold:15,trailMin:5,trailMed:8,trailMax:10,extremeValidityMinutes:15,cooldownMinutes:30,stopAtrBuffer:.35,targetR:2,partialAtR:1,partialFraction:.5,breakEvenAtR:1,trailingMode:'ATR',trailingAtR:2,trailingAtr:2,timeStopHours:8,...management},
-  TREND_PULLBACK:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',pullbackAtr:1.1,recoveryRsiLong:48,recoveryRsiShort:52,minVolumeRatio:.35,stopAtrBuffer:.45,targetR:2.2,partialAtR:1.5,partialFraction:.33,breakEvenAtR:1.5,trailingMode:'SWING',trailingAtR:2,trailingAtr:2.5,timeStopHours:36,...management},
-  BREAKOUT:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',maxCompression:1,minVolumeRatio:1.25,maxExtensionAtr:1.8,stopAtrBuffer:.6,targetR:2.3,partialAtR:1,partialFraction:.33,breakEvenAtR:1,trailingMode:'ATR',trailingAtR:1.5,trailingAtr:2,timeStopHours:12,...management}
+  MEAN_REVERSION:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',overbought:75,oversold:25,dynamicEnabled:true,fixedTrail:5,shortMediumThreshold:80,shortExtremeThreshold:85,longMediumThreshold:20,longExtremeThreshold:15,trailMin:5,trailMed:8,trailMax:10,extremeValidityMinutes:15,cooldownMinutes:30,stopAtrBuffer:.35,trailingMode:'ATR',trailingAtr:2,timeStopHours:8,...profitPlans.MEAN_REVERSION},
+  TREND_PULLBACK:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',pullbackAtr:1.1,recoveryRsiLong:48,recoveryRsiShort:52,minVolumeRatio:.35,stopAtrBuffer:.45,trailingMode:'SWING',trailingAtr:2.5,timeStopHours:36,...profitPlans.TREND_PULLBACK},
+  BREAKOUT:{enabled:true,minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',maxCompression:1,minVolumeRatio:1.25,maxExtensionAtr:1.8,stopAtrBuffer:.6,trailingMode:'ATR',trailingAtr:2,timeStopHours:12,...profitPlans.BREAKOUT}
 };
 function localFeatures(candles,atr,now,duration){
   const closed=candles.filter(c=>c.openTime+duration<=now),bars=closed.slice(-12);if(bars.length<12||!(atr>0))return null;
@@ -71,7 +71,7 @@ const regimeForOpportunity=r=>r;
 function createSignal(engine,symbol,selected,regime,f,market,p,now){
   const strategy=selected.strategy,c=p.strategyPolicies[strategy],m=f['5m'],s=f['15m'];
   if(!m||!s||![m.close,m.atr,s.atr].every(Number.isFinite)||!(m.close>0&&m.atr>0&&s.atr>0))return {reason:'FEATURES_INCOMPLETE'};
-  let direction=selected.direction,stop,target,quality,reasons,observation={},meanReversionEvidence,breakoutEvidence;
+  let direction=selected.direction,stop,target,quality,reasons,observation={},meanReversionEvidence,breakoutEvidence,exitTargetConstraint;
   if(strategy==='MEAN_REVERSION'){
     const state=engine.context(symbol),config={...c,maxExtremeTimeMs:c.extremeValidityMinutes*60000,allowLong:true,allowShort:true};
     const signal=state.evaluate({symbol,rsi:m.rsi},config,now);
@@ -80,6 +80,8 @@ function createSignal(engine,symbol,selected,regime,f,market,p,now){
     direction=signal.action;const long=direction==='LONG';
     stop=long?Math.min(s.recentLow-s.atr*c.stopAtrBuffer,m.close-s.atr):Math.max(s.recentHigh+s.atr*c.stopAtrBuffer,m.close+s.atr);
     target=m.close+(long?1:-1)*c.targetR*Math.abs(m.close-stop);
+    exitTargetConstraint=require('./strategy-profit-plan').targetConstraint(f,direction,m.close,now);
+    if(exitTargetConstraint)target=long?Math.min(target,exitTargetConstraint.price):Math.max(target,exitTargetConstraint.price);
     quality={setup:82,structure:70,momentum:Math.min(100,60+signal.metadata.actualPullback*4)};
     meanReversionEvidence={...signal.metadata,at:signal.metadata.signalAt};
     reasons=['Rango compatible con reversi\u00f3n a la media.','Recuperaci\u00f3n del RSI desde su extremo observado.'];
@@ -112,9 +114,9 @@ function createSignal(engine,symbol,selected,regime,f,market,p,now){
   }
   const op=require('./strategies').opportunity({symbol,strategy,direction,regime,features:f,market,entry:m.close,stop,target,quality,reasons,policy:p,now});
   if(!op)return {reason:'STRATEGIC_PLAN_INVALID',...observation};
-  Object.assign(op,{volatilityRegime:regime.volatility,referenceTarget:target,localSetup:{model:MODEL,strategyRevision:p.strategyRevision,sourceCommit:SOURCE_COMMIT,structureSource:'SEPTEMBER_15M'},meanReversionEvidence,breakoutEvidence,
+  Object.assign(op,{volatilityRegime:regime.volatility,referenceTarget:target,localSetup:{model:MODEL,strategyRevision:p.strategyRevision,sourceCommit:SOURCE_COMMIT,structureSource:'SEPTEMBER_15M'},meanReversionEvidence,breakoutEvidence,exitTargetConstraint,
     exitPolicy:{mode:'HARD_TARGET',targetR:c.targetR,hardStopRequired:true,hardTargetRole:'FINAL',partialRequired:c.partialAtR>0}});
-  op.featuresSnapshot={...op.featuresSnapshot,volatilityRegime:regime.volatility,originalQualities:{...qualities(op),holdingHorizonHours:op.holdingHorizonHours},localSetup:op.localSetup,meanReversionEvidence,breakoutEvidence,exitPolicy:op.exitPolicy};
+  op.featuresSnapshot={...op.featuresSnapshot,volatilityRegime:regime.volatility,originalQualities:{...qualities(op),holdingHorizonHours:op.holdingHorizonHours},localSetup:op.localSetup,meanReversionEvidence,breakoutEvidence,exitTargetConstraint,exitPolicy:op.exitPolicy};
   return {opportunity:op,...observation};
 }
 // Final checks preserve eligibility, frozen levels and fresh executable price;

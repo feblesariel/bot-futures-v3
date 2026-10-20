@@ -8,7 +8,8 @@ const transitioning = engine => Boolean(engine.starting || engine.startPromise |
   engine.scanPromise || engine.decidePromise || engine.maintenancePromise);
 function readiness(policy) {
   const complete = policy?.strategyModel === MODEL && policy?.strategyRevision===require('./live-fees').REVISION && strategicFields.every(key => policy[key] != null) &&
-    Object.entries(overrides).every(([name, fields]) => Object.keys(fields).every(key => Object.hasOwn(policy.strategyPolicies?.[name] || {}, key)));
+    Object.entries(overrides).every(([name, fields]) => Object.keys(fields).every(key => Object.hasOwn(policy.strategyPolicies?.[name] || {}, key))) &&
+    require('./strategy-profit-plan').matches(policy);
   return { ready: complete, updateRequired: !complete, code: complete ? null : 'STRATEGY_POLICY_UPDATE_REQUIRED',
     message: complete ? null : 'La configuración estratégica requiere actualización. Use STOP y confirme Guardar cambios en Estrategias antes de admitir nuevas entradas.' };
 }
@@ -20,10 +21,10 @@ function configuration(policy) {
   const factory = require('./policy').factoryPolicy();
   const local = policy?.strategyModel === MODEL && policy?.strategyRevision===require('./live-fees').REVISION;
   const recovered=policy?.strategyRevision==='SEPTEMBER_RULES_C54C5D7';
-  const managementFields=new Set(['targetR','partialAtR','partialFraction','breakEvenAtR','breakEvenAfterPartial','trailingAtR','maxHoldingMinutes','strictHoldingLimit']);
+  const managementFields=new Set(require('./strategy-profit-plan').fields),currentManagement=require('./strategy-profit-plan').matches(policy);
   const strategyPolicies = Object.fromEntries(Object.entries(factory.strategyPolicies).map(([name, defaults]) => [name,
     Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,
-      (local || key === 'enabled' || recovered&&!managementFields.has(key)) && policy?.strategyPolicies?.[name]?.[key] != null ? policy.strategyPolicies[name][key] : value]))]));
+      (local&&(!managementFields.has(key)||currentManagement) || key === 'enabled' || recovered&&!managementFields.has(key)) && policy?.strategyPolicies?.[name]?.[key] != null ? policy.strategyPolicies[name][key] : value]))]));
   return { strategyPolicies, minScore:(local||recovered)?policy.minScore:factory.minScore,
     opportunityTtlMinutes:(local||recovered)?policy.opportunityTtlMinutes:factory.opportunityTtlMinutes,
     symbolCooldownMinutes:(local||recovered)?policy.symbolCooldownMinutes:factory.symbolCooldownMinutes, marginReservePct: policy?.marginReservePct ?? factory.marginReservePct,

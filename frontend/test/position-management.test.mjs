@@ -15,9 +15,10 @@ const compiled=new Module(filename);compiled.filename=filename;compiled.paths=Mo
 const {AutomaticManagement}=compiled.exports;
 const at=Date.UTC(2026,9,20,2,50,53,392);
 function position(){
+  const snapshot=currentPolicy();for(const rules of Object.values(snapshot.strategyPolicies))Object.assign(rules,{targetR:1.25,partialFraction:.5});
   return {id:1,mode:'PAPER',symbol:'TESTUSDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,
     entryPrice:100,stopPrice:98,currentStop:98,targetPrice:102.5,quantity:10,remainingQuantity:10,leverage:1,
-    policySnapshot:currentPolicy(),partialTaken:false,openedAt:new Date(at+1000).toISOString(),
+    policySnapshot:snapshot,partialTaken:false,openedAt:new Date(at+1000).toISOString(),
     thesis:{entryFilledAt:new Date(at).toISOString()},exchangeSnapshot:{tick:'0.01',step:'0.1'},tickSize:'0.01',stepSize:'0.1',exitState:{stopUpdates:[]}};
 }
 function render(p,orders=[],fills=[]){

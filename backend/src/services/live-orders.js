@@ -32,13 +32,24 @@ function protectiveOrders(row,orders,position){
 }
 
 // Resolve the agreed R target once at the initial fill; never after a partial.
-function initialTarget(entry,stop,direction,policy,strategy,exchange={},fallback){
+function initialTarget(entry,stop,direction,policy,strategy,exchange={},fallback,constraint){
   if(policy?.strategyRevision!==require('./live-fees').REVISION)return Number(fallback);
   const sign=direction==='LONG'?1:-1,risk=(Number(entry)-Number(stop))*sign;
   if(!(risk>0))return NaN;
   const target=Number(entry)+sign*risk*Number(policy.strategyPolicies[strategy].targetR);
   const tick=exchange.tick||exchange.filters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize;
-  return tick?Number(require('./binance').quantize(target,tick,'round')):target;
+  let price=tick?Number(require('./binance').quantize(target,tick,'round')):target;
+  if(strategy==='MEAN_REVERSION'&&constraint){
+    if(!(Number.isFinite(constraint.price)&&constraint.price>0&&Number.isFinite(constraint.knownAt)&&Number.isFinite(constraint.observedAt)&&constraint.knownAt<=constraint.observedAt))return NaN;
+    if((price-constraint.price)*sign>0){
+      price=constraint.price;
+      if(tick){
+        const floor=Number(require('./binance').quantize(price,tick,'floor'));
+        price=sign>0||floor>=price?floor:Number(require('./binance').quantize(floor+Number(tick),tick,'round'));
+      }
+    }
+  }
+  return price;
 }
 // Quantities entering this handoff have already been lot-quantized. Normalize
 // Number's insignificant representation digits, then compare integer lot units
