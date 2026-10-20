@@ -18,26 +18,34 @@ function assertCurrent(policy) {
   const state = readiness(policy);
   if (!state.ready) throw fault(state.message, state.code);
 }
-function configuration(policy) {
-  const factory = require('./policy').factoryPolicy();
-  const local = policy?.strategyModel === MODEL && policy?.strategyRevision===require('./live-fees').REVISION;
-  const recovered=policy?.strategyRevision==='SEPTEMBER_RULES_C54C5D7';
-  const managementFields=new Set(require('./strategy-profit-plan').fields),currentManagement=require('./strategy-profit-plan').matches(policy);
-  // Explicit adoption only: a saved 15m buffer/extension must not silently
-  // acquire 5m units on restart. Preserve other user settings and all finances.
-  const timeframeChangedFields=new Set(['setupTimeframe','stopAtrBuffer','maxCompression','maxExtensionAtr']);
-  const breakoutEntryChanged=new Set(['maxExtensionAtr','minVolumeRatio']);
-  const historicalPullback=policy?.strategyPolicies?.TREND_PULLBACK?.recoveryRsiLong===48&&policy?.strategyPolicies?.TREND_PULLBACK?.recoveryRsiShort===52;
-  const strategyPolicies = Object.fromEntries(Object.entries(factory.strategyPolicies).map(([name, defaults]) => [name,
-    Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,
-      (!timeframeChangedFields.has(key)||policy?.strategyPolicies?.[name]?.setupTimeframe==='5m') &&
-      !(name==='BREAKOUT'&&breakoutEntryChanged.has(key)&&!historicalPullback) &&
-      !(name==='TREND_PULLBACK'&&['stopAtrBuffer','recoveryRsiLong','recoveryRsiShort'].includes(key)&&!historicalPullback) &&
-      (local&&(!managementFields.has(key)||currentManagement) || key === 'enabled' || recovered&&!managementFields.has(key)) && policy?.strategyPolicies?.[name]?.[key] != null ? policy.strategyPolicies[name][key] : value]))]));
-  return { strategyPolicies, minScore:(local||recovered)?policy.minScore:factory.minScore,
-    opportunityTtlMinutes:(local||recovered)?policy.opportunityTtlMinutes:factory.opportunityTtlMinutes,
-    symbolCooldownMinutes:(local||recovered)?policy.symbolCooldownMinutes:factory.symbolCooldownMinutes, marginReservePct: policy?.marginReservePct ?? factory.marginReservePct,
-    positionMarginTargetPct: policy?.positionMarginTargetPct ?? factory.positionMarginTargetPct };
+function configuration(policy={}) {
+ const factory=require('./policy').factoryPolicy();
+ const current=policy.strategyModel===MODEL&&policy.algorithmContract?.entryPlanConstruction===require('./algorithm-contract').entryPlanConstruction;
+ const previousDefaults={TREND_PULLBACK:[.4,1.75],MEAN_REVERSION:[.5,1.5],BREAKOUT:[.3,2]};
+ const strategyPolicies=Object.fromEntries(Object.entries(factory.strategyPolicies).map(([name,defaults])=>{
+  const saved=policy.strategyPolicies?.[name]||{},rules={...defaults};
+  if(current)Object.assign(rules,saved);
+  else {
+   if(typeof saved.enabled==='boolean')rules.enabled=saved.enabled;
+   rules.minScore=saved.minScore??policy.minScore??defaults.minScore;
+   const compatibleRsi=['overbought','oversold','dynamicEnabled','fixedTrail','shortMediumThreshold','shortExtremeThreshold','longMediumThreshold','longExtremeThreshold','trailMin','trailMed','trailMax','extremeValidityMinutes','cooldownMinutes'];
+   const compatiblePullback=policy.algorithmContract?.trendPullbackTriggerModel==='SEPTEMBER_1H_4H_15M_EMA_STRUCTURE_5M_RSI48_52_ROC';
+   const compatible=name==='MEAN_REVERSION'?compatibleRsi:name==='TREND_PULLBACK'&&compatiblePullback?
+     ['pullbackAtr','recoveryRsiLong','recoveryRsiShort','minVolumeRatio','stopAtrBuffer']:[];
+   for(const key of compatible)if(saved[key]!=null)rules[key]=saved[key];
+   const known=previousDefaults[name];
+   const oldFactory=saved.partialAtR===.75&&saved.partialFraction===known[0]&&saved.targetR===known[1];
+   // Preview only: custom goals survive adoption; known fixed goals get 35/65.
+   if(!oldFactory&&saved.partialAtR!=null&&saved.partialFraction!=null&&saved.targetR!=null){
+    for(const k of ['partialAtR','partialFraction','targetR','breakEvenAtR','breakEvenStopR','breakEvenEnabled'])if(saved[k]!=null)rules[k]=saved[k];
+    rules.remainingFraction=saved.remainingFraction??Number((1-rules.partialFraction).toFixed(12));
+    rules.breakEvenEnabled=saved.breakEvenEnabled??Number(saved.breakEvenAtR)>0;
+    if(!(rules.breakEvenAtR>0))rules.breakEvenAtR=rules.partialAtR;
+   }
+  }
+  return [name,rules];
+ }));
+ return {strategyPolicies,...Object.fromEntries(strategicFields.filter(k=>k!=='strategyPolicies').map(k=>[k,policy[k]??factory[k]]))};
 }
 function updatedPolicy(previous, patch = {}) {
   for (const key of Object.keys(patch)) if (!strategicFields.includes(key))
@@ -48,7 +56,9 @@ function updatedPolicy(previous, patch = {}) {
         Object.keys(rules).some(key => !Object.hasOwn(strategyDefaults[name], key)))
       throw fault('La configuración contiene parámetros estratégicos obsoletos o desconocidos.', 'INVALID_STRATEGY_FIELDS');
   }
-  const policy = mergePolicy({ ...previous, ...configuration(previous), ...patch, strategyModel: MODEL,strategyRevision:require('./live-fees').REVISION });
+  const preview=configuration(previous);
+  const strategyPolicies=Object.fromEntries(Object.entries(preview.strategyPolicies).map(([name,rules])=>[name,{...rules,...patch.strategyPolicies?.[name]}]));
+  const policy = mergePolicy({ ...previous, ...preview, ...patch, strategyPolicies, strategyModel: MODEL,strategyRevision:require('./live-fees').REVISION });
   require('./policy-validation').validateRiskPolicy(policy, { allowUnallocatedCapital: true });
   assertCurrent(policy);
   return policy;

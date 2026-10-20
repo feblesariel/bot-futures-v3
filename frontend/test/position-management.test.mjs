@@ -15,7 +15,7 @@ const compiled=new Module(filename);compiled.filename=filename;compiled.paths=Mo
 const {AutomaticManagement}=compiled.exports;
 const at=Date.UTC(2026,9,20,2,50,53,392);
 function position(){
-  const snapshot=currentPolicy();for(const rules of Object.values(snapshot.strategyPolicies))Object.assign(rules,{targetR:1.25,partialFraction:.5});
+  const snapshot=currentPolicy();for(const rules of Object.values(snapshot.strategyPolicies))Object.assign(rules,{targetR:1.25,partialFraction:.5,remainingFraction:.5});
   return {id:1,mode:'PAPER',symbol:'TESTUSDT',strategy:'TREND_PULLBACK',side:'LONG',status:'OPEN_PROTECTED',managedByBot:true,
     entryPrice:100,stopPrice:98,currentStop:98,targetPrice:102.5,quantity:10,remainingQuantity:10,leverage:1,
     policySnapshot:snapshot,partialTaken:false,openedAt:new Date(at+1000).toISOString(),
@@ -48,7 +48,7 @@ test('confirmed partial refreshes residual and BE remains pending until the prot
 test('modal preserves the backend in-flight partial state without promoting it to a completed partial or active BE',()=>{
   const p=position();p.exitState.breakEven={eligible:true};
   const {html,response}=render(p,[{id:2,kind:'PARTIAL',status:'PARTIALLY_FILLED',filledQuantity:2}]);
-  assert.equal(response.managementState.partial.state,'ACTIVE');assert.ok(html.includes('En ejecución · +0,75R'));
+  assert.equal(response.managementState.partial.state,'PARTIAL');assert.ok(html.includes('Parcial · +0,75R'));
   assert.ok(html.includes('Pendiente de parcial'));assert.ok(!html.includes('Pendiente de aplicar'));
 });
 test('closed final TP shows executed residual and time stop distinguishes an actual timed close',()=>{
@@ -64,11 +64,11 @@ test('missing snapshot does not create management defaults or a fabricated BE st
   assert.ok(!html.includes('+0,75R'));assert.ok(!html.includes('180 min'));assert.ok(!html.includes('Desactivado'));
 });
 
-for(const [strategy,fraction,r]of [['TREND_PULLBACK',.4,1.75],['MEAN_REVERSION',.5,1.5],['BREAKOUT',.3,2]])test(`${strategy}: compact summary displays the effective differentiated plan without quantity clutter`,()=>{
+for(const [strategy,fraction,r]of [['TREND_PULLBACK',.35,1.25],['MEAN_REVERSION',.35,1.25],['BREAKOUT',.35,1.25]])test(`${strategy}: compact summary displays the effective differentiated plan without quantity clutter`,()=>{
   const p=position();p.strategy=strategy;p.policySnapshot=currentPolicy();p.targetPrice=100+2*r;
   const {html,response}=render(p);
   assert.ok(html.includes(`Pendiente · +0,75R · ${fraction*100}%`));assert.ok(html.includes(`Pendiente · +${String(r).replace('.',',')}R`));
-  assert.doesNotMatch(html,/Remanente|previstos|Tras parcial|inicial|nominal/);
+  assert.doesNotMatch(html,/previstos|Tras parcial|nominal/);
   assert.equal(response.managementState.target.remainingQuantity,10,'the API quantities are preserved');
 });
 
@@ -94,4 +94,18 @@ test('existing stop replacement failure is not simplified into a pending BE',()=
   p.thesis.stopReplacement={reason:'BREAK_EVEN',state:'MANUAL_REVIEW_REQUIRED',errorCode:'SAFETY_CLOSE_FAILED'};
   const {html}=render(p,[{id:2,kind:'PARTIAL',status:'FILLED',filledQuantity:5}]);
   assert.ok(html.includes('Fallido · revisar protección'));assert.ok(html.includes('SAFETY_CLOSE_FAILED'));assert.ok(!html.includes('Pendiente de parcial'));
+});
+
+for(const mode of ['PAPER','LIVE'])for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const closed of [false,true])test(mode+' '+strategy+' '+(closed?'closed':'open')+': modal uses its own 35/65 snapshot and real protection state',()=>{
+ const p=position();p.mode=mode;p.strategy=strategy;p.policySnapshot=currentPolicy();p.targetPrice=102.5;
+ const orders=[{id:1,kind:'SL',status:closed?'CANCELED':mode==='PAPER'?'ACTIVE':'NEW',stopPrice:98}];
+ if(closed){p.status='CLOSED';p.closeReason='TAKE_PROFIT';p.remainingQuantity=0;p.partialTaken=true;p.closedAt=new Date(at+30000).toISOString();orders.push({id:2,kind:'PARTIAL',status:'FILLED',filledQuantity:3.5},{id:3,kind:'TP',status:'FILLED',filledQuantity:6.5,stopPrice:102.5});}
+ const before=structuredClone(p),{html,response}=render(p,orders);assert.ok(html.includes('35%'));assert.ok(html.includes('65%'));assert.equal(response.managementState.target.triggerR,1.25);assert.equal(response.managementState.stop.state,closed?'CLOSED':'PROTECTED');assert.deepEqual(p,before);
+});
+
+test('cancelled and rejected native orders remain explicit in the modal',()=>{
+ for(const [status,state]of [['CANCELED','CANCELED'],['REJECTED','FAILED']]){
+  const p=position(),{response,html}=render(p,[{id:1,kind:'SL',status,stopPrice:98},{id:2,kind:'PARTIAL',status,filledQuantity:0},{id:3,kind:'TP',status,filledQuantity:0,stopPrice:102.5}]);
+  assert.equal(response.managementState.partial.state,state);assert.equal(response.managementState.target.state,state);assert.equal(response.managementState.stop.state,state);assert.ok(html.includes(state==='FAILED'?'Fallido':'Cancelado'));assert.ok(!html.includes('En ejecucion'));
+ }
 });

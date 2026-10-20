@@ -43,7 +43,9 @@ function breakEvenBuffer(position) {
     const context=position.thesis?.opportunity||{};
     const reserve=require('./paper-costs').exitSlippageReserve({...context,referenceTarget:entry,direction:position.side},position.policySnapshot,1,Date.now());
     const exitRate=estimated/100+reserve.ratePct/100,sign=position.side==='LONG'?1:-1;
-    return (allocatedFee+entry*exitRate)/(1-sign*exitRate);
+    const protectionR=Number(position.policySnapshot?.strategyPolicies?.[position.strategy]?.breakEvenStopR??0);
+    const initialUnit=Math.abs(entry-Number(position.stopPrice));
+    return (allocatedFee+entry*exitRate)/(1-sign*exitRate) + (protectionR>0?protectionR*initialUnit:0);
   }
   return position.entryFee != null && Number.isFinite(knownEntry) && knownEntry >= 0
     ? knownEntry/quantity + entry*estimated/100
@@ -116,8 +118,10 @@ function economicViability(op, policy, {mode='LIVE',quantity=1,liquidity,feeEsti
       partialThenBreakEvenGrossR:fraction*Number(rules.partialAtR||0),partialThenEntryNetR:(fraction*Number(rules.partialAtR||0)*initialRiskUsd-expectedEntryFeeUsd-(partialPrice*fraction+entry*(1-fraction))*qty*n(fee.ratePct)/100-(exitLegs.find(leg=>leg.kind==='PARTIAL')?.slippage.value||0)-entryExitReserve-funding.value)/initialRiskUsd,
       partialThenOriginalStopNetR:(fraction*Number(rules.partialAtR||0)*initialRiskUsd-(1-fraction)*initialRiskUsd-expectedEntryFeeUsd-(partialPrice*fraction+stop*(1-fraction))*qty*n(fee.ratePct)/100-(exitLegs.find(leg=>leg.kind==='PARTIAL')?.slippage.value||0)-(1-fraction)*stopReserve-funding.value)/initialRiskUsd,
       alternativeScenario:'PARTIAL_THEN_EXIT_AT_ENTRY_NOT_GUARANTEED_BREAK_EVEN_FILL',stopChanges:'NO_FILL_FEE_UNTIL_EXECUTED',slippageAllocation:'PER_LEG_PRICE_AND_QUANTITY',funding:funding.status};
-    if(fraction>0&&qty>0&&initialRiskUsd>0){
-      const buffer=breakEvenBuffer({entryPrice:entry,quantity:qty,remainingQuantity:qty*(1-fraction),entryFee:expectedEntryFeeUsd,side:op.direction,policySnapshot:policy,thesis:{opportunity:op,liveFeeEstimate:fee}});
+    evidence.exitPlan.breakEvenEnabled=rules.breakEvenEnabled!==false;
+    evidence.exitPlan.breakEvenStopR=Number(rules.breakEvenStopR??0);
+    if(fraction>0&&qty>0&&initialRiskUsd>0&&rules.breakEvenEnabled!==false){
+      const buffer=breakEvenBuffer({strategy:op.strategy,stopPrice:stop,entryPrice:entry,quantity:qty,remainingQuantity:qty*(1-fraction),entryFee:expectedEntryFeeUsd,side:op.direction,policySnapshot:policy,thesis:{opportunity:op,liveFeeEstimate:fee}});
       if(buffer!=null){
         const raw=entry+sign*buffer,tick=contract.tick||contract.filters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize;
         const be=tick?Number(require('./binance').quantize(raw,tick,'round')):raw,q=qty*(1-fraction);

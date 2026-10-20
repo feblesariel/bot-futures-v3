@@ -9,8 +9,8 @@ function rangeCandidate(row) {
     row.selector?.some(item => item.strategy === 'MEAN_REVERSION' && item.eligible === true) &&
     ['5m','15m','1h','4h'].every(tf => Number.isFinite(row.features?.[tf]?.close) && row.features[tf].close > 0 &&
       Number.isFinite(row.features[tf].atr) && row.features[tf].atr > 0) &&
-    Number.isFinite(row.features['5m'].local?.rangeLow) && Number.isFinite(row.features['5m'].local?.rangeHigh) && row.features['5m'].local.rangeLow > 0 &&
-    row.features['5m'].local.rangeHigh > row.features['5m'].local.rangeLow;
+    Number.isFinite(row.features['15m']?.rangeLow) && Number.isFinite(row.features['15m']?.rangeHigh) && row.features['15m'].rangeLow > 0 &&
+    row.features['15m'].rangeHigh > row.features['15m'].rangeLow;
 }
 function universePriority(market) {
   const range = n(market.rangePct24h);
@@ -24,7 +24,7 @@ class MarketScanner{
   priority(market,features,regime,preview){
     const spread=clamp(100-n(market.spreadPct)/WATCH_REFERENCE_SCALES.spreadPct*100,0,100),liquidity=liquiditySuitability(market.quoteVolume),volatility=features['5m'].atrPct>.08&&features['5m'].atrPct<3?90:features['5m'].atrPct<5?55:15,funding=clamp(100-Math.abs(n(market.funding))/WATCH_REFERENCE_SCALES.fundingAbs*100,0,100),activity=clamp(n(features['5m'].volumeRatio)*60,0,100),clarity=n(regime.confidence),proximity=n(preview.proximity);
     const breakdown={liquidity:liquidity*.2,spread:spread*.2,volatility:volatility*.10,regimeClarity:clarity*.15,setupProximity:proximity*.3,funding:funding*.025,volumeActivity:activity*.025};
-    const eventPromotion=regime.authority===require('./scalping').MODEL&&features['5mClosed']?.local?.compression<=.9&&features['5m'].atrExpansionRatio>=1.2&&features['5m'].volumePaceNormalized>=1.5&&preview.selections?.some(x=>x.strategy==='BREAKOUT'&&x.eligible);
+    const eventPromotion=features['15m']?.compression<=.9&&features['5m'].atrExpansionRatio>=1.2&&features['5m'].volumePaceNormalized>=1.5&&preview.selections?.some(x=>x.strategy==='BREAKOUT'&&x.eligible);
     return {eventPromotion,watchPriorityScore:Number(Object.values(breakdown).reduce((a,b)=>a+b,0).toFixed(2)),watchPriorityBreakdown:Object.fromEntries(Object.entries(breakdown).map(([k,v])=>[k,Number(v.toFixed(2))]))};
   }
   choose(rows,current,watchN,residenceMs,now=Date.now()){

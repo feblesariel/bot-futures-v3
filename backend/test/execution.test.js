@@ -397,13 +397,13 @@ require('./helpers').runIsolatedSuites({
         const execution=new Execution(noNetwork,events,telegram),policy=mergePolicy({maxOpenPositions:3});
         // Exercise actual admission/serialization with an offline fill boundary.
         execution.openPaper=execution.openLive=async p=>{entries++;await p.update({status:'OPEN_PROTECTED'});};
-        const op={localSetup:{model:require('../src/services/scalping').MODEL},id:'episode-signal-A',dbId:1,symbol:'1000SHIBUSDT',strategy:'BREAKOUT',settlementAsset:'USDT',direction:'SHORT',
+        const op={localSetup:{model:require('../src/services/scalping').MODEL,strategyRevision:policy.strategyRevision},id:'episode-signal-A',dbId:1,symbol:'1000SHIBUSDT',strategy:'BREAKOUT',settlementAsset:'USDT',direction:'SHORT',
           entryReference:.005429,stopPrice:.00545,targetCandidates:[.00537],funding:0,quoteVolume:1e9};
         const plan={quantity:1000,notional:5.429,margin:5.429,leverage:1,riskUsd:.021};
         const first=execution.open(op,plan,policy,mode,{tick:'0.00000001',step:'0.001'});
-        await assert.rejects(execution.open({localSetup:{model:require('../src/services/scalping').MODEL},...op,id:'episode-signal-B'},plan,policy,mode,{}),{code:'EXECUTION_LOCKED'});
+        await assert.rejects(execution.open({localSetup:{model:require('../src/services/scalping').MODEL,strategyRevision:policy.strategyRevision},...op,id:'episode-signal-B'},plan,policy,mode,{}),{code:'EXECUTION_LOCKED'});
         release();await first;
-        await assert.rejects(execution.open({localSetup:{model:require('../src/services/scalping').MODEL},...op,id:'episode-signal-C'},plan,policy,mode,{}),{code:'REJECTED_EXPOSURE'});
+        await assert.rejects(execution.open({localSetup:{model:require('../src/services/scalping').MODEL,strategyRevision:policy.strategyRevision},...op,id:'episode-signal-C'},plan,policy,mode,{}),{code:'REJECTED_EXPOSURE'});
         assert.equal(positions.length,1);assert.equal(entries,1);
       }
     });
@@ -1488,7 +1488,7 @@ require('./helpers').runIsolatedSuites({
     const {row,resetModels,service}=require('./helpers');
     const Execution=service('execution'),{StopReplacement,active}=service('stop-replacement');
     function fixture(options={}){
-      const p=row({id:7,mode:'LIVE',managedByBot:true,symbol:'BNBUSDT',side:'LONG',status:'OPEN_PROTECTED',quantity:1,remainingQuantity:1,entryPrice:100,stopPrice:90,currentStop:90,thesis:{orderNamespace:'fixture'},exitState:{},exchangeSnapshot:{slOrderId:'old'}});
+      const p=row({id:7,mode:'LIVE',managedByBot:true,symbol:'BNBUSDT',side:'LONG',status:'OPEN_PROTECTED',partialTaken:true,quantity:1,remainingQuantity:1,entryPrice:100,stopPrice:90,currentStop:90,thesis:{orderNamespace:'fixture'},exitState:{},exchangeSnapshot:{slOrderId:'old'}});
       const old={symbol:p.symbol,clientOrderId:'BOTV3_7_SL_original',orderId:'old',status:'NEW',type:'STOP_MARKET',side:'SELL',positionSide:'BOTH',closePosition:true,stopPrice:'90.0',workingType:'MARK_PRICE',algo:true};
       const orders=[row({mode:'LIVE',positionId:p.id,kind:'SL',clientOrderId:old.clientOrderId,status:'NEW'})],events=[],posts=[],cancels=[];
       let remotePosition={symbol:p.symbol,positionSide:'BOTH',positionAmt:'1',entryPrice:'100'};
@@ -1506,7 +1506,7 @@ require('./helpers').runIsolatedSuites({
           if(purpose==='SL'){
             assert.equal(remote.get(old.clientOrderId).status,'CANCELED');assert.equal(p.status,'OPEN_UNPROTECTED');assert.equal(p.currentStop,null);
             assert.equal(p.thesis.executionState.protectionsConfirmed,false);assert.equal(p.thesis.executionState.exposure,'UNPROTECTED');
-            if(options.rejectStop)throw Object.assign(Error('rejected'),{code:'BINANCE_ORDER_REJECTED',binanceCode:-2021});
+            if(options.rejectStop||options.rejectCount&&posts.filter(p=>p.type==='STOP_MARKET').length<=options.rejectCount||options.rejectNewOnly&&Number(params.stopPrice)!==90)throw Object.assign(Error('rejected'),{code:'BINANCE_ORDER_REJECTED',binanceCode:-2021});
             const o={...old,...params,clientOrderId:params.newClientOrderId,orderId:'new'};
             if(!options.stopAbsent)remote.set(o.clientOrderId,o);
             if(options.stopTimeout||options.stopAbsent)throw Object.assign(Error('timeout'),{code:'ORDER_UNCERTAIN'});return o;
@@ -1533,7 +1533,7 @@ require('./helpers').runIsolatedSuites({
       f.orders.push(row({mode:'LIVE',positionId:f.p.id,kind:'PARTIAL',status:'FILLED',filledQuantity:1,exchangeOrderId:'partial'}));
       const success=await f.e.replaceLiveStop(f.p,101,'BREAK_EVEN');
       assert.equal(success,!rejectStop);assert.equal(f.cancels.length,1);
-      if(rejectStop){assert.equal(f.p.thesis.stopReplacement.state,'EMERGENCY_CLOSE_CONFIRMED');assert.equal(f.p.remainingQuantity,0);assert.equal(f.posts.length,2);assert.equal(f.p.exitState.breakEven.applied,undefined);}
+      if(rejectStop){assert.equal(f.p.thesis.stopReplacement.state,'EMERGENCY_CLOSE_CONFIRMED');assert.equal(f.p.remainingQuantity,0);assert.equal(f.posts.length,4);assert.equal(f.p.exitState.breakEven.applied,undefined);}
       else{assert.equal(f.p.thesis.stopReplacement.state,'NEW_STOP_CONFIRMED');assert.equal(f.p.currentStop,'101.0');assert.equal(f.posts.length,1);}
       const count=f.posts.length;assert.equal(await f.e.replaceLiveStop(f.p,101,'BREAK_EVEN'),false);assert.equal(f.posts.length,count);
     });
@@ -1550,13 +1550,13 @@ require('./helpers').runIsolatedSuites({
     });
     test('cancellation timeout resolved by original identity allows one replacement',async()=>{const f=fixture({cancelTimeout:true});assert.equal(await f.replace(),true);assert.equal(f.posts.length,1);});
     for(const options of [{rejectStop:true},{stopAbsent:true},{rejectStop:true,closeTimeout:true}])test(`4/6/7/8: safety close ${JSON.stringify(options)}`,async()=>{
-      const f=fixture(options);assert.equal(await f.replace(),false);assert.equal(f.posts.length,2);assert.equal(f.p.thesis.stopReplacement.state,'EMERGENCY_CLOSE_CONFIRMED');assert.equal(f.p.status,'RECONCILING');assert.equal(f.p.remainingQuantity,0);assert.equal(f.p.closeReason,'SAFETY_CLOSE_STOP_REPLACE');assert.equal(f.orders.filter(o=>o.kind==='CLOSE').length,1);
-      await f.controller.recover(f.p);assert.equal(f.posts.length,2);
+      const f=fixture(options);assert.equal(await f.replace(),false);assert.equal(f.posts.length,options.rejectStop?4:2);assert.equal(f.p.thesis.stopReplacement.state,'EMERGENCY_CLOSE_CONFIRMED');assert.equal(f.p.status,'RECONCILING');assert.equal(f.p.remainingQuantity,0);assert.equal(f.p.closeReason,'SAFETY_CLOSE_STOP_REPLACE');assert.equal(f.orders.filter(o=>o.kind==='CLOSE').length,1);
+      await f.controller.recover(f.p);assert.equal(f.posts.length,options.rejectStop?4:2);
     });
     test('5: STOP response timeout with confirmed active same ID does not close',async()=>{const f=fixture({stopTimeout:true});assert.equal(await f.replace(),true);assert.equal(f.posts.length,1);});
     test('9/11: ambiguous emergency close not executed requires manual review; restart never repeats POST',async()=>{
       const f=fixture({rejectStop:true,closeAbsent:true});await assert.rejects(f.replace(),{code:'SAFETY_CLOSE_FAILED'});assert.equal(f.p.status,'MANUAL_REVIEW_REQUIRED');const id=f.p.thesis.stopReplacement.closeClientOrderId;
-      await assert.rejects(f.controller.recover(f.p),{code:'SAFETY_CLOSE_FAILED'});assert.equal(f.posts.length,2);assert.equal(f.p.thesis.stopReplacement.closeClientOrderId,id);assert.equal(f.p.currentStop,null);
+      await assert.rejects(f.controller.recover(f.p),{code:'SAFETY_CLOSE_FAILED'});assert.equal(f.posts.length,4);assert.equal(f.p.thesis.stopReplacement.closeClientOrderId,id);assert.equal(f.p.currentStop,null);
     });
     for(const phase of ['PREPARED','OLD_STOP_CANCEL_PENDING','OLD_STOP_CANCELLED','NEW_STOP_SUBMITTING'])test(`restart ${phase}`,async()=>{
       const f=fixture();await f.controller.prepare(f.p,101,'BREAK_EVEN');await f.controller.phase(f.p,phase);
@@ -1579,7 +1579,7 @@ require('./helpers').runIsolatedSuites({
     });
     test('audit logging failure cannot abandon the gap after cancelling STOP',async()=>{
       const f=fixture({rejectStop:true});f.controller.events={add:async()=>{throw Error('audit offline');}};
-      await f.replace();assert.equal(f.p.thesis.stopReplacement.state,'EMERGENCY_CLOSE_CONFIRMED');assert.equal(f.posts.length,2);
+      await f.replace();assert.equal(f.p.thesis.stopReplacement.state,'EMERGENCY_CLOSE_CONFIRMED');assert.equal(f.posts.length,4);
     });
     test('safety transport uses current algo API identity and one POST on deterministic rejection',async()=>{
       const Binance=service('binance'),calls=[],b=new Binance({},null),p={id:7,symbol:'BNBUSDT',mode:'LIVE'};
@@ -1596,21 +1596,30 @@ require('./helpers').runIsolatedSuites({
     });
     test('recovery failure on one position does not prevent reconciliation of others',async()=>{
       const f=fixture({rejectStop:true,closeAbsent:true});await assert.rejects(f.replace(),{code:'SAFETY_CLOSE_FAILED'});
-      f.e.reconciling=true;const errors=await f.e.recoverStopReplacements();assert.equal(errors.length,1);assert.equal(errors[0].code,'SAFETY_CLOSE_FAILED');assert.equal(f.posts.length,2);
+      f.e.reconciling=true;const errors=await f.e.recoverStopReplacements();assert.equal(errors.length,1);assert.equal(errors[0].code,'SAFETY_CLOSE_FAILED');assert.equal(f.posts.length,4);
       assert.equal(f.events.filter(e=>e[0]==='UNPROTECTED_CLOSE_FAILED').length,1);
     });
     test('restart observes flat without claiming an emergency fill before accounting proves it',async()=>{
       const f=fixture({rejectStop:true,closeAbsent:true});await assert.rejects(f.replace(),{code:'SAFETY_CLOSE_FAILED'});
       const read=f.b.safetyRead;f.b.safetyRead=async(method,args)=>method==='futuresPositionRisk'?[]:read(method,args);
-      await f.controller.recover(f.p);assert.equal(f.p.thesis.stopReplacement.state,'EXCHANGE_FLAT_ACCOUNTING_PENDING');assert.equal(f.p.thesis.stopReplacement.closeFillConfirmed,false);assert.equal(f.p.status,'RECONCILING');assert.equal(f.posts.length,2);
+      await f.controller.recover(f.p);assert.equal(f.p.thesis.stopReplacement.state,'EXCHANGE_FLAT_ACCOUNTING_PENDING');assert.equal(f.p.thesis.stopReplacement.closeFillConfirmed,false);assert.equal(f.p.status,'RECONCILING');assert.equal(f.posts.length,4);
       assert.equal(f.p.closeReason,'SAFETY_CLOSE_STOP_REPLACE');
       assert.equal(f.events.filter(e=>e[0]==='SAFETY_POSITION_CLOSED').length,0);
     });
     test('two partial callbacks cannot submit concurrent orders or repeat a confirmed partial',async()=>{
-      const f=fixture();let posts=0,release;const gate=new Promise(r=>release=r);f.b.qQty=async(_s,q)=>String(q);
+      const f=fixture();f.p.partialTaken=false;let posts=0,release;const gate=new Promise(r=>release=r);f.b.qQty=async(_s,q)=>String(q);
       f.e.order=async()=>{posts++;await gate;return {remote:{status:'FILLED',executedQty:'.5'}};};
       const first=f.e.closeLiveFraction(f.p,.5);await new Promise(r=>setImmediate(r));await assert.rejects(f.e.closeLiveFraction(f.p,.5),{code:'EXECUTION_LOCKED'});release();await first;
       assert.equal(await f.e.closeLiveFraction(f.p,.5),false);assert.equal(posts,1);assert.equal(f.p.remainingQuantity,.5);
+    });
+
+    test('definitive rejection retries with a fresh identity; a second rejection can restore the old STOP',async()=>{
+      let f=fixture({rejectCount:1});assert.equal(await f.replace(),true);assert.equal(f.posts.length,2);assert.equal(f.p.currentStop,'101.0');assert.notEqual(f.posts[0].newClientOrderId,f.posts[1].newClientOrderId);
+      f=fixture({rejectNewOnly:true});assert.equal(await f.replace(),true);assert.equal(Number(f.p.currentStop),90);assert.equal(f.posts.length,3);assert.equal(f.p.thesis.stopReplacement.reason,'RESTORE_PREVIOUS_STOP');assert.equal(f.p.exitState.stopUpdates.some(u=>u.reason==='BREAK_EVEN'),false);
+    });
+
+    test('legacy positions without namespaces still use distinct repair identities',async()=>{
+      const f=fixture({rejectNewOnly:true});delete f.p.thesis.orderNamespace;assert.equal(await f.replace(),true);assert.equal(new Set(f.posts.map(p=>p.newClientOrderId)).size,3);assert.equal(Number(f.p.currentStop),90);
     });
 
   },

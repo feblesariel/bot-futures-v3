@@ -106,7 +106,7 @@ function episodeResetReason(record, strategies, result, features, now = Date.now
     const trace = strategies.pullbackTrace?.states.get(record.symbol), stored = record.decisionHistory?.episode?.structure || episodeStructure(record);
     if (!trace || trace.direction !== record.direction || trace.trendDetectedAt !== stored.trend || trace.pullbackStartedAt !== stored.pullback) return 'STRATEGY_EPISODE_RESET';
   } else if (record.strategy === 'BREAKOUT') {
-    const s = record.features?.localSetup?.model===require('./scalping').MODEL?features?.['5mClosed']?.local:features?.['15m'];
+    const s = features?.['15m'];
     const pending=strategies.alphaPending?.get(record.symbol+':BREAKOUT')?.raw;
     // Rolling the closed-bar window does not replace an existing frozen thesis.
     if(pending&&pending.id===record.decisionHistory?.activeInstance&&pending.validUntil>now)return null;

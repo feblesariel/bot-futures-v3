@@ -3,7 +3,7 @@ const {randomUUID}=require('node:crypto');
 const {orderClientId,protectiveOrders}=require('./live-orders');
 const {quantize}=require('./binance');
 const {improvedStop,breakEvenApplied}=require('./stop-improvement');
-const terminal=new Set(['NEW_STOP_CONFIRMED','REPLACE_REJECTED','EMERGENCY_CLOSE_CONFIRMED','EXCHANGE_FLAT_ACCOUNTING_PENDING','NOT_SENT','CONFIRMED']);
+const terminal=new Set(['NEW_STOP_CONFIRMED','OLD_STOP_RESTORED','REPLACE_REJECTED','EMERGENCY_CLOSE_CONFIRMED','EXCHANGE_FLAT_ACCOUNTING_PENDING','NOT_SENT','CONFIRMED']);
 const active=intent=>Boolean(intent?.version===2&&!terminal.has(intent.state));
 const failure=(p,code='SAFETY_CLOSE_FAILED')=>Object.assign(Error('La protección o el cierre de seguridad requieren verificación con Binance.'),{code,positionIds:[p.id],operation:'SL_REPLACE'});
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -81,6 +81,11 @@ class StopReplacement {
   }
   stopParams(p){return {type:'STOP_MARKET',side:p.side==='LONG'?'SELL':'BUY',positionSide:'BOTH',closePosition:true,stopPrice:p.thesis.stopReplacement.newStop,workingType:'MARK_PRICE'};}
   async replace(p,value,reason){
+    if(p.mode==='PAPER')return require('./paper-stop-replacement').replace(this.execution,p,value,reason,this.execution.paperStopMark?.(p.symbol));
+    if(reason==='BREAK_EVEN'&&p.partialTaken!==true)return false;
+    const rules=p.policySnapshot?.strategyPolicies?.[p.strategy];
+    if(reason==='BREAK_EVEN'&&rules&&Object.hasOwn(rules,'breakEvenEnabled')&&
+      !require('./stop-improvement').breakEvenEligible(p,-Infinity,rules))return false;
     if(active(p.thesis?.stopReplacement))return false;
     if(p.thesis?.stopReplacement?.state==='REPLACE_REJECTED'&&p.thesis.stopReplacement.errorCode!=='RESTART_BEFORE_CANCEL')return false;
     if(reason==='BREAK_EVEN'&&breakEvenApplied(p))return false;
@@ -105,12 +110,36 @@ class StopReplacement {
     const local=await db.Order.findOne({where:{clientOrderId:p.thesis.stopReplacement.clientOrderId}});
     await this.phase(p,'NEW_STOP_SUBMITTING');
     try{await this.send(p,local,this.stopParams(p),'SL');}
-    catch(error){if(error.code==='BINANCE_ORDER_REJECTED')return this.emergency(p,error.binanceCode||error.code);}
+    catch(error){if(error.code==='BINANCE_ORDER_REJECTED')return this.reprotect(p,error.binanceCode||error.code);}
     const found=await this.resolve(p,p.thesis.stopReplacement.clientOrderId,true,o=>this.validStop(p,o));
     if(found.remote&&this.validStop(p,found.remote))return this.confirmStop(p,found.remote,found.attempts);
     return this.emergency(p,'NEW_STOP_UNCONFIRMED');
   }
   unprotected(p){return {status:'OPEN_UNPROTECTED',currentStop:null,exchangeSnapshot:{...p.exchangeSnapshot,slOrderId:null}};}
+  async reprotect(p,cause){
+    // Only a definitive rejection allows another POST with a new durable ID.
+    // An uncertain POST remains lookup-only and uses the existing safety close.
+    const requested=p.thesis.stopReplacement.newStop,reason=p.thesis.stopReplacement.reason;
+    for(const [index,target] of [requested,p.thesis.stopReplacement.oldStopPrice].entries()){
+      if(!await this.exposure(p))return this.flat(p,'BINANCE_CONFIRMED_CLOSE');
+      const mark=Number((await this.binance.markPrice(p.symbol)).markPrice);
+      if(!(p.side==='LONG'?Number(target)<mark:Number(target)>mark))continue;
+      const id=orderClientId(p,'SL_REPLACE','R'+index+'_'+p.thesis.stopReplacement.revision);
+      await this.phase(p,'NEW_STOP_SUBMITTING',{clientOrderId:id,newStop:target,requestedStop:requested,
+        reason:index?'RESTORE_PREVIOUS_STOP':reason,originalReason:reason,errorCode:String(cause),repairAttempt:index+1});
+      const local=await this.reserve(p,'SL_REPLACE',id,this.stopParams(p));
+      try{await this.send(p,local,this.stopParams(p),'SL');}
+      catch(error){if(error.code==='BINANCE_ORDER_REJECTED')continue;}
+      const found=await this.resolve(p,id,true,o=>this.validStop(p,o));
+      if(found.remote&&this.validStop(p,found.remote)){
+        const result=await this.confirmStop(p,found.remote,found.attempts);
+        if(index)await this.emit('SL_PREVIOUS_RESTORED',`${p.symbol}: protección anterior restaurada.`,'WARN',{positionId:p.id,cause});
+        return result;
+      }
+      return this.emergency(p,'REPAIR_STOP_UNCONFIRMED');
+    }
+    return this.emergency(p,'REPAIR_STOP_REJECTED');
+  }
   validStop(p,o){return Boolean(o&&o.clientOrderId===p.thesis.stopReplacement.clientOrderId&&o.symbol===p.symbol&&
     o.workingType==='MARK_PRICE'&&Number(o.stopPrice)===Number(p.thesis.stopReplacement.newStop)&&
     protectiveOrders({symbol:p.symbol,positionAmt:(p.side==='LONG'?1:-1)*Number(p.remainingQuantity),positionSide:'BOTH'},[o],p).stop);}
@@ -175,6 +204,7 @@ class StopReplacement {
     }catch(error){return this.manual(p,error);}
   }
   async recover(p){
+    if(p.mode==='PAPER')return require('./paper-stop-replacement').recover(this.execution,p);
     const intent=p.thesis?.stopReplacement;if(!active(intent))return;
     // Recovery never dispatches a previously SUBMITTING intent again.
     const row=await this.exposure(p);

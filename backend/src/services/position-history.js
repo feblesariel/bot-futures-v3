@@ -83,7 +83,7 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
   const frozenTarget = p.policySnapshot?.strategyRevision === require('./live-fees').REVISION ? positive(p.targetPrice) : null;
   const initialTarget = positive(p.thesis?.initialExecution?.targetPrice) ?? positive(initialTargetOrder?.stopPrice) ?? frozenTarget ?? positive(p.thesis?.opportunity?.targetCandidates?.[0]) ?? positive(p.targetPrice);
   const initialRisk = positive(p.thesis?.initialExecution?.riskUsd) ?? positive(p.initialRiskUsd);
-  const currentStop = positive(p.currentStop) ?? initialStop;
+  const currentStop = p.status==='OPEN_UNPROTECTED'?null:positive(p.currentStop) ?? initialStop;
   const currentTarget = positive(p.targetPrice) ?? initialTarget;
   const currentNotional = finite(p.notional);
   const currentMargin = finite(p.margin);
@@ -203,9 +203,9 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
   const tick = positive(contract.tick) ?? positive(contract.filters?.find(f => f.filterType === 'PRICE_FILTER')?.tickSize);
   let partialPrice = null, plannedPartialQuantity = null, plannedFinalQuantity = null;
   if (rawPartialPrice > 0 && tick) partialPrice = Number(((sign > 0 ? Math.ceil(rawPartialPrice / tick - 1e-9) : Math.floor(rawPartialPrice / tick + 1e-9)) * tick).toPrecision(15));
-  if (!partialConfirmed && positive(rules.partialAtR) && positive(rules.partialFraction) && historical.quantity > 0 && remainingQuantity > 0) {
+  if (positive(rules.partialAtR) && positive(rules.partialFraction) && historical.quantity > 0) {
     try {
-      const size = { ...p, quantity: historical.quantity, remainingQuantity, exchangeSnapshot: contract };
+      const size = { ...p, quantity: historical.quantity, remainingQuantity:historical.quantity, exchangeSnapshot: contract };
       const reduction = p.policySnapshot?.strategyRevision === require('./live-fees').REVISION
         ? require('./live-orders').strategyPartialQuantity(size, Number(rules.partialFraction))
         : require('./live-orders').reductionQuantity(size, Number(rules.partialFraction));
@@ -227,25 +227,43 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     !durationMinutes ? hasTimeRule ? 'DISABLED' : 'UNAVAILABLE' : !expiresAt ? 'UNAVAILABLE' :
       due ? strict ? 'DUE' : holdingMinutes ? 'EVALUATION_DUE' : 'ELIGIBLE_IF_BELOW_0_25R' : 'PENDING';
   const beApplied = Boolean(breakEvenUpdate || p.exitState?.breakEven?.applied === true);
-  const beAllowed = rules.breakEvenAfterPartial !== true || partialConfirmed;
+  const beAllowed = rules.breakEvenEnabled !== false && partialConfirmed;
   const finalOrders = orders.filter(order => order.kind !== 'PARTIAL' && (String(order.kind).startsWith('TP') || closed && p.closeReason === 'TAKE_PROFIT' && order.kind === 'CLOSE'));
   const finalQuantity = finalOrders.reduce((total, order) => {
     const related = exitFills.filter(fill => String(fill.orderId) === String(order.id));
     return total + (related.length ? sum(related, 'quantity') : Number(order.filledQuantity || 0));
   }, 0);
+  const newest=rows=>[...rows].sort((a,b)=>Date.parse(a.updatedAt||a.createdAt||0)-Date.parse(b.updatedAt||b.createdAt||0)||Number(a.id||0)-Number(b.id||0)).at(-1);
+  const liveStatus=o=>['ACTIVE','NEW','WORKING','PARTIALLY_FILLED'].includes(o.status);
+  const lastPartial=newest(partialOrders),lastTarget=newest(finalOrders.filter(liveStatus))??newest(finalOrders);
+  const failedStatus=status=>['REJECTED','ERROR','FAILED'].includes(status);
+  const partialState=partialCompleted?'COMPLETED':partialQuantity>0?'PARTIAL':
+    failedStatus(lastPartial?.status)?'FAILED':['CANCELED','CANCELLED','EXPIRED'].includes(lastPartial?.status)?'CANCELED':
+    ['PREPARED','SUBMITTING','NEW','PARTIALLY_FILLED'].includes(lastPartial?.status)?'EXECUTING':configuredState('partialAtR');
+  const stopOrders=orders.filter(o=>String(o.kind).startsWith('SL'));
+  const stopOrder=newest(stopOrders.filter(o=>liveStatus(o)&&Number(o.stopPrice)===currentStop))??newest(stopOrders);
+  const replacing=require('./stop-replacement').active(p.thesis?.stopReplacement);
+  const replacement=p.thesis?.stopReplacement;
+  const beReplacement=replacement?.reason==='BREAK_EVEN'||replacement?.originalReason==='BREAK_EVEN';
+  const beFailure=beReplacement&&(replacement.restoring===true||replacement.reason==='RESTORE_PREVIOUS_STOP'||
+    ['MANUAL_REVIEW_REQUIRED','REPLACE_REJECTED','EMERGENCY_CLOSE_CONFIRMED','EXCHANGE_FLAT_ACCOUNTING_PENDING'].includes(replacement.state));
   const managementState = {
     source: 'POSITION_SNAPSHOT_AND_CONFIRMED_EXECUTION', asOf: iso(now),
     partial: {
-      state: partialCompleted ? 'COMPLETED' : partialQuantity > 0 ? 'ACTIVE' : configuredState('partialAtR'),
+      state: partialState,
       triggerR: positive(rules.partialAtR), configuredFraction: finite(rules.partialFraction),
       thresholdPrice: rawPartialPrice, price: partialPrice, plannedQuantity: plannedPartialQuantity,
       actualQuantity: partialQuantity || null,
       actualPct: historical.quantity > 0 && partialQuantity > 0 ? partialQuantity / historical.quantity * 100 : null,
     },
     breakEven: {
-      state: beApplied ? beAllowed ? closed ? p.closeReason === 'BREAK_EVEN' ? 'TRIGGERED' : 'ACTIVATED' : 'ACTIVE' : 'UNAVAILABLE' : configuredState('breakEvenAtR'),
+      state: rules.breakEvenEnabled===false?'DISABLED':beFailure?'FAILED':replacing&&beReplacement?'EXECUTING':
+        beApplied ? beAllowed ? closed ? p.closeReason === 'BREAK_EVEN' ? 'TRIGGERED' : 'ACTIVATED' : 'ACTIVE' : 'UNAVAILABLE' : configuredState('breakEvenAtR'),
+      errorCode:beFailure?replacement.errorCode??'STOP_REPLACEMENT_FAILED':null,
+      enabled:rules.breakEvenEnabled??positive(rules.breakEvenAtR)!==null,
+      protectionR:finite(rules.breakEvenStopR),
       triggerR: positive(rules.breakEvenAtR), stopPrice: breakEvenUpdate ? Number(breakEvenUpdate.price) : null,
-      requiresPartialConfirmation: rules.breakEvenAfterPartial === true, partialConfirmed,
+      requiresPartialConfirmation: positive(rules.breakEvenAtR)!==null, partialConfirmed,
       eligible: beAllowed && p.exitState?.breakEven?.eligible === true,
     },
     trailing: {
@@ -254,11 +272,18 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
       lastStop: trailingUpdates.length ? Number(trailingUpdates.at(-1).price) : null,
     },
     target: { initialPrice: initialTarget, currentPrice: currentTarget,
-      state: closed ? p.closeReason === 'TAKE_PROFIT' ? 'TRIGGERED' : 'NOT_TRIGGERED' : currentTarget ? 'PENDING' : 'UNAVAILABLE',
+      state: closed ? p.closeReason === 'TAKE_PROFIT' ? 'TRIGGERED' : 'NOT_TRIGGERED' :
+        failedStatus(lastTarget?.status)?'FAILED':['CANCELED','CANCELLED','EXPIRED'].includes(lastTarget?.status)?'CANCELED':
+        lastTarget?.status==='PARTIALLY_FILLED'?'PARTIAL':['PREPARED','SUBMITTING'].includes(lastTarget?.status)?'EXECUTING':currentTarget ? 'PENDING' : 'UNAVAILABLE',
+      orderStatus:lastTarget?.status??null,configuredFraction:finite(rules.remainingFraction)??(finite(rules.partialFraction)!==null?1-Number(rules.partialFraction):null),
       triggerR: positive(rules.targetR), effectiveR: initialUnit > 0 && currentTarget ? (currentTarget - historical.entryPrice) * sign / initialUnit : null,
-      remainingQuantity, plannedQuantity: partialConfirmed ? remainingQuantity : plannedFinalQuantity,
+      remainingQuantity, plannedQuantity: plannedFinalQuantity,
       actualQuantity: finalQuantity || null,
       changed: initialTarget != null && currentTarget != null ? Math.abs(initialTarget - currentTarget) > Math.max(1e-12, Math.abs(initialTarget) * 1e-10) : null },
+    stop:{initialPrice:initialStop,currentPrice:currentStop,orderStatus:stopOrder?.status??null,
+      state:closed?'CLOSED':replacing?'REPLACING':p.status==='OPEN_UNPROTECTED'?'UNPROTECTED':failedStatus(stopOrder?.status)?'FAILED':
+        ['CANCELED','CANCELLED','EXPIRED'].includes(stopOrder?.status)?'CANCELED':
+        ['ACTIVE','NEW','WORKING'].includes(stopOrder?.status)?'PROTECTED':closed?'CLOSED':'UNAVAILABLE'},
     timeStop: {
       minutes: durationMinutes, hours: durationMinutes ? durationMinutes / 60 : null,
       strict, kind: holdingMinutes ? 'MAX_HOLDING' : stagnationMinutes ? 'STAGNATION' : null,

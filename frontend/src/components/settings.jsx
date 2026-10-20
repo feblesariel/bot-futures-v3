@@ -2,7 +2,7 @@ import {inputLimits,limitsText} from '../input-limits.mjs';
 import React, { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
 import { useApiResource, useTrading } from "../trading-context";
-import { futuresFields, strategyField, strategyEntries, strategySections, rootSections, generalFields, policyPatch } from "../settings-schema";
+import { futuresFields, strategyField, strategyEntries, strategySections, strategyValuePatch, rootSections, generalFields, policyPatch } from "../settings-schema";
 import { num, bps, elapsed, money } from "../format";
 import {
   PageHeader,
@@ -121,6 +121,7 @@ export function StrategyParameters({name,policy,defaults={},limits={},rsiLimits=
     if(!entries.length)return null;
     return <section className="strategy-parameter-section" key={section}>
     <h3>{section}</h3>
+    {section.startsWith("Objetivos") && <p className="hint">BE requiere parcial confirmado. Trailing desactivado.</p>}
     <div className="form-grid">
       {entries.map(([key,value])=>{
         const meta=strategyField(key,value,name);
@@ -492,7 +493,7 @@ export function FuturesSettings({ connections }) {
             >
               <StrategyParameters name={name} policy={policy} defaults={strategicDefaults.strategyPolicies[name]}
                 limits={c.strategyLimits} rsiLimits={c.strategyRsiLimits} disabled={disabled}
-                onChange={(key,value)=>set('strategyPolicies',{...draft.strategyPolicies,[name]:{...policy,[key]:value}})}/>
+                onChange={(key,value)=>set('strategyPolicies',{...draft.strategyPolicies,[name]:strategyValuePatch(policy,key,value)})}/>
             </AdvancedSection>
           ))}
         </div>

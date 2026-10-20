@@ -11,7 +11,7 @@ function opportunity(side='LONG',strategy='TREND_PULLBACK'){
 }
 for(const strategy of Object.keys(scalp.overrides))for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: coherent weighted economics and PAPER/LIVE admission`,()=>{
   const p=policy(),op=opportunity(side,strategy),sign=side==='LONG'?1:-1;
-  const [fraction,targetR,weightedR]={TREND_PULLBACK:[.4,1.75,1.35],MEAN_REVERSION:[.5,1.5,1.125],BREAKOUT:[.3,2,1.625]}[strategy];
+  const [fraction,targetR,weightedR]=[.35,1.25,1.075];
   for(const mode of ['PAPER','LIVE']){
     const e=fees.economicViability(op,p,{mode,quantity:10,fillPrice:100,exchange});
     assert.equal(e.accepted,true,e.reason);assert.ok(Math.abs(e.evidence.grossRiskReward-weightedR)<1e-10);
@@ -36,7 +36,7 @@ test('quantity rounding and minimum residual are common to economics and executi
   const op=opportunity(),e=fees.economicViability(op,policy(),{quantity:.003,exchange,fillPrice:100});
   assert.equal(e.accepted,true);assert.equal(e.evidence.exitPlan.partialQuantity,.001);
   assert.ok(Math.abs(e.evidence.exitPlan.partialFraction-1/3)<1e-12);
-  assert.ok(Math.abs(e.evidence.grossRiskReward-(.75/3+1.75*2/3))<1e-9);
+  assert.ok(Math.abs(e.evidence.grossRiskReward-(.75/3+1.25*2/3))<1e-9);
   assert.equal(fees.economicViability(op,policy(),{quantity:.001,exchange}).reason,'ECONOMIC_PARTIAL_QUANTITY_INVALID');
   assert.equal(fees.economicViability({...op,featuresSnapshot:{exchangeFilters:[{filterType:'LOT_SIZE',minQty:100,stepSize:100}]}},policy()).accepted,true,'unit diagnosis must not quantize a fictitious size');
   assert.equal(orders.strategyPartialQuantity({quantity:10,remainingQuantity:8,exchangeSnapshot:exchange},.5).quantity,5);
@@ -44,7 +44,7 @@ test('quantity rounding and minimum residual are common to economics and executi
 for(const side of ['LONG','SHORT'])test(`${side}: target uses actual fill and economics matches quantized protection`,()=>{
   const p=policy(),op=opportunity(side),fill=side==='LONG'?100.08:99.92,sign=side==='LONG'?1:-1;
   const target=orders.initialTarget(fill,op.stopPrice,side,p,op.strategy,exchange,op.referenceTarget);
-  assert.ok(Math.abs((target-fill)*sign/Math.abs(fill-op.stopPrice)-1.75)<.0001);
+  assert.ok(Math.abs((target-fill)*sign/Math.abs(fill-op.stopPrice)-1.25)<.0001);
   assert.equal(fees.economicViability(op,p,{quantity:10,fillPrice:fill,exchange}).evidence.targetPrice,target);
   const old={...p,strategyRevision:'SEPTEMBER_RULES_C54C5D7'};
   assert.equal(orders.initialTarget(fill,op.stopPrice,side,old,op.strategy,exchange,op.referenceTarget),op.referenceTarget);
@@ -71,26 +71,18 @@ for(const mode of ['PAPER','LIVE'])test(`${mode}: last-slot allocation is consis
   const after=r.prepareAdmissionPlan(op,before,p,port(3),positions,new Map(),{...exchange,mode});
   assert.equal(after.accepted,true,JSON.stringify(after));assert.ok(after.quantity<=before.quantity);assert.ok(after.margin<port(3).freeCapital);
 });
-test('HIGH label neither vetoes trends nor prevents a neutral RANGE',()=>{
-  const frame={ema20:101,ema50:100,ema20Slope:.1,atrPercentile:99,atrPct:6};
-  const selector=new (service('selector'))();
-  for(const sign of [1,-1]){
-    const h={...frame,ema20:100+sign,ema20Slope:sign*.1},r=scalp.classify({...require('./fixtures/intraday-5m').features(Date.now(),'TREND_PULLBACK',sign>0?'LONG':'SHORT'), '1h':h});
-    assert.equal(r.volatility,'HIGH_VOLATILITY');
-    assert.equal(selector.select({regime:r,policy:policy()}).filter(x=>x.eligible).length,2);
-  }
-  const h={...frame,ema20:100,ema50:100,ema20Slope:0},r=scalp.classify({...require('./fixtures/intraday-5m').features(Date.now()),'1h':h});
-  assert.equal(r.name,'RANGE');assert.equal(r.volatility,'HIGH_VOLATILITY');
-  assert.equal(selector.select({regime:r,policy:policy()}).find(x=>x.strategy==='MEAN_REVERSION').eligible,true);
+test('historical HIGH veto and 1h/4h RANGE eligibility are preserved',()=>{
+ const selector=new (service('selector'))();for(const sign of [1,-1]){
+  const h={ema20:100+sign,ema50:100,ema20Slope:sign*.1,atrPercentile:99,atrPct:6};const r=service('regime').classify({'1h':h,'4h':h});assert.equal(r.volatility,'HIGH_VOLATILITY');assert.equal(selector.select({regime:r,policy:policy()}).filter(x=>x.eligible).length,0);
+ }
+ const h={ema20:100,ema50:100,ema20Slope:0,atrPercentile:50,atrPct:1},r=service('regime').classify({'1h':h,'4h':h});assert.equal(r.name,'RANGE');assert.equal(selector.select({regime:r,policy:policy()}).find(x=>x.strategy==='MEAN_REVERSION').eligible,true);
 });
-test('explicit adoption preserves recovered entry parameters and old snapshots',()=>{
-  const old=policy();old.strategyRevision='SEPTEMBER_RULES_C54C5D7';old.strategyPolicies.TREND_PULLBACK.pullbackAtr=.95;
-  old.strategyPolicies.TREND_PULLBACK.targetR=2.2;old.strategyPolicies.TREND_PULLBACK.partialAtR=1.5;
-  const saved=structuredClone(old),next=service('strategy-policy-update').updatedPolicy(old);
-  assert.deepEqual(old,saved);assert.equal(next.strategyPolicies.TREND_PULLBACK.pullbackAtr,.95);
-  assert.equal(next.strategyPolicies.TREND_PULLBACK.targetR,1.75);assert.equal(next.strategyPolicies.TREND_PULLBACK.maxHoldingMinutes,180);
-  assert.equal(fees.criterion(old,'TREND_PULLBACK').kind,'SEPTEMBER_GEOMETRIC_COST_AWARE');
-  assert.equal(scalp.marginAllocation(old,port(3)).targetFraction,.3);
+
+test('explicit adoption restores entry defaults and preserves custom goals and all old snapshots',()=>{
+ const old=policy();old.strategyModel='DYNAMIC_INTRADAY_V1';old.algorithmContract={entryPlanConstruction:'LOCAL_5M_EXPERIMENT'};old.strategyRevision='SEPTEMBER_RULES_C54C5D7';old.strategyPolicies.TREND_PULLBACK.pullbackAtr=.95;
+ Object.assign(old.strategyPolicies.TREND_PULLBACK,{targetR:2.2,partialAtR:1.5,breakEvenAtR:1.5});const saved=structuredClone(old),next=service('strategy-policy-update').updatedPolicy(old);
+ assert.deepEqual(old,saved);assert.equal(next.strategyPolicies.TREND_PULLBACK.pullbackAtr,1.1);assert.equal(next.strategyPolicies.TREND_PULLBACK.targetR,2.2);assert.equal(next.maxRiskPerTradePct,old.maxRiskPerTradePct);
+ assert.equal(fees.criterion(old,'TREND_PULLBACK').kind,'SEPTEMBER_GEOMETRIC_COST_AWARE');assert.equal(scalp.marginAllocation(old,port(3)).targetFraction,.3);
 });
 for(const side of ['LONG','SHORT'])test(`${side}: clock survives restart/partial and BE requires confirmed fill`,()=>{
   const manager=new Exit({},{}),p=policy(),rules=p.strategyPolicies.BREAKOUT,now=Date.now(),sign=side==='LONG'?1:-1;
@@ -144,12 +136,8 @@ for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])test(`${mo
   await manager.onPrice(position.symbol,100-sign*.1,now);
   assert.deepEqual(calls,[{reason:'TIME_STOP',fraction:1}]);assert.equal(position.remainingQuantity,5,'only confirmed execution may update exposure');
 });
-for(const strategy of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: HIGH detector reaches original confirmation without another veto`,()=>{
-  const now=Date.now(),f=require('./fixtures/intraday-5m').features(now,strategy,side,true);
-  const p=policy(),engine=new (service('strategies').StrategyEngine)(),market={spreadPct:.01,quoteVolume:1e9,liquidityProxy:1e9,filters:exchange.filters};
-  engine.detectDetailed('TESTUSDT',scalp.classify(f),f,market,p,now);
-  require('./fixtures/intraday-5m').update(f,now+3001,side==='LONG'?.01:-.01);
-  const result=engine.detectDetailed('TESTUSDT',scalp.classify(f),f,market,p,now+3001);
-  const op=result.opportunities.find(o=>o.strategy===strategy);assert.ok(op,JSON.stringify(result.outcomes));
-  assert.equal(op.signalStage,'CONFIRMED');assert.equal(op.featuresSnapshot.volatilityRegime,'HIGH_VOLATILITY');
+for(const strategy of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT'])test(strategy+' '+side+': historical HIGH blocks detector selection',()=>{
+ const p=policy(),engine=new(service('strategies').StrategyEngine)(),sign=side==='LONG'?1:-1,h={ema20:100+sign,ema50:100,ema20Slope:sign*.1,atrPercentile:99,atrPct:6};
+ const f={'1h':h,'4h':h,'5m':{close:100,rsi:50,atr:1,lastUpdated:Date.now()},'15m':{atr:2}},r=service('regime').classify(f);
+ const result=engine.detectDetailed('TESTUSDT',r,f,{quoteVolume:1e9,spreadPct:.01},p,Date.now());assert.equal(result.opportunities.length,0);assert.equal(result.selections.find(x=>x.strategy===strategy).eligible,false);
 });

@@ -385,6 +385,9 @@ class ExecutionService {
     try{this.onEntryProtected?.(position);}catch{this.telemetryFailures=(this.telemetryFailures||0)+1;}
   }
   async recoverPaperPending() {
+    this.paperStopRecovery ||= new Map();
+    const recovering=await db.Position.findAll({where:{mode:'PAPER',managedByBot:true,status:['OPEN_PROTECTED','OPEN_UNPROTECTED','RECONCILING']}});
+    for(const p of recovering)if(p.mode==='PAPER'&&require('./stop-replacement').active(p.thesis?.stopReplacement))this.paperStopRecovery.set(p.id,p.symbol);
     const pending=await db.Position.findAll({where:{mode:'PAPER',managedByBot:true,status:'PENDING_ENTRY'}});
     for(const candidate of pending){
       if(candidate.mode!=='PAPER'||candidate.status!=='PENDING_ENTRY')continue;

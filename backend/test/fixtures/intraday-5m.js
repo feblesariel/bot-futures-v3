@@ -1,5 +1,9 @@
 // Bounded, closed chronological structures. No DB, network or runtime config.
-const setup=require('../../src/services/intraday-setup');
+// Archived local-box data for older position/economics regressions only.
+// No runtime detector is imported or executed by this fixture.
+const setup={summary:(rows,atr,now,duration)=>({source:'PRIOR_16_CLOSED_5M',bars:16,
+  lastCloseAt:rows.at(-1).openTime+duration,rangeLow:Math.min(...rows.map(c=>c.low)),
+  rangeHigh:Math.max(...rows.map(c=>c.high)),valid:true,compression:1,lastBar:rows.at(-1)})};
 function closed(now,kind='RANGE',side='LONG'){
   const rows=Array.from({length:16},(_,i)=>{
     const close=kind==='PULLBACK'?98+i*.16:100+Math.sin(i*Math.PI/2)*.5;

@@ -460,6 +460,8 @@ export function positionManagementRows(position = {}) {
   const state = value => ({COMPLETED:'Ejecutado',TRIGGERED:'Ejecutado',ACTIVE:'Activo',ACTIVATED:'Se activó',
     PENDING:'Pendiente',NOT_TRIGGERED:'No ejecutado',DISABLED:'Desactivado',NOT_CONFIGURED:'Dato no disponible',
     FAILED:'Fallido',ERROR:'Error',REJECTED:'Rechazado',UNAVAILABLE:'Dato no disponible',
+    EXECUTING:'Ejecutándose',PARTIAL:'Parcial',CANCELED:'Cancelado',PROTECTED:'Protegido',
+    REPLACING:'Reemplazando',UNPROTECTED:'Sin protección',CLOSED:'Cerrado',
     DUE:'Vencido · cierre pendiente',EVALUATION_DUE:'Revisión vencida',ELIGIBLE_IF_BELOW_0_25R:'Revisión vencida'})[value] || 'Dato no disponible';
   const known = value => value != null && value !== '' && typeof value !== 'boolean' && Number.isFinite(Number(value));
   const positive = value => known(value) && Number(value)>0;
@@ -471,7 +473,8 @@ export function positionManagementRows(position = {}) {
   // effectiveR is supplied by the backend, including structural caps. Do not
   // imply the nominal snapshot target was achieved when it was capped.
   const targetText = join([state(target.state),positive(target.effectiveR) ? `+${num(target.effectiveR)}R`
-    : Object.hasOwn(target,'effectiveR') ? 'R no disponible' : positive(target.triggerR) && `+${num(target.triggerR)}R nominal`]);
+    : Object.hasOwn(target,'effectiveR') ? 'R no disponible' : positive(target.triggerR) && `+${num(target.triggerR)}R nominal`,
+    positive(target.configuredFraction)&&`${num(target.configuredFraction*100)}%`]);
   const replacement=position.thesis?.stopReplacement;
   const beFailed=replacement?.reason==='BREAK_EVEN'&&['MANUAL_REVIEW_REQUIRED','REPLACE_REJECTED','EMERGENCY_CLOSE_CONFIRMED','EXCHANGE_FLAT_ACCOUNTING_PENDING'].includes(replacement.state);
   const beText = beFailed?'Fallido · revisar protección':be.state === 'PENDING'
@@ -489,6 +492,10 @@ export function positionManagementRows(position = {}) {
   const timeDetail=join([(time.state!=='PENDING'||time.kind==='STAGNATION')&&duration&&`${time.kind==='STAGNATION'?'Revisión':time.strict?'Máximo':'Plazo'}: ${duration}`,
     time.kind==='STAGNATION'&&'Si R < 0,25',positive(time.continuationGraceMinutes)&&`Hasta ${num(time.continuationGraceMinutes)} min adicionales`]);
   const priceDetail=(value,status)=>status==='DISABLED'?null:`Precio: ${level(value)}`;
-  return [['TP parcial',partialText,priceDetail(partial.price,partial.state)],['TP final',targetText,priceDetail(target.currentPrice,target.state)],
-    ['Break-even',beText,beDetail],['Trailing stop',join([state(m.trailing?.state),m.trailing?.state!=='DISABLED'&&positive(m.trailing?.triggerR)&&`desde +${num(m.trailing.triggerR)}R`])],['Cierre por tiempo',timeText,timeDetail]];
+  const amount=(planned,actual)=>join([known(planned)&&`Prevista ${num(planned,8)}`,known(actual)&&`Ejecutada ${num(actual,8)}`]);
+  return [['TP parcial',partialText,join([priceDetail(partial.price,partial.state),amount(partial.plannedQuantity,partial.actualQuantity)])],
+    ['TP final',targetText,join([priceDetail(target.currentPrice,target.state),known(target.remainingQuantity)&&`Remanente ${num(target.remainingQuantity,8)}`])],
+    ['Break-even',beText,join([beDetail,known(be.protectionR)&&`Protección ${num(be.protectionR)}R + costos`])],
+    ['Stop',join([state(m.stop?.state),positive(m.stop?.currentPrice)&&level(m.stop.currentPrice)]),positive(m.stop?.initialPrice)&&`Inicial ${level(m.stop.initialPrice)}`],
+    ['Trailing stop',join([state(m.trailing?.state),m.trailing?.state!=='DISABLED'&&positive(m.trailing?.triggerR)&&`desde +${num(m.trailing.triggerR)}R`])],['Cierre por tiempo',timeText,timeDetail]];
 }

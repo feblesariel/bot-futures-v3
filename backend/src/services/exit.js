@@ -13,6 +13,7 @@ function stopCloseReason(position) {
 class ExitManager {
   constructor(execution, events, onClosed = () => {}, options = {}) {
     Object.assign(this, { execution, events, onClosed });
+    this.execution.paperStopMark=symbol=>this.markObservation(symbol);
     this.busy = new Set();
     this.checkpoints = new Map();
     this.observedPositions = new Map();
@@ -269,40 +270,10 @@ class ExitManager {
     );
     return db.Position.findByPk(position.id);
   }
-  async updatePaperStop(position, next, reason) {
-    if (reason === 'BREAK_EVEN' && breakEvenApplied(position)) return false;
-    if (improvedStop(position, next) === null) return false;
-    const change = await this.execution.paperTransaction(async transaction => {
-      const current = await db.Position.findByPk(position.id, { transaction, lock: transaction.LOCK.UPDATE });
-      if (!current || current.mode !== 'PAPER' || !current.managedByBot || current.status !== 'OPEN_PROTECTED') return null;
-      if (reason === 'BREAK_EVEN' && breakEvenApplied(current)) return null;
-      const mark=this.markObservation(current.symbol);
-      const validation=require('./stop-improvement').validateStopImprovement(current,next,{markPrice:mark?.price,
-        tick:require('./stop-improvement').stopTick(current),filters:current.exchangeSnapshot?.filters||[]});
-      if(!validation.accepted)return null;
-      const price = validation.next;
-      const previousStop = n(current.currentStop) || n(current.stopPrice);
-      const at = new Date().toISOString(), values = {
-        currentStop: price,
-        plannedRiskUsd: Math.max(0, (n(current.entryPrice)-price)*(current.side==='LONG'?1:-1))*n(current.remainingQuantity),
-        exitState: { ...current.exitState,
-          ...(reason === 'BREAK_EVEN' ? { breakEven: { ...current.exitState?.breakEven, applied: true, stopPrice: price, at } } : {}),
-          stopUpdates: [...(current.exitState?.stopUpdates || []), { price, reason, at }],
-        },
-      };
-      await current.update(values, { transaction });
-      await db.Order.update({ stopPrice: price }, { where: { positionId: current.id, kind: 'SL', status: 'ACTIVE' }, transaction });
-      return { values, previousStop };
-    });
-    if (!change) return false;
-    position.set(change.values);
-    await this.events.add(
-      "STOP_UPDATED",
-      `${position.symbol}: stop PAPER actualizado por ${reason}.`,
-      "INFO",
-      { positionId: position.id, symbol: position.symbol, mode: 'PAPER', reason, previousStop: change.previousStop, price: change.values.currentStop },
-    );
-    return true;
+  async updatePaperStop(position,next,reason){
+    if(reason==='BREAK_EVEN'&&breakEvenApplied(position))return false;
+    this.execution.paperStopMark=symbol=>this.markObservation(symbol);
+    return require('./paper-stop-replacement').replace(this.execution,position,next,reason,this.markObservation(position.symbol));
   }
   trailingPrice(position, rules, high, low, r, currentFeatures = null, now=Date.now()) {
     if(rules.trailingTimeframe==='5m'){
@@ -459,6 +430,12 @@ class ExitManager {
     if (this.busy.has(symbol)) return;
     this.busy.add(symbol);
     try {
+      for(const [id,pendingSymbol] of this.execution.paperStopRecovery||[]){
+        if(pendingSymbol!==symbol||this.execution.closing.has(id))continue;
+        this.execution.closing.add(id);
+        try{const p=await db.Position.findByPk(id);if(p){this.trackPosition(p,now);await require('./paper-stop-replacement').recover(this.execution,p,this.markObservation(symbol,now));}}
+        finally{this.execution.closing.delete(id);}
+      }
       const positions = await db.Position.findAll({
         where: { mode: (await db.Configuration.findOne({ where: { singletonKey: 1 }, attributes: ["mode"] })).mode, symbol, status: ["OPEN_PROTECTED", "RECONCILING"], managedByBot: true },
       });

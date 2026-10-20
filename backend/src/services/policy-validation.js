@@ -35,8 +35,15 @@ const policyLimits = {
 
 const rsiBounds={longExtremeThreshold:{min:0,maxField:'longMediumThreshold',maxFieldExclusive:true},longMediumThreshold:{minField:'longExtremeThreshold',minFieldExclusive:true,maxField:'oversold',maxFieldExclusive:true},oversold:{minField:'longMediumThreshold',minFieldExclusive:true},overbought:{maxField:'shortMediumThreshold',maxFieldExclusive:true},shortMediumThreshold:{minField:'overbought',minFieldExclusive:true,maxField:'shortExtremeThreshold',maxFieldExclusive:true},shortExtremeThreshold:{max:100,minField:'shortMediumThreshold',minFieldExclusive:true}};
 // Only effective September strategy parameters; financial limits above stay intact.
-const strategyLimits={minScore:{min:1,max:100},pullbackAtr:{exclusiveMinimum:0},recoveryRsiLong:{min:0,max:100},recoveryRsiShort:{min:0,max:100},minVolumeRatio:{min:0},stopAtrBuffer:{exclusiveMinimum:0},maxCompression:{exclusiveMinimum:0},maxExtensionAtr:{exclusiveMinimum:0},extremeValidityMinutes:{exclusiveMinimum:0},cooldownMinutes:{min:0},fixedTrail:{exclusiveMinimum:0},trailMin:{exclusiveMinimum:0},trailMed:{exclusiveMinimum:0},trailMax:{exclusiveMinimum:0},partialAtR:{exclusiveMinimum:0},breakEvenAtR:{exclusiveMinimum:0},trailingAtR:{min:0},trailingAtr:{exclusiveMinimum:0},maxHoldingMinutes:{min:180,max:180},timeStopHours:{exclusiveMinimum:0},targetR:{exclusiveMinimum:1},partialFraction:{exclusiveMinimum:0,exclusiveMaximum:1}};
+const strategyLimits={minScore:{min:1,max:100},pullbackAtr:{exclusiveMinimum:0},recoveryRsiLong:{min:0,max:100},recoveryRsiShort:{min:0,max:100},minVolumeRatio:{min:0},stopAtrBuffer:{exclusiveMinimum:0},maxCompression:{exclusiveMinimum:0},maxExtensionAtr:{exclusiveMinimum:0},extremeValidityMinutes:{exclusiveMinimum:0},cooldownMinutes:{min:0},fixedTrail:{exclusiveMinimum:0},trailMin:{exclusiveMinimum:0},trailMed:{exclusiveMinimum:0},trailMax:{exclusiveMinimum:0},partialAtR:{exclusiveMinimum:0},breakEvenAtR:{exclusiveMinimum:0},trailingAtR:{min:0},trailingAtr:{exclusiveMinimum:0},maxHoldingMinutes:{min:180,max:180},timeStopHours:{exclusiveMinimum:0},targetR:{exclusiveMinimum:0},partialFraction:{exclusiveMinimum:0,exclusiveMaximum:1}};
 const strategyExitLimits={targetR:strategyLimits.targetR,partialFraction:strategyLimits.partialFraction};
+Object.assign(strategyLimits,{
+  partialAtR:{exclusiveMinimum:0,maxField:'targetR',maxFieldExclusive:true},
+  targetR:{exclusiveMinimum:0,minField:'partialAtR',minFieldExclusive:true},
+  remainingFraction:{exclusiveMinimum:0,exclusiveMaximum:1},
+  breakEvenAtR:{exclusiveMinimum:0,minField:'partialAtR',maxField:'targetR',maxFieldExclusive:true},
+  breakEvenStopR:{min:0,maxField:'breakEvenAtR',maxFieldExclusive:true},
+});
 function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
   const issues = [], issue=(field,message)=>issues.push({field,message,rule:'STRATEGIC_POLICY'});
   if(typeof policy.learningConfidenceAware!=='boolean')issue('learningConfidenceAware','Debe ser booleano.');
@@ -51,8 +58,7 @@ function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
     }
     if(c.confirmationMode!=='CURRENT_CONDITIONS'||c.exitMode!=='HARD_TARGET'||!['ATR','SWING'].includes(c.trailingMode))issue(name,'Use current 5m conditions, native final target and structural/ATR trailing.');
     if(c.setupTimeframe!=='5m')issue(name+'.setupTimeframe','El timeframe operativo vigente es 5m.');
-    const plan=require('./strategy-profit-plan').plans[name];
-    if(Object.keys(plan).some(key=>c[key]!==plan[key]))issue(name,'Required strategy exit plan: configured initial-R partial/final, confirmed partial BE, trailing disabled and the strategy-specific strict holding limit.');
+    for(const message of require('./strategy-profit-plan').issues(c))issue(name,message);
     if(!(c.targetR>c.partialAtR))issue(name+'.partialAtR','Partial must precede the final target.');
     if(name==='MEAN_REVERSION'&&!(0<=c.longExtremeThreshold&&c.longExtremeThreshold<c.longMediumThreshold&&
       c.longMediumThreshold<c.oversold&&c.oversold<c.overbought&&c.overbought<c.shortMediumThreshold&&

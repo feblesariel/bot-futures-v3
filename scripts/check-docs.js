@@ -19,10 +19,11 @@ const text = new TextDecoder("utf-8", { fatal: true }).decode(
   fs.readFileSync(path.join(root, "README.md")),
 );
 for (const title of [
-  '1. Arquitectura','2. Datos de mercado y scanner','3. Trend Pullback',
-  '4. Mean Reversion','5. Breakout','6. Score, economics y Risk',
-  '7. Ejecuci\u00f3n y gesti\u00f3n de posiciones','8. Persistencia y observabilidad',
-  '9. Estructura del repositorio'
+  '1. Arquitectura','2. Instalaci\u00f3n y entorno','3. Inicio, detenci\u00f3n y modos',
+  '4. Universo y scanner','5. Estrategias hist\u00f3ricas','6. Objetivos y break-even configurables',
+  '7. Costos, Risk y sizing','8. Protecci\u00f3n y reemplazo del STOP',
+  '9. Historial y contabilidad','10. Carpetas esenciales','11. Verificaciones focalizadas',
+  '12. Adopci\u00f3n controlada y PAPER','13. Limitaciones'
 ])
   if (!text.includes("## " + title + "\n"))
     errors.push("Falta sección: " + title);

@@ -70,9 +70,9 @@ test('unfilled orders do not confirm a partial or BE; in-flight fills stay separ
   const order={id:2,kind:'PARTIAL',status:'NEW',filledQuantity:0,quantity:5};
   assert.ok(!project(p,[order]).riskEvolution.reasons.includes('PARTIAL_EXIT'));
   let m=project(p,[order]).managementState;
-  assert.equal(m.partial.state,'PENDING');assert.equal(m.breakEven.eligible,false);assert.equal(m.breakEven.state,'PENDING');
+  assert.equal(m.partial.state,'EXECUTING');assert.equal(m.breakEven.eligible,false);assert.equal(m.breakEven.state,'PENDING');
   m=project(p,[{...order,status:'PARTIALLY_FILLED',filledQuantity:2}]).managementState;
-  assert.equal(m.partial.state,'ACTIVE');assert.equal(m.partial.actualQuantity,2);assert.equal(m.breakEven.partialConfirmed,false);
+  assert.equal(m.partial.state,'PARTIAL');assert.equal(m.partial.actualQuantity,2);assert.equal(m.breakEven.partialConfirmed,false);
   assert.equal(m.breakEven.eligible,false);
 });
 
@@ -101,4 +101,18 @@ test('missing snapshot and filter data stay unavailable, without factory default
   assert.equal(m.partial.price,null);assert.equal(m.timeStop.expiresAt,null);assert.equal(m.target.triggerR,null);
   p.policySnapshot=currentPolicy();const missingLot=project(p).managementState;
   assert.equal(missingLot.partial.plannedQuantity,null);assert.equal(missingLot.target.plannedQuantity,null);
+});
+
+test('protection state follows active order evidence regardless of row ordering and never revives an unprotected stop',()=>{
+ const p=position(),orders=[{id:3,kind:'SL_REPLACE',status:'NEW',stopPrice:100.2},{id:1,kind:'SL',status:'CANCELED',stopPrice:98}];p.currentStop=100.2;
+ assert.equal(project(p,orders).managementState.stop.state,'PROTECTED');assert.equal(project(p,orders).managementState.stop.orderStatus,'NEW');
+ p.status='OPEN_UNPROTECTED';p.currentStop=null;assert.equal(project(p,orders).managementState.stop.currentPrice,null);assert.equal(project(p,orders).managementState.stop.state,'UNPROTECTED');
+});
+
+test('partial, final TP and STOP expose cancelled, rejected, submitting and partial-fill evidence without promoting BE',()=>{
+ for(const [status,expected,filled]of [['CANCELED','CANCELED',0],['REJECTED','FAILED',0],['SUBMITTING','EXECUTING',0],['PARTIALLY_FILLED','PARTIAL',2]]){
+  const p=position(),before=structuredClone(p),orders=[{id:2,kind:'PARTIAL',status,filledQuantity:filled},{id:3,kind:'TP',status,filledQuantity:filled,stopPrice:102.5}];
+  const m=project(p,orders).managementState;assert.equal(m.partial.state,expected);assert.equal(m.target.state,expected);assert.equal(m.breakEven.partialConfirmed,false);assert.notEqual(m.breakEven.state,'ACTIVE');assert.deepEqual(p,before);
+ }
+ for(const [status,expected]of [['CANCELED','CANCELED'],['REJECTED','FAILED']])assert.equal(project(position(),[{id:1,kind:'SL',status,stopPrice:98}]).managementState.stop.state,expected);
 });

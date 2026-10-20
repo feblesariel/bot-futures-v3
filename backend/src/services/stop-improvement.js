@@ -29,10 +29,11 @@ function breakEvenApplied(position) {
     (position.exitState?.stopUpdates || []).some(update => update.reason === 'BREAK_EVEN');
 }
 function breakEvenEligible(position, r, rules) {
+  if (rules.breakEvenEnabled === false) return false;
   const threshold = Number(rules.breakEvenAtR);
   if (!(threshold > 0)) return false;
-  // Missing flag in historical snapshots preserves their original behavior.
-  if (rules.breakEvenAfterPartial === true && position.partialTaken !== true) return false;
+  // Confirmation is a safety prerequisite, including older snapshots.
+  if (position.partialTaken !== true) return false;
   return Number(r) >= threshold || position.exitState?.breakEven?.eligible === true ||
     // Both adapters persist partialTaken only after a confirmed owned reduction.
     (position.partialTaken === true &&
@@ -42,6 +43,7 @@ function partialMilestone(position, result, observedR) {
   const rules = position.policySnapshot?.strategyPolicies?.[position.strategy] ||
     position.policySnapshot?.exitRules?.[position.strategy] || {};
   const threshold = Number(rules.breakEvenAtR);
+  if (rules.breakEvenEnabled === false) return {};
   if (!(threshold > 0) || !(Number(observedR) >= threshold || Number(rules.partialAtR) >= threshold)) return {};
   return { breakEven: { ...position.exitState?.breakEven, eligible: true,
     eligibleAt: new Date().toISOString(), source: 'PARTIAL_CONFIRMED', triggerR: threshold,

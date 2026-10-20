@@ -2047,8 +2047,7 @@ td:first-child {
   .preparation-routes > div > span:last-child {
     text-align: right;
   }
-  .position-fields,
-  .management-strip {
+  .position-fields {
     grid-template-columns: 1fr;
   }
   .position-identity {

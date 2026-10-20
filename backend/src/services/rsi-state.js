@@ -56,9 +56,7 @@ class StrategyService{
       candidate.currentRequiredTrail=this.trail(candidate.extremeValue,candidate.direction,c);
       candidate.currentDynamicLevel=this.dynamicLevel(candidate.extremeValue,candidate.direction,c);
       const progress=short?candidate.extremeValue-r:r-candidate.extremeValue;
-      // Decimal RSI subtraction (16.08 - 6.08) can undershoot an exact trail.
-      // This tolerance only absorbs floating-point error, not a missing RSI tick.
-      if(progress>=candidate.currentRequiredTrail-1e-10){
+      if(progress>=candidate.currentRequiredTrail){
         const metadata={candidateId:candidate.candidateId,direction:candidate.direction,enteredAt:candidate.enteredAt,extremeRsi:candidate.extremeValue,currentRsi:r,requiredTrail:candidate.currentRequiredTrail,actualPullback:progress,signalAt:now};
         this.status='SIGNAL_TRIGGERED';this.waitingSide=candidate.direction;this.candidate=null;this.lastRsi=r;
         return {action:metadata.direction,symbol:m.symbol,reason:c.dynamicEnabled?'RSI_DYNAMIC_TRAIL':'RSI_FIXED_TRAIL',metadata,transition:{from:'EXTREME_ARMED',to:'SIGNAL_TRIGGERED',reason:'TRAIL_MET',candidateId:metadata.candidateId}};
