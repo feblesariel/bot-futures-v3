@@ -17,6 +17,9 @@ class UniverseService {
       this.binance.exchangeInfo(), this.binance.tickerBulk(), this.binance.bookBulk(), this.binance.fundingBulk(),
       this.binance.fundingInfo ? this.binance.fundingInfo().catch(() => null) : Promise.resolve(null),
     ]);
+    if (![info?.symbols, tickers, books, funding].every(rows => Array.isArray(rows) && rows.length > 0))
+      throw Object.assign(Error('Binance Futures devolvió datos públicos incompletos o inválidos.'),
+        { code: 'BINANCE_PUBLIC_DATA_INVALID', status: 503 });
     now ??= Date.now();
     const freshMs = require('../config').staleMs, fresh = at => positive(at) && now - Number(at) >= -1000 && now - Number(at) <= freshMs;
     const tick = new Map(tickers.map(x => [x.symbol, x])), book = new Map(books.map(x => [x.symbol, x])), premium = new Map(funding.map(x => [x.symbol, x]));

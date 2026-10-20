@@ -19,10 +19,10 @@ const text = new TextDecoder("utf-8", { fatal: true }).decode(
   fs.readFileSync(path.join(root, "README.md")),
 );
 for (const title of [
-  '1. Arquitectura','2. Instalaci\u00f3n e inicio','3. Entorno y configuraci\u00f3n','4. PAPER y LIVE','5. Universo, scanner y Watch',
-  '6. Estrategias actuales','7. Score, economics y volatilidad','8. Sizing, margen y Risk','9. Parcial y TP final',
-  '10. Protecci\u00f3n, tiempo y recuperaci\u00f3n','11. Persistencia y observabilidad','12. Carpetas','13. Actualizaci\u00f3n controlada',
-  '14. Validaci\u00f3n y mantenimiento','15. Diagn\u00f3stico seguro'
+  '1. Arquitectura','2. Datos de mercado y scanner','3. Trend Pullback',
+  '4. Mean Reversion','5. Breakout','6. Score, economics y Risk',
+  '7. Ejecuci\u00f3n y gesti\u00f3n de posiciones','8. Persistencia y observabilidad',
+  '9. Estructura del repositorio'
 ])
   if (!text.includes("## " + title + "\n"))
     errors.push("Falta sección: " + title);
@@ -34,7 +34,6 @@ for (const m of text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g))
     !fs.existsSync(path.resolve(root, m[1].split("#")[0]))
   )
     errors.push("Enlace local inexistente: " + m[1]);
-if (!text.includes("npm run db:init")) errors.push("Falta inicialización canónica.");
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exitCode = 1;

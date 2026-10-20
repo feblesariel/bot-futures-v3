@@ -1,8 +1,8 @@
 # Trading Bot V3
 
 Bot de Binance USD-M Futures con **Trend Pullback, Mean Reversion y Breakout**.
-Una sola configuración operativa: filosofía de septiembre adaptada a 5m y gestión
-de hasta tres horas. No hay frecuencia ni rentabilidad demostradas.
+El sistema separa análisis de mercado, formación de señales, evaluación económica,
+control de riesgo, ejecución y gestión de posiciones.
 
 ## 1. Arquitectura
 
@@ -10,262 +10,214 @@ Universo → scanner → Watch → setup → confirmación → Score → economi
 → Risk/sizing → admisión final → ejecución → protección → gestión y contabilidad.
 
 - Backend Node.js/Express, Sequelize/MySQL, REST y WebSockets de Binance.
-- Frontend React/Vite; configuración, mercados, oportunidades y posiciones.
-- `scalping.js` comparte las reglas de señales; su nombre es histórico.
-- `live-fees.js` evalúa costos; `portfolio.js` gobierna sizing y presupuestos.
-- `execution.js`, `exit.js` y reconciliación gestionan exposición e intents.
-- Fingerprint y contrato separan cohortes; no seleccionan modelos alternativos.
+- Frontend React/Vite para visualizar mercados, oportunidades y posiciones.
+- `universe.js`, `scanner.js` y `market.js` construyen el contexto de mercado.
+- `selector.js` determina qué estrategias son elegibles en cada contexto.
+- `intraday-setup.js`, `scalping.js`, `rsi-state.js` y `alpha.js` forman y
+  revalidan señales. El nombre `scalping.js` es histórico.
+- `scoring.js` ordena oportunidades; `live-fees.js` evalúa su viabilidad económica.
+- `portfolio.js` gobierna presupuestos y sizing; `execution.js` ejecuta las entradas.
+- `exit.js` gestiona salidas y protecciones; conciliación y contabilidad contrastan
+  los registros locales con la exposición y los fills confirmados.
 
-## 2. Instalación e inicio
+Una señal no autoriza una orden por sí sola. Cada etapa conserva su responsabilidad
+y la admisión final comprueba datos, ownership, riesgo y estado de ejecución.
 
-Requiere Node.js 20+, npm, MySQL y acceso a Binance Futures.
-Desde la raíz, en una instalación nueva:
+## 2. Datos de mercado y scanner
 
-```sh
-npm run setup
-npm start
-```
+El universo utiliza contratos PERPETUAL en estado TRADING, con `quoteAsset` y
+`marginAsset` compatibles con la moneda de liquidación. Aplica filtros de liquidez,
+spread, funding, listas de símbolos y reglas oficiales de precio y cantidad.
 
-Setup instala dependencias, prepara entorno, esquema, usuario y frontend.
-Puede solicitar credenciales MySQL administrativas; no compartirlas ni registrarlas.
-`npm run db:init` inicializa el esquema: **no ejecutarlo sobre una medición activa**.
-La instalación nueva comienza PAPER/STOPPED, sin capital autorizado.
-El puerto se muestra al arrancar; no asumir siempre 3003.
+El scanner analiza un conjunto amplio y selecciona una Watch de menor tamaño.
+El ranking considera liquidez, spread, actividad, volatilidad, claridad de régimen
+y proximidad del setup. La residencia limita rotaciones marginales; la cobertura
+de rangos y las promociones de eventos participan en la selección.
+La Watch requiere análisis válido y al menos una estrategia elegible.
 
-## 3. Entorno y configuración
+REST hidrata el contexto y WebSocket aporta cotizaciones y timing observados.
+Los timeframes 1h/4h utilizan velas cerradas; 5m/15m pueden incluir la vela actual.
+El cálculo técnico exige historial suficiente y controla la frescura de cada
+marco. Los fallos de transporte y cálculo se distinguen de un universo vacío.
+Watch, posiciones y episodios activos comparten suscripciones sin duplicarlas.
+Los cierres históricos sirven como contexto, no como fills ejecutables.
 
-Usar `backend/.env.example` como referencia. Conservar `.env` fuera de Git.
-Configura MySQL, puerto, secretos de sesión/cifrado y autorización LIVE.
-Las credenciales Binance se administran mediante la aplicación, sin permisos de retiro.
-`npm run doctor` es diagnóstico de instalación, no parte del tick.
+## 3. Trend Pullback
 
-La policy guardada prevalece sobre defaults compatibles.
-Guardar Estrategias requiere STOPPED, autorización y ausencia de transiciones.
-No hay adopción automática durante PLAY, restart ni consultas GET.
-La adaptación 5m y los planes de salida requieren adopción explícita en STOPPED.
-`setupTimeframe: '5m'` es fijo; las policies anteriores no se convierten al leerlas.
-Una revisión incompatible bloquea entradas hasta su actualización explícita.
-Las posiciones abiertas conservan su `policySnapshot` original.
+Fuentes: [intraday-setup.js](backend/src/services/intraday-setup.js),
+[selector.js](backend/src/services/selector.js) y [scalping.js](backend/src/services/scalping.js).
 
-## 4. PAPER y LIVE
+Combina **dirección 1h/4h, estructura 15m y recuperación 5m**.
+LONG requiere EMA20 sobre EMA50 y pendiente EMA20 positiva en 1h y 4h;
+SHORT requiere la relación inversa y pendientes negativas.
 
-PAPER simula fills adversos, fees, funding y protecciones con precios observados.
-No demuestra liquidez futura ni secuencia intrabar exacta; requiere backend activo.
-LIVE usa fills y comisiones confirmados, SL/TP nativos y conciliación con Binance.
-La admisión y los límites monetarios son comunes.
-STOP impide nuevas entradas; **no cierra posiciones existentes**.
-No cancelar protecciones mientras exista exposición sin resolución confirmada.
+En 15m, LONG exige precio sobre el mínimo reciente y un mínimo creciente o precio
+sobre EMA50. SHORT exige precio bajo el máximo reciente y un máximo decreciente
+o precio bajo EMA50. La proximidad a EMA20 se mide en ATR15m.
 
-## 5. Universo, scanner y Watch
+La recuperación LONG exige precio 5m sobre EMA20, ROC5 positivo y RSI ≥48;
+SHORT exige precio bajo EMA20, ROC5 negativo y RSI ≤52. La participación utiliza
+volumen relativo bruto, sin dividirlo por el tiempo transcurrido de la vela.
+Tras la primera observación válida se exige otra cotización posterior que conserve
+las condiciones. No se exige una recuperación cerrada 1m adicional.
 
-Contratos perpetuos compatibles, TRADING, volumen mínimo5M, spread máximo0,12%,
-funding permitido y listas configuradas. Scanner3min, Top100 y Watch25 dinámico.
-Se conservan ranking, residencia, cobertura RANGE y promociones existentes.
-Watch, posiciones y episodios comparten suscripciones sin duplicarlas.
-WS aporta precio/timing; REST hidrata contexto. Datos stale bloquean entradas.
-1h/4h usan contexto cerrado; 5m/15m pueden contener la vela actual observada.
-No se usan precios futuros ni cierres históricos como fills ejecutables.
+El SL combina el swing reciente 15m con un buffer ATR15m y una separación mínima
+de un ATR15m desde el precio de entrada de referencia:
 
-## 6. Estrategias actuales
+- LONG: `min(mínimo reciente 15m − buffer × ATR15m, precio5m − ATR15m)`.
+- SHORT: `max(máximo reciente 15m + buffer × ATR15m, precio5m + ATR15m)`.
 
-Filosofía recuperada de `c54c5d7b0117cb97e7cda32bd8d743147acf516b`, 28/09/2026,
-con autoridad operativa **5m**: EMA20/50 y pendiente definen dirección local.
-Estructura de16 cierres5m (80min), contiguos y anteriores a la vela actual.
-15m/1h sólo vetan oposición corroborada: EMA contraria, slope≥0,25% en contra,
-separación≥0,4ATR y eficiencia≥0,35 simultáneamente. 4h es informativo.
-No exige certificado1m adicional: cada estrategia tiene un disparador causal.
+El objetivo se proyecta desde la entrada y el riesgo inicial. La revalidación
+conserva SL y objetivo y vuelve a comprobar las condiciones de Pullback.
 
-| Estrategia | Setup y confirmación | SL técnico |
+## 4. Mean Reversion
+
+Fuentes: [rsi-state.js](backend/src/services/rsi-state.js),
+[scalping.js](backend/src/services/scalping.js) y [features.js](backend/src/services/features.js).
+
+Combina **rango local 5m y recuperación RSI desde un extremo observado**.
+La caja utiliza 16 cierres 5m contiguos, anteriores a la vela actual. Exige
+eficiencia direccional ≤0,40 y dos contactos por extremo. Una expansión conjunta
+de ATR y eficiencia direccional puede invalidar el contexto de rango.
+La elegibilidad depende de ese contexto, aunque la etiqueta general del régimen
+muestre una dirección de tendencia.
+
+RSI14 Wilder incluye la vela 5m en formación observada. Después de un reset, un
+cruce nuevo hacia RSI ≤25 arma LONG y un cruce hacia RSI ≥75 arma SHORT.
+El estado conserva el mínimo o máximo observado y exige una recuperación dinámica:
+
+| Dirección | Extremo observado | Recuperación RSI |
 | --- | --- | --- |
-| Pullback | Tendencia5m; impulso≥0,8ATR; corrección0,30–1,20ATR; extremo a≤1,1ATR de EMA20; participación≥0,35 | Extremo real de corrección±0,25ATR5m |
-| Mean Reversion | Rango5m corroborado, RSI14 75/25 y trail5/8/10; entrada en mitad correspondiente del rango | Extremo del rango congelado±0,35ATR5m |
-| Breakout | 16 cierres5m; compresión≤1,20; participación≥1,25; extensión0,10–1ATR5m | Vela cerrada reciente del borde o retest real±0,35ATR5m |
+| LONG | >20 / (15,20] / ≤15 | 5 / 8 / 10 puntos |
+| SHORT | <80 / [80,85) / ≥85 | 5 / 8 / 10 puntos |
 
-LONG/SHORT simétricos. Pullback observa un giro cronológico y recuperación≥0,1ATR
-con cierre actual mejor que el último cerrado, seguida de otro precio observado que
-la sostenga; sin esperas artificiales. Persecución máxima0,8ATR desde el extremo.
-Breakout acepta ruptura directa o retest recuperado: precio posterior real y3s
-desde la ruptura, sin exigir ambas rutas ni otra vela5m. Un retest de al menos0,2ATR
-puede definir su invalidación; si es menor conserva la referencia cerrada original.
-La ruptura directa requiere una vela entre las últimas3 que toque el borde
-(tolerancia0,2ATR) y cuya invalidación diste≤1,5ATR del nivel. Si falta,
-espera retest: no utiliza automáticamente el extremo opuesto del rango.
-La participación usa volumen relativo dividido por fracción transcurrida; sólo con
-al menos60s de la vela en formación (o vela cerrada), evitando ratios inmaduros.
-MR requiere eficiencia≤0,40 y dos contactos por extremo, sin expansión local
-peligrosa (ATR/ATR previo>1,5 junto con eficiencia direccional>0,6).
-Congela rango al armar RSI; no elige otro para reparar costos. Su propio trail
-confirma; no exige1m, EMA/ROC recuperados ni neutralidad4h.
-MR usa RSI14 Wilder de 5m (incluye la vela en formación observada por WS).
-Requiere15 valores de precio para el indicador; el pipeline exige60 barras, hidrata120
-y conserva hasta200. Usa el historial disponible, sin duplicar la vela actual.
-No se localizó código V1 en las fuentes revisadas: las bandas siguientes están
-verificadas en `legacy-rsi.js` de V3, commit de septiembre citado arriba.
-Trail LONG: mínimo observado >20→5, (15,20]→8, ≤15→10 puntos.
-Trail SHORT: máximo observado <80→5, [80,85)→8, ≥85→10 puntos.
-Arma sólo tras salir y volver a entrar en 25/75; el extremo observado determina
-la recuperación, sin repetir señales. Candidato válido15min desde el cruce,
-sin renovar el reloj al profundizar el extremo. Restart exige reset/cruce nuevo.
-RANGE operativo se fundamenta en la caja local5m, no en pendientes1h/4h.
-MR no exige otro patrón de precio1m; el trail RSI es su confirmación vigente.
-No se encadenan otras confirmaciones después del disparador propio.
-Opportunity conserva identidad, SL y TTL5min de fábrica; cooldown30min.
-Los setups publicados no renuevan TTL ni cambian invalidación para aprobar.
+El candidato tiene vigencia limitada desde el cruce original; profundizar el
+extremo no renueva ese reloj. Una señal consumida exige reset antes de un nuevo
+cruce. El estado provisional no se reconstruye suponiendo señales durante un restart.
 
-## 7. Score, economics y volatilidad
+La caja se congela al armar el candidato. Al recuperarse el RSI, el precio debe
+seguir dentro del rango: antes del punto medio para LONG y después para SHORT.
+También se exige evidencia de extremo en el borde mediante `edgeObserved`.
+El resumen compartido actual no produce ese campo; en ese recorrido, su ausencia
+impide publicar la señal tras el trail.
 
-Score mínimo70; pondera régimen, setup, estructura, momentum, volumen, liquidez,
-volatilidad, R:R, spread, funding y correlación. Learning limita su ajuste a±2.
-Score no autoriza exceder Risk ni sustituye una señal válida.
+El SL queda detrás del extremo de la caja congelada, con buffer ATR5m.
+El TP se limita por el borde opuesto y por la referencia significativa más próxima
+de 5m/15m. El detector no exige recuperar EMA/ROC ni neutralidad 4h después del trail.
 
-HIGH_VOLATILITY sigue visible: percentil ATR1h≥85 o ATR/precio1h≥5%.
-**La etiqueta sola no bloquea ninguna estrategia.** MR exige rango local seguro,
-Pullback tendencia5m y Breakout dirección por el borde roto, también desde RANGE.
-Se guarda la etiqueta separada de rechazos estratégicos, económicos y financieros.
+## 5. Breakout
 
-Economics pondera ambos cierres según la estrategia: **1,35R /1,125R /1,625R brutos**
-en Pullback/MR/Breakout si se ejecutan ambos objetivos; no son expectancy.
-Incluye entrada adversa, fees, spread/slippage y cantidades cuantizadas.
-Exige beneficio favorable neto positivo y pérdida estimada al SL válida.
-No aplica un mínimo geométrico/neto oculto de1,5R al plan actual.
-Ese campo permanece sólo para interpretar snapshots anteriores.
-Si parcial o remanente incumplen lotes mínimos, no se autoriza ese tamaño.
+Fuentes: [intraday-setup.js](backend/src/services/intraday-setup.js),
+[scalping.js](backend/src/services/scalping.js) y
+[structural-references.js](backend/src/services/structural-references.js).
 
-Registra ganancia neta, pérdida neta al SL, W/L, equilibrio y sensibilidades,
-incluyendo parcial seguido del SL original, retorno a entrada o BE ajustado por costos.
-Funding: reserva débitos de la cotización/calendario conocidos hasta180min; si faltan,
-lo declara desconocido. No presume futuros créditos ni garantiza la tasa futura.
-W/L puede ser menor que uno: el escenario binario requiere más del50% de acierto.
-BE, time stops, gaps y funding cambian el resultado; esto no demuestra expectancy.
+Combina **consolidación cerrada 5m, cruce observado y aceptación**.
+La estructura operativa reutiliza el resumen de 16 cierres cuando está disponible;
+recurre al resumen de 12 si el primero no puede construirse. La caja se congela
+antes del cruce. Un precio ya fuera al hidratar no cuenta como una ruptura nueva.
 
-## 8. Sizing, margen y Risk
+Tras cruzar desde dentro hacia fuera, la dirección procede del borde roto,
+incluidas rupturas desde RANGE. Hay dos rutas de confirmación:
 
-La cantidad depende del presupuesto y distancia al SL, nunca de gastar capital.
-Se cuantiza y verifica leverage, brackets, liquidación y filtros Binance.
-Un preflight de profundidad puede reducir cantidad sin mover SL ni ampliar riesgo.
-Participación máxima10%; residual mínimo50% del riesgo solicitado.
-La admisión final puede conservar o reducir cantidad, nunca aumentarla.
+- **Directa:** cotización posterior al cruce y al menos 15 segundos de aceptación.
+  La ventana vence a los 90 segundos o al exceder la extensión admitida.
+- **Retest:** retorno al nivel o hacia dentro de la caja y recuperación observada
+  en una cotización posterior al retest. No repite la espera de la ruta directa.
 
-| Límite AGGRESSIVE | Valor |
-| --- | --- |
-| Riesgo por operación / total abierto | 1% /3% |
-| Posiciones propias / leverage máximo | 4 /5x |
-| Pérdida diaria / semanal / drawdown | 3% /6% /12% |
+La extensión se mide desde el borde roto en ATR5m. La participación usa volumen
+relativo normalizado por la fracción transcurrida, con una vela cerrada o al menos
+60 segundos observados de la vela en formación. La compresión y la continuidad
+de las observaciones forman parte de la validez del episodio.
 
-Se conservan presupuestos de dirección, estrategia, símbolo y correlación.
-Exposición externa consume capacidad real y permanece sólo lectura.
-Riesgo geométrico no garantiza pérdida neta máxima: fees/gaps pueden aumentarla.
+El ancla directa del SL procede de una de las tres últimas velas cerradas que
+toque el borde, con distancia limitada en ATR. Un retest observado puede aportar
+su propio extremo. El SL añade un buffer ATR5m al ancla correspondiente; el borde
+opuesto no sustituye automáticamente el ancla del stop.
 
-Reserva20% y asignación normal30%, sin obligación de consumo.
-En el último slot se liberan la reserva futura y el techo normal por posición.
-Queda un colchón operativo calculado con leverage máximo, fees y slippage.
-Disponible real de Binance y todos los límites financieros siguen siendo obligatorios.
-Se usa la misma regla en sizing inicial, reserva de costos y post-fill.
+Breakout veta oposición corroborada de 15m/1h cuando coinciden EMA contraria,
+pendiente en contra, separación suficiente en ATR y eficiencia direccional.
+El TP nominal debe caber antes de la proyección de la caja y de la referencia
+estructural significativa más próxima; si no hay espacio, se rechaza el plan.
 
-Ejemplo: capital300, tres posiciones con margen180 y disponible120.
-Fees0,06%, slippage0,02%+0,12%, leverage máximo5: colchón3,90USDT.
-Último slot: presupuesto116,10 en vez de60; la cantidad puede requerir mucho menos.
-No se libera margen comprometido ni se resetean pérdidas/locks.
+## 6. Score, economics y Risk
 
-## 9. Parcial y TP final
+La etiqueta de régimen utiliza EMA20/50 y pendiente 5m. La volatilidad se registra
+por separado; HIGH_VOLATILITY no es por sí sola un veto universal de estrategias.
+Cada detector y selector conserva sus condiciones específicas.
 
-| Estrategia | Parcial a +0,75R | TP final nominal | Remanente | Total bruto nominal |
-| --- | --- | --- | --- | --- |
-| Trend Pullback | 40% inicial | +1,75R | 60% | 1,35R |
-| Mean Reversion | 50% inicial | +1,50R | 50% | 1,125R |
-| Breakout | 30% inicial | +2R | 70% | 1,625R |
+Score pondera régimen, setup, estructura, momentum, volumen, liquidez, volatilidad,
+R:R, spread, funding y correlación. Learning aporta un ajuste acotado a partir
+de muestras elegibles; no reemplaza una señal ni amplía el presupuesto de riesgo.
 
-Cantidades cuantizadas hacia abajo; BE sólo tras parcial confirmado, trailing apagado,
-y máximo180min desde el fill inicial en las tres estrategias.
-MR limita el TP al borde opuesto del rango local y al primer soporte/resistencia
-significativo ya corroborado en5m/15m, el que deje menor recorrido.
-Esa referencia queda congelada con el setup; no se mueve para reparar economics.
-Si impide el parcial0,75R o el beneficio neto positivo, el plan no se admite.
+Economics evalúa el plan cuantizado de entrada, parcial y remanente, incorporando
+fees, spread, slippage y funding conocido. Exige beneficio favorable neto positivo
+y pérdida estimada al SL válida. Un lote mínimo incompatible invalida el tamaño;
+los niveles técnicos no se mueven para rescatar el resultado económico.
 
-R usa entrada real y SL inicial, nunca cantidad residual ni stop movido.
-El TP se calcula una vez desde el fill inicial, sujeto a PRICE_FILTER.
-La Opportunity ofrece una proyección; no se inventa un fill para igualarla.
-Intents/flags durables evitan repetir parciales durante reconnect/restart.
-Un MFE antiguo no habilita parcial si el precio actual ya perdió el umbral.
-Un salto directo al TP puede cerrar todo antes del parcial; no se inventa ese fill.
+Risk controla exposición propia y externa, presupuestos agregados, correlación,
+liquidación, leverage y filtros Binance. Sizing obtiene la cantidad a partir del
+riesgo disponible y la distancia al SL. La comprobación de profundidad y la
+admisión final pueden reducir cantidad, sin aumentar riesgo ni alejar el stop.
 
-## 10. Protección, tiempo y recuperación
+Las oportunidades mantienen identidad, invalidación y vencimiento. Antes de
+ejecutar se revalidan precio, contexto, niveles congelados, costos y riesgo;
+no se renueva una tesis vencida para admitirla.
 
-BE asigna fee de entrada al remanente y reserva fees/slippage de su salida.
-No garantiza neto cero con gaps/funding. Si está cruzado o no mejora, conserva el SL.
-Trailing desactivado por contrato. BE del remanente no garantiza beneficio neto total.
+## 7. Ejecución y gestión de posiciones
 
-Se conserva reemplazo: **cancelar SL anterior, crear y confirmar el nuevo**.
-Existe una ventana sin SL; intents, recovery e incidentes gestionan los fallos.
-No se crean stops incompatibles ni se repite un POST ambiguo.
-El TP nativo cubre el remanente mediante cierre de posición.
+PAPER simula fills adversos, comisiones, funding y protecciones con precios
+observados. LIVE utiliza fills y comisiones confirmados, protecciones nativas
+y conciliación con Binance. Ambos comparten las reglas de admisión y sizing;
+la ejecución se separa según el modo de la posición.
 
-A los180min solicita cierre total reduce-only, motivo TIME_STOP, sin extensión.
-El fill inicial persistido conserva el reloj tras parciales y restart.
-Requiere backend, precio fresco, ownership y conciliación; no garantiza fill puntual.
-SL/TP permanecen hasta confirmar cierre/FLAT y resolver órdenes.
-Snapshots anteriores conservan todas sus reglas originales.
+El plan de salidas se define en
+[strategy-profit-plan.js](backend/src/services/strategy-profit-plan.js):
 
-## 11. Persistencia y observabilidad
+| Estrategia | Parcial a +0,75R | TP final nominal | Remanente |
+| --- | --- | --- | --- |
+| Trend Pullback | 40% de cantidad inicial | +1,75R | 60% |
+| Mean Reversion | 50% de cantidad inicial | +1,50R | 50% |
+| Breakout | 30% de cantidad inicial | +2R | 70% |
 
-MySQL conserva configuración, oportunidades, decisiones, eventos, posiciones,
-órdenes, fills, FinancialAccounts y RiskStates. No borrar históricos para medir.
-Conciliación contrasta exposición/intents; ambigüedad bloquea entradas nuevas.
-Ownership/lease e idempotencia son obligatorios; externas no se modifican.
-PAPER/LIVE, generaciones y etapas se separan sin ocultar pérdidas previas.
+R utiliza la entrada real y el SL inicial. Las cantidades se cuantizan hacia abajo.
+MR puede limitar el objetivo por su caja y referencias estructurales; Breakout
+rechaza el plan si el objetivo nominal no dispone de espacio estructural.
 
-First Minutes y excursiones guardan observaciones causales, no precios futuros.
-Shadow/order flow es opcional y no decide entradas ni sizing.
-Learning exige muestras elegibles y mantiene sus límites de influencia.
-Telemetría no sustituye evidencias financieras ni autoriza órdenes.
+El parcial confirmado habilita evaluar break-even del remanente, incluyendo
+costos de salida. Trailing permanece desactivado en el contrato actual.
+Un MFE antiguo no habilita un parcial si el precio actual perdió el umbral.
+Un salto directo al TP puede cerrar todo antes del parcial.
 
-Logs rotan a25MiB, sin eliminar archivos históricos automáticamente.
-Archivos rotados y TelemetrySnapshots requieren retención/mantenimiento revisados.
-No se promete crecimiento ilimitado sin costo. Artefactos y logs se ignoran en Git.
+El límite de permanencia es de 180 minutos desde el fill inicial. Al vencer se
+solicita cierre total reduce-only; parciales y restart no reinician el reloj.
+Las posiciones existentes conservan las reglas de su snapshot original.
 
-## 12. Carpetas
+Intents durables y reconciliación evitan repetir órdenes ambiguas. El reemplazo
+de SL cancela el anterior y crea y confirma el nuevo, con una ventana sin protección
+que se gestiona mediante su saga de recuperación. SL/TP se conservan hasta
+confirmar el cierre y resolver las órdenes asociadas.
 
-- `backend/src/services/`: señales, datos, Risk, ejecución, salidas y accounting.
-- `backend/src/models/`: esquema; `backend/scripts/`: instalación y utilidades.
-- `backend/test/`, `backend/test-support/`: regresiones y herramientas offline.
-- `frontend/src/`, `frontend/test/`: interfaz y pruebas.
-- `shared/`: contratos comunes; `scripts/`: setup, doctor y documentación.
-- Dependencias, `frontend/dist/` y logs no se borran mientras estén en uso.
+## 8. Persistencia y observabilidad
 
-## 13. Actualización controlada
+MySQL conserva oportunidades, decisiones, eventos, posiciones, órdenes, fills,
+cuentas financieras y estados de riesgo. Cada posición conserva su `policySnapshot`;
+el fingerprint identifica las reglas con las que fue admitida y separa cohortes.
 
-1. Revisar cambios/pruebas; obtener autorización operativa separada.
-2. Detener nuevas entradas explícitamente; resolver posiciones/intents y conciliar.
-3. Respaldar datos/configuración y desplegar conservando snapshots/protecciones.
-4. Con STOPPED y sin transiciones, guardar explícitamente Estrategias.
-5. Verificar fingerprint, entorno, capital, fees, Risk y salud antes de PLAY.
-6. Crear otra etapa financiera sólo con autorización y precondiciones cumplidas.
+Ownership, lease e idempotencia delimitan qué proceso puede modificar exposición.
+La conciliación compara exposición, órdenes e intents; la ambigüedad bloquea
+nuevas entradas. Las posiciones externas se incorporan al análisis de capacidad
+y permanecen fuera de la gestión propia.
 
-No reiniciar daily/weekly loss, drawdown, locks o RiskStates para habilitar entradas.
-Editar archivos no actualiza el backend cargado ni la policy guardada.
-Esta intervención no aplicó los cambios al proceso3003 ni a su medición.
+PAPER/LIVE, generaciones y etapas contables mantienen sus ámbitos separados.
+First Minutes y excursiones registran observaciones causales. Shadow/order flow
+es una fuente de telemetría y no una autoridad adicional de entrada o sizing.
+Eventos y diagnósticos distinguen fallos de mercado, análisis, admisión y ejecución.
 
-## 14. Validación y mantenimiento
+## 9. Estructura del repositorio
 
-Validación focalizada: parcial, TP, BE, restart, TIME_STOP, HIGH sin veto,
-margen, economics, paridad y saga de reemplazo del SL.
-Los tests sustituyen DB/transportes y no envían órdenes reales.
-
-```sh
-node --test backend/test/intraday-management.test.js
-node --test backend/test/intraday-5m.test.js backend/test/mean-reversion-rsi.test.js
-npm run docs:check
-git diff --check
-```
-
-No son backtests ni evidencia de rentabilidad. No se ejecutaron capturas largas,
-replays, suites completas ni build sobre el frontend servido.
-Se recomienda una medición PAPER completa antes de considerar LIVE.
-
-## 15. Diagnóstico seguro
-
-Ante fallos de datos, MySQL, ownership o conciliación, no forzar entradas.
-Conservar logs, IDs, timestamps y causas antes de intervenir.
-No repetir órdenes ambiguas ni modificar exposición externa.
-No ejecutar setup, db:init, migraciones o resets activos sin autorización.
-Conservar .env, backups, historial, snapshots y tests de recuperación.
+- `backend/src/services/`: datos, estrategias, Score, Risk, ejecución, salidas y contabilidad.
+- `backend/src/models/`: esquema de persistencia.
+- `frontend/src/`: interfaz, visualización y presentación del estado del sistema.
+- `shared/`: contratos comunes.
+- `backend/test/`, `frontend/test/` y `backend/test-support/`: regresiones y herramientas offline.
+- `scripts/` y `backend/scripts/`: utilidades de instalación, diagnóstico y documentación.

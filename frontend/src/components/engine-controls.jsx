@@ -7,9 +7,10 @@ import { presentError, presentStartError } from "../errors";
 import { systemPresentation } from '../system-status.mjs';
 import { Button, Modal, Alert, Icon } from "./ui";
 export function OperationalNotice({ error, start = false, children }) {
+  const trading = useTrading();
   if (!error) return null;
   const reconciliation=['RECONCILIATION_REQUIRED','LIVE_RECONCILIATION_REQUIRED','RECONCILIATION_IN_PROGRESS','RECONCILIATION_TIMEOUT'].includes(error.code);
-  const e=start || error.start && !reconciliation ? presentStartError(error) : presentError(error);
+  const e=start || error.start && !reconciliation ? presentStartError(error, trading?.data?.mode) : presentError(error);
   return <div className={'start-error'+(error.tone==='warn'?' operational-warning':'')} role={error.tone==='warn'?'status':'alert'}>
     <strong>{e.title}</strong><p>{e.message}</p>{children}
     <details className="technical" key={e.code}>
@@ -43,7 +44,7 @@ export function EngineControls({ navigate, compact = false, children }) {
     flight = useRef(false);
   const selectedError = operationalError(f,error);
   const visibleError = busy && modal && selectedError?.start ? null : selectedError;
-  const startError = visibleError ? presentStartError(visibleError) : null;
+  const startError = visibleError ? presentStartError(visibleError, f.mode) : null;
   async function useMaximumCapital() {
     if(flight.current)return;
     flight.current=true;setBusy(true);setError(null);

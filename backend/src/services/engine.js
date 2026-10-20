@@ -964,11 +964,16 @@ class AutonomousEngine {
           where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses },
         }),
         watch = await this.marketSubscriptionSymbols(bot, open);
-      if (!watch.length)
+      if (!watch.length) {
+        const dataFailed = this.scanDiagnostics?.excludedByData > 0 ||
+          (this.scanDiagnostics?.analyzedAttempted > 0 && this.scanDiagnostics?.analyzed === 0);
         throw Object.assign(
-          Error(`No se encontraron contratos ${policy.settlementAsset} elegibles con los filtros actuales.`),
-          { code: "NO_ELIGIBLE_SETTLEMENT_CONTRACTS", status: 409 },
+          Error(dataFailed ? 'No se pudieron preparar los datos de mercado. Revisá el diagnóstico del escaneo.' :
+            `No se encontraron contratos ${policy.settlementAsset} elegibles con los filtros actuales.`),
+          { code: dataFailed ? 'MARKET_NOT_READY' : 'NO_ELIGIBLE_SETTLEMENT_CONTRACTS', status: dataFailed ? 503 : 409,
+            details: { scanner: this.scanDiagnostics } },
         );
+      }
       await this.market.watch(watch);
       await this.waitForStartMarket(watch, startEpoch);
       if (this.databaseBlocked || cfg.databaseLeaseReady !== true)

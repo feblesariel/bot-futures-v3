@@ -122,7 +122,7 @@ export function presentError(error) {
     technicalDetail: typeof error?.message==='string' ? error.message : null,
   };
 }
-export function presentStartError(error) {
+export function presentStartError(error, mode = 'LIVE') {
   const code = String(error?.code || 'UNKNOWN_ERROR');
   const startMessages = {
     PRIVATE_VALIDATION_REQUIRED: 'Binance todavía está validando la conexión.',
@@ -138,6 +138,8 @@ export function presentStartError(error) {
     LIVE_RECONCILIATION_REQUIRED: 'El estado de Binance todavía se está verificando.',
     RECONCILIATION_TIMEOUT: 'La verificación de Binance no terminó dentro del plazo esperado.',
     MARKET_NOT_READY: 'Los datos de mercado todavía no están actualizados.',
+    BINANCE_PUBLIC_DATA_INVALID: 'Binance Futures devolvió datos incompletos o inválidos. Reintentá cuando se normalice la conexión.',
+    NO_ELIGIBLE_SETTLEMENT_CONTRACTS: 'No se encontraron contratos elegibles con los filtros actuales.',
     RECONCILIATION_REQUIRED: 'El estado de Binance todavía se está verificando.',
     INSUFFICIENT_CAPITAL: 'El capital disponible no alcanza para iniciar.',
     MARKET_WS_STALE: 'Los datos de mercado todavía no están actualizados.',
@@ -166,5 +168,5 @@ export function presentStartError(error) {
   // Environment-selection copy must not change the historical LIVE start modal.
   // These codes retain their structured presentation through presentError.
   const environmentOnly=['MANAGED_POSITION_OPEN','CONTEXT_BUSY','LIVE_CONFIRMATION_REQUIRED','ENVIRONMENT_CHANGE_ONLY','ENVIRONMENT_MISMATCH'].includes(code);
-  return {title:'No se pudo iniciar Futures LIVE',message:capital ? 'Binance respalda un capital menor al configurado. Ajustalo antes de iniciar.' : startMessages[code] || preflightMessage || (!environmentOnly && messages[code]?.[1]) || 'No se pudo completar la operación.',code,capital,technicalDetail:typeof error?.message==='string'?error.message:null};
+  return {title:`No se pudo iniciar Futures ${mode === 'PAPER' ? 'PAPER' : 'LIVE'}`,message:capital ? 'Binance respalda un capital menor al configurado. Ajustalo antes de iniciar.' : startMessages[code] || preflightMessage || (!environmentOnly && messages[code]?.[1]) || 'No se pudo completar la operación.',code,capital,technicalDetail:typeof error?.message==='string'?error.message:null};
 }

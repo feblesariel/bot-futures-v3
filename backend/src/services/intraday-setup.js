@@ -10,7 +10,40 @@ function summary(candles,atr,now,duration,count=rules.bars){
   const travel=bars.slice(1).reduce((s,c,i)=>s+Math.abs(c.close-bars[i].close),0);
   const efficiency=travel?Math.abs(bars.at(-1).close-bars[0].close)/travel:0;
   const upperTouches=bars.filter(c=>c.high>=high-.2*atr).length,lowerTouches=bars.filter(c=>c.low<=low+.2*atr).length;
-  function historicalDirection(f){
+  // Restore the shared summary/helpers removed before historicalDirection.
+  const valid=high>low&&efficiency<=rules.rangeEfficiency&&upperTouches>=2&&lowerTouches>=2;
+  return {source:`PRIOR_${count}_CLOSED_5M`,bars:count,lastCloseAt:bars.at(-1).openTime+duration,
+    rangeLow:low,rangeHigh:high,upperTouches,lowerTouches,efficiency,valid,consolidated:valid,
+    compression:mean(ranges.slice(-3))/Math.max(mean(ranges.slice(0,-3)),1e-12),
+    upperAnchor:recent.slice().reverse().find(c=>c.high>=high-.2*atr&&c.low<high&&high-c.low<=rules.maxAnchorDistanceAtr*atr)?.low??null,
+    lowerAnchor:recent.slice().reverse().find(c=>c.low<=low+.2*atr&&c.high>low&&c.high-low<=rules.maxAnchorDistanceAtr*atr)?.high??null,
+    swingLow:Math.min(...recent.map(c=>c.low)),swingHigh:Math.max(...recent.map(c=>c.high)),
+    higherLow:Math.min(...recent.map(c=>c.low))>Math.min(...prior.map(c=>c.low)),
+    lowerHigh:Math.max(...recent.map(c=>c.high))<Math.max(...prior.map(c=>c.high)),lastBar:{...bars.at(-1)}};
+}
+function local(f,now=f?.['5m']?.observedAt??f?.['5m']?.lastUpdated??Date.now()){
+  const s=f?.['5m']?.local;
+  return s?.source==='PRIOR_16_CLOSED_5M'&&s.bars===rules.bars&&Number.isFinite(s.lastCloseAt)&&s.lastCloseAt<=now&&now-s.lastCloseAt<300000?s:null;
+}
+function operating(f,now=f?.['5m']?.observedAt??f?.['5m']?.lastUpdated??Date.now()){
+  const s=f?.['5m']?.local?.operating??f?.['5m']?.local;
+  return [rules.bars,rules.operatingBars].includes(s?.bars)&&s.source===`PRIOR_${s.bars}_CLOSED_5M`&&Number.isFinite(s.lastCloseAt)&&s.lastCloseAt<=now&&now-s.lastCloseAt<300000?s:null;
+}
+function opposition(f,direction){
+  const sign=direction==='LONG'?1:-1,contract=require('./algorithm-contract');
+  for(const timeframe of ['15m','1h']){
+    const h=f?.[timeframe];if(!h)continue;
+    if((h.ema20-h.ema50)*sign<0&&h.ema20Slope*sign<=-contract.htfOppositionMinSlopePct&&
+      Math.abs(h.ema20-h.ema50)/h.atr>=contract.htfOppositionMinSeparationAtr&&
+      h.directionalEfficiency>=contract.htfOppositionMinEfficiency)return {valid:false,code:'STRONG_CONTEXT_OPPOSITION',timeframe};
+  }
+  return {valid:true,code:'PASS'};
+}
+function participation(m){
+  const pace=Number(m?.volumePaceNormalized);
+  return m?.volumePaceReliable&&Number.isFinite(pace)?pace:null;
+}
+function historicalDirection(f){
  const h=f?.['1h'],four=f?.['4h'];if(!h||!four)return null;
  if(h.ema20>h.ema50&&four.ema20>four.ema50&&h.ema20Slope>0&&four.ema20Slope>0)return 'LONG';
  if(h.ema20<h.ema50&&four.ema20<four.ema50&&h.ema20Slope<0&&four.ema20Slope<0)return 'SHORT';
