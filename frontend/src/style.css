@@ -1533,6 +1533,17 @@ td:first-child {
 .management-strip dd {
   font-size: 12px;
   margin-top: 7px;
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.management-strip > div {
+  min-width: 0;
+}
+.management-strip dd small {
+  font-size: 11px;
+  color: var(--muted);
 }
 .position-section .hint {
   font-size: 11px;

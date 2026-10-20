@@ -127,28 +127,18 @@ export function ManagementBadges({ management, empty = false }) {
   );
 }
 export function AutomaticManagement({ position }) {
-  const m = positionManagement(position);
   if (!position.managementState) return <p className="hint">Gestión histórica no disponible.</p>;
   return (
     <section className="position-section">
       <h3>Gestión automática</h3>
       <dl className="management-strip">
-        {positionManagementRows(position).map(([label, value]) => (
+        {positionManagementRows(position).map(([label, value, detail]) => (
           <div key={label}>
             <dt>{label}</dt>
-            <dd>{value}</dd>
+            <dd><span>{value}</span>{detail&&<small>{detail}</small>}</dd>
           </div>
         ))}
       </dl>
-      {position.exitPolicy?.mode === "PARTIAL_RUNNER" && (
-        <p className="hint">
-          Protección dinámica tras la salida parcial. El TP es un límite de
-          seguridad.
-        </p>
-      )}
-      {m.timeStop?.state === "NOT_TRIGGERED" && (
-        <p className="hint">Posición cerrada antes de activar el cierre por tiempo.</p>
-      )}
     </section>
   );
 }

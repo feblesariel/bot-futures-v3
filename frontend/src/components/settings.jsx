@@ -2,7 +2,7 @@ import {inputLimits,limitsText} from '../input-limits.mjs';
 import React, { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
 import { useApiResource, useTrading } from "../trading-context";
-import { futuresFields, strategyField, strategyEntries, strategySections, strategyFlowHelp, fixedStrategyFields, strategyStopCriteria, rootSections, generalFields, policyPatch } from "../settings-schema";
+import { futuresFields, strategyField, strategyEntries, strategySections, rootSections, generalFields, policyPatch } from "../settings-schema";
 import { num, bps, elapsed, money } from "../format";
 import {
   PageHeader,
@@ -116,24 +116,22 @@ export function PolicyField({
   );
 }
 export function StrategyParameters({name,policy,defaults={},limits={},rsiLimits={},disabled=false,onChange}) {
-  const id=useId(),criterion=strategyStopCriteria[name];
-  return strategySections.map(([section,include])=><section className="strategy-parameter-section" key={section}>
+  return strategySections.map(([section,include])=>{
+    const entries=strategyEntries(name,policy,include);
+    if(!entries.length)return null;
+    return <section className="strategy-parameter-section" key={section}>
     <h3>{section}</h3>
-    {section==='Confirmación'&&<p className="muted">{strategyFlowHelp[name]}</p>}
-    {section==='Stop y target'&&<p className="muted">TP parcial: {num(policy.partialFraction==null?null:policy.partialFraction*100)}% inicial a +{num(policy.partialAtR)}R; TP final del remanente a +{num(policy.targetR)}R. Economics evalúa ambos cierres y sus costos, con cantidades cuantizadas.</p>}
     <div className="form-grid">
-      {section==='Stop y target'&&criterion&&<FormField controlId={`${id}-stop`} label="Criterio del Stop Loss" unit="ATR5m" description={criterion.description}>
-        <output id={`${id}-stop`}>{criterion.value}</output>
-      </FormField>}
-      {strategyEntries(name,policy,include).map(([key,value])=>{
-        const meta=strategyField(key,value,name),fixed=fixedStrategyFields.has(key)&&typeof defaults[key]==='number';
+      {entries.map(([key,value])=>{
+        const meta=strategyField(key,value,name);
         return <PolicyField key={key} name={`strategyPolicies.${name}.${key}`} value={value}
           set={v=>onChange(key,v)} defaults={defaults[key]} meta={meta}
-          limits={fixed?{min:defaults[key],max:defaults[key]}:{...limits[key],...(policy.maxHoldingMinutes&&key==='minPullbackDurationSeconds'?{min:0}:{}),...(name==='MEAN_REVERSION'?rsiLimits[key]:{})}}
+          limits={{...limits[key],...(policy.maxHoldingMinutes&&key==='minPullbackDurationSeconds'?{min:0}:{}),...(name==='MEAN_REVERSION'?rsiLimits[key]:{})}}
           values={policy} disabled={disabled||meta.readOnly}/>;
       })}
     </div>
-  </section>);
+  </section>;
+  });
 }
 function Environment({ mode, onChange, disabled = false }) {
   return (

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
@@ -13,13 +13,16 @@ const policy=require('../../backend/src/services/policy'),validation=require('..
 const factory=policy.factoryPolicy(),names=Object.keys(factory.strategyPolicies);
 const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
 const schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
-const sections=()=>Object.fromEntries(schema.strategySections.slice(2));
-
-test('all three strategies expose identical stop/management fields and units, retaining individual stops',()=>{
-  const expected={'Stop y target':['stopAtrBuffer','targetR'],'Gestión de posición':['partialAtR','partialFraction','breakEvenAfterPartial','breakEvenAtR','trailingAtR','maxHoldingMinutes']};
+test('all strategies show only editable parameters; the real stop buffer lives beside setup controls',()=>{
+  assert.ok(!schema.strategySections.some(([name])=>['Stop y target','Gestión de posición'].includes(name)));
   for(const name of names){
     const p=factory.strategyPolicies[name];
-    for(const [title,include] of Object.entries(sections()))assert.deepEqual(schema.strategyEntries(name,p,include).map(([k])=>k),expected[title]);
+    const fields=schema.strategySections.flatMap(([,include])=>schema.strategyEntries(name,p,include));
+    assert.equal(fields.filter(([key])=>key==='stopAtrBuffer').length,1);
+    assert.ok(schema.strategyEntries(name,p,schema.strategySections[0][1]).some(([key])=>key==='stopAtrBuffer'));
+    assert.ok(fields.some(([key])=>key==='enabled'));assert.ok(fields.some(([key])=>key==='minScore'));
+    assert.ok(fields.every(([key,value])=>!schema.strategyField(key,value,name).readOnly));
+    assert.ok(!fields.some(([key])=>schema.fixedStrategyFields.has(key)));
     assert.equal(schema.strategyField('stopAtrBuffer',p.stopAtrBuffer,name).unit,'ATR5m');
     assert.equal(schema.strategyField('stopAtrBuffer',p.stopAtrBuffer,name).readOnly,false);
     assert.equal(schema.strategyField('partialFraction',p.partialFraction,name).scale,100);
@@ -45,7 +48,7 @@ test('read-only management matches backend equality validation; editable stop va
   assert.equal(saved.allocatedCapital,factory.allocatedCapital);assert.equal(saved.riskProfile,factory.riskProfile);
 });
 
-test('shared renderer: five responsive widths, fixed controls, real buffer edits and isolated save',{timeout:45000},async t=>{
+test('compact settings and management: five responsive widths, real buffer edits and isolated save',{timeout:45000},async t=>{
   const binary=await browserBinary();if(!binary){t.skip('No test browser available');return;}
   const root=await mkdtemp(path.join(os.tmpdir(),'v3-strategy-fields-'));
   let browser,socket,call,saved=structuredClone(factory);const writes=[],errors=[];
@@ -58,11 +61,12 @@ test('shared renderer: five responsive widths, fixed controls, real buffer edits
       }
       if(req.url!='/__strategy-fields.html')return next();
       const html=`<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module">
-        import React from 'react';import{createRoot}from'react-dom/client';import{StrategyParameters}from'/src/components/settings.jsx';
+        import React from 'react';import{createRoot}from'react-dom/client';import{StrategyParameters}from'/src/components/settings.jsx';import{AutomaticManagement}from'/src/components/position-detail.jsx';
         import{AdvancedSection,Card}from'/src/components/ui.jsx';import{policyPatch}from'/src/settings-schema.js';import'/src/style.css';
         const original=${JSON.stringify(factory)},limits=${JSON.stringify(validation.strategyLimits)},rsiLimits=${JSON.stringify(validation.rsiBounds)};
+        const positions=${JSON.stringify(names.map(name=>({strategy:name,managementState:{source:'POSITION_SNAPSHOT_AND_CONFIRMED_EXECUTION',partial:{state:'PENDING',triggerR:factory.strategyPolicies[name].partialAtR,configuredFraction:factory.strategyPolicies[name].partialFraction,price:.6064},target:{state:'PENDING',triggerR:factory.strategyPolicies[name].targetR,effectiveR:factory.strategyPolicies[name].targetR,currentPrice:.595},breakEven:{state:'PENDING',requiresPartialConfirmation:true,partialConfirmed:false},trailing:{state:'DISABLED'},timeStop:{state:'PENDING',strict:true,minutes:180,remainingMs:10560000}}})))};
         function View(){const[draft,set]=React.useState(original);window.__draft=draft;return <main className="content"><form onSubmit={async e=>{e.preventDefault();await fetch('/__save',{method:'POST',body:JSON.stringify(policyPatch(draft,original))});window.__saved=true;}}>
-          <Card title="Estrategias" className="strategy-settings-card"><div className="strategy-list">{Object.entries(draft.strategyPolicies).map(([name,p])=><AdvancedSection key={name} title={name} open><StrategyParameters name={name} policy={p} defaults={original.strategyPolicies[name]} limits={limits} rsiLimits={rsiLimits} onChange={(key,value)=>set(d=>({...d,strategyPolicies:{...d.strategyPolicies,[name]:{...d.strategyPolicies[name],[key]:value}}}))}/></AdvancedSection>)}</div></Card><button type="submit">Guardar cambios</button></form></main>}
+          <Card title="Estrategias" className="strategy-settings-card"><div className="strategy-list">{Object.entries(draft.strategyPolicies).map(([name,p])=><AdvancedSection key={name} title={name} open><StrategyParameters name={name} policy={p} defaults={original.strategyPolicies[name]} limits={limits} rsiLimits={rsiLimits} onChange={(key,value)=>set(d=>({...d,strategyPolicies:{...d.strategyPolicies,[name]:{...d.strategyPolicies[name],[key]:value}}}))}/></AdvancedSection>)}</div></Card><button type="submit">Guardar cambios</button></form><div className="modal position-detail">{positions.map(p=><AutomaticManagement key={p.strategy} position={p}/>)}</div></main>}
         createRoot(document.getElementById('root')).render(<View/>);</script></html>`;
       const transformed=html.replace(/<script type="module">([\s\S]*?)<\/script>/,(_,code)=>'<script type="module">'+require('esbuild').transformSync(code,{loader:'jsx',format:'esm'}).code+'</script>');
       res.setHeader('Content-Type','text/html');res.end(await s.transformIndexHtml('/__strategy-fields.html',transformed));
@@ -77,11 +81,17 @@ test('shared renderer: five responsive widths, fixed controls, real buffer edits
     await until('document.querySelectorAll(".strategy-list>details").length===3');
     for(const width of [320,375,430,1366,1920]){
       await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});await pause(60);
-      const metrics=await evaluate(`(()=>({overflow:document.documentElement.scrollWidth>innerWidth,grids:[...document.querySelectorAll('.strategy-parameter-section')].filter(s=>['Stop y target','Gestión de posición'].includes(s.querySelector('h3').textContent)).map(s=>({columns:getComputedStyle(s.querySelector('.form-grid')).gridTemplateColumns.split(' ').length,fields:[...s.querySelectorAll('input')].map(i=>({key:i.name.split('.').at(-1),disabled:i.disabled,value:i.type==='checkbox'?i.checked:i.value,min:i.min,max:i.max})),fits:[...s.querySelectorAll('input,output')].every(e=>e.getBoundingClientRect().right<=innerWidth)}))}))()`);
-      assert.equal(metrics.overflow,false,`horizontal overflow at ${width}`);assert.equal(metrics.grids.length,6);
-      for(const g of metrics.grids){assert.equal(g.columns,width<=768?1:2);assert.equal(g.fits,true);for(const f of g.fields)assert.equal(f.disabled,f.key!=='stopAtrBuffer');}
+      const metrics=await evaluate(`(()=>({overflow:document.documentElement.scrollWidth>innerWidth,grids:[...document.querySelectorAll('.strategy-parameter-section')].map(s=>({title:s.querySelector('h3').textContent,columns:getComputedStyle(s.querySelector('.form-grid')).gridTemplateColumns.split(' ').length,fields:[...s.querySelectorAll('input')].map(i=>({key:i.name.split('.').at(-1),disabled:i.disabled})),fits:[...s.querySelectorAll('input')].every(e=>e.getBoundingClientRect().right<=innerWidth)})),management:[...document.querySelectorAll('.management-strip')].map(s=>({columns:getComputedStyle(s).gridTemplateColumns.split(' ').length,rows:s.children.length,fits:[...s.querySelectorAll('dt,dd,span,small')].every(e=>e.getBoundingClientRect().right<=innerWidth),text:s.textContent}))}))()`);
+      assert.equal(metrics.overflow,false,`horizontal overflow at ${width}`);assert.equal(metrics.grids.length,3);assert.equal(metrics.management.length,3);
+      for(const g of metrics.grids){assert.equal(g.title,'Entrada y setup');assert.equal(g.columns,width<=768?1:2);assert.equal(g.fits,true);for(const f of g.fields)assert.equal(f.disabled,false);}
+      for(const g of metrics.management){assert.equal(g.columns,width<=768?1:2);assert.equal(g.rows,5);assert.equal(g.fits,true);assert.ok(!/previstos|Remanente|nominal|Tras parcial/.test(g.text));}
+      if(process.env.V3_VISUAL_REVIEW_DIR&&[320,1366].includes(width)){
+        await evaluate('document.querySelector(".position-detail").scrollIntoView({block:"start"})');
+        const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+        await writeFile(path.join(process.env.V3_VISUAL_REVIEW_DIR,`management-${width}.png`),Buffer.from(shot.data,'base64'));
+      }
     }
-    const values=await evaluate('[...document.querySelectorAll("[name$=partialFraction]")].map(e=>[e.value,e.min,e.max])');assert.deepEqual(values,names.map(name=>Array(3).fill(String(factory.strategyPolicies[name].partialFraction*100))));
+    assert.equal(await evaluate('document.querySelectorAll("[name$=partialFraction],[name$=targetR],[name$=maxHoldingMinutes]").length'),0);
     await evaluate(`(()=>{const e=document.querySelector('[name="strategyPolicies.MEAN_REVERSION.stopAtrBuffer"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'0');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     assert.equal(await evaluate(`document.querySelector('[name="strategyPolicies.MEAN_REVERSION.stopAtrBuffer"]').checkValidity()`),false);
     await evaluate(`(()=>{const e=document.querySelector('[name="strategyPolicies.MEAN_REVERSION.stopAtrBuffer"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'0,4');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);

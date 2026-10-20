@@ -27,38 +27,71 @@ function render(p,orders=[],fills=[]){
 }
 test('real modal renders canonical API180min and both TP legs without the old36h fallback',()=>{
   const p=position(),before=structuredClone(p),{html,response}=render(p);
-  for(const text of ['TP parcial','+0,75R','101,50','50% inicial','5 previstos','TP final','102,50','+1,25R nominal','Remanente actual 10','Tras parcial: 5','después de confirmar TP parcial','Trailing stop','Desactivado','Máximo 180 min (3 h)','Restan 2 h 59 min'])assert.ok(html.includes(text),text+'\n'+html);
+  for(const text of ['TP parcial','Pendiente · +0,75R · 50%','Precio: 101,50','TP final','Precio: 102,50','Pendiente · +1,25R','Pendiente de parcial','Trailing stop','Desactivado','Restan 2 h 59 min'])assert.ok(html.includes(text),text+'\n'+html);
+  assert.doesNotMatch(html,/previstos|Remanente actual|Tras parcial|nominal|Sólo lectura/);
   assert.ok(!html.includes('36 h'));assert.ok(!html.includes('Protección dinámica'));
   assert.equal(response.managementState.timeStop.source,'maxHoldingMinutes');assert.deepEqual(p,before);
 });
 test('historical36h is rendered as a conditional evaluation, never replaced with new defaults',()=>{
   const p=position();p.policySnapshot={exitRules:{TREND_PULLBACK:{timeStopHours:36,partialAtR:1,partialFraction:.33,targetR:2.2,breakEvenAtR:1,trailingAtR:2}}};
-  const {html}=render(p);assert.ok(html.includes('2.160 min (36 h)'));assert.ok(html.includes('Sólo si R &lt; 0,25'));
-  assert.ok(html.includes('+2,2R nominal'));assert.ok(!html.includes('Máximo 180'));
+  const {html}=render(p);assert.ok(html.includes('Revisión en 1 d 12 h'));assert.ok(html.includes('Revisión: 36 h'));assert.ok(html.includes('Si R &lt; 0,25'));
+  assert.ok(html.includes('+1,25R'),'effective target stays authoritative, even with a different historical nominal R');assert.ok(!html.includes('180'));
 });
 test('confirmed partial refreshes residual and BE remains pending until the protection is applied',()=>{
   const p=position();p.partialTaken=true;p.remainingQuantity=5;p.exitState.breakEven={eligible:true};
   const order={id:2,kind:'PARTIAL',status:'FILLED',filledQuantity:5};
-  let {html}=render(p,[order]);assert.ok(html.includes('5 ejecutados'));assert.ok(html.includes('Remanente actual 5'));
-  assert.ok(html.includes('parcial confirmado; aplicación pendiente'));assert.ok(!html.includes('Remanente actual 10'));
+  let {html,response}=render(p,[order]);assert.ok(html.includes('Ejecutado · +0,75R · 50%'));assert.equal(response.managementState.target.remainingQuantity,5);
+  assert.ok(html.includes('Pendiente de aplicar'));assert.ok(!html.includes('Remanente actual'));
   p.currentStop=100.2;p.exitState.stopUpdates=[{at:new Date(at+2000).toISOString(),price:100.2,reason:'BREAK_EVEN'}];
-  html=render(p,[order]).html;assert.ok(html.includes('Activo · SL 100,20'));assert.ok(!html.includes('aplicación pendiente'));
+  html=render(p,[order]).html;assert.ok(html.includes('Activo'));assert.ok(html.includes('SL: 100,20'));assert.ok(!html.includes('Pendiente de aplicar'));
 });
 test('modal preserves the backend in-flight partial state without promoting it to a completed partial or active BE',()=>{
   const p=position();p.exitState.breakEven={eligible:true};
   const {html,response}=render(p,[{id:2,kind:'PARTIAL',status:'PARTIALLY_FILLED',filledQuantity:2}]);
-  assert.equal(response.managementState.partial.state,'ACTIVE');assert.ok(html.includes('Activo · +0,75R'));
-  assert.ok(html.includes('después de confirmar TP parcial'));assert.ok(!html.includes('aplicación pendiente'));
+  assert.equal(response.managementState.partial.state,'ACTIVE');assert.ok(html.includes('En ejecución · +0,75R'));
+  assert.ok(html.includes('Pendiente de parcial'));assert.ok(!html.includes('Pendiente de aplicar'));
 });
 test('closed final TP shows executed residual and time stop distinguishes an actual timed close',()=>{
   const p=position();p.partialTaken=true;p.remainingQuantity=0;p.status='CLOSED';p.closeReason='TAKE_PROFIT';p.closedAt=new Date(at+30000).toISOString();
   const orders=[{id:2,kind:'PARTIAL',status:'FILLED',filledQuantity:5},{id:3,kind:'CLOSE',status:'FILLED',filledQuantity:5}];
-  let html=render(p,orders).html;assert.ok(html.includes('TP final'));assert.ok(html.includes('Ejecutado · Nivel 102,50 · +1,25R nominal · 5 ejecutados'));
-  assert.ok(!html.includes('Restan '));assert.ok(html.includes('No ejecutado · Máximo 180'));
-  p.closeReason='TIME_STOP';html=render(p,orders).html;assert.ok(html.includes('Ejecutado · Máximo 180'));
+  let html=render(p,orders).html;assert.ok(html.includes('TP final'));assert.ok(html.includes('Ejecutado · +1,25R'));assert.ok(html.includes('Precio: 102,50'));
+  assert.ok(!html.includes('Restan '));assert.ok(html.includes('No ejecutado'));assert.ok(html.includes('Máximo: 3 h'));
+  p.closeReason='TIME_STOP';html=render(p,orders).html;assert.match(html,/Cierre por tiempo<\/dt><dd><span>Ejecutado<\/span>/);
 });
 test('missing snapshot does not create management defaults or a fabricated BE status',()=>{
   const p=position();p.policySnapshot={};p.exchangeSnapshot={};
   const {html}=render(p);assert.ok(html.includes('Dato no disponible'));
   assert.ok(!html.includes('+0,75R'));assert.ok(!html.includes('180 min'));assert.ok(!html.includes('Desactivado'));
+});
+
+for(const [strategy,fraction,r]of [['TREND_PULLBACK',.4,1.75],['MEAN_REVERSION',.5,1.5],['BREAKOUT',.3,2]])test(`${strategy}: compact summary displays the effective differentiated plan without quantity clutter`,()=>{
+  const p=position();p.strategy=strategy;p.policySnapshot=currentPolicy();p.targetPrice=100+2*r;
+  const {html,response}=render(p);
+  assert.ok(html.includes(`Pendiente · +0,75R · ${fraction*100}%`));assert.ok(html.includes(`Pendiente · +${String(r).replace('.',',')}R`));
+  assert.doesNotMatch(html,/Remanente|previstos|Tras parcial|inicial|nominal/);
+  assert.equal(response.managementState.target.remainingQuantity,10,'the API quantities are preserved');
+});
+
+test('structurally capped MR target displays backend effective R, not the nominal snapshot value',()=>{
+  const p=position();p.strategy='MEAN_REVERSION';p.policySnapshot=currentPolicy();p.targetPrice=101.8;
+  const {html}=render(p);assert.ok(html.includes('+0,9R'));assert.ok(html.includes('Precio: 101,80'));assert.ok(!html.includes('+1,5R'));
+});
+
+test('failed break-even and expired time stop remain visible; invalid values never become defaults',()=>{
+  const {response}=render(position());
+  response.managementState.breakEven={state:'FAILED',errorCode:'PROTECTION_REJECTED'};
+  response.managementState.timeStop={state:'DUE',strict:true,minutes:180,remainingMs:0};
+  let html=renderToStaticMarkup(React.createElement(AutomaticManagement,{position:response}));
+  assert.ok(html.includes('Fallido'));assert.ok(html.includes('PROTECTION_REJECTED'));assert.ok(html.includes('Vencido · cierre pendiente'));assert.ok(!html.includes('Restan'));
+  response.managementState.target={state:'PENDING',currentPrice:-1,effectiveR:null,triggerR:2};
+  response.managementState.timeStop={state:'UNAVAILABLE',minutes:-1,hours:36};
+  html=renderToStaticMarkup(React.createElement(AutomaticManagement,{position:response}));
+  assert.ok(html.includes('Precio: no disponible'));assert.ok(html.includes('R no disponible'));assert.ok(!html.includes('+2R'));assert.ok(!html.includes('36 h'));
+});
+
+test('existing stop replacement failure is not simplified into a pending BE',()=>{
+  const p=position();p.partialTaken=true;p.remainingQuantity=5;
+  p.thesis.stopReplacement={reason:'BREAK_EVEN',state:'MANUAL_REVIEW_REQUIRED',errorCode:'SAFETY_CLOSE_FAILED'};
+  const {html}=render(p,[{id:2,kind:'PARTIAL',status:'FILLED',filledQuantity:5}]);
+  assert.ok(html.includes('Fallido · revisar protección'));assert.ok(html.includes('SAFETY_CLOSE_FAILED'));assert.ok(!html.includes('Pendiente de parcial'));
 });

@@ -355,10 +355,8 @@ Object.assign(strategyMetadata,{
 });
 const managementKeys = new Set(["stopAtrBuffer", "targetR", "partialAtR", "partialFraction", "breakEvenAtR", "breakEvenAfterPartial", "trailingMode", "trailingAtR", "trailingAtr", "timeStopHours", "maxHoldingHours", "exitMode", "safetyTargetR","localStopBufferAtr","minLocalStopAtr","maxLocalStopAtr","maxTargetAtr5m","timeStopMinutes","maxHoldingMinutes","continuationReviewMinutes","continuationGraceMinutes","continuationMinMfeR","trailingTimeframe"]);
 export const strategySections = [
-  ["Entrada y setup", key => !managementKeys.has(key) && !key.startsWith("confirmation") && !key.startsWith("micro")],
+  ["Entrada y setup", key => (key==='stopAtrBuffer'||!managementKeys.has(key)) && !key.startsWith("confirmation") && !key.startsWith("micro")],
   ["Confirmación", key => key.startsWith("confirmation") || key.startsWith("micro")],
-  ["Stop y target", key => ["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR","localStopBufferAtr","minLocalStopAtr","maxLocalStopAtr","maxTargetAtr5m"].includes(key)],
-  ["Gestión de posición", key => managementKeys.has(key) && !["stopAtrBuffer", "targetR", "exitMode", "safetyTargetR","localStopBufferAtr","minLocalStopAtr","maxLocalStopAtr","maxTargetAtr5m"].includes(key)],
 ];
 export const strategyFlowHelp = {
   TREND_PULLBACK: "Tendencia EMA20/50 y pendiente 5m; impulso, corrección y recuperación sostenida por precio posterior. 15m/1h sólo bloquean oposición fuerte; 4h informativo.",
@@ -366,7 +364,7 @@ export const strategyFlowHelp = {
   MEAN_REVERSION: "Rango corroborado de 16 cierres 5m; RSI14 intravela 25/75 y recuperación dinámica de 5/8/10 puntos. Sin confirmación 1m adicional ni veto por HIGH_VOLATILITY.",
 };
 // These fields are present in policy but equality-validated by the backend's
-// current operational contract. Display their real values without offering edits.
+// current operational contract. Keep them in the draft, outside editable forms.
 export const fixedStrategyFields = new Set(['targetR','partialAtR','partialFraction','breakEvenAtR','breakEvenAfterPartial','trailingAtR','maxHoldingMinutes','strictHoldingLimit']);
 export const strategyStopCriteria = {
   TREND_PULLBACK: {value:'Extremo real del retroceso 5m con buffer',description:'LONG: mínimo de la corrección menos buffer ATR5m; SHORT simétrico. No se aleja para aprobar economics.'},
@@ -376,6 +374,7 @@ export const strategyStopCriteria = {
 const managementOrder = ['stopAtrBuffer','targetR','partialAtR','partialFraction','breakEvenAfterPartial','breakEvenAtR','trailingAtR','maxHoldingMinutes'];
 export function strategyEntries(name, policy, include = () => true) {
   return Object.entries(policy)
+    .filter(([key,value])=>!strategyField(key,value,name).readOnly)
     .filter(([key])=>(!["setupTimeframe","strictHoldingLimit","timeStopHours","maxHoldingHours","minPullbackDepthAtr","pullbackAtr","viabilityCloseLocation","minBodyToRange","minCloseLocation","recoveryRsiLong","recoveryRsiShort","confirmationMode","exitMode","safetyTargetR","trailingMode","trailingTimeframe"].includes(key)&&!(policy.partialAtR===0&&['partialFraction','breakEvenAfterPartial'].includes(key))&&!(policy.trailingAtR===0&&key==='trailingAtr')))
     .filter(([key]) => !["requireStructuralSwing", "requireLocalMomentumAlignment", "requireUnambiguousStructure", "allowEma50StructureFallback", "confirmationSeconds", "cooldownMinutes", "weakTrendAllowed"].includes(key) && include(key))
     .sort(([ka, a], [kb, b]) => ka === "enabled" ? -1 : kb === "enabled" ? 1 :
