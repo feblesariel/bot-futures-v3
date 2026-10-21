@@ -62,7 +62,13 @@ export function PolicyField({
       range={typeof value !== "boolean" && !options ? range : undefined}
       effect={meta.effect}
     >
-      {typeof value === "boolean" ? (
+      {name?.endsWith('.timeStopEnabled') ? (
+        <select id={controlId} name={name} aria-label={meta.label} value={String(value)} disabled={disabled}
+          onChange={e=>set(e.target.value==='true')}>
+          <option value="true">Activado</option>
+          <option value="false">Desactivado (sin límite de tiempo)</option>
+        </select>
+      ) : typeof value === "boolean" ? (
         <label className="switch-field">
           <input
             name={name}
@@ -124,6 +130,8 @@ export function StrategyParameters({name,policy,defaults={},limits={},rsiLimits=
     {section.startsWith("Objetivos") && <p className="hint">BE requiere parcial confirmado. Trailing desactivado.</p>}
     <div className="form-grid">
       {entries.map(([key,value])=>{
+        if(key==='maxHoldingMinutes'&&policy.timeStopEnabled===false)
+          return <p key={key} className="hint">Sin límite de tiempo</p>;
         const meta=strategyField(key,value,name);
         return <PolicyField key={key} name={`strategyPolicies.${name}.${key}`} value={value}
           set={v=>onChange(key,v)} defaults={defaults[key]} meta={meta}

@@ -27,6 +27,19 @@ test('percentage edits stay complementary and independent and save through the r
  for(const bad of [{remainingFraction:.9},{targetR:.5},{breakEvenAfterPartial:false}])assert.throws(()=>require('../../backend/src/services/strategy-policy-update').updatedPolicy(factory,{strategyPolicies:{BREAKOUT:bad}}),{code:'INVALID_POLICY'});
 });
 
+test('time switch retains minutes and saves each strategy independently through the real client/server adapters',()=>{
+ for(const name of names){
+  const draft=structuredClone(factory),before=structuredClone(factory);
+  draft.strategyPolicies[name]=schema.strategyValuePatch(draft.strategyPolicies[name],'maxHoldingMinutes',240);
+  draft.strategyPolicies[name]=schema.strategyValuePatch(draft.strategyPolicies[name],'timeStopEnabled',false);
+  assert.equal(draft.strategyPolicies[name].maxHoldingMinutes,240);
+  const saved=require('../../backend/src/services/strategy-policy-update').updatedPolicy(factory,schema.policyPatch(draft,factory));
+  assert.equal(saved.strategyPolicies[name].timeStopEnabled,false);assert.equal(saved.strategyPolicies[name].maxHoldingMinutes,240);
+  for(const other of names.filter(n=>n!==name))assert.deepEqual(saved.strategyPolicies[other],factory.strategyPolicies[other]);
+  assert.deepEqual(factory,before);
+ }
+});
+
 test('compact settings and management: five responsive widths, real buffer edits and isolated save',{timeout:45000},async t=>{
   const binary=await browserBinary();if(!binary){t.skip('No test browser available');return;}
   const root=await mkdtemp(path.join(os.tmpdir(),'v3-strategy-fields-'));
@@ -70,7 +83,7 @@ test('compact settings and management: five responsive widths, real buffer edits
         await writeFile(path.join(process.env.V3_VISUAL_REVIEW_DIR,`management-${width}.png`),Buffer.from(shot.data,'base64'));
       }
     }
-    assert.equal(await evaluate('document.querySelectorAll("[name$=partialFraction],[name$=targetR],[name$=maxHoldingMinutes]").length'),6);
+    assert.equal(await evaluate('document.querySelectorAll("[name$=partialFraction],[name$=targetR],[name$=maxHoldingMinutes]").length'),9);
     await evaluate(`(()=>{const e=document.querySelector('[name="strategyPolicies.MEAN_REVERSION.stopAtrBuffer"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'0');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     assert.equal(await evaluate(`document.querySelector('[name="strategyPolicies.MEAN_REVERSION.stopAtrBuffer"]').checkValidity()`),false);
     await evaluate(`(()=>{const e=document.querySelector('[name="strategyPolicies.MEAN_REVERSION.stopAtrBuffer"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'0,4');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);

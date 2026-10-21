@@ -213,8 +213,9 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
     } catch { /* Missing/invalid lot metadata is unavailable, never guessed. */ }
   }
   const hasMinutes = Object.hasOwn(rules, 'maxHoldingMinutes');
-  const holdingMinutes = hasMinutes ? positive(rules.maxHoldingMinutes) : positive(rules.maxHoldingHours) ? Number(rules.maxHoldingHours) * 60 : null;
-  const stagnationMinutes = Object.hasOwn(rules, 'timeStopMinutes') ? positive(rules.timeStopMinutes) : positive(rules.timeStopHours) ? Number(rules.timeStopHours) * 60 : null;
+  const timeDisabled = rules.timeStopEnabled === false;
+  const holdingMinutes = timeDisabled ? null : hasMinutes ? positive(rules.maxHoldingMinutes) : positive(rules.maxHoldingHours) ? Number(rules.maxHoldingHours) * 60 : null;
+  const stagnationMinutes = timeDisabled || rules.timeStopEnabled === true ? null : Object.hasOwn(rules, 'timeStopMinutes') ? positive(rules.timeStopMinutes) : positive(rules.timeStopHours) ? Number(rules.timeStopHours) * 60 : null;
   const durationMinutes = holdingMinutes ?? stagnationMinutes;
   // Match ExitManager's fill boundary and minute/hour precedence. Never merge
   // today's factory defaults into the immutable snapshot of this position.
@@ -223,7 +224,7 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
   const strict = holdingMinutes != null && rules.strictHoldingLimit === true;
   const due = expiresAt && Date.parse(expiresAt) <= new Date(now).getTime();
   const hasTimeRule = ['maxHoldingMinutes','maxHoldingHours','timeStopMinutes','timeStopHours'].some(key => finite(rules[key]) !== null);
-  const timeState = closed && p.closeReason === 'TIME_STOP' ? 'TRIGGERED' : closed && durationMinutes ? 'NOT_TRIGGERED' :
+  const timeState = timeDisabled ? 'DISABLED' : closed && p.closeReason === 'TIME_STOP' ? 'TRIGGERED' : closed && durationMinutes ? 'NOT_TRIGGERED' :
     !durationMinutes ? hasTimeRule ? 'DISABLED' : 'UNAVAILABLE' : !expiresAt ? 'UNAVAILABLE' :
       due ? strict ? 'DUE' : holdingMinutes ? 'EVALUATION_DUE' : 'ELIGIBLE_IF_BELOW_0_25R' : 'PENDING';
   const beApplied = Boolean(breakEvenUpdate || p.exitState?.breakEven?.applied === true);
@@ -285,6 +286,7 @@ function projectPositionHistory(position, orders = [], fills = [], operationalEv
         ['CANCELED','CANCELLED','EXPIRED'].includes(stopOrder?.status)?'CANCELED':
         ['ACTIVE','NEW','WORKING'].includes(stopOrder?.status)?'PROTECTED':closed?'CLOSED':'UNAVAILABLE'},
     timeStop: {
+      enabled: timeDisabled ? false : durationMinutes != null ? true : null,
       minutes: durationMinutes, hours: durationMinutes ? durationMinutes / 60 : null,
       strict, kind: holdingMinutes ? 'MAX_HOLDING' : stagnationMinutes ? 'STAGNATION' : null,
       source: holdingMinutes ? hasMinutes ? 'maxHoldingMinutes' : 'maxHoldingHours' : Object.hasOwn(rules,'timeStopMinutes') ? 'timeStopMinutes' : stagnationMinutes ? 'timeStopHours' : null,

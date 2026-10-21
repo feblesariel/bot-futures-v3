@@ -296,6 +296,8 @@ const strategyMetadata={
   breakEvenEnabled:["Break-even habilitado","","boolean","activado / desactivado"],
   breakEvenAtR:["Activación de BE","","number","R"],
   breakEvenStopR:["Nivel del stop BE","Desde entrada, con el tratamiento actual de costos.","number","R"],
+  timeStopEnabled:["Cierre automático por tiempo","Se aplica a nuevas posiciones; cada posición conserva su configuración.","boolean",""],
+  maxHoldingMinutes:["Tiempo máximo de posición","","number","min"],
   overbought:["RSI sobrecompra","","number","RSI"],
   oversold:["RSI sobreventa","","number","RSI"],
   dynamicEnabled:["Trail RSI dinámico","","boolean","activado / desactivado"],
@@ -310,10 +312,10 @@ const strategyMetadata={
   extremeValidityMinutes:["Vigencia del extremo RSI","","number","min"],
   cooldownMinutes:["Cooldown RSI","","number","min"]
 };
-const managementKeys=new Set(['partialAtR','partialFraction','remainingFraction','targetR','breakEvenEnabled','breakEvenAtR','breakEvenStopR']);
+const managementKeys=new Set(['partialAtR','partialFraction','remainingFraction','targetR','breakEvenEnabled','breakEvenAtR','breakEvenStopR','timeStopEnabled','maxHoldingMinutes']);
 export const strategySections=[['Entrada y setup',k=>!managementKeys.has(k)],['Objetivos y gestión de posición',k=>managementKeys.has(k)]];
 export const strategyFlowHelp={TREND_PULLBACK:'Tendencia 1h/4h, estructura 15m y momentum 5m.',MEAN_REVERSION:'RANGE 1h/4h y recuperación RSI 5m con reset y cruce nuevo.',BREAKOUT:'Rango de 20 cierres 15m, compresion y ruptura con precio 5m.'};
-export const fixedStrategyFields=new Set(['breakEvenAfterPartial','trailingAtR','maxHoldingMinutes','strictHoldingLimit']);
+export const fixedStrategyFields=new Set(['breakEvenAfterPartial','trailingAtR','strictHoldingLimit']);
 export const strategyStopCriteria={TREND_PULLBACK:{value:'Swing 15m y ATR15m',description:'Estructura historica y distancia mínima de un ATR15m.'},MEAN_REVERSION:{value:'Estructura 15m y ATR15m',description:'Stop historico detras del swing, no de un rango local 5m.'},BREAKOUT:{value:'Borde roto 15m y ATR15m',description:'Buffer desde el nivel roto del rango de 20 cierres 15m.'}};
 export function strategyEntries(name,policy,include=()=>true){return Object.entries(policy).filter(([key])=>strategyMetadata[key]&&include(key));}
 export function strategyField(key,value,name){

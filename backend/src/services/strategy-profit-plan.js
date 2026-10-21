@@ -1,5 +1,5 @@
 // Defaults for new/adopted strategies. Existing positions keep their snapshots.
-const common={partialAtR:.75,partialFraction:.35,remainingFraction:.65,targetR:1.25,breakEvenEnabled:true,breakEvenAtR:.75,breakEvenStopR:0,breakEvenAfterPartial:true,trailingAtR:0,strictHoldingLimit:true,maxHoldingMinutes:180};
+const common={partialAtR:.75,partialFraction:.35,remainingFraction:.65,targetR:1.25,breakEvenEnabled:true,breakEvenAtR:.75,breakEvenStopR:0,breakEvenAfterPartial:true,trailingAtR:0,strictHoldingLimit:true,timeStopEnabled:true,maxHoldingMinutes:180};
 const plans=Object.freeze(Object.fromEntries(['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'].map(name=>[name,Object.freeze({...common})])));
 const fields=Object.freeze(Object.keys(common));
 function issues(c={}){
@@ -9,7 +9,10 @@ function issues(c={}){
  if(!(c.partialFraction>0&&c.partialFraction<1&&c.remainingFraction>0&&c.remainingFraction<1)||Math.abs(c.partialFraction+c.remainingFraction-1)>1e-10)errors.push('remainingFraction: PERCENTAGES_MUST_SUM_100');
  if(typeof c.breakEvenEnabled!=='boolean'||c.breakEvenAfterPartial!==true)errors.push('breakEvenAfterPartial: CONFIRMED_PARTIAL_REQUIRED');
  if(!(c.breakEvenAtR>=c.partialAtR&&c.breakEvenAtR<c.targetR&&c.breakEvenStopR>=0&&c.breakEvenStopR<c.breakEvenAtR))errors.push('breakEvenAtR: INVALID_PROTECTION_LEVEL');
- if(c.trailingAtR!==0||c.strictHoldingLimit!==true||c.maxHoldingMinutes!==180)errors.push('exit: UNSUPPORTED_MANAGEMENT_CONTRACT');
+ // Missing flag is the historical enabled contract. Saved new policies carry
+ // an explicit boolean, and retain a valid duration even while disabled.
+ if(c.trailingAtR!==0||c.strictHoldingLimit!==true||typeof c.maxHoldingMinutes!=='number'||!Number.isFinite(c.maxHoldingMinutes)||c.maxHoldingMinutes<=0||
+   (c.timeStopEnabled!==undefined&&typeof c.timeStopEnabled!=='boolean'))errors.push('exit: UNSUPPORTED_MANAGEMENT_CONTRACT');
  return errors;
 }
 const matches=policy=>Object.keys(plans).every(name=>issues(policy?.strategyPolicies?.[name]).length===0);

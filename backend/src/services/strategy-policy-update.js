@@ -7,8 +7,9 @@ const transitioning = engine => Boolean(engine.starting || engine.startPromise |
   engine.execution?.lock || engine.execution?.closing?.size || engine.manualPositionActions || engine.decisionBusy ||
   engine.scanPromise || engine.decidePromise || engine.maintenancePromise);
 function readiness(policy) {
+  // Pre-flag policies retain their enabled timer; a read never upgrades them.
   const complete = policy?.strategyModel === MODEL && policy?.strategyRevision===require('./live-fees').REVISION && strategicFields.every(key => policy[key] != null) &&
-    Object.entries(overrides).every(([name, fields]) => Object.keys(fields).every(key => Object.hasOwn(policy.strategyPolicies?.[name] || {}, key))) &&
+    Object.entries(overrides).every(([name, fields]) => Object.keys(fields).every(key => key==='timeStopEnabled'||Object.hasOwn(policy.strategyPolicies?.[name] || {}, key))) &&
     require('./strategy-profit-plan').matches(policy) && Object.values(policy.strategyPolicies).every(c=>c.setupTimeframe==='5m') &&
     policy.algorithmContract?.entryPlanConstruction===require('./algorithm-contract').entryPlanConstruction;
   return { ready: complete, updateRequired: !complete, code: complete ? null : 'STRATEGY_POLICY_UPDATE_REQUIRED',

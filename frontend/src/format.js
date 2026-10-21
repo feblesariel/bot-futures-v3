@@ -489,7 +489,7 @@ export function positionManagementRows(position = {}) {
   if(time.state==='PENDING')timeText=known(time.remainingMs)&&Number(time.remainingMs)>0
     ? `${time.kind==='STAGNATION'?'Revisión en':'Restan'} ${formatDuration(Math.ceil(Number(time.remainingMs)/60000)*60)}`
     : known(time.remainingMs)?time.strict?'Vencido · cierre pendiente':'Revisión vencida':'Tiempo restante no disponible';
-  const timeDetail=join([(time.state!=='PENDING'||time.kind==='STAGNATION')&&duration&&`${time.kind==='STAGNATION'?'Revisión':time.strict?'Máximo':'Plazo'}: ${duration}`,
+  const timeDetail=time.state==='DISABLED'?'Sin límite de tiempo':join([(time.state!=='PENDING'||time.kind==='STAGNATION')&&duration&&`${time.kind==='STAGNATION'?'Revisión':time.strict?'Máximo':'Plazo'}: ${duration}`,
     time.kind==='STAGNATION'&&'Si R < 0,25',positive(time.continuationGraceMinutes)&&`Hasta ${num(time.continuationGraceMinutes)} min adicionales`]);
   const priceDetail=(value,status)=>status==='DISABLED'?null:`Precio: ${level(value)}`;
   const amount=(planned,actual)=>join([known(planned)&&`Prevista ${num(planned,8)}`,known(actual)&&`Ejecutada ${num(actual,8)}`]);

@@ -10,13 +10,21 @@ function recoveryLevels(position) {
   if (rules.partialAtR && !position.partialTaken) levels.push({ kind: 'PARTIAL', price: entry + direction * unit * n(rules.partialAtR) });
   if (rules.breakEvenAtR && !breakEvenApplied(position)) levels.push({ kind: 'BREAK_EVEN', price: entry + direction * unit * n(rules.breakEvenAtR) });
   if (rules.trailingAtR) levels.push({ kind: 'TRAILING', price: entry + direction * unit * n(rules.trailingAtR) });
-  if (rules.timeStopHours) levels.push({ kind: 'TIME_STOP', at: new Date(stamp(position.openedAt) + n(rules.timeStopHours) * 3600000).toISOString(), price: entry + direction * unit * .25 });
-  if (Number(rules.maxHoldingHours) > 0) levels.push({ kind: 'MAX_HOLDING_TIME', at: new Date(stamp(position.openedAt) + n(rules.maxHoldingHours) * 3600000).toISOString() });
+  if (rules.timeStopEnabled !== false) {
+    const hasMinutes=Object.hasOwn(rules,'maxHoldingMinutes');
+    const start=stamp(hasMinutes?position.thesis?.entryFilledAt||position.openedAt:position.openedAt);
+    const holdingMs=hasMinutes?n(rules.maxHoldingMinutes)*60000:n(rules.maxHoldingHours)*3600000;
+    const stagnationMs=Object.hasOwn(rules,'timeStopMinutes')?n(rules.timeStopMinutes)*60000:n(rules.timeStopHours)*3600000;
+    if (rules.timeStopEnabled !== true && stagnationMs > 0 && Number.isFinite(start+stagnationMs))
+      levels.push({kind:'TIME_STOP',at:new Date(start+stagnationMs).toISOString(),price:entry+direction*unit*.25});
+    if (holdingMs > 0 && Number.isFinite(start+holdingMs))
+      levels.push({kind:'MAX_HOLDING_TIME',at:new Date(start+holdingMs).toISOString(),inclusive:rules.strictHoldingLimit===true});
+  }
   return levels;
 }
 function possibleTriggers(position, range, until, levelFilter=()=>true) {
   const long = position.side === 'LONG';
-  return recoveryLevels(position).filter(levelFilter).filter(level => level.kind === 'MAX_HOLDING_TIME' ? until > stamp(level.at) : level.kind === 'TIME_STOP'
+  return recoveryLevels(position).filter(levelFilter).filter(level => level.kind === 'MAX_HOLDING_TIME' ? until > stamp(level.at) || level.inclusive && until === stamp(level.at) : level.kind === 'TIME_STOP'
     ? until > stamp(level.at) && (long ? range.low < level.price : range.high > level.price)
     : level.kind === 'SL' ? (long ? range.low <= level.price : range.high >= level.price)
     : (long ? range.high >= level.price : range.low <= level.price));

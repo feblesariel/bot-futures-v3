@@ -172,6 +172,8 @@ independientes para cada estrategia. Se guardan dentro de `strategyPolicies[nomb
 | `breakEvenStopR` | 0 R de protección desde entrada, más tratamiento de costos |
 | `breakEvenAfterPartial` | `true`; condición de seguridad obligatoria |
 | `trailingAtR` | 0; trailing desactivado |
+| `timeStopEnabled` | `true`; cierre automático por tiempo activado |
+| `maxHoldingMinutes` | 180 minutos; editable por estrategia |
 
 Ambos porcentajes son editables y complementarios. Deben sumar 100%, con parcial
 y remanente positivos. El TP final debe superar el parcial. BE sólo puede activarse
@@ -184,8 +186,13 @@ cubre la cantidad restante real, que puede diferir del porcentaje por cuantizaci
 
 La protección BE incluye el tratamiento actual de fees/slippage y el nivel R
 solicitado. No promete neto cero frente a gaps o funding. Un stop cruzado o que no
-mejora el existente no se envía. El límite actual de permanencia conserva 180 min
-desde el fill inicial, sin reinicio por parciales o restart.
+mejora el existente no se envía. El plazo se cuenta desde el fill inicial, sin
+reinicio por parciales o restart. **Cierre automático por tiempo** permite elegir
+Activado o Desactivado (sin límite de tiempo). Desactivarlo conserva los minutos
+configurados pero omite TIME_STOP y cualquier temporizador histórico de antigüedad;
+SL, TP, parcial, BE, Risk y cierre manual siguen vigentes. Ambos valores quedan
+congelados en el `policySnapshot`: cambiar Configuración sólo afecta entradas nuevas.
+Las posiciones históricas sin `timeStopEnabled` conservan sus reglas originales.
 
 ## 7. Costos, Risk y sizing
 

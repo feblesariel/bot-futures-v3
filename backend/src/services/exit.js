@@ -452,6 +452,7 @@ class ExitManager {
       save(await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE}),{transaction}));
   }
   holdingDue(position,rules,r,now,features){
+    if(rules.timeStopEnabled===false)return false;
     const limit=holdingLimitMs(rules),age=now-entryAt(position,rules);
     if(!(limit>0)||!Number.isFinite(age))return false;
     if(rules.strictHoldingLimit===true)return age>=limit;
@@ -464,6 +465,10 @@ class ExitManager {
     return !continued;
   }
   timeStopDue(position, rules, r, now, features) {
+    if(rules.timeStopEnabled===false)return false;
+    // Explicit policies use the configured absolute deadline only. Do not
+    // resurrect a legacy stagnation timer hidden in the strategy defaults.
+    if(rules.timeStopEnabled===true)return this.holdingDue(position,rules,r,now,features);
     const age = now - entryAt(position,rules),limit=holdingLimitMs(rules);
     // Read only this position's snapshot. Legacy rows have no absolute cap.
     return Number.isFinite(age) && age >= 0 && (
