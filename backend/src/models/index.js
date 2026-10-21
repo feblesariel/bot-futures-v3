@@ -9,8 +9,7 @@ const sequelize = new Sequelize(
     port: cfg.db.port,
     dialect: "mysql",
     logging: false,
-    pool: { max: 8, min: 0, acquire: 20000, idle: 10000 },
-    dialectOptions: { connectTimeout: 5000, enableKeepAlive: true, keepAliveInitialDelay: 1000 },
+    ...require('../services/database-options'),
   },
 );
 const json = () => ({

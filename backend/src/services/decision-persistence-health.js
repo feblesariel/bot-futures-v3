@@ -20,6 +20,7 @@ class DecisionPersistenceHealth {
     else console.error(JSON.stringify(details));
   }
   failure(error, context, critical = true) {
+    this.onFailure?.(error, { ...context, rootLogger: 'DECISION_PERSISTENCE' });
     const key = this.key(context), now = this.clock(), previous = this.incidents.get(key);
     const root = safeException(error);
     const details = { type: 'DECISION_OBSERVATION_ERROR', component: 'DECISION_PERSISTENCE', entity: 'Opportunity', ...context,
@@ -52,6 +53,11 @@ class DecisionPersistenceHealth {
     this.incidents.delete(key);
     this.lastRecoveryAt = new Date(this.clock()).toISOString();
     this.log('info', { type: 'DECISION_PERSISTENCE_RECOVERED', ...context, at: this.lastRecoveryAt, failures: incident.failures, since: incident.since });
+  }
+  reconcileDatabase() {
+    const { databaseError } = require('./database-persistence-health');
+    for (const [key, incident] of this.incidents) if (databaseError(incident.details.error)) this.incidents.delete(key);
+    this.lastRecoveryAt = new Date(this.clock()).toISOString();
   }
   async run(context, work, critical = true) {
     try { const result = await work(); this.success(context); return result; }

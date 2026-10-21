@@ -1,5 +1,5 @@
 export function systemPresentation(data) {
-  const state=data.engineTransition==='STARTING'?'STARTING':data.state;
+  const state=data.databasePersistence?.blockNewEntries?'DEGRADED':data.engineTransition==='STARTING'?'STARTING':data.state;
   const paused=['PAUSED','STOPPED'].includes(state);
   const ownsExposure=data.positions?.some(p=>p.managedByBot!==false && !['CLOSED','ENTRY_FAILED'].includes(p.status));
   const marketIdle=paused && !ownsExposure && !data.currentSafety?.orders?.length;
@@ -48,6 +48,11 @@ export function systemStatusRows(data, stale = false) {
     IN_PROGRESS:['Verificando','Verificando el estado de Binance.','neutral'],VERIFYING:['Verificando','Verificando el estado de Binance.','neutral'],
   }[recon] || ['Pendiente',data.reconciliation?.blocker?'La conciliación tiene un bloqueo pendiente.':'Órdenes, fills y protecciones propias.','warn'];
   return [
+    ...(data.databasePersistence ? [['Persistencia', data.databasePersistence.blockNewEntries ? 'Entradas bloqueadas' : 'Verificada',
+      data.databasePersistence.blockNewEntries ? 'Se requieren escrituras confirmadas y conciliación antes de recuperar el motor.' : 'No hay una recuperación de persistencia pendiente.',
+      data.databasePersistence.blockNewEntries ? 'warn' : 'good']] : []),
+    ...(data.paperIntegrity?.state === 'REVIEW_REQUIRED' ? [['Medición PAPER', 'Requiere revisión',
+      'Hay intervalos sin gestión comprobada. Posiciones: ' + data.paperIntegrity.affectedPositions.map(p => '#' + p.positionId + ' ' + p.symbol).join(', ') + '. Los resultados registrados se conservan.', 'warn']] : []),
     ...(data.storage ? [['Disco MySQL', data.storage.state === 'OK' ? 'Disponible' : data.storage.blockNewEntries ? 'Entradas bloqueadas' : 'Atención',
       data.storage.freeBytes != null ? `${(data.storage.freeBytes / 1024 ** 3).toFixed(2)} GiB libres.${data.storage.fastGrowth ? ' Crecimiento elevado del volumen.' : ''} La gestión requiere backend y base de datos disponibles.` : 'No se pudo comprobar el almacenamiento. La protección PAPER requiere backend y base de datos disponibles.',
       data.storage.state === 'OK' ? 'good' : 'warn']] : []),

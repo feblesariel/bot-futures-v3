@@ -19,6 +19,8 @@ class ExitManager {
     this.observedPositions = new Map();
     this.recovered = new Set();
     this.reviewChecks = new Map();
+    this.persistenceFailures = new Map();
+    this.durableObservations = new Map();
     this.marks=new Map();this.markStreams=new Map();this.markRetries=new Map();this.markQueues=new Map();
     this.watchMark=options.watchMark;this.contractPrice=options.contractPrice;
     this.paperRecovery = new (require('./paper-recovery').PaperRecovery)(options.readCandles,options.readMarkCandles);
@@ -28,6 +30,10 @@ class ExitManager {
   }
   trackPosition(position, now=Date.now()) {
     if(!position?.managedByBot||position.exitState?.excursion?.frozenAt||!['OPEN_PROTECTED','OPEN_UNPROTECTED','RECONCILING'].includes(position.status))return;
+    if (!this.durableObservations.has(position.id)) this.durableObservations.set(position.id,
+      position.exitState?.lastObservedAt || position.thesis?.entryFilledAt || position.openedAt);
+    if (position.exitState?.operationalIntegrity?.status === 'REVIEW_REQUIRED' && position.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED')
+      this.persistenceFailures.set(position.id, { ...position.exitState.operationalIntegrity });
     const existing=this.observedPositions.get(position.id);
     if(existing){existing.position=position;return existing;}
     // Legacy rows have no precise fill boundary: begin new collection at recovery,
@@ -60,6 +66,7 @@ class ExitManager {
   }
   releasePosition(position) {
     this.observedPositions.delete(position.id);
+    this.durableObservations.delete(position.id); this.persistenceFailures.delete(position.id);
     if([...this.observedPositions.values()].some(p=>p.position.symbol===position.symbol&&p.position.status!=='CLOSED'))return;
     this.markStreams.get(position.symbol)?.();this.markStreams.delete(position.symbol);this.marks.delete(position.symbol);
     clearTimeout(this.markRetries.get(position.symbol));this.markRetries.delete(position.symbol);
@@ -75,6 +82,7 @@ class ExitManager {
     if(![price,eventTime,receivedAt].every(Number.isFinite)||price<=0||now-receivedAt>require('../config').staleMs||
       receivedAt-eventTime>require('../config').staleMs||eventTime>receivedAt+1000||receivedAt>now+1000||eventTime<=(this.marks.get(symbol)?.eventTime||0))return Promise.resolve(false);
     const mark={price,eventTime,receivedAt,source:observation.source||'PUBLIC_MARK_PRICE_WS'};this.marks.set(symbol,mark);
+    if (db.sequelize.persistenceHealth?.blocked && !db.sequelize.persistenceHealth.writeReady) return Promise.resolve(false);
     // Capture the protection actually installed when this mark arrived. A stop
     // installed later cannot be triggered retrospectively by an earlier mark.
     const touched=[...this.observedPositions.values()].filter(point=>{
@@ -138,17 +146,46 @@ class ExitManager {
       this.checkpoints.set(p.id,{values:{mfe:Math.max(n(p.mfe),n(previous?.values?.mfe),e.maxMfeR*unit*n(p.quantity)),mae:Math.max(n(p.mae),n(previous?.values?.mae),e.maxMaeR*unit*n(p.quantity)),highestPrice:Math.max(n(p.highestPrice)||entry,n(previous?.values?.highestPrice)||entry,entry+(long?e.maxMfeR:e.maxMaeR)*unit),lowestPrice:Math.min(n(p.lowestPrice)||entry,n(previous?.values?.lowestPrice)||entry,entry-(long?e.maxMaeR:e.maxMfeR)*unit)},excursion:e,observation:{lastObservedPrice:price,lastObservedAt:new Date(at).toISOString()},at:previous?.at||0});
     }
   }
-  async recoveryGate(position, price, now, currentCandle) {
+  persistenceInterrupted(error, incident, positions) {
+    const points = positions ? positions.map(p => this.trackPosition(p)).filter(Boolean) : this.observedPositions.values();
+    for (const point of points) {
+      const p = point.position;
+      if (p.mode !== 'PAPER' || p.status === 'CLOSED') continue;
+      const previous = this.persistenceFailures.get(p.id);
+      this.persistenceFailures.set(p.id, { ...(previous || { id: incident.id,
+        from: this.durableObservations.get(p.id) || p.exitState?.lastObservedAt || p.openedAt,
+        since: incident.since }), until: incident.lastFailureAt, code: incident.code });
+      this.recovered.add(p.id);
+    }
+  }
+  async reconcilePersistence(market) {
+    for (const id of this.persistenceFailures.keys()) {
+      const position = await db.Position.findByPk(id);
+      if (!position || position.status === 'CLOSED') { this.persistenceFailures.delete(id); this.checkpoints.delete(id); continue; }
+      const candle = market.books.get(position.symbol)?.['5m']?.at(-1);
+      if (!candle || !market.fresh(position.symbol)) continue;
+      await this.recoveryGate(position, Number(candle.close), Date.now(), candle, { persistenceRecovery: true });
+    }
+    return this.persistenceFailures.size === 0;
+  }
+  async recoveryGate(position, price, now, currentCandle, options = {}) {
     if (position.mode !== 'PAPER') return false;
     const previous=position.exitState?.recovery, review=previous?.status==='MANUAL_REVIEW_REQUIRED';
+    const durableAt = this.durableObservations.get(position.id) || position.exitState?.lastObservedAt;
+    if (durableAt && now-new Date(durableAt).getTime()>require('../config').staleMs && !this.persistenceFailures.has(position.id))
+      this.persistenceFailures.set(position.id, { id: `durable:${position.id}:${new Date(durableAt).toISOString()}`,
+        from: new Date(durableAt).toISOString(), since: new Date(durableAt).toISOString(),
+        until: new Date(now).toISOString(), code: 'DURABLE_CHECKPOINT_GAP' });
     if (!review && !this.recovered.has(position.id)) {
-      const observed=this.checkpoints.get(position.id)?.observation?.lastObservedAt || position.exitState?.lastObservedAt;
-      if (observed && now-new Date(observed).getTime()>require('../config').staleMs) this.recovered.add(position.id);
+      if (durableAt && now-new Date(durableAt).getTime()>require('../config').staleMs) {
+        this.recovered.add(position.id);
+      }
       else return previous?.resumeAfter ? now<=new Date(previous.resumeAfter).getTime() : false;
     }
     if(review && now<(this.reviewChecks.get(position.id)||0))return true;
     this.reviewChecks.set(position.id,now+60000);
     const proof=await this.paperRecovery.assess(position,price,now,currentCandle,this.markObservation(position.symbol,now));
+    const gap = this.persistenceFailures.get(position.id);
     const recovery={...(review?previous:{}),status:proof.safe?'RESUMED':'MANUAL_REVIEW_REQUIRED',reason:proof.safe?'NO_LEVEL_CROSSED':'DOWNTIME_SEQUENCE_UNKNOWN',
       at:previous?.status==='MANUAL_REVIEW_REQUIRED'?previous.at:new Date(now).toISOString(),
       price:previous?.status==='MANUAL_REVIEW_REQUIRED'?previous.price:price,
@@ -162,9 +199,26 @@ class ExitManager {
     const persisted=await this.execution.paperTransaction(async transaction=>{
       const current=await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE});
       if(!current||current.mode!=='PAPER'||current.status!=='OPEN_PROTECTED')return false;
-      const exitState={...current.exitState,recovery,...(proof.safe?{lastObservedAt:new Date(now).toISOString(),lastObservedPrice:price}:{})};
-      await current.update({exitState,fundingState},{transaction});position.set({exitState,fundingState});return true;
-    });
+      const gapEvidence = gap ? { ...gap, until: new Date(now).toISOString(), status: 'REVIEW_REQUIRED',
+        durableAt: current.exitState?.lastObservedAt || null, assessment: proof.reason, fillsInferred: false } : null;
+      const exitState={...current.exitState,recovery,...(proof.safe?{lastObservedAt:new Date(now).toISOString(),lastObservedPrice:price}:{}),
+        ...(gapEvidence ? { operationalIntegrity: gapEvidence } : {})};
+      const previousGapId = current.exitState?.operationalIntegrity?.id;
+      await current.update({exitState,fundingState},{transaction});
+      if (gapEvidence && previousGapId !== gapEvidence.id) {
+        const existing = await db.Event.findOne({ where: { type: 'PAPER_PERSISTENCE_GAP', mode: 'PAPER',
+          metadata: { gapId: `${position.id}:${gap.id}` } }, transaction });
+        if (!existing) await db.Event.create({ type: 'PAPER_PERSISTENCE_GAP', mode: 'PAPER', level: 'WARN',
+          message: `${position.symbol}: gestión PAPER interrumpida; resultados requieren revisión.`,
+          metadata: { ...gapEvidence, positionId: position.id, gapId: `${position.id}:${gap.id}` } }, { transaction });
+      }
+      const acknowledged = () => {
+        position.set({exitState,fundingState}); this.checkpoints.delete(position.id);
+        if (proof.safe) { this.persistenceFailures.delete(position.id); this.durableObservations.set(position.id, exitState.lastObservedAt); }
+      };
+      if (transaction.afterCommit) transaction.afterCommit(acknowledged); else acknowledged();
+      return true;
+    }, options);
     this.recovered.delete(position.id);
     if(persisted&&(!review||proof.safe))await this.events.add('PAPER_PRICE_RECOVERY', `${position.symbol}: ${recovery.reason}.`, proof.safe?'INFO':'WARN', { positionId: position.id, symbol: position.symbol, mode:'PAPER', ...recovery });
     return true;
@@ -204,6 +258,9 @@ class ExitManager {
         await db.Event.create({mode:'PAPER',type:'PAPER_REVIEW_RESOLVED',level:'INFO',message:`${current.symbol}: revisión resuelta desde el estado actual.`,metadata:{positionId:current.id,symbol:current.symbol,recoveryAt:expectedRecoveryAt,...resolution}},{transaction});
       });
       this.recovered.delete(positionId);this.checkpoints.delete(positionId);this.reviewChecks.delete(positionId);
+      this.persistenceFailures.delete(positionId);
+      if (action === 'CONTINUE') this.durableObservations.set(positionId, resolution.at);
+      else this.durableObservations.delete(positionId);
       return {success:true,action};
     } finally {this.busy.delete(position.symbol);}
   }
@@ -343,7 +400,11 @@ class ExitManager {
       }
       const values = {...point.values,exitState:{...latest.exitState,...point.observation,...(point.excursion?{excursion:point.excursion}:{})}};
       if (Object.keys(point.values).some(key => n(latest[key]) !== n(point.values[key])) || JSON.stringify(latest.exitState) !== JSON.stringify(values.exitState)) await latest.update(values, options);
-      position.set(values);
+      const acknowledged = () => {
+        position.set(values); point.at = Date.now();
+        this.durableObservations.set(position.id, values.exitState.lastObservedAt);
+      };
+      if (options.transaction?.afterCommit) options.transaction.afterCommit(acknowledged); else acknowledged();
     };
     if (position.mode === 'PAPER') {
       await this.execution.paperTransaction(async transaction => {
@@ -352,7 +413,6 @@ class ExitManager {
       });
     } else await db.sequelize.transaction(async transaction=>
       save(await db.Position.findByPk(position.id,{transaction,lock:transaction.LOCK.UPDATE}),{transaction}));
-    point.at = Date.now();
   }
   async flushAll() {
     if (require('../config').databaseLeaseReady === false) return;

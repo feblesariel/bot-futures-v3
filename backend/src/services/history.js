@@ -58,6 +58,9 @@ async function historyPageRead(bot, query, transaction) {
     const reasons=await db.Position.findAll({attributes:[[literal(closeReasonSql),'reason']],where:base,group:[literal(closeReasonSql)],raw:true,transaction});
     filterOptions={strategies:strategies.map(p=>p.strategy).filter(Boolean),closeReasons:reasons.map(p=>p.reason).filter(Boolean).sort()};
   }
-  return { rows: ids.map(p => byId.get(p.id)).filter(Boolean), total, summary, page, pageSize, pages, asOf, ...(filterOptions?{filterOptions}:{}) };
+  const rows = ids.map(p => byId.get(p.id)).filter(Boolean);
+  const paperIntegrity = await require('./paper-integrity').read(db,
+    query.measurement === 'all' ? { ...bot, paperAccountStartedAt: new Date(0) } : bot, rows, transaction);
+  return { rows, total, summary, page, pageSize, pages, asOf, paperIntegrity, ...(filterOptions?{filterOptions}:{}) };
 }
 module.exports = { historyPage,historyWhere };

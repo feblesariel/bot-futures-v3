@@ -894,7 +894,7 @@ require('./helpers').runIsolatedSuites({
         stateEpoch: 0, degradation: null, marketDegradePromise: Promise.resolve(),
         recoveryBusy: false, marketRecoveryBusy: false,
       });
-      resetModels({ sequelize: { authenticate: async () => {} }, Position: { findAll: async () => [] } });
+      resetModels({ sequelize: { authenticate: async () => {} }, Position: { findAll: async () => [] }, Event: { findOne: async () => null } });
       return { engine, bot, records };
     }
 
@@ -920,17 +920,19 @@ require('./helpers').runIsolatedSuites({
       assert.equal(records.filter(([type]) => type === 'ENGINE_STATE_CHANGED').length, 2);
     });
 
-    test('temporary DB deadlock recovers; unknown engine failure waits for manual START', async () => {
+    test('DB failure requires durable verification; unknown engine failure waits for manual START', async () => {
       const { engine, bot } = fixture();
       await engine.fail(Object.assign(Error('Deadlock found when trying to get lock; try restarting transaction'), { code: 'ER_LOCK_DEADLOCK' }));
       assert.equal(bot.state, 'DEGRADED');
-      assert.equal(engine.degradation.autoRecoverable, true);
-      await engine.recoverDegraded();
-      assert.equal(bot.state, 'RUNNING');
-      await engine.fail(Object.assign(Error('uncertain execution'), { code: 'UNCERTAIN_ORDER' }));
+      assert.equal(engine.degradation.autoRecoverable, false);
       await engine.recoverDegraded();
       assert.equal(bot.state, 'DEGRADED');
-      assert.equal(engine.recoveryStatus(bot).recoveryState, 'RECOVERED_WAITING_FOR_MANUAL_START');
+      assert.equal(engine.recoveryStatus(bot).infrastructureRecovered, false);
+      const other = fixture();
+      await other.engine.fail(Object.assign(Error('uncertain execution'), { code: 'UNCERTAIN_ORDER' }));
+      await other.engine.recoverDegraded();
+      assert.equal(other.bot.state, 'DEGRADED');
+      assert.equal(other.engine.recoveryStatus(other.bot).recoveryState, 'RECOVERED_WAITING_FOR_MANUAL_START');
     });
 
     test('lease loss blocks recovery after reacquisition and reports the manual policy', async () => {
@@ -1288,6 +1290,8 @@ require('./helpers').runIsolatedSuites({
       vm.runInNewContext(fs.readFileSync(require.resolve('../src/models'), 'utf8'), { module,
         require: name => name === 'sequelize' ? Sequelize : name === '../config'
           ? { db: { database: 'unit_test_only', username: 'none', password: 'none', host: '127.0.0.1', port: 1 } }
+          : name === '../services/database-options' ? service('database-options')
+          : name === '../services/record-persistence' ? service('record-persistence')
           : assert.fail('unexpected dependency ' + name) });
       const isolated = module.exports, queries = [];
       isolated.sequelize.connectionManager.getConnection = async () => assert.fail('database access forbidden');
@@ -1959,7 +1963,7 @@ require('./helpers').runIsolatedSuites({
       resetModels({ sequelize: { transaction: work => work({ LOCK: { UPDATE: 'UPDATE' } }) }, Configuration: { findOne: async () => bot },
         Position: { findAll: async () => position.status === 'OPEN_PROTECTED' ? [position] : [], findByPk: async () => position },
         Order: { update: async () => {}, create: async v => { const order = { id: orders.length + 1, ...v }; orders.push(order); return order; } },
-        Fill: { create: async v => fills.push(v) }, Event:{create:async v=>events.push(v)} });
+        Fill: { create: async v => fills.push(v) }, Event:{findOne:async()=>null,create:async v=>events.push(v)} });
       const readCandles=async({startTime,endTime})=>Array.from({length:(endTime+1-startTime)/60000},(_,i)=>({openTime:startTime+i*60000,closeTime:startTime+(i+1)*60000-1,low:102,high:106}));
       const eventService = { add: async (...args) => events.push(args) }, execution = new Execution(noNetwork, eventService, noNetwork), exits = new Exit(execution, eventService,()=>{},{readCandles});
       const candle=(price,time)=>({openTime:Math.floor(time/300000)*300000,low:Math.min(price,105),high:Math.max(price,105),close:price});

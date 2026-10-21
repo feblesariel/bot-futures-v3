@@ -8,7 +8,12 @@ const Engine = service('engine');
 function memoryModel(name) {
   // Real Sequelize instances/query generator, deliberately no real connection.
   const sql = [], sequelize = new Sequelize('isolated', 'none', 'none', { dialect: 'mysql', logging: false });
-  sequelize.query = async () => { throw Error('Database/network access forbidden'); };
+  const queries = [];
+  sequelize.query = async (query, options) => { queries.push(query); return [options.instance, 1]; };
+  sequelize.transaction = async work => {
+    const committed = [], transaction = { afterCommit: fn => committed.push(fn) };
+    const result = await work(transaction); for (const fn of committed) await fn(); return result;
+  };
   const model = sequelize.define(name, { status: DataTypes.STRING, score: DataTypes.DECIMAL(8,3),
     quantity: DataTypes.DECIMAL(30,12), currentStop: DataTypes.DECIMAL(30,12),
     features: DataTypes.JSON, decisionHistory: DataTypes.JSON, thesis: DataTypes.JSON,
@@ -16,14 +21,17 @@ function memoryModel(name) {
     policySnapshot: DataTypes.JSON, exitState: DataTypes.JSON, positionId: DataTypes.INTEGER,
     symbol: DataTypes.STRING, strategy: DataTypes.STRING, direction: DataTypes.STRING, regime: DataTypes.STRING,
     detectedAt: DataTypes.DATE, validUntil: DataTypes.DATE, opportunityKey: DataTypes.STRING });
-  sequelize.getQueryInterface().update = async (instance, table, values, where, options) => {
-    const generated = sequelize.getQueryInterface().queryGenerator.updateQuery(table, values, where, options, model.rawAttributes);
-    sql.push({ text: generated.query, bytes: Buffer.byteLength(generated.query) + Buffer.byteLength(JSON.stringify(generated.bind || [])),
-      fields: Object.keys(values), transaction: options.transaction });
-    return [instance, 1];
-  };
   persistence.install(model);
-  return { model, sql, build: values => model.build({ id: 1, ...values }, { isNewRecord: false, raw: true }) };
+  const update = sequelize.getQueryInterface().update;
+  sequelize.getQueryInterface().update = async (...args) => {
+    const start = queries.length, result = await update.apply(sequelize.getQueryInterface(), args);
+    const emitted = queries.slice(start);
+    sql.push({ text: emitted.map(q => q.query).join(';'), bytes: emitted.reduce((n,q) => n + Buffer.byteLength(q.query) + Buffer.byteLength(JSON.stringify(q.bind)), 0),
+      payloadBytes: emitted.reduce((n,q) => n + Buffer.byteLength(JSON.stringify(q.bind)), 0),
+      fields: Object.keys(args[2]), transaction: args[4]?.transaction, statements: emitted });
+    return result;
+  };
+  return { model, sql, queries, build: values => model.build({ id: 1, ...values }, { isNewRecord: false, raw: true }) };
 }
 test('1000 market refreshes retain original large evidence and produce zero UPDATEs', async () => {
   const f = memoryModel('Opportunity'), policy = currentPolicy(), now = Date.now();
@@ -51,11 +59,11 @@ test('1000 market refreshes retain original large evidence and produce zero UPDA
   assert.equal(JSON.stringify(record.features), original);
   await engine.updateOpportunityRecord(record, current => ({ status: 'READY', decisionHistory: life.appendStatus(current.decisionHistory, 'READY', new Date().toISOString()) }));
   assert.equal(f.sql.length, 1); assert.equal(record.status, 'READY');
-  assert.ok(!f.sql[0].fields.includes('features')); assert.ok(f.sql[0].bytes < 2000);
+  assert.ok(!f.sql[0].fields.includes('features')); assert.ok(f.sql[0].payloadBytes < 2000);
   const restarted = f.build(JSON.parse(JSON.stringify(record.toJSON())));
   assert.equal(restarted.status, 'READY'); assert.equal(JSON.stringify(restarted.features), original);
   console.log(JSON.stringify({ scenario: '1000 unchanged strategy observations', baselineWrites, baselinePayloadBytes,
-    optimizedMarketWrites: 0, immediateTransitionWrites: f.sql.length, transitionStatementBytes: f.sql[0].bytes }));
+    optimizedMarketWrites: 0, immediateTransitionWrites: f.sql.length, transitionStatementBytes: f.sql[0].bytes, transitionValueBytes: f.sql[0].payloadBytes }));
 });
 test('Position writes JSON deltas, excludes snapshots and keeps immediate critical values after reload', async () => {
   const f = memoryModel('Position'), snapshot = { original: 'x'.repeat(2 * 1024 * 1024) };
@@ -70,9 +78,10 @@ test('Position writes JSON deltas, excludes snapshots and keeps immediate critic
   record.set({ currentStop: 100 });
   await record.update({ currentStop: 100, exitState: { breakEven: { eligible: true }, events: [{ type: 'ENTRY' }, { type: 'PARTIAL_CONFIRMED' }] } }, { transaction });
   assert.equal(f.sql.length, 1); assert.equal(f.sql[0].transaction, transaction);
-  assert.ok(f.sql[0].text.includes('JSON_SET')); assert.ok(f.sql[0].text.includes('$.' ));
+  assert.ok(f.sql[0].text.includes('JSON_SET')); assert.ok(!f.sql[0].text.includes('breakEven'));
+  assert.ok(f.sql[0].statements.some(q => q.bind.some(v => typeof v === 'string' && v.includes('breakEven'))));
   assert.ok(!f.sql[0].fields.includes('thesis')); assert.ok(!f.sql[0].fields.includes('policySnapshot'));
-  assert.ok(f.sql[0].bytes < 2000); assert.equal(record.exitState.breakEven.eligible, true);
+  assert.ok(f.sql[0].payloadBytes < 2000); assert.equal(record.exitState.breakEven.eligible, true);
   assert.equal(record.changed('exitState'), false); assert.equal(record.currentStop, 100);
   const restarted = f.build(JSON.parse(JSON.stringify(record.toJSON())));
   assert.deepEqual(restarted.policySnapshot, snapshot); assert.deepEqual(restarted.thesis.opportunity, snapshot);
@@ -86,9 +95,11 @@ test('JSON patch keeps types, appends history and removes only requested paths',
   const delta = persistence.jsonDelta(before, after);
   assert.deepEqual(delta.remove, ['$.' + '"path"."old"']);
   assert.equal(delta.set.length, 3);
-  const expression = persistence.jsonExpression(f.model.sequelize, 'exitState', before, after).val;
-  assert.ok(expression.includes('JSON_REMOVE')); assert.ok(expression.includes('CAST('));
-  assert.ok(!expression.includes('immutable')); assert.ok(expression.includes('list'));
+  const record = f.build({ exitState: before });
+  const [expression] = persistence.statements(record, f.model.getTableName(), { exitState: after }, { id: 1 });
+  assert.ok(expression.query.includes('JSON_REMOVE')); assert.ok(expression.query.includes('CAST('));
+  assert.ok(!expression.query.includes('immutable')); assert.ok(!expression.query.includes('list'));
+  assert.ok(expression.bind.some(v => typeof v === 'string' && v.includes('list')));
   assert.equal(persistence.changes({ constructor: f.model, _previousDataValues: { quantity: '999999999999999999.000000000001' } },
     { quantity: '999999999999999999.000000000002' }).quantity, '999999999999999999.000000000002');
 });

@@ -237,6 +237,27 @@ actualizan las rutas modificadas y añaden sólo los elementos nuevos de arrays
 que crecen. Se conservan las transacciones del llamador y los errores se propagan.
 No hay debounce de órdenes, fills, protección, parciales, BE ni contabilidad.
 
+Las rutas y valores JSON viajan en un parche vinculado mediante `bind`; nunca
+se incorporan al texto SQL. Hay una plantilla escalar y dos por columna JSON,
+independientes de los campos, precios, timestamps y cantidad de cambios. Los
+parches de más de 16 operaciones reutilizan la misma plantilla. Todas las
+sentencias de una transición comparten la transacción del llamador o una propia.
+El parche se transmite una sola vez, sin repetir documentos grandes para rellenar
+argumentos. El pool conserva hasta 256 prepared statements por conexión: ocho
+conexiones suponen como máximo 2.048, sin cambiar límites globales de MySQL.
+
+Un fallo DB bloquea entradas y aplica espera entre reintentos. La recuperación
+exige dos escrituras confirmadas y releídas, checkpoints conciliados y START
+manual. Los checkpoints sólo se reconocen después del commit. Los incidentes y
+sus comprobaciones conservan identidad tras desconexiones y reinicios.
+
+`paper-integrity.js` proyecta lagunas desde eventos y checkpoints durables, sin
+reescribir resultados. Overview, historial y detalle señalan posiciones para
+revisión; una interrupción no crea fills. La medición anterior conserva su marca
+aunque el motor vuelva a estar operativo. Las advertencias de precisión de
+MarketSnapshots se evitan respetando sus DECIMAL y conservando valores originales
+en `outcome.storagePrecision.original`, sin cambiar los cálculos de trading.
+
 El refresco de mercado conserva la evidencia inicial y geometría de la oportunidad.
 El precio transitorio permanece en memoria. El score observado se persiste al
 cambiar al menos un punto, cruzar su umbral o acumular 30 segundos de cambio.

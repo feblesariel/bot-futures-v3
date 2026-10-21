@@ -23,13 +23,15 @@ class ExecutionService {
     this.commissionPrices = new (require('./commission-prices'))();
     this.commissionResolver = request => this.commissionPrices.resolve(request);
   }
-  paperTransaction(work) {
+  paperTransaction(work, options = {}) {
     const assertLease = () => {
       if (require('../config').databaseLeaseReady === false) throw Object.assign(Error('Ownership exclusivo de la DB no confirmado.'), { code:'DATABASE_LEASE_LOST' });
     };
     const execute = () => {
       assertLease(); // Recheck when this queued task actually starts.
+      db.sequelize.persistenceHealth?.assertWrite(options);
       return db.sequelize.transaction(async transaction => {
+        if (options.persistenceRecovery) transaction.persistenceRecovery = true;
         assertLease(); // Acquiring a transaction can also yield to lease loss.
         return work(transaction);
       });

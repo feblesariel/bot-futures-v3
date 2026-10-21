@@ -182,7 +182,8 @@ async function main() {
         runtime: runtimeMetrics.snapshot(db.sequelize.connectionManager?.pool),
         logging: { backend: { ...logDestination.status }, processIncidents: { ...incidents.status } },
         binance: engine.binance.snapshot?.() || null,
-        storage: engine.storageHealth.snapshot(), persistenceWrites: require('./services/record-persistence').metrics };
+        storage: engine.storageHealth.snapshot(), persistenceWrites: require('./services/record-persistence').metrics,
+        databasePersistence: engine.databasePersistence().snapshot() };
       // Included for all health outcomes, including lease loss and DB failure.
       const json = res.json.bind(res);
       res.json = body => json({ ...processHealth, ...body });
@@ -198,6 +199,7 @@ async function main() {
           engine: snapshot.state,
           systemHealth: snapshot.systemHealth,
           decisionPersistence: snapshot.decisionPersistence,
+          paperIntegrity: snapshot.paperIntegrity,
           stopReplacements: snapshot.stopReplacements || [],
           ...engine.recoveryStatus(bot, market),
           lastError: snapshot.lastError,
@@ -726,7 +728,8 @@ async function main() {
     wrap(async (req, res) => {
       const bot = await engine.config();
       const result = await require('./services/history').historyPage(bot, req.query.page ? req.query : { ...req.query,pageSize: 100 });
-      result.rows = result.rows.map(p => ({ ...engine.positionView(p), recordedCloseReason: p.closeReason, closeReason: p.closeReason === 'STOP_LOSS' ? require('./services/exit').stopCloseReason(p) : p.closeReason }));
+      result.rows = result.rows.map(p => ({ ...engine.positionView(p), recordedCloseReason: p.closeReason, closeReason: p.closeReason === 'STOP_LOSS' ? require('./services/exit').stopCloseReason(p) : p.closeReason,
+        ...(p.mode === 'PAPER' ? { paperIntegrity: result.paperIntegrity?.affectedPositions.find(item => item.positionId === p.id) || { status: 'NO_RECORDED_GAPS' } } : {}) }));
       res.json(req.query.page ? result : result.rows);
     }),
   );
@@ -763,7 +766,8 @@ async function main() {
     const view = { ...engine.positionView(position), recordedCloseReason: position.closeReason, closeReason: normalizedCloseReason };
     const history = require('./services/position-history');
     const audit = history.projectPositionHistory(view, orders, fills, operationalEvents);
-    return { ...view, ...audit, asOf:new Date().toISOString(), historicalSize: history.historicalSize(position, orders, fills), entryContext: entryContext ? { ...entryContext, postFillRisk: position.thesis?.postFillRisk || null, initialExecution: position.thesis?.initialExecution || null } : null, Orders: orders, Fills: fills };
+    const integrity = await require('./services/paper-integrity').read(db, { mode: position.mode, paperAccountStartedAt: position.openedAt }, [position], transaction);
+    return { ...view, ...audit, paperIntegrity: integrity?.affectedPositions[0] || null, asOf:new Date().toISOString(), historicalSize: history.historicalSize(position, orders, fills), entryContext: entryContext ? { ...entryContext, postFillRisk: position.thesis?.postFillRisk || null, initialExecution: position.thesis?.initialExecution || null } : null, Orders: orders, Fills: fills };
     });
     res.json(result);
   }));

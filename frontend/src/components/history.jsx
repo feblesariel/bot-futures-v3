@@ -18,6 +18,7 @@ export default function HistoryPage(){
   const url='/history?'+query.toString();
   return <>
     <PageHeader title="Historial" description="Operaciones cerradas y resultado de ejecución."/>
+    {data.paperIntegrity?.state==='REVIEW_REQUIRED'&&<p role="alert">Medición PAPER con lagunas de gestión. Revisar {data.paperIntegrity.affectedPositions.map(p=>'#'+p.positionId+' '+p.symbol).join(', ')}. Los resultados registrados se conservan.</p>}
     <HistoryResults key={data.mode+':'+data.settlementAsset+':'+(data.mode==='PAPER'?data.paperGeneration:data.capital?.accountingGeneration)} url={url} data={data} filtered={active} setPage={setPage} setOptions={setOptions}>
       <form className={'history-filters'+(showMeasurement?' has-measurements':'')} aria-label="Filtros de historial" onSubmit={event=>event.preventDefault()}>
         {showMeasurement&&<label><span>Medición</span><select aria-label="Medición" value={measurement} onChange={event=>update('measurement',event.target.value)}><option value="current">Medición actual</option><option value="all">Todo el historial</option></select></label>}

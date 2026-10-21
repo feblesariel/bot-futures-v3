@@ -398,7 +398,7 @@ class OperationalNotifications {
     for(const p of positions)await this.observePosition(p);
     this.sweepSince=next;
     await this.recoverIncidents(bot);
-    const incidents=await db.Event.findAll({where:{type:'TELEGRAM_INCIDENT',[Op.or]:[where(json('metadata.state'),'OPEN'),where(json('metadata.recoveryPending'),true)]}});
+    const incidents=await db.Event.findAll({where:{type:'TELEGRAM_INCIDENT',[Op.or]:[where(json('metadata.state'),'OPEN'),where(json('metadata.recoveryPending'),'true')]}});
     for(const incident of incidents)await this.flushIncident(incident);
   }
 }

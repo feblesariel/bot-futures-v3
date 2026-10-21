@@ -125,6 +125,109 @@ class AutonomousEngine {
     this.recoveryBusy = false;
     this.stateEpoch = 0;
     this.stateTransitionQueue = Promise.resolve();
+    this.databasePersistence();
+  }
+  databasePersistence() {
+    if (!this.dbPersistence) {
+      const { DatabasePersistenceHealth } = require('./database-persistence-health');
+      this.dbPersistence = new DatabasePersistenceHealth({ onFailure: (error, context, first) => {
+        this.entryAdmissions?.clear();
+        this.exits?.persistenceInterrupted(error, this.dbPersistence.incident);
+        if (first && this.lastConfirmedBot) this.degradation = { reason: 'DATABASE_PERSISTENCE_FAILURE', component: 'DATABASE',
+          errorCode: this.dbPersistence.incident.code, since: this.dbPersistence.incident.since,
+          mode: this.lastConfirmedBot.mode, settlementAsset: this.lastConfirmedBot.settlementAsset,
+          autoRecoverable: false, requiresManualStart: true, infrastructureRecovered: false, positionIds: [] };
+        if (this.degradation) { this.degradation.infrastructureRecovered = false; this.degradation.recoveredEventSent = false; }
+        if (first && context.rootLogger !== 'DECISION_PERSISTENCE') this.logger?.error?.({ type: 'DB_PERSISTENCE_INCIDENT', ...this.dbPersistence.snapshot(), context,
+          error: safeException(error), dbCode: error.original?.code || error.parent?.code || error.code || null,
+          sqlState: error.original?.sqlState || error.parent?.sqlState || null }, 'Persistencia bloqueada');
+      } });
+      if (Object.hasOwn(db, 'sequelize')) db.sequelize.persistenceHealth = this.dbPersistence;
+    }
+    return this.dbPersistence;
+  }
+  async recoverDatabasePersistence() {
+    const health = this.databasePersistence();
+    return health.verify(async (incident, step) => {
+      // A committed, idempotent write plus an independent read; SELECT 1 alone
+      // cannot establish that the failing write path or its transaction works.
+      const event = await db.sequelize.transaction(async transaction => {
+        const bot = await db.Configuration.findOne({ where: { singletonKey: 1 }, transaction, lock: transaction.LOCK.UPDATE });
+        if (!bot) throw Error('Configuration missing during persistence recovery');
+        await bot.update({ state: 'DEGRADED' }, { transaction });
+        const key = `${incident.id}:${step}`;
+        const verification = randomUUID();
+        let row = await db.Event.findOne({ where: { mode: bot.mode, type: 'DB_PERSISTENCE_CHECK', metadata: { key } }, transaction });
+        if (!row) row = await db.Event.create({ mode: bot.mode, type: 'DB_PERSISTENCE_CHECK', level: 'INFO',
+          message: 'Comprobación durable de persistencia.', metadata: { key, incidentId: incident.id, step, since: incident.since, verification } }, { transaction });
+        else await row.update({ metadata: { ...row.metadata, verification } }, { transaction });
+        const recorded = await db.Event.findOne({ where: { mode: bot.mode, type: 'DB_PERSISTENCE_INCIDENT', metadata: { incidentId: incident.id } }, transaction });
+        if (!recorded) await db.Event.create({ mode: bot.mode, type: 'DB_PERSISTENCE_INCIDENT', level: 'ERROR',
+          message: 'Persistencia interrumpida; nuevas entradas bloqueadas.', metadata: { incidentId: incident.id,
+            since: incident.since, lastFailureAt: incident.lastFailureAt, code: incident.code, failures: incident.failures } }, { transaction });
+        else if (recorded.metadata.lastFailureAt !== incident.lastFailureAt) await recorded.update({ metadata: {
+          ...recorded.metadata, lastFailureAt: incident.lastFailureAt, failures: incident.failures } }, { transaction });
+        return row;
+      });
+      const durable = await db.Event.findByPk(event.id);
+      if (durable?.metadata?.key !== event.metadata.key || durable?.metadata?.verification !== event.metadata.verification)
+        throw Object.assign(Error('Persistence readback failed'), { code: 'DATABASE_UNAVAILABLE' });
+    }, async incident => {
+      await Promise.allSettled([...(this.observationJobs || []), ...(this.opportunityWrites?.values() || []), ...(this.opportunityPersistence?.values() || [])]);
+      const bot = await this.config();
+      if (bot.mode === 'PAPER') {
+        await this.execution.recoverPaperPending();
+        const recovered = await db.Position.findAll({ where: { mode: 'PAPER', settlementAsset: bot.settlementAsset, status: 'OPEN_PROTECTED', managedByBot: true } });
+        for (const position of recovered) {
+          this.exits.trackPosition?.(position);
+          const observedAt = Date.parse(position.exitState?.lastObservedAt || position.openedAt);
+          if (Date.now() - observedAt > cfg.staleMs && !this.exits.persistenceFailures?.has(position.id))
+            this.exits.persistenceInterrupted(null, incident, [position]);
+        }
+      }
+      if (!await this.exits.reconcilePersistence(this.market)) return false;
+      await this.exits.flushAll();
+      const positions = await db.Position.findAll({ where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses } });
+      if (positions.some(p => ['PENDING_ENTRY','OPEN_UNPROTECTED','CLOSING','RECONCILING','MANUAL_REVIEW_REQUIRED'].includes(p.status) || p.exitState?.recovery?.status === 'MANUAL_REVIEW_REQUIRED')) return false;
+      if (bot.mode === 'LIVE') {
+        await this.reconcileLive();
+        if (!(await this.canResumeLiveSafely(this.policy(bot))).ready) return false;
+      }
+      // The durable records are authoritative. No failed transition/fill is
+      // replayed from memory; re-entry still requires the normal manual START.
+      this.opportunities?.clear(); this.entryAdmissions?.clear();
+      this.persistenceHealth().reconcileDatabase();
+      await db.sequelize.transaction(async transaction => {
+        await db.Configuration.findOne({ where: { singletonKey: 1 }, transaction, lock: transaction.LOCK.UPDATE });
+        const existing = await db.Event.findOne({ where: { mode: bot.mode, type: 'DB_PERSISTENCE_RECOVERED', metadata: { incidentId: incident.id } }, transaction });
+        if (!existing) await db.Event.create({ mode: bot.mode, type: 'DB_PERSISTENCE_RECOVERED', level: 'INFO',
+          message: 'Persistencia y gestión conciliadas; nuevas entradas requieren START manual.',
+          metadata: { incidentId: incident.id, since: incident.since, lastFailureAt: incident.lastFailureAt,
+            proofs: incident.proofs, requiresManualStart: true } }, { transaction });
+      });
+      return true;
+    });
+  }
+  async restoreDatabasePersistence(bot) {
+    const incident = await db.Event.findOne({ where: { mode: bot.mode, type: 'DB_PERSISTENCE_INCIDENT' }, order: [['id','DESC']] });
+    let evidence = incident?.metadata;
+    const error = await db.Event.findOne({ where: { mode: bot.mode, type: 'ENGINE_ERROR' }, order: [['id','DESC']] });
+    if (!evidence || error?.id > incident.id) {
+      const code = error?.metadata?.error?.code || error?.metadata?.code;
+      if (require('./database-persistence-health').databaseError({ code })) evidence = { incidentId: `legacy-${error.id}`, since: new Date(error.createdAt).toISOString(),
+        lastFailureAt: new Date(error.createdAt).toISOString(), code };
+      else if (!evidence) return false;
+    }
+    const recovered = await db.Event.findOne({ where: { mode: bot.mode, type: 'DB_PERSISTENCE_RECOVERED', metadata: { incidentId: evidence.incidentId } } });
+    // A fresh process must demonstrate writes with its new pool as well. Reuse
+    // the incident/check identities and update their verification nonce.
+    if (recovered && this.databasePersistence().incident?.id === evidence.incidentId && !this.databasePersistence().blocked) return false;
+    this.databasePersistence().restore({ ...evidence, id: evidence.incidentId });
+    this.degradation = { reason: 'DATABASE_PERSISTENCE_FAILURE', component: 'DATABASE', since: evidence.since,
+      errorCode: evidence.code, mode: bot.mode, settlementAsset: bot.settlementAsset,
+      autoRecoverable: false, requiresManualStart: true, infrastructureRecovered: false, positionIds: [] };
+    await bot.update({ state: 'DEGRADED' });
+    return true;
   }
   async config() {
     return this.confirmedConfig(await db.Configuration.findOne({ where: { singletonKey: 1 } }));
@@ -135,6 +238,7 @@ class AutonomousEngine {
           Object.hasOwn(bot.policy || {}, key) && bot.policy[key] != null))
       throw Object.assign(Error('Configuración pendiente de verificación. No se habilita la edición hasta confirmar los valores persistidos.'),
         {code:'CONFIGURATION_UNVERIFIED',status:409});
+    this.lastConfirmedBot = { mode: bot.mode, settlementAsset: bot.settlementAsset };
     return bot;
   }
   policy(bot) {
@@ -207,6 +311,7 @@ class AutonomousEngine {
   async initialize() {
     const bot = await this.config();
     if (bot.state !== "STOPPED") await this.setState('STOPPED', 'Proceso reiniciado; entradas requieren START.', { reason: 'PROCESS_RESTART', component: 'PROCESS' });
+    await this.restoreDatabasePersistence(bot);
     // Recover external exposure before publishing the first LIVE dashboard,
     // not only at the first periodic reconciliation. Entry remains disabled;
     // confirmed owned exposure without a hard stop may require a safety close.
@@ -217,7 +322,7 @@ class AutonomousEngine {
         await this.events.add('LIVE_RECOVERY_ERROR', 'No se pudo evaluar la cuenta LIVE al recuperar el estado. ' + error.message, 'ERROR');
       }
     }
-    if(bot.mode==='PAPER')await this.execution?.recoverPaperPending?.();
+    if(bot.mode==='PAPER' && !this.databasePersistence().blocked)await this.execution?.recoverPaperPending?.();
     const paper = await db.Position.findAll({
       where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
     });
@@ -234,6 +339,7 @@ class AutonomousEngine {
         // Validate recovered stream identifiers against the official metadata
         // already fetched above, before opening either mark or candle sockets.
         for(const position of paper)this.exits.trackPosition?.(position);
+        if (this.databasePersistence().blocked) this.exits.persistenceInterrupted(null, this.databasePersistence().incident);
         await this.market.watch(watched);
         await this.events.add(
           `${bot.mode}_RECOVERED`,
@@ -705,7 +811,7 @@ class AutonomousEngine {
   }
   async recoverDegraded() {
     if (this.shuttingDown || this.recoveryBusy || this.starting || this.stopping || this.contextBusy ||
-        this.databaseBlocked || cfg.databaseLeaseReady !== true) return;
+        this.databaseBlocked || this.databasePersistence().blocked || cfg.databaseLeaseReady !== true) return;
     const d = this.degradation;
     if (!d) return;
     this.recoveryBusy = true;
@@ -914,6 +1020,7 @@ class AutonomousEngine {
   }
 
   async start(confirmLive = false) {
+    if (this.databasePersistence().blocked) throw Object.assign(Error('Persistencia pendiente de comprobación y conciliación.'), { code: 'DB_PERSISTENCE_BLOCKED', status: 409 });
     if(this.startPromise)throw Object.assign(Error('El motor ya está iniciando.'),{status:409,code:'ENGINE_BUSY'});
     const pending=Promise.resolve().then(()=>this.performStart(confirmLive));
     this.startPromise=pending;
@@ -1291,6 +1398,7 @@ class AutonomousEngine {
     return this.snapshot();
   }
   async scan(administrative = false) {
+    if (this.databasePersistence().blocked) return { canceled: true, reason: 'DB_PERSISTENCE_BLOCKED' };
     if (this.shuttingDown) return { canceled: true };
     if (this.scanPromise) return this.scanPromise;
     this.scanPromise = this.performScan(administrative).finally(() => {
@@ -1341,7 +1449,7 @@ class AutonomousEngine {
             ranked.push(row);
             this.features.set(item.symbol, features);
             this.regimes.set(item.symbol, regime);
-            await db.MarketSnapshot.create({
+            await db.MarketSnapshot.create(require('./market-snapshot-persistence').record({
               mode: bot.mode,
               cycleId: this.cycleId,
               symbol: item.symbol,
@@ -1361,7 +1469,7 @@ class AutonomousEngine {
               },
               // OHLC/MTF payload has no consumer here. Executed setups retain
               // their full entry context in Opportunity, Decision and Position.
-            });
+            }));
             await this.journal(
               item.symbol,
               null,
@@ -1376,6 +1484,7 @@ class AutonomousEngine {
               regime,
             );
           } catch (error) {
+            if (require('./database-persistence-health').databaseError(error)) { await this.fail(error, 'SCANNER'); throw error; }
             await this.events.add('SCAN_ANALYSIS_FAILURE',item.symbol+': '+error.message,'WARN',{symbol:item.symbol,stage:featuresReady?'ANALYSIS':'FEATURES',reason:error.code||'UNCLASSIFIED_ANALYSIS_ERROR',message:error.message}).catch(()=>{});
             if(!featuresReady){item.eligible=false;item.reason='INSUFFICIENT_DATA';item.exclusionReasons=[...(item.exclusionReasons||[]),'INSUFFICIENT_DATA'];dataFailures.push(item.symbol);}
             await this.journal(item.symbol, null, "NO_SETUP", [
@@ -1449,6 +1558,7 @@ class AutonomousEngine {
     // before pendingTicks coalesces updates. Management execution stays separate.
     if(candle.eventTime!=null)this.exits.observeCandle?.(symbol,candle);
     this.pendingTicks.set(symbol, candle);
+    if (this.databasePersistence().blocked && !this.databasePersistence().writeReady) return;
     if (cfg.databaseLeaseReady === false) return;
     if(this.execution?.reconciling)return;
     if (this.tickBusy.has(symbol)) return;
@@ -1467,7 +1577,7 @@ class AutonomousEngine {
         await this.exits.onPrice(symbol, current.close, Date.now(), managementFeatures, executionContext, current);
         const bot = await this.config();
         if (
-          this.storageHealth?.snapshot().blockNewEntries || this.databaseBlocked || cfg.databaseLeaseReady === false ||
+          this.storageHealth?.snapshot().blockNewEntries || this.databaseBlocked || this.databasePersistence().blocked || cfg.databaseLeaseReady === false ||
           this.stopping ||
           bot.state !== "RUNNING" ||
           !this.market.fresh(symbol) ||
@@ -1704,6 +1814,7 @@ class AutonomousEngine {
       if(position.thesis?.finalQuantity)position.thesis={...position.thesis,finalQuantity:{...position.thesis.finalQuantity,rejectionReason:reason}};
       throw Object.assign(Error(`Entrada abortada antes de POST: ${reason}.`),
       { code: 'REJECTED_ENTRY_ADMISSION', admissionReason: reason, postNotSent: true }); };
+    if (this.databasePersistence().blocked) reject('DB_PERSISTENCE_BLOCKED');
     if (this.storageHealth && (await this.storageHealth.check(true)).blockNewEntries) reject('MYSQL_STORAGE_UNSAFE');
     const admission = this.entryAdmissions?.get(position.thesis?.opportunity?.id);
     if (!admission) reject('ADMISSION_MISSING');
@@ -1737,7 +1848,7 @@ class AutonomousEngine {
           this.contextBusy || this.closeAll?.busy || this.execution.entriesPausedByCloseAll ||
           admission.epoch !== this.entryAdmissionEpoch || admission.stateEpoch !== this.stateEpoch ||
           admission.revision !== bot.revision) reject('ENGINE_OR_CONFIGURATION_CHANGED');
-      if (this.databaseBlocked || this.leaseLossPending || cfg.databaseLeaseReady !== true || mode==='LIVE'&&!cfg.liveEnabled ||
+      if (this.databaseBlocked || this.databasePersistence().blocked || this.leaseLossPending || cfg.databaseLeaseReady !== true || mode==='LIVE'&&!cfg.liveEnabled ||
           !this.execution.lock || executionRevision !== (this.execution.revision || 0) ||
           this.execution.reconciling || this.execution.recoveryGate || this.execution.closing?.size ||
           this.entryAdmissions.get(op.id) !== admission || !this.opportunityHandoffs?.has(op.id) ||
@@ -1865,6 +1976,7 @@ class AutonomousEngine {
     return check;
   }
   async decide(explicit = null) {
+    if (this.databasePersistence().blocked) return;
     if (this.shuttingDown) return;
     if (this.decisionBusy) {
       if (explicit)
@@ -2166,7 +2278,11 @@ class AutonomousEngine {
     return op;
   }
   persistenceHealth() {
-    return this.decisionPersistence ||= new (require('./decision-persistence-health'))(this.logger);
+    if (!this.decisionPersistence) {
+      this.decisionPersistence = new (require('./decision-persistence-health'))(this.logger);
+      this.decisionPersistence.onFailure = (error, context) => this.databasePersistence().failure(error, context);
+    }
+    return this.decisionPersistence;
   }
   async persistOpportunity(op, status) {
     const bot = await this.config(), key = opportunityLifecycle.identity(bot, op);
@@ -3402,6 +3518,10 @@ class AutonomousEngine {
   }
   async performMaintenance() {
     if (cfg.databaseLeaseReady === false) return;
+    if (this.databasePersistence().blocked) {
+      await this.recoverDatabasePersistence();
+      return;
+    }
     if (
       this.marketRecoveryPending &&
       this.marketReady()
@@ -3499,6 +3619,21 @@ class AutonomousEngine {
     };
   }
   async fail(error, source = 'ENGINE') {
+    if (error.code === 'DB_PERSISTENCE_BLOCKED') return;
+    const { databaseError, databaseCode } = require('./database-persistence-health');
+    const dbFailure = databaseError(error), health = this.databasePersistence();
+    if (dbFailure) {
+      // The model wrapper may already have registered this exact failure.
+      health.failure(error, { component: source });
+      if (health.incident?.errorReported) return;
+      if (health.incident) health.incident.errorReported = true;
+      this.lastError = error.message;
+      await this.events.add('ENGINE_ERROR', safeException(error).message, 'ERROR', { code: databaseCode(error),
+        component: source, positionIds: error.positionIds || [], error: safeException(error) });
+      await this.degrade('DATABASE_PERSISTENCE_FAILURE', 'DATABASE', databaseCode(error), false,
+        'Persistencia interrumpida; se requiere comprobación y conciliación.', error.positionIds || []).catch(() => {});
+      return;
+    }
     // Serialization contention is not an uncertain Binance execution.
     if(error.code==='EXECUTION_LOCKED')return;
     if(['ORDER_UNCERTAIN','EXECUTION_STATE_UNKNOWN'].includes(error.code) && error.executionRevision!=null &&
@@ -3532,6 +3667,7 @@ class AutonomousEngine {
     try { require('./strategy-policy-update').assertCurrent(bot.policy);this.validatePolicy(policy, { allowUnallocatedCapital: bot.state === 'STOPPED' }); }
     catch (error) { policyValidation = { valid: false, code: error.code, message: error.message, errors: error.validationErrors || [] }; }
     const open = frozen.positions;
+    const paperIntegrity = await require('./paper-integrity').read(db, bot, frozen.history);
     // Freeze each market valuation once. Never re-read WS marks after awaiting
     // accounting/risk queries to construct the position rows in this payload.
     frozen.positionViews = open.map(p => {
@@ -3578,7 +3714,7 @@ class AutonomousEngine {
     const health =
       !risk || (bot.mode==='LIVE' && this.unresolvedExecutionOrders?.length) || open.some(p => p.managedByBot && ['OPEN_UNPROTECTED', 'RECONCILING', 'MANUAL_REVIEW_REQUIRED'].includes(p.status)) ? 'UNSAFE' :
         storage && storage.state !== 'OK' ||
-        decisionPersistence.state === 'DEGRADED' || ["DEGRADED", "RECONCILING", "ERROR"].includes(bot.state) ||
+        this.databasePersistence().blocked || decisionPersistence.state === 'DEGRADED' || ["DEGRADED", "RECONCILING", "ERROR"].includes(bot.state) ||
             (requiresMarket && !(market.globalFresh ?? (market.state === "CONNECTED")))
           ? "DEGRADED"
           : !requiresMarket && bot.state === 'STOPPED' ? 'READY' : "HEALTHY";
@@ -3600,7 +3736,7 @@ class AutonomousEngine {
       settlementAsset: bot.settlementAsset || "USDT",
       configured: Number(bot.policy.allocatedCapital)>0 && (bot.mode==='LIVE'||Number(bot.paperInitialEquity)>0),
       state:
-        bot.state === "RUNNING" && !(market.globalFresh ?? (market.state === "CONNECTED"))
+        bot.state === "RUNNING" && (this.databasePersistence().blocked || !(market.globalFresh ?? (market.state === "CONNECTED")))
           ? "DEGRADED"
           : bot.state,
       engineState: bot.state,
@@ -3613,6 +3749,8 @@ class AutonomousEngine {
       liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER',
       systemHealth: health==='HEALTHY' && incidentStatus.activeIncident ? 'DEGRADED' : health,
       decisionPersistence,
+      databasePersistence: this.databasePersistence().snapshot(),
+      paperIntegrity,
       policyValidation,
       strategyConfiguration:require('./strategy-policy-update').readiness(bot.policy),
       engineBlockReason: policyValidation.valid ? null : policyValidation.code,
