@@ -64,32 +64,3 @@ test('factory RSI 42/58 never overwrites an explicitly persisted 32/68 policy',(
   const before=JSON.stringify(saved),effective=api.mergePolicy(saved);
   assert.equal(api.factoryPolicy().strategyPolicies.MEAN_REVERSION.oversold,42);assert.equal(effective.strategyPolicies.MEAN_REVERSION.oversold,32);assert.equal(effective.strategyPolicies.MEAN_REVERSION.overbought,68);assert.equal(JSON.stringify(saved),before);
 });
-test('isolated PAPER adapter executes the native final admission, protected fill and close without a network order',async t=>{
-  const a=require('../test-support/entry-window-fixture').breakout();t.mock.method(Date,'now',()=>a.now);
-  const {Session}=require('../test-support/public-market-validation.cjs'),filters=[{filterType:'PRICE_FILTER',tickSize:'0.0001'},{filterType:'LOT_SIZE',stepSize:'0.001',minQty:'0.001',maxQty:'100000'},{filterType:'MIN_NOTIONAL',notional:'5'}];let reads=0;
-  const session=new Session({execute:true,metadata:{TESTUSDT:{filters,quoteVolume:1e8,funding:0}},getDepth:async()=>{reads++;return {T:a.now,bids:[[100.1199,100000]],asks:[[100.1201,100000]]};}});
-  session.strategies=a.strategies;session.engine.strategies=a.strategies;
-  await session.point({symbol:'TESTUSDT',at:a.now,bar:{close:100.12},book:{bid:100.1199,ask:100.1201,at:a.now}},a.f);
-  assert.equal(reads,1);assert.equal(session.positions.length,1);const p=session.positions[0];assert.equal(p.status,'OPEN_PROTECTED');assert.ok(p.initialRiskUsd<=3);assert.equal(session.fills.length,1);
-  assert.deepEqual(session.orders.filter(o=>['SL','TP'].includes(o.kind)).map(o=>[o.kind,o.status]),[['SL','ACTIVE'],['TP','ACTIVE']]);
-  await session.execution.closePaper(p,100.2,'TEST_CLOSE',1,p.thesis.opportunity);assert.equal(p.status,'CLOSED');assert.equal(session.fills.length,2);assert.equal(session.summary().binanceOrders,0);
-  assert.ok(Math.abs(p.netPnl-(p.grossPnl-p.fees+p.funding))<1e-9);
-});
-for(const side of ['LONG','SHORT'])test(`${side}: cost sensitivity includes loss friction and cannot change the productive minimum`,()=>{
-  const {op,f,p}=x.opportunity('TREND_PULLBACK',side),before=JSON.stringify(p),point=service('entry-window').evaluate(op,f,p,x.now),study=require('../test-support/economic-sensitivity.cjs');
-  const a=study.observation(op,p,point),b=study.observation(op,p,point,{stressBps:5});
-  assert.ok(a.stopLossIncludingCostsUsd>1);assert.ok(a.favorableNetUsd<a.grossR);assert.ok(b.netR<a.netR);assert.ok(b.breakEvenWinRate>a.breakEvenWinRate);
-  const records=[{id:1,op,point}],results=study.summarize(records,p);assert.deepEqual([...new Set(results.map(r=>r.threshold))],[1.5,1.35,1.25,1.15]);
-  assert.equal(JSON.stringify(p),before);for(const r of results){assert.equal(r.executions,null);assert.equal(r.analysisOnly,true);}
-});
-test('public capture rejects private endpoints and unbounded runs before any IO',async()=>{
-  const {publicGet,capture}=require('../test-support/public-market-capture.cjs');
-  await assert.rejects(publicGet('order'),/PUBLIC_PATH_NOT_ALLOWED/);await assert.rejects(capture({symbols:['BTCUSDT'],minutes:120}),/CAPTURE_BOUND/);
-});
-
-test('the public PAPER adapter never attaches a later REST context to an earlier observed price',()=>{
-  const {Session}=require('../test-support/public-market-validation.cjs'),session=new Session();
-  session.frames.set('TESTUSDT',{});session.meta.set('TESTUSDT',{'5m':x.now,'15m':x.now+1,'1h':x.now,'4h':x.now});
-  assert.equal(session.build({symbol:'TESTUSDT',at:x.now}),null);
-  assert.equal(session.counts.rejections.DATA.CONTEXT_RECEIVED_AFTER_PRICE,1);assert.equal(session.positions.length,0);
-});

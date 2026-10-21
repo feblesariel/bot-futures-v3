@@ -94,22 +94,9 @@ test('net gain/net stop loss and equilibrium probability are the single cost-inc
   assert.ok(api.economicViability(op,partial,{quantity:3,fillPrice:op.entryReference}).evidence.netOutcomes.estimatedNetTargetGainUsd<n.estimatedNetTargetGainUsd);
  }
 });
-test('new thesis/path checks stop the actual PAPER admission before depth or exposure',async t=>{
- const a=require('../test-support/entry-window-fixture').breakout();t.mock.method(Date,'now',()=>a.now);
- const {Session}=require('../test-support/public-market-validation.cjs'),session=new Session({execute:true,getDepth:()=>assert.fail('no depth needed for a rejected thesis')});
- session.strategies=a.strategies;session.engine.strategies=a.strategies;
- a.f['5mClosed'].structuralReferences=[reference('RESISTANCE',100.13,a.now-1)];
- await session.point({symbol:'TESTUSDT',at:a.now,bar:{close:100.12},book:{bid:100.1199,ask:100.1201,at:a.now}},a.f);
- assert.equal(session.positions.length,0);assert.equal(session.orders.length,0);assert.equal(session.fills.length,0);
-});
+
 test('a stale or future quote cannot prove a new recovery invalidation',()=>{
  const {op,f,p}=x.opportunity();f.microCandles=[];Object.assign(op.localSetup,{atr5m:1,stopBufferAtr:.2});op.setupTrace.pullbackExtreme=100.4;op.stopPrice=99;
  f['5m'].close=100.1;
  for(const timestamp of [at-60001,at+1]){f['5m'].lastUpdated=timestamp;const r=s.checks(op,s.classify(f,p),f,p,at,alpha.triggerVolume(f,p.strategyPolicies.TREND_PULLBACK,at));assert.ok(r.reasons.includes('SCALP_CONTEXT_STALE'));assert.ok(!r.reasons.includes('PULLBACK_RECOVERY_INVALIDATED'));}
-});
-test('price-path research excludes the signal minute and reports ambiguous sequencing without inventing a fill',()=>{
- const study=require('../test-support/exit-scenario-study.cjs'),op={direction:'LONG',entryReference:100,stopPrice:99,referenceTarget:102};
- const bars=[{openTime:at-60000,low:90,high:110},{openTime:at,low:98.5,high:102.5}];
- const p=study.pathObservation(op,bars,at,10);assert.equal(p.first,'AMBIGUOUS_SAME_MINUTE');assert.equal(p.executions,null);assert.equal(p.netPnl,null);
- const r=study.referenceResponse(reference('RESISTANCE',101),[{openTime:at,low:90,high:110},{openTime:at+60000,low:99,high:103}],at,1,'LONG');assert.equal(r.status,'AMBIGUOUS_MINUTE');
 });

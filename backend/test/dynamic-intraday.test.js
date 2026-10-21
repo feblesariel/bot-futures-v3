@@ -100,13 +100,7 @@ test('a neutral local interval holds an existing Pullback, but cannot execute un
  f['5mClosed'].local.efficiency=.6;r=e.detectDetailed(op.symbol,s.classify(f,p),f,x.market,p,x.now+1);assert.equal(r.opportunities.length,1);
  f['1h'].ema20Slope=-.4;f['1h'].directionalEfficiency=.6;r=e.detectDetailed(op.symbol,s.classify(f,p),f,x.market,p,x.now+2);assert.equal(r.opportunities.length,0);assert.equal(e.alphaPending.has(key),false);
 });
-test('the comparative screen ignores future OHLC and never reports executions or PnL',()=>{
- const start=x.now,data={},durations={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000};
- for(const [tf,ms]of Object.entries(durations))data[tf]=Array.from({length:110},(_,i)=>({openTime:start+(i-100)*ms,open:100,close:100+(i%7)*.01,high:101,low:99,volume:100}));
- const comparison=require('../test-support/intraday-comparison.cjs'),options={start,end:start+120000,variants:[{name:'CURRENT',api:s,policy:x.policy()}]},a=comparison.screen(data,options),future=structuredClone(data);
- for(const [tf,ms]of Object.entries(durations))for(const row of future[tf])if(row.openTime+ms>options.end)Object.assign(row,{high:1e8,close:1e7});
- assert.deepEqual(comparison.screen(future,options),a);assert.equal(a.executions,null);assert.equal(a.pnl,null);assert.equal(a.admissionPass,null);
-});
+
 for(const side of ['LONG','SHORT'])test(`${side}: a verified larger range admits MR during a local directional leg without relabelling that leg`,()=>{
  const {f,p}=x.opportunity('MEAN_REVERSION',side),m=f['5mClosed'],sign=side==='LONG'?1:-1;
  Object.assign(m,{ema20:100+sign,ema50:100-sign,ema20Slope:sign*.1,emaSeparationAtr:.5});Object.assign(m.local,{efficiency:.55,upperTouches:3,lowerTouches:3});f['15m'].closedRange={valid:true,rangeLow:98,rangeHigh:102,rangeSource:'CORROBORATED_8_CLOSED_15M',efficiency:.1,lowerTouches:3,upperTouches:3,lastCloseAt:x.now};

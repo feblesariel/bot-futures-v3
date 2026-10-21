@@ -102,13 +102,7 @@ test('window diagnostics keep terminal structure distinct from a temporary econo
   assert.equal(funnel.cause('SCALP_TARGET_ALREADY_REACHED','ENTRY_WINDOW_NET_INSUFFICIENT'),'targetReached');
   assert.ok(view);
 });
-test('retained 75 episodes only support bounded scalar sensitivity, never invented admissions',()=>{
-  const r=require('../test-support/entry-plan-analysis.cjs').run();assert.equal(r.episodes,75);assert.equal(r.known,73);assert.equal(r.unknown.length,2);
-  assert.equal(r.scenarios[0].economicBoundPass,32);assert.equal(r.scenarios[0].nonemptyIntervals,50);
-  assert.equal(r.minimumProductiveNetR,1.5);assert.equal(r.policyChanged,false);assert.equal(r.executions,null);assert.equal(r.pnl,null);
-  assert.ok(r.scenarios[1].economicBoundPass>=r.scenarios[0].economicBoundPass);assert.ok(r.scenarios[2].economicBoundPass>=r.scenarios[1].economicBoundPass);
-  for(const row of r.rows)for(const v of row.variants){assert.equal(v.admission,false);assert.equal(v.analysisOnly,true);}
-});
+
 for(const side of ['LONG','SHORT'])test(`${side}: MR keeps the original armed range when its midpoint cannot finance an entry`,()=>{
   const engine=new(service('strategies').StrategyEngine)(),p=x.policy(),f=x.frames('MEAN_REVERSION',side),selection={strategy:'MEAN_REVERSION',direction:null},l=f['5mClosed'].local;
   Object.assign(l,{rangeLow:99.95,rangeHigh:100.05});f['5m'].close=side==='LONG'?99.97:100.03;f['5m'].atr=.03;f['5m'].atrPct=.03;

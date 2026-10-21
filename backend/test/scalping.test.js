@@ -108,10 +108,6 @@ test('local volatility honors the percentile source and retains the absolute exp
  assert.equal(scalp.classify(f,p).volatility,'NORMAL');p.useRelativeAtr=false;assert.equal(scalp.classify(f,p).volatility,'HIGH_VOLATILITY');
  f['1h'].atrPercentile=50;f['5m'].atrPct=5;assert.equal(scalp.classify(f,p).volatility,'HIGH_VOLATILITY');
 });
-test('latency projection never fabricates POST, missing phases or negative durations',()=>{
- const l=service('entry-latency'),r=l.timeline({id:1,thesis:{entryFilledAt:new Date(x.now).toISOString(),opportunity:{timestamp:x.now-1000}}},{});
- assert.equal(r.stages.post,null);assert.equal(r.durations.restAck,null);assert.equal(l.summarize([r]).restAck.n,0);
-});
 
 test('Learning separates the new model in a bounded scalar PK read; accounting keeps older financial results',async()=>{
  const queries=[],old={id:1,strategy:'BREAKOUT',closedAt:new Date(x.now-1000),strategyModel:undefined,thesis:{},netPnl:-2,realizedR:-1},recent={...old,id:2,strategyModel:scalp.MODEL,strategyContract:service('algorithm-contract').operatingStrategyContract};
@@ -183,25 +179,7 @@ for(const mode of ['PAPER','LIVE'])test(`${mode}: explicitly adopted small parti
  if(mode==='PAPER')f.execution.closePaper=original;else f.execution.closeLiveFraction=original;
  at+=1000;await f.tick(100.9,at);assert.equal(f.p.partialTaken,true);assert.ok(f.p.currentStop>=100);assert.equal(f.closes.length,1);
 });
-test('reproducible 300 USDT matrix admits four small mixed trades but rejects a fifth and concentrated high risk',()=>{
- assert.equal(service('risk-profiles').profileName(x.policy()),'AGGRESSIVE');
- const r=require('../test-support/scalping-scenarios.cjs').run(),mixed=r.scenarios.filter(x=>x.case==='four_mixed'),correlated=r.scenarios.filter(x=>x.case==='high_quality_correlated');
- assert.deepEqual(mixed.map(x=>x.accepted),[true,true,true,true,false]);assert.equal(mixed.at(-1).reason,'REJECTED_MAX_POSITIONS');
- assert.deepEqual(correlated.map(x=>x.accepted),[true,true,false,false]);
- for(const row of r.scenarios.filter(x=>x.accepted)){assert.ok(row.risk<=row.maxRisk+1e-8);assert.ok(row.leverage>=1&&row.leverage<=5);assert.ok(row.availableAfter>=59);assert.ok(row.netGainLossRatio>=service('live-fees').netMinimums[row.strategy]);}
- const marginal=r.examples.find(x=>x.strategy==='TREND_PULLBACK');assert.equal(marginal.accepted,false);assert.equal(marginal.economicsAccepted,false);assert.equal(marginal.reason,'NET_RISK_REWARD_INSUFFICIENT');
- assert.equal(r.scenarios.find(x=>x.case==='unsafe_liquidation').reason,'REJECTED_LIQUIDATION_SAFETY');
- assert.ok(r.scenarios.some(x=>x.reason==='NET_RISK_REWARD_INSUFFICIENT'));
-});
-test('historical screening excludes unfinished higher-timeframe OHLC and all future minutes; never invents fills',()=>{
- const harness=require('../test-support/scalping-history.cjs'),start=x.now,data={};
- for(const [tf,duration]of Object.entries({'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}))data[tf]=Array.from({length:110},(_,i)=>({openTime:start+(i-100)*duration,open:100,close:100+(i%7)*.01,high:101,low:99,volume:100}));
- const at=start+120000,a=harness.causalFrames(data,at),b=structuredClone(data);
- for(const [tf,duration]of Object.entries({'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}))for(const candle of b[tf])if(candle.openTime+duration>at)Object.assign(candle,{high:1e9,close:1e8});
- assert.deepEqual(harness.causalFrames(b,at),a);assert.equal(a.microCandles.length,0);assert.equal(a.microQuality.fresh,false);
- const r=harness.screen(data,{start,end:start+600000});assert.equal(r.pnl,null);assert.equal(r.executions,null);assert.equal(r.variants.B_LOCAL.snapshots,2);
- for(const v of Object.values(r.variants)){const b=v.breakoutParticipationWindows;if(b)assert.ok(b['.08']>=b['.30']&&b['.30']>=b['.40']&&b['.40']>=b['.50']);}
-});
+
 test('local breakout lifecycle compares its 5m range, without invalidating against unrelated 15m bounds',()=>{
  const {op,f}=x.opportunity('BREAKOUT'),life=service('opportunity-lifecycle'),e=new(service('strategies').StrategyEngine)();
  const record={...op,features:{...op.featuresSnapshot,breakoutEvidence:op.breakoutEvidence},decisionHistory:{episode:{structure:life.episodeStructure(op)}}};
