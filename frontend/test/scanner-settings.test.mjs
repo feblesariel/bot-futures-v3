@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
@@ -10,12 +10,15 @@ import {browserBinary,devtools,protocol,pause,availablePort} from '../test-suppo
 const require=createRequire(import.meta.url);
 require('../../backend/test/helpers');
 const policy=require('../../backend/src/services/policy'),validation=require('../../backend/src/services/policy-validation');
+const schemaSource=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
+const {rootSections}=await import(`data:text/javascript;base64,${Buffer.from(schemaSource).toString('base64')}`);
 
-test('Scanner settings save and reload both scopes and WS distribution through the existing policy adapter',{timeout:45000},async t=>{
+test('Scanner groups align responsively and retain every field, validation and saved value',{timeout:45000},async t=>{
   const binary=await browserBinary();if(!binary){t.skip('Local browser unavailable');return;}
   const root=await mkdtemp(path.join(os.tmpdir(),'v3-scanner-settings-'));
   const factory={...policy.factoryPolicy(),allocatedCapital:1000},writes=[],errors=[];
-  let saved=structuredClone(factory),revision=1,browser,socket,call;
+  const initial={...structuredClone(factory),minQuoteVolume:9000000,maxSpreadPct:.09,maxFundingAbs:.001,scanMinutes:4,watchMinResidenceMinutes:12,symbolCooldownMinutes:22,opportunityTtlMinutes:6};
+  let saved=structuredClone(initial),revision=1,browser,socket,call;
   const server=await createServer({root:path.resolve(import.meta.dirname,'..'),configFile:false,cacheDir:path.join(root,'cache'),
     plugins:[(await import('@vitejs/plugin-react')).default(),{name:'isolated-scanner-settings',configureServer(s){s.middlewares.use(async(req,res,next)=>{
       if(req.url.startsWith('/api/')){
@@ -50,27 +53,58 @@ test('Scanner settings save and reload both scopes and WS distribution through t
     const until=async expression=>{for(let i=0;i<100;i++){if(await evaluate(expression))return;await pause(50);}assert.fail(expression);};
     const select=async(name,value)=>{await evaluate(`(()=>{const e=document.querySelector('[name="${name}"]');e.value='${value}';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);};
     const number=async(name,value)=>{await evaluate(`(()=>{const e=document.querySelector('[name="${name}"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'${value}');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
+    const text=async(name,value)=>{await evaluate(`(()=>{const e=document.querySelector('[name="${name}"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
+    const responsive=async mode=>{
+      for(const width of [320,375,430,768,769,1024,1366,1920]){
+        await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});await pause(60);
+        const layout=await evaluate(`(()=>({overflow:document.documentElement.scrollWidth>innerWidth,groups:[...document.querySelectorAll('.scanner-group')].map(g=>({title:g.querySelector('h3').textContent,columns:getComputedStyle(g.querySelector('.scanner-grid')).gridTemplateColumns.split(' ').length,fields:[...g.querySelectorAll('.form-field')].map(f=>{const e=f.querySelector('.input-unit')||f.querySelector('input,select'),r=e.getBoundingClientRect();return {top:r.top,height:r.height,left:r.left,right:r.right,label:f.querySelector('label').getBoundingClientRect().top,linked:!!document.getElementById(f.querySelector('label').htmlFor),unitFits:!f.querySelector('.input-unit')||f.querySelector('input').getBoundingClientRect().right<=f.querySelector('.input-unit>span').getBoundingClientRect().left+1};})})),help:[...document.querySelectorAll('.scanner-settings .field-help p')].map(e=>e.textContent.length)}))()`);
+        assert.equal(layout.overflow,false,mode+' overflow at '+width);
+        assert.deepEqual(layout.groups.map(g=>g.title),['Alcance y WebSockets','Filtros de mercado','Funcionamiento del scanner','Listas de contratos']);
+        assert.ok(layout.help.every(length=>length<=64));
+        for(const group of layout.groups){
+          assert.equal(group.columns,width<=768?1:2,group.title+' at '+width);
+          for(const f of group.fields){assert.ok(Math.abs(f.height-42)<1);assert.ok(f.left>=0&&f.right<=width);assert.equal(f.linked,true);assert.equal(f.unitFits,true);}
+          if(width>768)for(let i=0;i+1<group.fields.length;i+=2){assert.ok(Math.abs(group.fields[i].top-group.fields[i+1].top)<1,group.title+' control alignment');assert.ok(Math.abs(group.fields[i].label-group.fields[i+1].label)<1,group.title+' label alignment');}
+        }
+        if(process.env.V3_VISUAL_REVIEW_DIR&&[375,1366].includes(width)){
+          const clip=await evaluate(`(()=>{const e=document.querySelector('.scanner-settings').closest('details');e.scrollIntoView({block:'start'});const r=e.getBoundingClientRect();return{x:r.left+scrollX,y:r.top+scrollY,width:r.width,height:r.height,scale:1};})()`);
+          const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip});
+          await writeFile(path.join(process.env.V3_VISUAL_REVIEW_DIR,`scanner-${mode}-${width}.png`),Buffer.from(shot.data,'base64'));
+        }
+      }
+    };
     await until('!!document.querySelector("[name=activeScope]")');
     await evaluate(`[...document.querySelectorAll('details')].find(e=>e.querySelector('summary')?.textContent.includes('Scanner')).open=true`);
     assert.equal(await evaluate('document.querySelector("[name=activeScope]").value'),'ALL_ELIGIBLE');
     assert.equal(await evaluate('!!document.querySelector("[name=watchN]")'),false);
-    for(const width of [320,375,768,1366,1920]){
-      await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});await pause(60);
-      assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'),false,'overflow at '+width);
-    }
+    assert.equal(await evaluate('document.querySelector("[name=minQuoteVolume]").value'),'9000000');
+    assert.equal(await evaluate('document.querySelector("[name=maxFundingAbs]").value'),'0,1');
+    await responsive('all');
     await select('activeScope','TOP_N');await until('!!document.querySelector("[name=watchN]")');
     await number('watchN',100);await select('wsDistribution','MANUAL');await until('!!document.querySelector("[name=wsConnections]")');await number('wsConnections',4);
+    assert.deepEqual((await evaluate(`[...document.querySelectorAll('.scanner-settings input,.scanner-settings select')].map(e=>e.name)`)).sort(),[...rootSections.scanner,'whitelist','blacklist'].sort());
+    for(const [name,bad,good]of [['wsConnections',1,4],['watchN',100.5,100],['topN',2001,150],['minQuoteVolume',4999999,12000000],['maxSpreadPct',0,.08],['scanMinutes',0,3.5]]){
+      await number(name,bad);assert.equal(await evaluate(`document.querySelector('[name="${name}"]').checkValidity()`),false,name+' invalid');
+      await number(name,good);assert.equal(await evaluate(`document.querySelector('[name="${name}"]').checkValidity()`),true,name+' valid');
+    }
+    await number('maxFundingAbs','0,15');await number('watchMinResidenceMinutes',15);await number('symbolCooldownMinutes',25);await number('opportunityTtlMinutes',7);
+    await text('whitelist',' btcusdt, ethusdt ');await text('blacklist',' dogeusdt ');
+    await responsive('limited');
     await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent==='Guardar cambios').click()`);await until('document.body.textContent.includes("guardada")');
     assert.equal(writes.length,1);assert.equal(saved.activeScope,'TOP_N');assert.equal(saved.watchN,100);assert.equal(saved.wsDistribution,'MANUAL');assert.equal(saved.wsConnections,4);
+    const expected={...initial,activeScope:'TOP_N',watchN:100,topN:150,wsDistribution:'MANUAL',wsConnections:4,minQuoteVolume:12000000,maxSpreadPct:.08,maxFundingAbs:.0015,scanMinutes:3.5,watchMinResidenceMinutes:15,symbolCooldownMinutes:25,opportunityTtlMinutes:7,whitelist:['BTCUSDT','ETHUSDT'],blacklist:['DOGEUSDT']};
+    for(const key of [...rootSections.scanner,'whitelist','blacklist'])assert.deepEqual(saved[key],expected[key],key+' saved');
     assert.deepEqual(saved.strategyPolicies,factory.strategyPolicies);
     await call('Page.enable');
     const loaded=new Promise(resolve=>{const listener=b=>{const m=JSON.parse(b);if(m.method==='Page.loadEventFired'){socket.off('message',listener);resolve();}};socket.on('message',listener);});
     await call('Page.reload');await loaded;await until('document.querySelector("[name=watchN]")?.value==="100"');
     assert.equal(await evaluate('document.querySelector("[name=activeScope]").value'),'TOP_N');
     assert.equal(await evaluate('document.querySelector("[name=watchN]").value'),'100');
+    for(const [name,value]of Object.entries({topN:'150',minQuoteVolume:'12000000',maxSpreadPct:'0,08',maxFundingAbs:'0,15',scanMinutes:'3,5',watchMinResidenceMinutes:'15',symbolCooldownMinutes:'25',opportunityTtlMinutes:'7',wsConnections:'4',whitelist:'BTCUSDT, ETHUSDT',blacklist:'DOGEUSDT'}))assert.equal(await evaluate(`document.querySelector('[name="${name}"]').value`),value,name+' reloaded');
     await select('activeScope','ALL_ELIGIBLE');await select('wsDistribution','AUTOMATIC');
     await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent==='Guardar cambios').click()`);await until('document.body.textContent.includes("guardada")');
     assert.equal(writes.length,2);assert.equal(saved.activeScope,'ALL_ELIGIBLE');assert.equal(saved.wsDistribution,'AUTOMATIC');
+    assert.equal(saved.watchN,100);assert.equal(saved.topN,150);assert.equal(saved.wsConnections,4,'hidden values retained');
     assert.deepEqual(saved.strategyPolicies,factory.strategyPolicies);assert.deepEqual(errors,[]);
   }finally{
     if(call)await call('Browser.close').catch(()=>{});socket?.close();await server.close();

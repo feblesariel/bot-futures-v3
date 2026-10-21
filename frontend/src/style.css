@@ -2187,6 +2187,25 @@ td:first-child {
 .strategy-parameter-section+section{border-top:1px solid var(--border);padding-top:var(--space-5)}
 .strategy-parameter-section h3{font-size:13px;line-height:1.5;margin:0 0 var(--space-4)}
 .strategy-parameter-section>p{font-size:12px;line-height:1.7;margin:0 0 var(--space-4)}
+.scanner-settings{display:flex;flex-direction:column;gap:var(--space-4)}
+.scanner-settings .scanner-group{min-width:0}
+.scanner-settings .scanner-group+section{padding-top:var(--space-4);border-top:1px solid var(--border)}
+.scanner-settings h3{margin:0 0 var(--space-3);font-size:13px;line-height:1.5}
+.scanner-settings .scanner-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-4) var(--space-5);align-items:start}
+.scanner-settings .form-field{gap:6px}
+.scanner-settings .form-field>label{min-height:18px;line-height:18px}
+.scanner-settings .field-help p,.scanner-settings .field-limits,.scanner-note{margin:0;font-size:11px;line-height:1.5;color:var(--muted)}
+.scanner-settings .input-unit{height:var(--input-height);border:1px solid #32415a;border-radius:8px;background:#0e1723}
+.scanner-settings .input-unit input{flex:1;min-width:0;height:100%;border:0;background:transparent;padding-right:var(--space-3)}
+.scanner-settings .input-unit>span{position:static;flex-shrink:0;padding-right:var(--space-3);white-space:nowrap}
+.scanner-settings .input-unit:focus-within{border-color:var(--accent)}
+.scanner-settings .input-unit:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:3px}
+.scanner-settings .input-unit input:focus-visible{outline:none}
+.scanner-settings .input-unit:has(input:invalid){border-color:var(--negative)}
+.scanner-settings .input-unit:has(input:disabled){opacity:.6}
+.scanner-settings .input-unit input:disabled{opacity:1}
+.scanner-settings .scanner-note{margin-top:var(--space-2)}
+@media(max-width:768px){.scanner-settings .scanner-grid{grid-template-columns:1fr}}
 .opportunities-card .empty-state{padding:var(--space-4) var(--space-2);gap:var(--space-3)}
 .opportunities-card .empty-state h3{margin:0;font-size:14px;line-height:1.5}
 .opportunities-card .empty-state p{max-width:78ch;margin:0;line-height:1.7}

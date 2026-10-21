@@ -17,7 +17,7 @@ import {
   NumericInput,
 } from "./ui";
 const optionLabels = {
-  ALL_ELIGIBLE: 'TODOS LOS ELEGIBLES', TOP_N: 'TOP N', MANUAL: 'Cantidad manual',
+  ALL_ELIGIBLE: 'Todos los elegibles', TOP_N: 'Top N', MANUAL: 'Manual',
   OFF: "Desactivado",
   AUTOMATIC: "Reinversión automática",
   ISOLATED: "Aislado",
@@ -27,6 +27,25 @@ const strategyNames = {
   MEAN_REVERSION: "Reversión a la media",
   TREND_PULLBACK: "Retroceso en tendencia",
   BREAKOUT: "Ruptura de rango",
+};
+const scannerGroups = [
+  ['Alcance y WebSockets', ['activeScope', 'wsDistribution', 'watchN', 'topN', 'wsConnections']],
+  ['Filtros de mercado', ['minQuoteVolume', 'maxSpreadPct', 'maxFundingAbs']],
+  ['Funcionamiento del scanner', ['scanMinutes', 'watchMinResidenceMinutes', 'symbolCooldownMinutes', 'opportunityTtlMinutes']],
+];
+const scannerFieldCopy = {
+  activeScope: {label:'Seguimiento activo', description:'Las posiciones siguen protegidas.'},
+  wsDistribution: {label:'Distribución WebSocket', description:''},
+  watchN: {label:'Contratos en seguimiento', description:'Los mejores N según el ranking.'},
+  topN: {label:'Candidatos analizados', description:'Se analizan al menos N contratos.'},
+  wsConnections: {label:'Conexiones WebSocket', description:'Cantidad solicitada; puede variar por seguridad.'},
+  minQuoteVolume: {label:'Volumen mínimo', description:''},
+  maxSpreadPct: {label:'Spread máximo', description:''},
+  maxFundingAbs: {label:'Funding máximo absoluto', description:'Aplica a tasas positivas y negativas.'},
+  scanMinutes: {label:'Intervalo de escaneo', description:'El motor aplica un mínimo de 1 min.'},
+  watchMinResidenceMinutes: {label:'Permanencia mínima', description:''},
+  symbolCooldownMinutes: {label:'Espera tras cierre', description:''},
+  opportunityTtlMinutes: {label:'Vigencia de señal', description:'Se cuenta desde la detección.'},
 };
 function shown(value, meta) {
   if (typeof value === "boolean") return value ? "Activado" : "Desactivado";
@@ -239,7 +258,7 @@ export function FuturesSettings({ connections }) {
         value={draft[key]}
         set={(v) => set(key, v)}
         defaults={strategicDefaults[key]}
-        meta={futuresFields[key]}
+        meta={scannerFieldCopy[key] ? {...futuresFields[key], ...scannerFieldCopy[key]} : futuresFields[key]}
         options={futuresFields[key]?.options}
         limits={key==='allocatedCapital' && c.mode==='LIVE' && capitalAvailable?.settlementAsset===asset
           ? {...c.policyLimits?.[key],max:capitalAvailable.maxAssignableCapital} : c.policyLimits?.[key]}
@@ -446,41 +465,47 @@ export function FuturesSettings({ connections }) {
       </Card>
       <AdvancedSection
         title="Scanner"
-        description="Universo, elegibilidad y seguimiento continuo"
+        description="Seguimiento, filtros y frecuencia"
       >
-        <p>Universo: contratos disponibles. Elegibles: superan los filtros de mercado. Analizados: cuentan con contexto evaluado. Seguimiento confirmado: reciben datos válidos y frescos. No se requiere una señal para suscribir un contrato.</p>
-        <p>Al elegir TOP N, los contratos con posiciones, órdenes o oportunidades pendientes conservan su seguimiento hasta resolverlas.</p>
-        <div className="form-grid">
-          {rootSections.scanner.filter(key=>!(['topN','watchN'].includes(key)&&draft.activeScope!=='TOP_N')&&!(key==='wsConnections'&&draft.wsDistribution!=='MANUAL')).map(field)}
-        </div>
-        <div className="form-grid">
-          {["whitelist", "blacklist"].map(key => (
-            <FormField
-              key={key}
-              label={generalFields[key].label}
-              description={generalFields[key].description}
-              unit="símbolos separados por coma"
-              defaultValue="Vacío"
-              effect="La lista limita el universo; no genera nuevas operaciones."
-            >
-              <input
-                name={key}
-                aria-label={generalFields[key].label}
-                disabled={disabled}
-                value={(draft[key] || []).join(", ")}
-                placeholder="BTCUSDT, ETHUSDT"
-                onChange={(e) =>
-                  set(
-                    key,
-                    e.target.value
-                      .split(",")
-                      .map((v) => v.trim().toUpperCase())
-                      .filter(Boolean),
-                  )
-                }
-              />
-            </FormField>
+        <div className="scanner-settings">
+          {scannerGroups.map(([title,keys])=>(
+            <section className="scanner-group" aria-label={title} key={title}>
+              <h3>{title}</h3>
+              <div className="form-grid scanner-grid">
+                {keys.filter(key=>!(['topN','watchN'].includes(key)&&draft.activeScope!=='TOP_N')&&!(key==='wsConnections'&&draft.wsDistribution!=='MANUAL')).map(field)}
+              </div>
+            </section>
           ))}
+          <section className="scanner-group" aria-label="Listas de contratos">
+            <h3>Listas de contratos</h3>
+            <div className="form-grid scanner-grid">
+              {["whitelist", "blacklist"].map(key => (
+                <FormField
+                  key={key}
+                  label={generalFields[key].label}
+                  description={key==='whitelist' ? 'Vacío: todos los elegibles.' : undefined}
+                >
+                  <input
+                    name={key}
+                    aria-label={generalFields[key].label}
+                    disabled={disabled}
+                    value={(draft[key] || []).join(", ")}
+                    placeholder="BTCUSDT, ETHUSDT"
+                    onChange={(e) =>
+                      set(
+                        key,
+                        e.target.value
+                          .split(",")
+                          .map((v) => v.trim().toUpperCase())
+                          .filter(Boolean),
+                      )
+                    }
+                  />
+                </FormField>
+              ))}
+            </div>
+            <p className="scanner-note">Separá los símbolos con comas.</p>
+          </section>
         </div>
       </AdvancedSection>
       <Card
