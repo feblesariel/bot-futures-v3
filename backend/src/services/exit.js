@@ -21,6 +21,8 @@ class ExitManager {
     this.reviewChecks = new Map();
     this.persistenceFailures = new Map();
     this.durableObservations = new Map();
+    this.pendingBreakEven=new Map();
+    this.execution.onPartialConfirmed=position=>this.requestBreakEven(position);
     this.marks=new Map();this.markStreams=new Map();this.markRetries=new Map();this.markQueues=new Map();
     this.watchMark=options.watchMark;this.contractPrice=options.contractPrice;
     this.paperRecovery = new (require('./paper-recovery').PaperRecovery)(options.readCandles,options.readMarkCandles);
@@ -51,20 +53,54 @@ class ExitManager {
       },5000);this.markProbe.unref?.();
     }
     const close=this.watchMark(symbol,mark=>this.onMarkPrice(symbol,mark),error=>{
-      this.markStreams.get(symbol)?.();this.markStreams.delete(symbol);this.marks.delete(symbol);
+      const shared=this.markStreams.get(symbol)?.diagnostics?.().shared===true;
+      if(!shared){this.markStreams.get(symbol)?.();this.markStreams.delete(symbol);}this.marks.delete(symbol);
       if(this.markRetries.has(symbol))return;
       Promise.resolve(this.events.add?.('MARK_PRICE_STREAM_RECONNECT',`${symbol}: reconectando observación pública MARK_PRICE.`,'WARN',
         {symbol,code:error?.code||'WS_ERROR',fillsInferred:false})).catch(()=>{});
+      if(shared)return; // Keep protection ownership; the manager reconnects this group.
       const timer=setTimeout(()=>{this.markRetries.delete(symbol);
         if([...this.observedPositions.values()].some(p=>p.position.symbol===symbol&&p.position.status!=='CLOSED'))this.ensureMarkStream(symbol);
       },2000);timer.unref?.();this.markRetries.set(symbol,timer);
     });this.markStreams.set(symbol,close);
+  }
+  requestBreakEven(position) {
+    if(position.mode!=='PAPER')return;
+    const rules=position.policySnapshot?.strategyPolicies?.[position.strategy]||position.policySnapshot?.exitRules?.[position.strategy]||{};
+    if(!breakEvenEligible(position,-Infinity,rules)||breakEvenApplied(position))return;
+    const at=Date.now();this.pendingBreakEven.set(position.id,{symbol:position.symbol,at});
+    const eligibleAt=Date.parse(position.exitState?.breakEven?.eligibleAt);if(Number.isFinite(eligibleAt))require('./technical-metrics').metrics.observe('partialRecordedToBeEnqueued',Math.max(0,at-eligibleAt));
+    require('./technical-metrics').metrics.count('breakEvenQueued');
+    this.breakEvenJobs ||= new Set();
+    const job=new Promise(resolve=>setImmediate(resolve)).then(()=>this.retryBreakEven(position.symbol)).catch(()=>require('./technical-metrics').metrics.count('breakEvenErrors')).finally(()=>this.breakEvenJobs.delete(job));
+    this.breakEvenJobs.add(job);
+  }
+  async retryBreakEven(symbol) {
+    if(this.shuttingDown||this.busy.has(symbol))return;
+    for(const [id,pending] of this.pendingBreakEven){
+      if(pending.symbol!==symbol||pending.busy||this.execution.closing.has(id))continue;
+      pending.busy=true;const metrics=require('./technical-metrics').metrics;
+      try{
+        metrics.observe('partialToBeQueue',Math.max(0,Date.now()-pending.at));
+        const p=await db.Position.findByPk(id),rules=p?.policySnapshot?.strategyPolicies?.[p.strategy]||p?.policySnapshot?.exitRules?.[p.strategy]||{};
+        if(!p||p.status!=='OPEN_PROTECTED'||breakEvenApplied(p)||!breakEvenEligible(p,-Infinity,rules)){this.pendingBreakEven.delete(id);continue;}
+        const validationStarted=performance.now(),mark=this.markObservation(symbol);if(!mark){metrics.count('breakEvenAwaitingFreshMark');continue;}
+        const buffer=require('./live-fees').breakEvenBuffer(p),next=p.side==='LONG'?n(p.entryPrice)+buffer:n(p.entryPrice)-buffer;
+        const valid=require('./stop-improvement').validateStopImprovement(p,next,{markPrice:mark.price,tick:require('./stop-improvement').stopTick(p),filters:p.exchangeSnapshot?.filters||[]});
+        metrics.observe('breakEvenPriceValidation',performance.now()-validationStarted);
+        if(!valid.accepted){metrics.count('breakEvenValidationDeferred');continue;}
+        const start=Date.now();const changed=await this.updatePaperStop(p,next,'BREAK_EVEN');
+        metrics.observe('breakEvenReplace',Date.now()-start);
+        if(changed){metrics.observe('partialToBeProtected',Date.now()-pending.at);this.pendingBreakEven.delete(id);this.trackPosition(p);}
+      }finally{pending.busy=false;}
+    }
   }
   markObservation(symbol,now=Date.now()) {
     const mark=this.marks.get(symbol);
     return mark&&now>=mark.receivedAt&&now-mark.eventTime<=require('../config').staleMs&&now-mark.receivedAt<=require('../config').staleMs?mark:null;
   }
   releasePosition(position) {
+    this.pendingBreakEven.delete(position.id);
     this.observedPositions.delete(position.id);
     this.durableObservations.delete(position.id); this.persistenceFailures.delete(position.id);
     if([...this.observedPositions.values()].some(p=>p.position.symbol===position.symbol&&p.position.status!=='CLOSED'))return;
@@ -108,6 +144,7 @@ class ExitManager {
         const closed=await this.execution.closePaper(current,contract,current.exitState.protectionTrigger.reason,1,{...current.thesis?.opportunity,protectionObservation:mark,source:'MARK_PRICE_TRIGGER'});
         if(closed){this.releasePosition(current);await this.onClosed(current,new Date());}
       }
+      await this.retryBreakEven(symbol);
       return true;
     };
     const task=(this.markQueues.get(symbol)||Promise.resolve()).then(process);this.markQueues.set(symbol,task.catch(()=>{}));

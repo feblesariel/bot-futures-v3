@@ -5,12 +5,14 @@ const {validateStopImprovement,stopTick}=require('./stop-improvement');
 const terminal=new Set(['NEW_STOP_CONFIRMED','OLD_STOP_RESTORED','REPLACE_REJECTED']);
 const active=p=>p.thesis?.stopReplacement?.version===2&&!terminal.has(p.thesis.stopReplacement.state);
 async function phase(execution,p,state,extra={},values={}){
+ const started=performance.now();
  await execution.paperTransaction(async transaction=>{
   const current=await db.Position.findByPk(p.id,{transaction,lock:transaction.LOCK.UPDATE});
   const intent={...current.thesis.stopReplacement,...extra,state};
   const changes={...values,thesis:{...current.thesis,stopReplacement:intent}};
   await current.update(changes,{transaction});Object.assign(p,changes);
  });
+ require('./technical-metrics').metrics.observe('paperStopPhase.'+state,performance.now()-started);
  try{await execution.events?.add('SL_REPLACE_STATE',p.symbol+': '+state,state==='MANUAL_REVIEW_REQUIRED'?'ERROR':'INFO',{positionId:p.id,mode:'PAPER',state});}
  catch{execution.paperStopAuditFailures=(execution.paperStopAuditFailures||0)+1;}
 }
@@ -26,9 +28,11 @@ async function recover(execution,p,mark=execution.paperStopMark?.(p.symbol)){
  if(!old)throw Object.assign(Error('Original paper stop missing'),{code:'PROTECTION_FAILED'});
  if(['PREPARED','OLD_STOP_CANCEL_PENDING'].includes(intent.state)){
   await phase(execution,p,'OLD_STOP_CANCEL_PENDING');
+  const cancelStarted=performance.now();
   await execution.paperTransaction(async transaction=>{await old.update({status:'CANCELED'},{transaction});});
   const confirmed=await db.Order.findOne({where:{mode:'PAPER',positionId:p.id,clientOrderId:old.clientOrderId}});
   if(confirmed?.status!=='CANCELED')throw Object.assign(Error('Paper cancellation unconfirmed'),{code:'ORDER_UNCERTAIN'});
+  require('./technical-metrics').metrics.observe('paperStopCancellationConfirmed',performance.now()-cancelStarted);
   await phase(execution,p,'OLD_STOP_CANCELLED',{unprotectedSince:Date.now()},{status:'OPEN_UNPROTECTED',currentStop:null});
  }
  // A committed ACTIVE row proves a prior simulated submit, including restart.
@@ -63,6 +67,10 @@ async function finish(execution,p,order,restoring){
   exitState:{...p.exitState,...(!restoring&&intent.reason==='BREAK_EVEN'?{breakEven:{...p.exitState?.breakEven,applied:true,stopPrice:price,at}}:{}),stopUpdates:[...(p.exitState?.stopUpdates||[]),{price,reason:restoring?'RESTORE_PREVIOUS_STOP':intent.reason,at}]}
  });
  execution.paperStopRecovery?.delete(p.id);
+ if(!restoring&&intent.reason==='BREAK_EVEN'){
+  const partialAt=Date.parse(p.exitState?.breakEven?.eligibleAt);
+  if(Number.isFinite(partialAt))require('./technical-metrics').metrics.observe('partialToBeProtectionConfirmed',Math.max(0,Date.now()-partialAt));
+ }
  return true;
 }
 async function replace(execution,position,next,reason,mark){

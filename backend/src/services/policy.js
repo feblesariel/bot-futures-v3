@@ -17,6 +17,7 @@ const defaults={
   "maxLeverage": 3,
   "maxOpenPositions": 3,
   "autoCompound": true,
+  ...require("./scanner-scope").defaults,
   "topN": 100,
   "watchN": 25,
   "watchMinResidenceMinutes": 10,

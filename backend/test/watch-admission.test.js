@@ -20,7 +20,7 @@ test('Watch25 fills by market ranking despite disabled strategies, preserving ma
   assert.ok(!chosen.some(r=>['INELIGIBLE','INVALID_SCORE'].includes(r.symbol)));
   const ordinary=chosen.filter(r=>r!==mr&&r!==resident);
   assert.deepEqual(ordinary,rows.slice(0,23),'remaining slots keep descending market priority');
-  assert.equal(scanner.choose(rows,new Map(),100,600000,now).length,25,'hard capacity remains 25');
+  assert.equal(scanner.choose(rows,new Map(),100,600000,now).length,100,'explicit TOP N is no longer capped at Watch25');
 });
 
 test('new Watch subscription receives ticks and updates UNCERTAIN -> HIGH trend -> normal trend without authorizing entries',async t=>{

@@ -53,6 +53,18 @@ function candleStream(symbol, interval, onCandle, onError, { WebSocketClass = We
 }
 module.exports = candleStream;
 module.exports.streamSymbol=streamSymbol;
+module.exports.parseKline=(symbol,interval,message)=>{
+  const k=message.k;
+  if(message.e!=='kline'||message.s!==symbol||k?.i!==interval||!Number.isFinite(Number(message.E))||Number(message.E)<=0||
+    !['t','o','h','l','c','v'].every(key=>Number.isFinite(Number(k[key])))||Number(k.c)<=0||Number(k.t)<=0)
+    throw Object.assign(Error('Invalid kline payload'),{code:'WS_INVALID_PAYLOAD'});
+  return {startTime:k.t,closeTime:Number(k.T)+1,closed:k.x===true,open:k.o,high:k.h,low:k.l,close:k.c,volume:k.v,eventTime:message.E,receivedAt:Date.now()};
+};
+module.exports.parseMark=(symbol,message)=>{
+  if(message.e!=='markPriceUpdate'||message.s!==symbol||!Number.isFinite(Number(message.E))||Number(message.E)<=0||!Number.isFinite(Number(message.p))||Number(message.p)<=0)
+    throw Object.assign(Error('Invalid mark payload'),{code:'WS_INVALID_PAYLOAD'});
+  return {price:Number(message.p),eventTime:Number(message.E),receivedAt:Date.now(),source:'PUBLIC_MARK_PRICE_WS'};
+};
 module.exports.markStream=(symbol,onMark,onError,options={})=>candleStream(symbol,null,onMark,onError,{...options,
   url:options.url||`wss://fstream.binance.com/market/ws/${streamSymbol(symbol)}@markPrice@1s`,
   parseMessage:message=>{

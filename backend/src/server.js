@@ -89,6 +89,8 @@ async function main() {
   try {
     await engine.initialize();
   } catch (error) { engine.storageHealth.stop(); await lock.stop(); throw error; }
+  const technicalObservation = new (require('./services/technical-observability'))(engine,runtimeMetrics,db.sequelize);
+  technicalObservation.start();
   const operationalNotifications = new (require('./services/operational-notifications'))(engine, telegram);
   engine.operationalNotifications = operationalNotifications;
   operationalNotifications.start();
@@ -137,6 +139,8 @@ async function main() {
         });
     }
   });
+  // Authenticated pure memory projection; available even while MySQL is degraded.
+  app.get('/api/technical/observability',(req,res)=>res.json(technicalObservation.snapshot()));
   app.use('/api', wrap(async (req, res, next) => {
     if (req.path === '/login') return next();
     if (!leaseReady) throw fault('MySQL se está recuperando. Se conserva la sesión; las nuevas entradas están bloqueadas.', 'DATABASE_UNAVAILABLE', 503);
@@ -498,6 +502,8 @@ async function main() {
       }
       if (modeChanged) await engine.changeMode();
       else if (settlementChanged) await engine.changeSettlement(nextSettlement);
+      engine.confirmedConfig?.(bot);
+      engine.binance.sharedStreams?.configure(policy);
       res.json({
         success: true,
         policy:bot.policy,
@@ -913,6 +919,7 @@ async function main() {
           if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error); else resolve();
         }));
         server.closeIdleConnections();
+        technicalObservation.close();
         runtimeMetrics.close();
         engine.storageHealth.stop();
         operationalNotifications.stop();

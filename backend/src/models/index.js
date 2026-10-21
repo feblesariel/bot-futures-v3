@@ -12,6 +12,7 @@ const sequelize = new Sequelize(
     ...require('../services/database-options'),
   },
 );
+require('../services/technical-metrics').metrics.install(sequelize);
 const json = () => ({
   type: DataTypes.JSON,
   allowNull: false,

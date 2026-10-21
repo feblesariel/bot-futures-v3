@@ -1291,6 +1291,7 @@ require('./helpers').runIsolatedSuites({
         require: name => name === 'sequelize' ? Sequelize : name === '../config'
           ? { db: { database: 'unit_test_only', username: 'none', password: 'none', host: '127.0.0.1', port: 1 } }
           : name === '../services/database-options' ? service('database-options')
+          : name === '../services/technical-metrics' ? service('technical-metrics')
           : name === '../services/record-persistence' ? service('record-persistence')
           : assert.fail('unexpected dependency ' + name) });
       const isolated = module.exports, queries = [];

@@ -336,6 +336,7 @@ export function CloseOwnedPositions() {
 export function Markets() {
   const { data, stale, now } = useTrading(),
     r = useApiResource("/scanner", data?.scan?.last),
+    technical = useApiResource("/technical/observability", data?.asOf),
     [busy, setBusy] = useState(false),
     [query, setQuery] = useState(""),
     [page, setPage] = useState(1),
@@ -353,7 +354,8 @@ export function Markets() {
       setBusy(false);
     }
   }
-  const volatility=data?.scan?.watchVolatility,
+  const coverage=technical.data?.scanner || data?.scan?.counters || r.data?.counters,
+    volatility=data?.scan?.watchVolatility,
     volatilityStale=volatility&&(stale||volatility.status==='STALE'||dataIsStale(Date.parse(volatility.asOf),false,now)),
     volatilityLoading=!volatility||volatility.status==='CALCULATING',
     volatilityText=volatilityLoading?'Volatilidad: calculando…':volatilityStale?'Volatilidad: desactualizada':`Alta volatilidad: ${volatility.highVolatilityWatchCount}`,
@@ -390,11 +392,12 @@ export function Markets() {
           value={r.data?.counters?.analyzed ?? "—"}
           sub={<><span>Último scan</span><DataTimestamp timestamp={r.data?.last} source="Último escaneo completado" compact /></>}
         />
-        <MetricCard label="Seguimiento" value={volatility?.watchCount ?? r.data?.counters?.activeWatch ?? "—"}
+        <MetricCard label="Seguimiento" value={coverage?.fresh ?? coverage?.activeWatch ?? "—"}
           sub={<><span className="watch-volatility" title={volatilityHelp} tabIndex={0} aria-label={`${volatilityText}. ${volatilityHelp}`}>
             {volatilityText}
           </span><DataTimestamp timestamp={volatility?.asOf} source="Corte del estado de seguimiento" compact /></>} />
       </div>
+      <p className="configuration-note">Objetivo: {coverage?.target ?? "—"} · Solicitados: {coverage?.requested ?? "—"} · Suscriptos: {coverage?.subscribed ?? "—"} · Confirmados y frescos: {coverage?.fresh ?? "—"} · Evaluados recientemente: {coverage?.evaluated ?? "—"} · Sin datos frescos: {coverage?.stale ?? "—"} · Conexiones WS: {technical.data?.websocket?.connections ?? coverage?.websocketConnections ?? "—"}. {coverage?.coverage==='INCOMPLETE' ? "Cobertura incompleta: no se consideran activos los contratos sin datos válidos." : ""}</p>
       <Card
         title="Contratos"
         extra={
@@ -429,7 +432,7 @@ export function Markets() {
               <td title="Watch Priority: prioridad de seguimiento, independiente del Score de una Opportunity.">{row.score == null ? "—" : `${num(row.score, 1, 1)} / 100`}</td>
               <td>
                 <div className="market-status">
-                  {row.activeWatch ? <Badge tone="good" size="sm">Watch activo</Badge> : analyzedSymbols.has(row.symbol) && <Badge size="sm">Seguimiento</Badge>}
+                  {coverage?.fresh!=null ? (data?.market?.symbols?.[row.symbol]?.fresh ? <Badge tone="good" size="sm">Datos frescos</Badge> : <Badge size="sm">Sin confirmar</Badge>) : row.activeWatch ? <Badge tone="good" size="sm">Watch activo</Badge> : analyzedSymbols.has(row.symbol) && <Badge size="sm">Seguimiento</Badge>}
                   {(watchedContexts.get(row.symbol)?.volatility||r.data?.regimes?.[row.symbol]?.volatility)==='HIGH_VOLATILITY'&&
                     <span className="market-volatility" title={`HIGH_VOLATILITY · clasificación informativa; no bloquea entradas por sí sola.${watchedContexts.has(row.symbol)&&(volatilityStale||!watchedContexts.get(row.symbol).fresh)?' Dato desactualizado.':''}`}>Alta volatilidad</span>
                   }

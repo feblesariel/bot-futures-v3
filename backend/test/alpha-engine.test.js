@@ -377,11 +377,11 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
     }
 
 
-    test('scanner limits accept 100/25 and enforce integer counts and Watch within Top',()=>{
+    test('scanner scope defaults to all eligible and explicit TOP N counts are bounded integers',()=>{
      const p=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).factoryPolicy(),{policyLimits}=service('policy-validation');
-     assert.equal(policyLimits.topN.max,100);assert.equal(policyLimits.watchN.max,25);
+     assert.equal(policyLimits.topN.max,2000);assert.equal(policyLimits.watchN.max,2000);
      assert.equal(policyIssues(p).length,0);
-     for(const patch of [{topN:101},{watchN:26},{topN:24,watchN:25},{topN:0},{watchN:0},{topN:99.5},{watchN:24.5},{topN:NaN},{watchN:Infinity}])assert.ok(policyIssues({...p,...patch}).length,JSON.stringify(patch));
+     for(const patch of [{topN:2001},{watchN:2001},{topN:0},{watchN:0},{topN:99.5},{watchN:24.5},{topN:NaN},{watchN:Infinity}])assert.ok(policyIssues({...p,...patch}).length,JSON.stringify(patch));
      for(const patch of [{topN:25,watchN:25},{topN:1,watchN:1},{topN:100,watchN:25}])assert.equal(policyIssues({...p,...patch}).length,0);
      assert.deepEqual([p.scanMinutes,p.minQuoteVolume,p.watchMinResidenceMinutes,p.maxSpreadPct,p.maxFundingAbs],[3,5e6,10,.12,.002]);
     });
@@ -399,7 +399,7 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
       add('BOUNDARY');add('SMALL',10e6);add('MEGA',1e10,.11);add('LOW',5e6-1);add('SPREAD',6e6,.13);add('FUNDING',6e6,.01,.0021);add('DATA',6e6,.01,0,{filters:[]});add('STATUS',6e6,.01,0,{status:'SETTLING'});add('SETTLEMENT',6e6,.01,0,{marginAsset:'USDC'});add('STALE');books.at(-1).time=start-60001;
       symbols.push(symbols[0]);
       const u=new Universe({exchangeInfo:async()=>({symbols}),tickerBulk:async()=>tickers,bookBulk:async()=>books,fundingBulk:async()=>funding});
-      const top=await u.refresh({...p,topN:2},start);assert.deepEqual(top.map(x=>x.symbol),['SMALL','BOUNDARY']);assert.equal(u.get('MEGA').eligible,true);
+      const all=await u.refresh({...p,topN:2},start);assert.deepEqual(all.map(x=>x.symbol),['SMALL','BOUNDARY','MEGA']);const top=await u.refresh({...p,activeScope:'TOP_N',topN:2,watchN:2},start);assert.deepEqual(top.map(x=>x.symbol),['SMALL','BOUNDARY']);assert.equal(u.get('MEGA').eligible,true);
       for(const [symbol,reason]of [['LOW','LOW_VOLUME'],['SPREAD','WIDE_SPREAD'],['FUNDING','EXTREME_FUNDING'],['DATA','INVALID_DATA'],['STALE','INVALID_DATA']])assert.equal(u.get(symbol).reason,reason,symbol);
       for(const key of ['excludedByVolume','excludedBySpread','excludedByFunding','excludedByStatus','excludedBySettlement'])assert.equal(u.diagnostics[key],1,key);
       assert.equal(u.diagnostics.excludedByData,2);assert.equal(u.diagnostics.eligibleByLiquidity,3);assert.equal(new Set(u.rows.map(x=>x.symbol)).size,u.rows.length);
@@ -509,11 +509,11 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
         universe:{total:2,rows,diagnostics:{eligibleByLiquidity:2,excludedByData:0},refresh:async()=>rows},
         market:{active:false,streams:new Map(),hydrate:async symbol=>{if(symbol==='BAD')throw Error('fixture incomplete candles');},features:()=>features()},
         strategies:{preview:()=>({selections:[{strategy:'TREND_PULLBACK',eligible:true}],proximity:30})},scanner:new Scanner(),watchRows:[],watchResidence:new Map(),features:new Map(),regimes:new Map(),journal:async()=>{},events:{add:async()=>{}}});
-      const scan=await e.scan();assert.equal(scan.analyzed,1);assert.equal(e.lastAnalyzedCount,1);assert.equal(saved.length,1);assert.equal(scan.eligible,1);
-      assert.equal(e.scanDiagnostics.analyzedAttempted,2);assert.equal(e.scanDiagnostics.excludedByData,1);assert.deepEqual(e.scanDiagnostics.analysisDataFailures,['BAD']);assert.equal(rows[1].reason,'INSUFFICIENT_DATA');
+      const scan=await e.scan();assert.equal(scan.analyzed,1);assert.equal(e.lastAnalyzedCount,1);assert.equal(saved.length,1);assert.equal(scan.eligible,2,'first-filter eligibility is independent of hydration');
+      assert.equal(e.scanDiagnostics.analyzedAttempted,2);assert.equal(e.scanDiagnostics.excludedByData,1);assert.deepEqual(e.scanDiagnostics.analysisDataFailures,['BAD']);assert.equal(rows[1].eligible,true);assert.equal(e.watchRows.length,2,'incomplete data remains visible as requested coverage');
     });
     test('Top100 scan coalesces, keeps four workers and subscribes Watch25 plus open positions',async()=>{
-      const Engine=service('engine'),Scanner=service('scanner'),p=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).factoryPolicy(),e=Object.create(Engine.prototype),saved=[],watched=[];
+      const Engine=service('engine'),Scanner=service('scanner'),p=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).mergePolicy({activeScope:'TOP_N'}),e=Object.create(Engine.prototype),saved=[],watched=[];
       const rows=Array.from({length:100},(_,i)=>({...market,symbol:'TEST'+i,eligible:true,exclusionReasons:[]}));let calls=0,active=0,peak=0;
       resetModels({Position:{findAll:async()=>[{symbol:'PROTECTED_A'},{symbol:'PROTECTED_B'},{symbol:'TEST0'}]},MarketSnapshot:{create:async x=>saved.push(x)}});
       Object.assign(e,{binance:{publicRequestCount:0},config:async()=>({mode:'PAPER',state:'PAUSED',settlementAsset:'USDT',policy:p}),

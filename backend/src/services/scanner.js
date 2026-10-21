@@ -28,7 +28,7 @@ class MarketScanner{
     return {eventPromotion,watchPriorityScore:Number(Object.values(breakdown).reduce((a,b)=>a+b,0).toFixed(2)),watchPriorityBreakdown:Object.fromEntries(Object.entries(breakdown).map(([k,v])=>[k,Number(v.toFixed(2))]))};
   }
   choose(rows,current,watchN,residenceMs,now=Date.now()){
-    const capacity=Math.max(0,Math.min(25,Math.floor(watchN)||0));
+    const capacity=Math.max(0,Math.min(2000,Math.floor(watchN)||0));
     const byScore=[...new Map(rows.filter(row=>row.eligible!==false&&Number.isFinite(row.watchPriorityScore)).map(row=>[row.symbol,row])).values()]
       .sort((a,b)=>b.watchPriorityScore-a.watchPriorityScore||a.symbol.localeCompare(b.symbol));
     const pick=(pool,count)=>{

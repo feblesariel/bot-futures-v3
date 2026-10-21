@@ -22,7 +22,7 @@ function checks(op,regime,f,p,now){
  return {valid:reasons.length===0,reasons,transient:false,viabilityEvidence:{at:now,sourceCommit:SOURCE_COMMIT}};
 }
 function detect(engine,symbol,regime,f,market,rawPolicy,now){
- const p=mergePolicy(rawPolicy),selections=engine.selectorResult(regime,f,p),outcomes=[],opportunities=[];
+ const p=rawPolicy===engine.normalizedPolicy?rawPolicy:mergePolicy(rawPolicy),selections=engine.selectorResult(regime,f,p),outcomes=[],opportunities=[];
  if(!require('./strategy-policy-update').readiness(rawPolicy).ready)return {selections:[],outcomes:[{status:'DISABLED',reason:'STRATEGY_POLICY_UPDATE_REQUIRED'}],opportunities:[],detected:[]};
  engine.alphaPending ||= new Map();
  for(const selected of selections){
@@ -30,7 +30,11 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   if(!selected.eligible){engine.alphaPending.delete(key);outcomes.push({...selected,status:'DISABLED'});continue;}
   let previous=engine.alphaPending.get(key)?.raw;
   if(previous&&now>=previous.validUntil){engine.alphaPending.delete(key);previous=null;}
+  const started=performance.now();
   const result=previous?{opportunity:previous}:engine[methods[selected.strategy]](symbol,selected,regime,f,market,p,now);
+  const metrics=require('./technical-metrics').metrics;
+  metrics.count((previous?'detectorReused.':'detectorInvoked.')+selected.strategy);
+  metrics.observe('detector.'+selected.strategy,performance.now()-started);
   let op=result.opportunity;
   const evidence=Object.fromEntries(['transition','armed','expired','strategyState','setupTrace'].map(k=>[k,result[k]]));
   if(!op){outcomes.push({...selected,status:'NO_SETUP',reason:result.reason,...evidence});continue;}

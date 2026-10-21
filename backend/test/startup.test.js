@@ -130,6 +130,7 @@ require('./helpers').runIsolatedSuites({
           snapshot(){return {state:'OK',blockNewEntries:false};}
           stop(){calls.storageStopped=(calls.storageStopped||0)+1;}
         }};
+        if (name === './services/technical-observability') return require('../src/services/technical-observability');
         if (name === './services/record-persistence') return {metrics:{}};
         if (name === "./services/engine") return Engine;
         if (name === './services/accounting') return require('../src/services/accounting');
@@ -468,6 +469,7 @@ require('./helpers').runIsolatedSuites({
         if(name==='pino')return Object.assign(()=>logger,{multistream(){}});
         if(name==='./services/runtime-safety')return {...require('../src/services/runtime-safety'),journal:()=>({last:()=>null,record(){}})};
         if(name==='./services/operational-logging')return {resilientDestination:()=>({stream:{write(){}},status:{},failed(){}}),resilientLogger:l=>l};
+        if(name==='./services/technical-observability')return require('../src/services/technical-observability');
         if(name==='./services/runtime-observability')return {runtimeObservability:()=>({snapshot:()=>({}),close:()=>order.push('metrics stopped')})};
         if(name==='./services/storage-health')return {StorageHealth:class {async initialize(){} snapshot(){return {state:'OK',blockNewEntries:false};} stop(){}}};
         if(name==='./services/record-persistence')return {metrics:{}};
@@ -693,7 +695,7 @@ require('./helpers').runIsolatedSuites({
     const { summary, detail } = require('../src/services/decision-view');
     test('market counters count full universe separately from analyzed and watched contracts', () => {
       const engine={universe:{total:600,rows:Array.from({length:600},(_,i)=>({eligible:i<142}))},lastAnalyzedCount:50,watchRows:Array(10).fill({}),lastScan:new Date(),cycleId:'scan'};
-      assert.deepEqual(marketCounters(engine,3),{universe:600,eligible:142,analyzed:50,activeWatch:10,opportunitiesInEvaluation:3,lastScan:engine.lastScan,cycleId:'scan'});
+      assert.deepEqual(marketCounters(engine,3),{universe:600,eligible:142,analyzed:50,activeWatch:10,target:142,requested:10,subscribed:0,fresh:10,evaluated:0,stale:0,websocketConnections:null,coverage:'INCOMPLETE',opportunitiesInEvaluation:3,lastScan:engine.lastScan,cycleId:'scan'});
       engine.market={streams:new Map()};
       assert.equal(marketCounters(engine).activeWatch,0);
       engine.watchRows=[{symbol:'BTCUSDT'},{symbol:'ETHUSDT'}];

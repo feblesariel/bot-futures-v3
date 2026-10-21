@@ -56,6 +56,7 @@ class AutonomousEngine {
     Object.assign(this, { binance, events, telegram, logger });
     this.universe = new UniverseService(binance);
     this.scanner = new MarketScanner();
+    this.disposableRetention=new (require('./disposable-retention'))();
     this.strategies = new StrategyEngine();
     this.portfolio = new PortfolioRiskEngine();
     this.accounting = new AccountingService();
@@ -91,6 +92,7 @@ class AutonomousEngine {
     binance.entryAdmission = (position, params, intent) => this.prepareEntryAdmission(position, params, intent);
     this.execution.entryAdmission = binance.entryAdmission;
     this.pendingTicks = new Map();
+    this.tickScheduler = new (require('./market-work').MarketWork)((symbol,candle)=>this.processTick(symbol,candle), {priority:symbol=>this.managedSymbol(symbol),onOverload:(symbol,reason,error)=>{this.marketProcessingIncident={symbol,reason,at:new Date().toISOString()};this.logger?.warn?.({type:'MARKET_PROCESSING_INCOMPLETE',symbol,reason});if(error)void this.fail(error,'MARKET_PROCESSING').catch(()=>{});}});
     this.tickBusy = new Set();
     this.analysisBusy = new Set();
     this.activityProjection = new (require('./engine-activity'))();
@@ -239,13 +241,15 @@ class AutonomousEngine {
       throw Object.assign(Error('Configuración pendiente de verificación. No se habilita la edición hasta confirmar los valores persistidos.'),
         {code:'CONFIGURATION_UNVERIFIED',status:409});
     this.lastConfirmedBot = { mode: bot.mode, settlementAsset: bot.settlementAsset };
+    this.analysisBot = bot;
     return bot;
   }
   policy(bot) {
-    return mergePolicy({
-      ...(bot.policy || {}),
-      settlementAsset: bot.settlementAsset || "USDT",
-    });
+    if(this.policyCache?.source===bot.policy&&this.policyCache.asset===bot.settlementAsset&&this.policyCache.revision===bot.revision)return this.policyCache.value;
+    const value=mergePolicy({...bot.policy,settlementAsset:bot.settlementAsset||'USDT'});
+    this.policyCache={source:bot.policy,asset:bot.settlementAsset,revision:bot.revision,value};
+    if(this.strategies)this.strategies.normalizedPolicy=value;
+    return value;
   }
   async learningStatistics(bot, policy) {
     const key = JSON.stringify([bot.mode, bot.settlementAsset, bot.paperGeneration, bot.revision, policy.policyFingerprint, policy.minimumSampleSize, policy.learningWindowTrades, policy.learningHalfLifeDays]);
@@ -266,6 +270,8 @@ class AutonomousEngine {
     clearInterval(this.scanTimer); this.scanTimer = null;
     this.market.stop(); this.pendingTicks.clear();
     await Promise.allSettled([this.scanPromise, this.decidePromise, this.maintenancePromise, this.marketDegradePromise]);
+    await this.tickScheduler?.idle();
+    await Promise.allSettled([...(this.exits.breakEvenJobs||[]),...(this.exits.markQueues?.values()||[])]);
     while (this.decisionBusy || this.tickBusy.size || this.manualPositionActions || this.execution.lock || this.execution.closing.size) await wait(25);
     await this.firstMinutesShutdownJob;
     await this.telemetry?.flushing;
@@ -278,7 +284,7 @@ class AutonomousEngine {
     this.market.books.clear(); this.market.frameUpdated.clear(); this.market.initialized = false;
     this.universe.clear(); this.watchRows = []; this.watchResidence.clear();
     this.features.clear(); this.regimes.clear(); this.opportunities.clear();
-    this.strategies.reset();this.restoredEpisodeSymbols?.clear();
+    this.strategies.reset();this.restoredEpisodeSymbols?.clear();this.marketProcessingIncident=null;this.activeEpisodeCache=null;this.opportunityRecordCache?.clear();this.evaluatedSymbols?.clear();this.positionIndexReady=false;
     this.exits.checkpoints?.clear(); this.exits.observedPositions?.clear(); this.cachedLearning = null; this.learningRead = null; this.lastScan = null;
     this.diagnosticSlots.clear(); this.journalSlots.clear();
     this.cycleId = null; this.lastError = null; this.marketRecoveryPending = false;
@@ -1414,8 +1420,12 @@ class AutonomousEngine {
     if (!administrative && (this.stopping || this.contextBusy)) return { canceled: true };
     this.scanActivity = 'MARKETS';
     this.cycleId = randomUUID();
+    this.binance.sharedStreams?.configure(policy);
     const top = await this.universe.refresh(policy),
       ranked = [];
+    // One active-episode read per scan, not one full JSON read per symbol/tick.
+    const episodeContext=await this.measurementContext(bot);
+    this.activeEpisodeCache={key:[bot.mode,bot.settlementAsset,bot.paperGeneration].join(':'),rows:Object.hasOwn(db,'Opportunity')?await db.Opportunity.findAll({where:{...require('./measurement').measurementWhere(episodeContext,'Opportunity'),status:[...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES]}}):[]};
     const dataFailures=[];
     let index = 0;
     const workers = Array.from(
@@ -1425,7 +1435,7 @@ class AutonomousEngine {
           const item = top[index++];
           let featuresReady=false;
           try {
-            await this.market.hydrate(item.symbol);
+            await this.market.hydrate(item.symbol, undefined, { reuse: true });
             const features = this.market.features(item.symbol);
             if (!features){const failure=this.market.featureErrors?.get(item.symbol);throw Object.assign(Error(failure?.message||'Timeframes incompletos o stale.'),{code:failure?.code||'MARKET_FEATURES_UNAVAILABLE'});}
             featuresReady=true;
@@ -1486,7 +1496,7 @@ class AutonomousEngine {
           } catch (error) {
             if (require('./database-persistence-health').databaseError(error)) { await this.fail(error, 'SCANNER'); throw error; }
             await this.events.add('SCAN_ANALYSIS_FAILURE',item.symbol+': '+error.message,'WARN',{symbol:item.symbol,stage:featuresReady?'ANALYSIS':'FEATURES',reason:error.code||'UNCLASSIFIED_ANALYSIS_ERROR',message:error.message}).catch(()=>{});
-            if(!featuresReady){item.eligible=false;item.reason='INSUFFICIENT_DATA';item.exclusionReasons=[...(item.exclusionReasons||[]),'INSUFFICIENT_DATA'];dataFailures.push(item.symbol);}
+            if(!featuresReady)dataFailures.push(item.symbol);
             await this.journal(item.symbol, null, "NO_SETUP", [
               `Datos insuficientes: ${error.message}`,
             ]);
@@ -1496,12 +1506,7 @@ class AutonomousEngine {
     );
     await Promise.all(workers);
     const residence = n(policy.watchMinResidenceMinutes) * 60000,
-      chosen = this.scanner.choose(
-        ranked,
-        this.watchResidence,
-        n(policy.watchN),
-        residence,
-      ),
+      chosen = require('./scanner-scope').select(require('./scanner-scope').settings(policy).activeScope==='ALL_ELIGIBLE'?top.map(item=>ranked.find(row=>row.symbol===item.symbol)||{...item,analysisReady:false,watchPriorityScore:null}):ranked, this.scanner, this.watchResidence, policy),
       now = Date.now(),
       old = new Set(this.watchRows.map((x) => x.symbol));
     for (const row of chosen)
@@ -1526,6 +1531,7 @@ class AutonomousEngine {
       where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: "OPEN_PROTECTED" },
     });
     for(const position of open)this.exits?.trackPosition?.(position);
+    this.positionIndexReady=true;
     if (["RUNNING", "PAUSED", "DEGRADED"].includes(bot.state) && this.market.active)
       await this.market.watch(await this.marketSubscriptionSymbols(bot, open, chosen));
     this.lastScan = new Date();
@@ -1552,7 +1558,12 @@ class AutonomousEngine {
       })),
     };
   }
+  managedSymbol(symbol) { return !this.positionIndexReady || [...this.exits?.observedPositions?.values() || []].some(point=>point.position.symbol===symbol) || [...this.execution?.paperStopRecovery?.values() || []].includes(symbol); }
   async onTick(symbol, candle) {
+    if(this.tickScheduler){if(this.shuttingDown)return;this.exits.observeCandle?.(symbol,candle);return this.tickScheduler.enqueue(symbol,candle);}
+    return this.processTick(symbol,candle);
+  }
+  async processTick(symbol, candle) {
     if (this.shuttingDown) return;
     // Capture contract observations, including provably post-fill OHLC extrema,
     // before pendingTicks coalesces updates. Management execution stays separate.
@@ -1569,13 +1580,15 @@ class AutonomousEngine {
         if (cfg.databaseLeaseReady === false) return;
         const current = this.pendingTicks.get(symbol);
         this.pendingTicks.delete(symbol);
+        if(current.eventTime!=null && (Date.now()-Number(current.eventTime)>cfg.staleMs || Number(current.eventTime)>Date.now()+1000)){require('./technical-metrics').metrics.count('expiredQueuedTicks');continue;}
         let managementFeatures = null;
-        try { if (this.market.timeframeFresh(symbol)) managementFeatures = this.market.features(symbol); } catch { /* Hard stops remain active without optional trailing structure. */ }
+        try { if (this.market.timeframeFresh(symbol)) managementFeatures = this.market.features(symbol,current); } catch { /* Hard stops remain active without optional trailing structure. */ }
         if (!this.market.fresh(symbol)) continue;
         const exitMarket = this.universe.get(symbol);
         const executionContext = exitMarket ? { spreadPct: exitMarket.spreadPct, quoteVolume: exitMarket.quoteVolume, volatility: managementFeatures?.['5m']?.atrPct ?? exitMarket.volatility, source: 'LAST_PUBLIC_SCAN_AND_CURRENT_FEATURES' } : null;
-        await this.exits.onPrice(symbol, current.close, Date.now(), managementFeatures, executionContext, current);
-        const bot = await this.config();
+        if(this.managedSymbol(symbol))await this.exits.onPrice(symbol, current.close, Date.now(), managementFeatures, executionContext, current);
+        // Discovery reuses confirmed configuration; financial decisions always validate durable state.
+        const bot = this.analysisBot || await this.config();
         if (
           this.storageHealth?.snapshot().blockNewEntries || this.databaseBlocked || this.databasePersistence().blocked || cfg.databaseLeaseReady === false ||
           this.stopping ||
@@ -1586,7 +1599,7 @@ class AutonomousEngine {
         )
           continue;
         const policy = this.policy(bot),
-          features = this.market.features(symbol),
+          features = managementFeatures || this.market.features(symbol,current),
           market = this.universe.get(symbol);
         if (!features || !market?.eligible || !require('./strategy-policy-update').readiness(bot.policy).ready) continue;
         this.analysisBusy?.add(symbol);
@@ -1599,8 +1612,12 @@ class AutonomousEngine {
             features,
             market,
             policy,
+            Number(current.observedAt)||Date.now(),
           );
         const observedAt = Date.now();
+        this.evaluatedSymbols ||= new Map();this.evaluatedSymbols.set(symbol,observedAt);
+        require('./technical-metrics').metrics.count('strategyEvaluationSymbols');
+        for(const outcome of result.outcomes||[])require('./technical-metrics').metrics.count('detectorOutcome.'+outcome.strategy+'.'+outcome.status);
         this.features.set(symbol, features);
         this.regimes.set(symbol, regime);
         await this.strategyTransitions(symbol, result.outcomes, policy);
@@ -1805,6 +1822,8 @@ class AutonomousEngine {
     return financial;
   }
   marketReady() {
+    if(this.marketProcessingIncident)return false;
+    if(this.market.entryReady)return this.market.entryReady();
     const state = this.market.snapshot();
     return state.globalFresh ?? (state.state === 'CONNECTED');
   }
@@ -2190,6 +2209,7 @@ class AutonomousEngine {
                 finalReason:plan.accepted?'APPROVED':plan.reason,depthSizing:plan.sizing?.depthSizing}});
             if(!plan.accepted){await this.rejectOpportunity(op,plan.reason,plan.detail,{portfolio,plan,executionLiquidity:liquidity});continue;}
             this.observeOpportunity(op, {key:'execution:approved',type:'EXECUTION_APPROVED',at:new Date().toISOString(),checks:['execution'],evidence:{quantity:plan.quantity,observedAt:liquidity.at}});
+            op.executionApprovedAt=Date.now();require('./technical-metrics').metrics.observe('signalToApproval',op.executionApprovedAt-(op.confirmation?.confirmationAt||op.timestamp));
           }
           const economic=this.entryEconomics(op,policy,{mode:bot.mode,quantity:plan.quantity,liquidity:op.executionLiquidity,entryCost:plan.sizing?.estimatedEntryCost});
           if(!economic.accepted){await this.rejectOpportunity(op,economic.reason,economic.reason,{portfolio,plan,economicViability:economic.evidence});continue;}
@@ -2206,6 +2226,7 @@ class AutonomousEngine {
             exchange,
             riskContext,
           );
+          if(op.executionApprovedAt)require('./technical-metrics').metrics.observe('approvalToExecutionConfirmed',Date.now()-op.executionApprovedAt);
           await this.finalizeOpportunity(
             op,
             "EXECUTED",
@@ -2431,6 +2452,9 @@ class AutonomousEngine {
           decisionHistory: opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus({ ...current.decisionHistory, episode: current.decisionHistory?.episode || values.decisionHistory.episode, policySnapshot: current.decisionHistory?.policySnapshot || policySnapshot, activeInstance: op.id, ...(instanceChanged ? { lastEvaluation: null } : {}), ...(refreshScore ? { lastMarketScoreAt: at } : {}) }, persistedStatus, at), initial) };
       });
     }
+    this.opportunityRecordCache ||= new Map();this.opportunityRecordCache.set(record.id,record);
+    if(this.opportunityRecordCache.size>4096)this.opportunityRecordCache.delete(this.opportunityRecordCache.keys().next().value);
+    if(this.activeEpisodeCache&&!this.activeEpisodeCache.rows.some(r=>r.id===record.id))this.activeEpisodeCache.rows.push(record);
     op.dbId = record.id;
     op.validUntil = new Date(record.validUntil).getTime();
     op.createdAt = new Date(record.detectedAt).toISOString();
@@ -2527,7 +2551,7 @@ class AutonomousEngine {
     const record = await this.finalizeOpportunity(op, status, portfolio, null, reason);
     if (record.status === status) await this.journal(op.symbol, op, status, [reason], null, null, portfolio);
   }
-  updateOpportunityRecord(record, transform) {
+  updateOpportunityRecord(record, transform, {optional=false}={}) {
     // Serialize all JSON history writes in this engine; fresh reload preserves
     // a reset recorded while the execution batch still holds an older proposal.
     this.opportunityWrites ||= new Map();
@@ -2535,7 +2559,8 @@ class AutonomousEngine {
     const task = previous.catch(() => {}).then(async () => {
       let operation = 'RELOAD';
       try {
-        if (record.reload) await record.reload();
+        if(optional&&this.opportunityRecordCache?.has(record.id))record=this.opportunityRecordCache.get(record.id);
+        else if (record.reload) await record.reload();
         const proposed = transform(record);
         const values = proposed && require('./record-persistence').changes(record, proposed);
         operation = 'UPDATE';
@@ -2545,9 +2570,13 @@ class AutonomousEngine {
           if (wasActive !== opportunityLifecycle.isActiveOpportunity(record)) this.requestMarketSubscriptionSync();
         }
       } catch (error) {
+        this.opportunityRecordCache?.delete(record.id);
         error.persistenceContext = { entity: 'Opportunity', operation, opportunityId: record.id, symbol: record.symbol, strategy: record.strategy, transaction: 'NONE' };
         throw error;
       }
+      this.opportunityRecordCache ||= new Map();this.opportunityRecordCache.set(record.id,record);
+      if(this.opportunityRecordCache.size>4096)this.opportunityRecordCache.delete(this.opportunityRecordCache.keys().next().value);
+      if(this.activeEpisodeCache)this.activeEpisodeCache.rows=this.activeEpisodeCache.rows.filter(r=>r.id!==record.id).concat(opportunityLifecycle.isActiveOpportunity(record)?[record]:[]);
       return record;
     });
     this.opportunityWrites.set(record.id, task);
@@ -2579,8 +2608,8 @@ class AutonomousEngine {
     // is separate from financial integrity and authoritative lifecycle writes.
     const job = async () => {
       if (!op.dbId) return;
-      const record = await db.Opportunity.findByPk(op.dbId);
-      if (record) await this.updateOpportunityRecord(record, current => (!opportunityLifecycle.isActiveOpportunity(current) && current.finalizedAt && new Date(event.at) > new Date(current.finalizedAt)) || current.decisionHistory?.lifecycle?.some(item => item.key === event.key) ? null : ({ decisionHistory: opportunityLifecycle.appendLifecycle(current.decisionHistory, [event]) }));
+      const record = this.opportunityRecordCache?.get(op.dbId) || await db.Opportunity.findByPk(op.dbId);
+      if (record) await this.updateOpportunityRecord(record, current => (!opportunityLifecycle.isActiveOpportunity(current) && current.finalizedAt && new Date(event.at) > new Date(current.finalizedAt)) || current.decisionHistory?.lifecycle?.some(item => item.key === event.key) ? null : ({ decisionHistory: opportunityLifecycle.appendLifecycle(current.decisionHistory, [event]) }),{optional:true});
     };
     this.observationJobs ||= new Set();
     const context = { symbol: op.symbol, strategy: op.strategy, opportunityId: op.dbId, operation: 'APPEND_LIFECYCLE' };
@@ -2596,7 +2625,7 @@ class AutonomousEngine {
   }
   async restoreStrategyEpisodes(symbol,bot){
     this.restoredEpisodeSymbols ||= new Set();const key=[bot.mode,bot.settlementAsset,bot.paperGeneration,symbol].join(':');if(this.restoredEpisodeSymbols.has(key))return;
-    const context=await this.measurementContext(bot),records=await db.Opportunity.findAll({where:{...require('./measurement').measurementWhere(context,'Opportunity'),symbol,settlementAsset:bot.settlementAsset,status:[...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES]}});
+    const context=await this.measurementContext(bot),records=this.activeEpisodeCache?.key===[bot.mode,bot.settlementAsset,bot.paperGeneration].join(':')?this.activeEpisodeCache.rows.filter(r=>r.symbol===symbol&&opportunityLifecycle.isActiveOpportunity(r)):await db.Opportunity.findAll({where:{...require('./measurement').measurementWhere(context,'Opportunity'),symbol,settlementAsset:bot.settlementAsset,status:[...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES]}});
     this.strategies.alphaPending ||= new Map();
     for(const record of records){const raw=require('./alpha').restore(record);if(!raw)continue;
       const pendingKey=symbol+':'+raw.strategy;if(this.strategies.alphaPending.has(pendingKey))continue;
@@ -2622,7 +2651,7 @@ class AutonomousEngine {
       }
     }
     try {
-      const records = await db.Opportunity.findAll({ where: { ...require('./measurement').measurementWhere(context, 'Opportunity'), settlementAsset: context.settlementAsset || 'USDT', symbol, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] } });
+      const records = this.activeEpisodeCache?.key===[context.mode,context.settlementAsset,context.paperGeneration].join(':')?this.activeEpisodeCache.rows.filter(r=>r.symbol===symbol&&opportunityLifecycle.isActiveOpportunity(r)):await db.Opportunity.findAll({ where: { ...require('./measurement').measurementWhere(context, 'Opportunity'), settlementAsset: context.settlementAsset || 'USDT', symbol, status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] } });
       const cached = [];
       for (const [key, record] of this.opportunityEpisodeRecords || []) {
         if (Number(record.decisionHistory?.accountingPeriod?.generation || 1)!==context.accountingPeriod.generation) {
@@ -2631,7 +2660,7 @@ class AutonomousEngine {
         if (record.mode !== context.mode || record.settlementAsset !== (context.settlementAsset || 'USDT') || record.symbol !== symbol || records.some(item => item.id === record.id)) continue;
         // A context reset may have deleted an old generation's row. Never
         // reload/mutate a stale Sequelize instance or recreate the old thesis.
-        const fresh = await db.Opportunity.findByPk(record.id);
+        const fresh = this.opportunityRecordCache?.get(record.id) || await db.Opportunity.findByPk(record.id);
         if (!fresh) { this.opportunityEpisodeRecords.delete(key); continue; }
         cached.push(fresh);
       }
@@ -3553,6 +3582,7 @@ class AutonomousEngine {
     const now = Date.now();
     await this.expireOpportunities(bot, now);
     this.requestMarketSubscriptionSync();
+    await this.disposableRetention?.run(db,{mode:bot.mode,cycleId:this.cycleId},now);
     await this.pruneDiagnostics(bot.mode, now);
     if (['DEGRADED', 'RECONCILING'].includes(bot.state)) await this.recoverDegraded();
   }
@@ -3575,7 +3605,7 @@ class AutonomousEngine {
         db.sequelize.literal(unlinkedOpportunity('Opportunities')),
         db.sequelize.literal('NOT EXISTS (SELECT 1 FROM Decisions AS retainedDecision WHERE retainedDecision.opportunityId = Opportunities.id)'),
       ] }, limit: 1000, transaction });
-      await db.MarketSnapshot.destroy({ where: { mode, createdAt: cutoff(retentionDays.snapshots), [Op.or]: [{ cycleId: null }, { cycleId: { [Op.ne]: this.cycleId || '' } }] }, limit: 1000, transaction });
+      // Disposable market/telemetry retention runs separately in bounded batches.
       await db.Event.destroy({ where: { mode, createdAt: cutoff(retentionDays.operationalEvents), type: { [Op.notIn]: ['CAPITAL_ALLOCATION_CHANGE', 'PAPER_SETTLEMENT_CHANGE', 'REINVESTMENT_SIMPLIFIED', 'TELEGRAM_DELIVERY', 'TELEGRAM_RISK_STATE', 'TELEGRAM_INCIDENT', 'TELEGRAM_PENDING', 'CAPITAL_BASE_STARTED', 'POLICY_DEFAULTS_RESTORED'] }, [Op.and]: db.sequelize.literal("JSON_EXTRACT(metadata, '$.positionId') IS NULL") }, limit: 1000, transaction });
     });
     this.lastRetentionAt.set(mode, now);
@@ -3715,7 +3745,7 @@ class AutonomousEngine {
       !risk || (bot.mode==='LIVE' && this.unresolvedExecutionOrders?.length) || open.some(p => p.managedByBot && ['OPEN_UNPROTECTED', 'RECONCILING', 'MANUAL_REVIEW_REQUIRED'].includes(p.status)) ? 'UNSAFE' :
         storage && storage.state !== 'OK' ||
         this.databasePersistence().blocked || decisionPersistence.state === 'DEGRADED' || ["DEGRADED", "RECONCILING", "ERROR"].includes(bot.state) ||
-            (requiresMarket && !(market.globalFresh ?? (market.state === "CONNECTED")))
+            (requiresMarket && (!(market.globalFresh ?? (market.state === "CONNECTED")) || market.allSymbolsFresh===false))
           ? "DEGRADED"
           : !requiresMarket && bot.state === 'STOPPED' ? 'READY' : "HEALTHY";
     const [events, privateCredentials, activeDecisionSnapshot, incidentEvents] = await Promise.all([
@@ -3780,7 +3810,7 @@ class AutonomousEngine {
         last: this.lastScan,
         total: this.universe.total,
         eligible: this.universe.rows.filter((item) => item.eligible).length,
-        top: this.universe.rows.slice(0, policy.topN),
+        top: require('./scanner-scope').analysisRows(this.universe.rows,policy),
         watchlist: [...require('./market-counters').activeWatch(this)].sort((a,b)=>b.watchPriorityScore-a.watchPriorityScore).map((item) => ({
           symbol: item.symbol,
           settlementAsset: item.settlementAsset,
@@ -3806,6 +3836,7 @@ class AutonomousEngine {
     };
   }
   beginShutdown() {
+    if(this.exits)this.exits.shuttingDown=true;
     if (this.shuttingDown) return;
     this.shuttingDown = true;
     this.stopping = true;
@@ -3832,6 +3863,8 @@ class AutonomousEngine {
     return this.shutdownPromise;
   }
   async drainShutdown() {
+    await this.tickScheduler?.idle();
+    await Promise.allSettled([...(this.exits.breakEvenJobs||[])]);
     await Promise.allSettled([...(this.exits.markQueues?.values()||[])]);
     await Promise.allSettled([this.startPromise, this.scanPromise, this.decidePromise, this.maintenancePromise,
       this.marketDegradePromise, this.liveReconciliationPromise, ...(this.marketShutdownJobs || [])]);

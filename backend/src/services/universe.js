@@ -60,7 +60,7 @@ class UniverseService {
       excludedByFunding: count('EXTREME_FUNDING'), excludedByData: count('INVALID_DATA'), excludedByLists: count('BLACKLIST') + count('NOT_WHITELISTED'),
       counting: 'FIRST_FAILED_GATE; row.exclusionReasons contains all failed gates', exclusions, observedAt: now };
     this.last = now;
-    return this.rows.filter(x => x.eligible).slice(0, Number(policy.topN));
+    return require('./scanner-scope').analysisRows(this.rows, policy);
   }
   get(symbol) { return this.rows.find(x => x.symbol === symbol); }
 }

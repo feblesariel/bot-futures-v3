@@ -175,7 +175,11 @@ export function CommandCenter({ navigate }) {
               ["Universo", "universe"],
               ["Elegibles", "eligible"],
               ["Analizados", "analyzed"],
-              ["Seguimiento activo", "activeWatch"],
+                ["Objetivo de seguimiento", "target"],
+              ["Solicitados", "requested"],
+              ["Seguimiento confirmado", "activeWatch"],
+              ["Sin datos frescos", "stale"],
+              ["Conexiones WS", "websocketConnections"],
               ["Oportunidades", "opportunitiesInEvaluation"],
             ].map(([label, key]) => (
               <div key={key}>

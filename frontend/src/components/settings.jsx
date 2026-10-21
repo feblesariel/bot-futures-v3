@@ -17,6 +17,7 @@ import {
   NumericInput,
 } from "./ui";
 const optionLabels = {
+  ALL_ELIGIBLE: 'TODOS LOS ELEGIBLES', TOP_N: 'TOP N', MANUAL: 'Cantidad manual',
   OFF: "Desactivado",
   AUTOMATIC: "Reinversión automática",
   ISOLATED: "Aislado",
@@ -90,7 +91,7 @@ export function PolicyField({
         >
           {options.map((o) => (
             <option key={o} value={o}>
-              {optionLabels[o] || o}
+              {name==='wsDistribution'&&o==='AUTOMATIC'?'Automática (recomendada)':optionLabels[o] || o}
             </option>
           ))}
         </select>
@@ -239,6 +240,7 @@ export function FuturesSettings({ connections }) {
         set={(v) => set(key, v)}
         defaults={strategicDefaults[key]}
         meta={futuresFields[key]}
+        options={futuresFields[key]?.options}
         limits={key==='allocatedCapital' && c.mode==='LIVE' && capitalAvailable?.settlementAsset===asset
           ? {...c.policyLimits?.[key],max:capitalAvailable.maxAssignableCapital} : c.policyLimits?.[key]}
         values={draft}
@@ -444,10 +446,12 @@ export function FuturesSettings({ connections }) {
       </Card>
       <AdvancedSection
         title="Scanner"
-        description="Universo de mercados y frecuencia de observación"
+        description="Universo, elegibilidad y seguimiento continuo"
       >
+        <p>Universo: contratos disponibles. Elegibles: superan los filtros de mercado. Analizados: cuentan con contexto evaluado. Seguimiento confirmado: reciben datos válidos y frescos. No se requiere una señal para suscribir un contrato.</p>
+        <p>Al elegir TOP N, los contratos con posiciones, órdenes o oportunidades pendientes conservan su seguimiento hasta resolverlas.</p>
         <div className="form-grid">
-          {rootSections.scanner.map(field)}
+          {rootSections.scanner.filter(key=>!(['topN','watchN'].includes(key)&&draft.activeScope!=='TOP_N')&&!(key==='wsConnections'&&draft.wsDistribution!=='MANUAL')).map(field)}
         </div>
         <div className="form-grid">
           {["whitelist", "blacklist"].map(key => (

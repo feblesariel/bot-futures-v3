@@ -635,6 +635,7 @@ class ExecutionService {
       throw Error("Cierre automático no confirmado por REST.");
   }
   async closePaper(position, price, reason = "MANUAL", fraction = 1, executionContext = null) {
+    const confirmationStarted=performance.now();
     if (position.managedByBot === false || position.strategy === 'IMPORTED' || position.mode !== 'PAPER') throw Object.assign(Error('Sólo se cierran posiciones PAPER propias.'), { code: 'IMPORTED_READ_ONLY' });
     if (this.closing.has(position.id)) return false;
     this.closing.add(position.id);
@@ -752,13 +753,17 @@ class ExecutionService {
           "INFO",
           { positionId: current.id },
         );
-      } else
+      } else {
+        // The partial is committed. Schedule protection independently of the next contract tick.
+        require('./technical-metrics').metrics.observe('paperPartialConfirmation',performance.now()-confirmationStarted);
+        this.onPartialConfirmed?.(current);
         await this.events.add(
           "POSITION_PARTIAL",
           `${current.symbol}: salida parcial ${closedQty}.`,
           "INFO",
           { positionId: current.id },
         );
+      }
       return true;
     } finally {
       this.closing.delete(position.id);
