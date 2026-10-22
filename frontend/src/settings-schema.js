@@ -331,6 +331,12 @@ export function strategyValuePatch(policy,key,value){
  if(typeof value==='number'&&['partialFraction','remainingFraction'].includes(key))patch[key==='partialFraction'?'remainingFraction':'partialFraction']=Number((1-value).toFixed(12));
  return patch;
 }
+// Draft-only: values come from /config.factoryPolicy, never a second profile.
+// Preserve each strategy's entry settings and all non-strategy configuration.
+export function strategyExitDefaults(policy,defaults){
+ const keys=[...managementKeys,...fixedStrategyFields];
+ return {...policy,...Object.fromEntries(keys.filter(key=>Object.hasOwn(defaults,key)).map(key=>[key,defaults[key]]))};
+}
 export const rootSections = {
   risk: ["maxRiskPerTradePct", "maxTotalOpenRiskPct", "maxOpenPositions", "maxLeverage"],
   riskAdvanced: ["maxDailyLossPct", "maxWeeklyLossPct", "maxDrawdownPct", "maxDirectionalRiskPct", "maxStrategyRiskPct", "maxCorrelatedRiskPct", "maxSymbolRiskPct", "minimumEffectiveRiskFraction", "correlationThreshold", "liquidationSafetyMultiple"],

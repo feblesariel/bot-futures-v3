@@ -22,7 +22,6 @@ function assertCurrent(policy) {
 function configuration(policy={}) {
  const factory=require('./policy').factoryPolicy();
  const current=policy.strategyModel===MODEL&&policy.algorithmContract?.entryPlanConstruction===require('./algorithm-contract').entryPlanConstruction;
- const previousDefaults={TREND_PULLBACK:[.4,1.75],MEAN_REVERSION:[.5,1.5],BREAKOUT:[.3,2]};
  const strategyPolicies=Object.fromEntries(Object.entries(factory.strategyPolicies).map(([name,defaults])=>{
   const saved=policy.strategyPolicies?.[name]||{},rules={...defaults};
   if(current)Object.assign(rules,saved);
@@ -34,16 +33,12 @@ function configuration(policy={}) {
    const compatible=name==='MEAN_REVERSION'?compatibleRsi:name==='TREND_PULLBACK'&&compatiblePullback?
      ['pullbackAtr','recoveryRsiLong','recoveryRsiShort','minVolumeRatio','stopAtrBuffer']:[];
    for(const key of compatible)if(saved[key]!=null)rules[key]=saved[key];
-   const known=previousDefaults[name];
-   const oldFactory=saved.partialAtR===.75&&saved.partialFraction===known[0]&&saved.targetR===known[1];
-   // Preview only: custom goals survive adoption; known fixed goals get 35/65.
-   if(!oldFactory&&saved.partialAtR!=null&&saved.partialFraction!=null&&saved.targetR!=null){
-    for(const k of ['partialAtR','partialFraction','targetR','breakEvenAtR','breakEvenStopR','breakEvenEnabled'])if(saved[k]!=null)rules[k]=saved[k];
-    rules.remainingFraction=saved.remainingFraction??Number((1-rules.partialFraction).toFixed(12));
-    rules.breakEvenEnabled=saved.breakEvenEnabled??Number(saved.breakEvenAtR)>0;
-    if(!(rules.breakEvenAtR>0))rules.breakEvenAtR=rules.partialAtR;
-   }
   }
+  // An explicit saved exit value wins even if it matched an older factory
+  // profile. A preview/read must not silently adopt today's experiment.
+  for(const key of require('./strategy-profit-plan').fields)if(Object.hasOwn(saved,key))rules[key]=saved[key];
+  if(Object.hasOwn(saved,'partialFraction')&&!Object.hasOwn(saved,'remainingFraction'))rules.remainingFraction=Number((1-rules.partialFraction).toFixed(12));
+  if(Object.hasOwn(saved,'partialAtR')&&!Object.hasOwn(saved,'breakEvenAtR'))rules.breakEvenAtR=rules.partialAtR;
   return [name,rules];
  }));
  return {strategyPolicies,...Object.fromEntries(strategicFields.filter(k=>k!=='strategyPolicies').map(k=>[k,policy[k]??factory[k]]))};

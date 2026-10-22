@@ -16,13 +16,13 @@ const Settings=component('../src/components/settings.jsx','StrategyParameters');
 const Management=component('../src/components/position-detail.jsx','AutomaticManagement');
 const limits=service('policy-validation').strategyLimits;
 for(const name of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT']){
- test(name+': real settings show enabled/180 or disabled without a minute input',()=>{
+ test(name+': real settings show the strategy deadline or disabled without a minute input',()=>{
   const defaults=currentPolicy().strategyPolicies[name];
   const show=policy=>render(React.createElement(Settings,{name,policy,defaults,limits,onChange:()=>{}}));
   const enabled=show(defaults);
   assert.match(enabled,/Cierre automático por tiempo/);assert.match(enabled,/value="true" selected=""/);
   assert.match(enabled,/Desactivado \(sin límite de tiempo\)/);assert.match(enabled,/Tiempo máximo de posición/);
-  assert.match(enabled,/name="strategyPolicies\.[A-Z_]+\.maxHoldingMinutes"[^>]*value="180"/);
+  assert.match(enabled,new RegExp('name="strategyPolicies\\.[A-Z_]+\\.maxHoldingMinutes"[^>]*value="'+{TREND_PULLBACK:180,MEAN_REVERSION:60,BREAKOUT:120}[name]+'"'));
   const disabled=show({...defaults,timeStopEnabled:false});
   assert.match(disabled,/value="false" selected=""/);assert.match(disabled,/Sin límite de tiempo/);
   assert.doesNotMatch(disabled,/name="[^"]+maxHoldingMinutes"/);

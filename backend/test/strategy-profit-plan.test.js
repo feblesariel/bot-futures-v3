@@ -17,7 +17,8 @@ for(const side of ['LONG','SHORT'])test(`${side}: significant MR reference caps 
   for(const mode of ['PAPER','LIVE']){
     const economic=fees.economicViability(o,p,{mode,fillPrice:100,quantity:10,exchange,now:at});
     assert.equal(economic.accepted,true,economic.reason);assert.equal(economic.evidence.targetPrice,expected);
-    near(economic.evidence.grossRiskReward,.825);assert.equal(economic.evidence.exitPlan.legs[0].quantity,5);
+    // 50% at 0.60R and 50% at the constrained 0.90R = 0.75R gross.
+    near(economic.evidence.grossRiskReward,.75);assert.equal(economic.evidence.exitPlan.legs[0].quantity,5);
     const r=new(service('portfolio').PortfolioRiskEngine)(),port={mode,capital:300,riskBasis:300,botEquity:300,accountEquity:300,freeCapital:300,usedMargin:0,ownPositionCount:0,availableRisk:9,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},state:'NORMAL',multiplier:1,externalExposure:{count:0}};
     const market={...exchange,brackets:[{notionalFloor:0,notionalCap:1e7,initialLeverage:5,maintMarginRatio:.005}],mode};
     const fresh={...o,validUntil:Date.now()+60000};
@@ -28,7 +29,7 @@ for(const side of ['LONG','SHORT'])test(`${side}: significant MR reference caps 
 });
 for(const side of ['LONG','SHORT'])test(`${side}: an obstacle before the partial is rejected, never rescued by another SL or target`,()=>{
   const o=op(side),before=structuredClone(o),sign=side==='LONG'?1:-1;
-  o.exitTargetConstraint={price:100+sign*1.49,knownAt:at-1,observedAt:at};
+  o.exitTargetConstraint={price:100+sign*1.19,knownAt:at-1,observedAt:at};
   const result=fees.economicViability(o,policy(),{quantity:10,fillPrice:100,exchange,now:at});
   assert.equal(result.accepted,false);assert.equal(result.reason,'ECONOMIC_EXIT_PLAN_INVALID');
   assert.equal(o.stopPrice,before.stopPrice);assert.equal(o.referenceTarget,before.referenceTarget);
@@ -61,21 +62,21 @@ for(const strategy of Object.keys(plans.plans))test(`${strategy}: two exact lot 
   const small=fees.economicViability(o,p,{quantity:.1,fillPrice:100,exchange,now:at});assert.equal(small.reason,'ECONOMIC_PARTIAL_QUANTITY_INVALID');
 });
 
-test('quoted funding is reserved through180min without inventing future credits; unknown funding stays explicit',()=>{
-  const p=policy(),o=op();o.nextFundingTime=at+60000;o.fundingIntervalHours=1;o.funding=.001;
+for(const [strategy,events]of [['TREND_PULLBACK',3],['MEAN_REVERSION',1],['BREAKOUT',2]])test(strategy+': quoted funding respects the configured horizon without inventing future credits',()=>{
+  const p=policy(),o=op('LONG',strategy);o.nextFundingTime=at+60000;o.fundingIntervalHours=1;o.funding=.001;
   const r=fees.economicViability(o,p,{quantity:10,fillPrice:100,exchange,now:at});assert.equal(r.accepted,true);
-  assert.equal(r.evidence.expectedFundingCostUsd,3);assert.equal(r.evidence.fundingReserve.events,3);
+  assert.equal(r.evidence.expectedFundingCostUsd,events);assert.equal(r.evidence.fundingReserve.events,events);
   const plain=fees.economicViability({...o,nextFundingTime:null},p,{quantity:10,fillPrice:100,exchange,now:at});
-  near(plain.evidence.expectedNetTargetProfitUsd-r.evidence.expectedNetTargetProfitUsd,3);
-  near(r.evidence.netOutcomes.estimatedNetStopLossUsd-plain.evidence.netOutcomes.estimatedNetStopLossUsd,3);
+  near(plain.evidence.expectedNetTargetProfitUsd-r.evidence.expectedNetTargetProfitUsd,events);
+  near(r.evidence.netOutcomes.estimatedNetStopLossUsd-plain.evidence.netOutcomes.estimatedNetStopLossUsd,events);
   assert.equal(plain.evidence.fundingStatus,'UNKNOWN');
   assert.equal(fees.economicViability({...o,funding:-.001},p,{quantity:10,fillPrice:100,exchange,now:at}).evidence.expectedFundingCostUsd,0);
 });
 
-test('old50/50 snapshots are not upgraded by reads or ExitManager; explicit adoption changes only management fields',()=>{
-  const old=policy();for(const rules of Object.values(old.strategyPolicies))Object.assign(rules,{targetR:1.25,partialFraction:.5});
+test('valid saved50/50 snapshots remain ready and are never silently upgraded to new defaults',()=>{
+  const old=policy();for(const rules of Object.values(old.strategyPolicies))Object.assign(rules,{partialAtR:.75,breakEvenAtR:.75,targetR:1.25,partialFraction:.5,remainingFraction:.5,maxHoldingMinutes:180});
   old.strategyPolicies.TREND_PULLBACK.pullbackAtr=.9;old.strategyPolicies.MEAN_REVERSION.trailMed=9;
-  const before=structuredClone(old),api=service('strategy-policy-update');assert.equal(api.readiness(old).updateRequired,true);
+  const before=structuredClone(old),api=service('strategy-policy-update');assert.equal(api.readiness(old).updateRequired,false);
   assert.equal(service('policy').mergePolicy(old).strategyPolicies.TREND_PULLBACK.targetR,1.25);
   const next=api.updatedPolicy(old);assert.equal(api.readiness(next).ready,true);
   for(const name of Object.keys(plans.plans))for(const [key,value] of Object.entries(old.strategyPolicies[name]))if(!plans.fields.includes(key))assert.equal(next.strategyPolicies[name][key],value);
@@ -108,7 +109,7 @@ for(const strategy of Object.keys(plans.plans))for(const side of ['LONG','SHORT'
   resetModels({Configuration:{findOne:async()=>bot},Position:{findByPk:async()=>position},Order:{create:async v=>{const order=row({id:created.length+1,...v});created.push(order);return order;},update:async()=>{}},Fill:{create:async v=>fills.push(v)}});
   const execution=new(service('execution'))(noNetwork,{add:async()=>{}},noNetwork);execution.paperTransaction=fn=>fn({LOCK:{UPDATE:'UPDATE'}});
   assert.equal(service('stop-improvement').breakEvenEligible(position,1,rules),false);
-  await execution.closePaper(position,100+sign*1.5,'PARTIAL_TAKE_PROFIT',rules.partialFraction);
+  await execution.closePaper(position,100+sign*2*rules.partialAtR,'PARTIAL_TAKE_PROFIT',rules.partialFraction);
   assert.equal(service('stop-improvement').breakEvenEligible(position,0,rules),true);assert.equal(fills.length,1);
   const exit=reason==='STOP_LOSS'?position.stopPrice:100+sign*fees.breakEvenBuffer(position);
   await execution.closePaper(position,exit,reason,1);

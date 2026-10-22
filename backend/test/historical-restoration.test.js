@@ -52,22 +52,22 @@ test('MR expires by its original cross clock and requires reset',()=>{
 test('independent configurable goals, percent sum, target ordering and BE safety',()=>{
  const p=currentPolicy(),update=service('strategy-policy-update');
  for(const name of Object.keys(p.strategyPolicies)){
- const rules=p.strategyPolicies[name];assert.deepEqual([rules.partialAtR,rules.partialFraction,rules.targetR,rules.remainingFraction],[.75,.35,1.25,.65]);
+ const rules=p.strategyPolicies[name];assert.deepEqual([rules.partialAtR,rules.partialFraction,rules.targetR,rules.remainingFraction],{TREND_PULLBACK:[.75,.35,1.25,.65],MEAN_REVERSION:[.6,.5,1.1,.5],BREAKOUT:[1,.3,1.75,.7]}[name]);
  const changed=update.updatedPolicy(p,{strategyPolicies:{[name]:{targetR:2,partialFraction:.2,remainingFraction:.8,breakEvenStopR:.1}}});assert.equal(changed.strategyPolicies[name].targetR,2);for(const other of Object.keys(p.strategyPolicies).filter(x=>x!==name))assert.deepEqual(changed.strategyPolicies[other],p.strategyPolicies[other]);assert.equal(changed.maxRiskPerTradePct,p.maxRiskPerTradePct);
  for(const bad of [{remainingFraction:.9},{targetR:.5},{breakEvenAfterPartial:false},{breakEvenStopR:1},{partialAtR:0}])assert.throws(()=>update.updatedPolicy(p,{strategyPolicies:{[name]:bad}}),{code:'INVALID_POLICY'});
  }
 });
-test('adoption previews known fixed plans but preserves custom goals without writes',()=>{
+test('adoption preserves explicitly saved goals even when they matched an older factory, without writes',()=>{
  const p=currentPolicy();p.strategyModel='DYNAMIC_INTRADAY_V1';p.algorithmContract.entryPlanConstruction='OLD';
  const prior={TREND_PULLBACK:[.4,1.75],MEAN_REVERSION:[.5,1.5],BREAKOUT:[.3,2]};for(const [k,[fraction,target]]of Object.entries(prior))Object.assign(p.strategyPolicies[k],{partialFraction:fraction,remainingFraction:1-fraction,targetR:target});
- const before=JSON.stringify(p),preview=service('strategy-policy-update').configuration(p);assert.equal(JSON.stringify(p),before);assert.equal(preview.strategyPolicies.BREAKOUT.targetR,1.25);
+ const before=JSON.stringify(p),preview=service('strategy-policy-update').configuration(p);assert.equal(JSON.stringify(p),before);assert.equal(preview.strategyPolicies.BREAKOUT.targetR,2);
  Object.assign(p.strategyPolicies.BREAKOUT,{targetR:3,partialFraction:.25,remainingFraction:.75});assert.equal(service('strategy-policy-update').configuration(p).strategyPolicies.BREAKOUT.targetR,3);
 });
 for(const mode of ['PAPER','LIVE'])test(mode+' explicit STOPPED strategy save persists with no financial reset; old position snapshot remains unchanged',async()=>{
  const policy=currentPolicy(),snapshot=structuredClone(policy),bot=row({mode,state:'STOPPED',revision:4,policy}),engine={execution:{},strategies:{contexts:new Map(),invalidate(){}},opportunities:new Map()};
  resetModels({sequelize:{transaction:fn=>fn({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>bot},Order:{findAll:async()=>[]},Position:{count:async()=>0},Event:{create:async()=>{}}});
  await service('strategy-policy-update').updateStrategies(engine,{mode,revision:4,confirmation:'UPDATE STRATEGIES',policy:{strategyPolicies:{BREAKOUT:{targetR:2}}}});
- assert.equal(bot.policy.strategyPolicies.BREAKOUT.targetR,2);assert.equal(snapshot.strategyPolicies.BREAKOUT.targetR,1.25);assert.equal(bot.revision,5);assert.equal(bot.policy.allocatedCapital,policy.allocatedCapital);
+ assert.equal(bot.policy.strategyPolicies.BREAKOUT.targetR,2);assert.equal(snapshot.strategyPolicies.BREAKOUT.targetR,1.75);assert.equal(bot.revision,5);assert.equal(bot.policy.allocatedCapital,policy.allocatedCapital);
 });
 test('BE disabled and before-confirmation never eligible; enabled stop R includes current costs',()=>{
  const p=currentPolicy(),rules=p.strategyPolicies.TREND_PULLBACK,pos={strategy:'TREND_PULLBACK',side:'LONG',entryPrice:100,stopPrice:98,quantity:10,remainingQuantity:6.5,entryFee:.6,policySnapshot:p};
@@ -94,7 +94,7 @@ test('PAPER retries and restores the old stop on definitive creation failures; c
 test('partial quantization, residual and configured target are shared by PAPER/LIVE and use initial R',()=>{
  const p=currentPolicy(),lot={tick:'.01',step:'0.1',filters:[{filterType:'LOT_SIZE',stepSize:'0.1',minQty:'.1',maxQty:'1000'}]},order=service('live-orders');
  const reduction=order.strategyPartialQuantity({quantity:10,remainingQuantity:10,exchangeSnapshot:lot},.35);assert.equal(reduction.quantity,3.5);assert.equal(reduction.remainingQuantity,6.5);
- for(const direction of ['LONG','SHORT'])assert.equal(order.initialTarget(100,direction==='LONG'?98:102,direction,p,'BREAKOUT',lot),direction==='LONG'?102.5:97.5);
+ for(const direction of ['LONG','SHORT'])assert.equal(order.initialTarget(100,direction==='LONG'?98:102,direction,p,'BREAKOUT',lot),direction==='LONG'?103.5:96.5);
 });
 
 for(const mode of ['PAPER','LIVE'])test(mode+' opening path clones the effective policy snapshot before later configuration edits',async()=>{

@@ -1,7 +1,12 @@
 // Defaults for new/adopted strategies. Existing positions keep their snapshots.
+// Initial experimental profiles, not fitted to historical PAPER results.
 const common={partialAtR:.75,partialFraction:.35,remainingFraction:.65,targetR:1.25,breakEvenEnabled:true,breakEvenAtR:.75,breakEvenStopR:0,breakEvenAfterPartial:true,trailingAtR:0,strictHoldingLimit:true,timeStopEnabled:true,maxHoldingMinutes:180};
-const plans=Object.freeze(Object.fromEntries(['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'].map(name=>[name,Object.freeze({...common})])));
-const fields=Object.freeze(Object.keys(common));
+const plans=Object.freeze({
+ TREND_PULLBACK:Object.freeze({...common}),
+ MEAN_REVERSION:Object.freeze({...common,partialAtR:.60,partialFraction:.50,remainingFraction:.50,targetR:1.10,breakEvenAtR:.60,maxHoldingMinutes:60}),
+ BREAKOUT:Object.freeze({...common,partialAtR:1,partialFraction:.30,remainingFraction:.70,targetR:1.75,breakEvenAtR:1,maxHoldingMinutes:120}),
+});
+const fields=Object.freeze(Object.keys(plans.TREND_PULLBACK));
 function issues(c={}){
  const errors=[];
  for(const k of ['partialAtR','partialFraction','remainingFraction','targetR','breakEvenAtR','breakEvenStopR'])if(typeof c[k]!=='number'||!Number.isFinite(c[k]))errors.push(k+': FINITE_NUMBER_REQUIRED');

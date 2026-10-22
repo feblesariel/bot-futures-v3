@@ -10,9 +10,9 @@ function position(strategy='TREND_PULLBACK',mode='PAPER',side='LONG'){
   partialTaken:false,openedAt:new Date(start),thesis:{entryFilledAt:new Date(start).toISOString()},
   policySnapshot:currentPolicy({strategyPolicies:{[strategy]:{timeStopEnabled:false}}}),exitState:{},highestPrice:100,lowestPrice:100});
 }
-for(const strategy of names)test(strategy+': independent enabled/180 defaults, save/reload and immutable historical snapshot',()=>{
+for(const strategy of names)test(strategy+': independent configured deadline, save/reload and immutable historical snapshot',()=>{
  const original=currentPolicy(),opened=JSON.parse(JSON.stringify(original)),before=structuredClone(original);
- for(const rules of Object.values(original.strategyPolicies)){assert.equal(rules.timeStopEnabled,true);assert.equal(rules.maxHoldingMinutes,180);}
+ for(const [name,rules] of Object.entries(original.strategyPolicies)){assert.equal(rules.timeStopEnabled,true);assert.equal(rules.maxHoldingMinutes,{TREND_PULLBACK:180,MEAN_REVERSION:60,BREAKOUT:120}[name]);}
  const saved=adapter.updatedPolicy(original,{strategyPolicies:{[strategy]:{timeStopEnabled:false,maxHoldingMinutes:240}}});
  const loaded=service('policy').mergePolicy(JSON.parse(JSON.stringify(saved)));
  assert.equal(loaded.strategyPolicies[strategy].timeStopEnabled,false);assert.equal(loaded.strategyPolicies[strategy].maxHoldingMinutes,240);
@@ -71,12 +71,13 @@ test('configured deadline has no legacy stagnation fallback; recovery follows ex
 // Actual manager dispatch with instrumented DB/transport, never a real order.
 for(const strategy of names)for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])
 test(`${strategy} ${mode} ${side}: no timed close after48h; partial, BE and hard protection still dispatch`,async()=>{
- const p=position(strategy,mode,side),sign=side==='LONG'?1:-1,now=start+48*3600000,calls=[];
+ const p=position(strategy,mode,side),sign=side==='LONG'?1:-1,now=start+48*3600000,calls=[],rules=p.policySnapshot.strategyPolicies[strategy];
+ p.targetPrice=100+sign*2*rules.targetR;
  resetModels({Configuration:{findOne:async()=>({mode})},Position:{findAll:async()=>[p],findByPk:async()=>p}});
  const execution={
-  closePaper:async(_p,_price,reason,fraction)=>{calls.push({reason,fraction});if(reason==='PARTIAL_TAKE_PROFIT'){p.partialTaken=true;p.remainingQuantity=6.5;}return true;},
+  closePaper:async(_p,_price,reason,fraction)=>{calls.push({reason,fraction});if(reason==='PARTIAL_TAKE_PROFIT'){p.partialTaken=true;p.remainingQuantity=10*(1-fraction);}return true;},
   closeLive:async(_p,reason)=>{calls.push({reason});return true;},
-  closeLiveFraction:async(_p,fraction,reason)=>{calls.push({reason,fraction});p.partialTaken=true;p.remainingQuantity=6.5;},
+  closeLiveFraction:async(_p,fraction,reason)=>{calls.push({reason,fraction});p.partialTaken=true;p.remainingQuantity=10*(1-fraction);},
   replaceLiveStop:async(_p,price,reason)=>{calls.push({reason});p.currentStop=price;p.exitState.breakEven={applied:true};}};
  const manager=new Exit(execution,{add:async()=>{}});
  manager.flush=async()=>{};manager.recoveryGate=async()=>false;manager.applyFunding=async p=>p;
@@ -89,8 +90,8 @@ test(`${strategy} ${mode} ${side}: no timed close after48h; partial, BE and hard
   await manager.onPrice(p.symbol,p.stopPrice,now+1);assert.equal(calls.at(-1).reason,'STOP_LOSS');
   calls.length=0;manager.markObservation=()=>null;
  }
- await manager.onPrice(p.symbol,100+sign*1.5,now+1);
- assert.equal(calls[0].reason,'PARTIAL_TAKE_PROFIT');assert.equal(calls[0].fraction,.35);
+ await manager.onPrice(p.symbol,100+sign*(2*rules.partialAtR+.01),now+1);
+ assert.equal(calls[0].reason,'PARTIAL_TAKE_PROFIT');assert.equal(calls[0].fraction,rules.partialFraction);
  assert.equal(calls[1].reason,'BREAK_EVEN');assert.ok(!calls.some(c=>c.reason==='TIME_STOP'));
  if(mode==='PAPER'){
   manager.markObservation=()=>({price:p.targetPrice,eventTime:now+2,receivedAt:now+2});
@@ -108,7 +109,7 @@ test('real entry adapter freezes the two configured time fields; later edits do 
  const op={symbol:'TESTUSDT',strategy:'BREAKOUT',direction:'LONG',entryReference:100,stopPrice:98,invalidationPrice:98,
   referenceTarget:102.5,targetCandidates:[102.5],funding:0,spreadPct:.01,volatility:1,featuresSnapshot:{},
   localSetup:{model:service('scalping').MODEL,strategyRevision:policy.strategyRevision}};
- await execution.open(op,{quantity:10,notional:1000,margin:500,leverage:2,riskUsd:20},policy,'PAPER',{tick:'.01',step:'.1'});
+ await execution.open(op,{quantity:10,notional:1000,margin:500,leverage:2,riskUsd:20},policy,'PAPER',{tick:'0.01',step:'0.1'});
  policy.strategyPolicies.BREAKOUT.timeStopEnabled=true;policy.strategyPolicies.BREAKOUT.maxHoldingMinutes=5;
  const restored=JSON.parse(JSON.stringify(captured));
  assert.equal(restored.policySnapshot.strategyPolicies.BREAKOUT.timeStopEnabled,false);

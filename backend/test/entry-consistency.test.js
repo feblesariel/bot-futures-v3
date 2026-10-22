@@ -23,7 +23,7 @@ for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])for(const 
  const entry=economic.evidence.expectedEntryPrice;
  assert.equal(economic.evidence.targetPrice,service('live-orders').initialTarget(entry,op.stopPrice,side,p,strategy,exchange,op.referenceTarget));
  assert.equal(result.expectedRR,5);assert.equal(result.referenceTarget,op.referenceTarget);
- assert.ok(result.scoreEconomics.netTargetR<1.25);assert.equal(JSON.stringify(p),before);assert.equal(p.minScore,70);
+ assert.ok(result.scoreEconomics.netTargetR<result.scoreEconomics.grossPlanR);assert.equal(JSON.stringify(p),before);assert.equal(p.minScore,70);
  const replay=score(result.scoreSnapshot.input,{...result.scoreSnapshot.options,captureSnapshot:false});assert.equal(replay.score,result.score);
  const changed=currentPolicy({strategyPolicies:{[strategy]:{targetR:2,partialFraction:.2,remainingFraction:.8}}});
  const alternate=score(op,{policy:changed,mode,economicContext:context});assert.notEqual(alternate.scoreEconomics.netTargetR,result.scoreEconomics.netTargetR);
@@ -51,7 +51,7 @@ test('MR structural target constraint and lot-rounded partial use the existing e
  assert.equal(economic.accepted,true);assert.equal(economic.evidence.targetPrice,101.9);
  const scored=score(op,{policy:p,mode:'PAPER',economicContext:context});
  assert.equal(scored.scoreEconomics.targetPrice,101.9);assert.equal(scored.scoreEconomics.netTargetR,economic.evidence.expectedNetTargetR);
- assert.notEqual(scored.scoreEconomics.partialFraction,.35);assert.equal(scored.expectedRR,5);
+ assert.notEqual(scored.scoreEconomics.partialFraction,.50);assert.equal(scored.expectedRR,5);
 });
 function mr(side,extreme,trail){
  const p=currentPolicy(),e=new StrategyEngine(),f=frames(side),regime={name:'RANGE',confidence:65};

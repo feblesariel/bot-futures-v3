@@ -11,7 +11,7 @@ test('effective MR fields match the requested RSI75/25 and trails5/8/10',()=>{
   assert.deepEqual([c.overbought,c.oversold,c.trailMin,c.trailMed,c.trailMax],[75,25,5,8,10]);
   assert.deepEqual([c.longMediumThreshold,c.longExtremeThreshold,c.shortMediumThreshold,c.shortExtremeThreshold],[20,15,80,85]);
   assert.equal(c.dynamicEnabled,true);
-  assert.deepEqual([c.partialAtR,c.partialFraction,c.targetR,c.maxHoldingMinutes,c.breakEvenAfterPartial,c.trailingAtR],[.75,.5,1.5,180,true,0]);
+  assert.deepEqual([c.partialAtR,c.partialFraction,c.targetR,c.maxHoldingMinutes,c.breakEvenAfterPartial,c.trailingAtR],[.60,.5,1.10,60,true,0]);
 });
 for(const side of ['LONG','SHORT'])for(const [longExtreme,trail] of [[24,5],[20.01,5],[20,8],[15.01,8],[15,10],[6.08,10]]){
   test(`${side}: actual extreme ${side==='LONG'?longExtreme:100-longExtreme} selects trail ${trail} once`,()=>{
