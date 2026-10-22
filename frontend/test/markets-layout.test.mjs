@@ -48,8 +48,11 @@ test('Markets retains four truthful cards and contracts without a technical pane
     await until('document.querySelectorAll(".markets-table tbody tr").length===2');
     assert.deepEqual(await values(),['524','192','192','150']);
     assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .metric')[3].querySelector('small').textContent`),'4 conexiones WS');
-    assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .data-timestamp').length`),0);
-    assert.ok(await evaluate(`document.querySelector('.page-header .markets-scan-time').textContent.includes('Último escaneo')`));
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.markets-metrics .metric>small')].slice(0,2).map(e=>e.textContent)`),['Contratos disponibles','Cumplen los filtros']);
+    assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .metric')[2].querySelector('small>span').textContent`),'Último escaneo');
+    assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .data-timestamp').length`),1);
+    assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .metric')[2].querySelector('time').dateTime`),scanAt);
+    assert.equal(await evaluate(`document.querySelectorAll('.page-header .data-timestamp,.page-header .markets-scan-time').length`),0,'last scan appears once inside Analizados');
     assert.equal(await evaluate(`document.querySelector('.markets-metrics').textContent.includes('Volatilidad')`),false);
     assert.deepEqual(await evaluate(`[...document.querySelector('.workspace-data').children].map(e=>e.classList.contains('page-header')?'header':e.classList.contains('markets-metrics')?'metrics':e.querySelector('h2')?.textContent)`),['header','metrics','Contratos']);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.markets-metrics .metric>span')].map(e=>e.textContent)`),['Universo','Elegibles','Analizados','Seguimiento']);

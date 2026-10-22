@@ -563,10 +563,9 @@ details > summary::-webkit-details-marker {
 .watch-volatility {
   display: block;
 }
-.metrics.four.markets-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+.metrics.four.markets-metrics{grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:1fr}
 .markets-metrics .metric{display:grid;grid-template-rows:auto auto minmax(34px,auto);align-content:start}
 .markets-metrics .metric>small{display:flex;flex-direction:column;gap:3px;line-height:1.4;align-self:start}
-.markets-scan-time{color:var(--muted);font-size:11px;line-height:1.5;display:flex;flex-direction:column}
 @media(max-width:900px){
   .metrics.four.markets-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
 }

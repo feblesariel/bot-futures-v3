@@ -373,7 +373,6 @@ export function Markets() {
         title="Mercados"
         description="Universo de contratos y condiciones observadas en el último escaneo."
       >
-        <span className="markets-scan-time">Último escaneo <DataTimestamp timestamp={r.data?.last} source="Último escaneo completado" compact /></span>
         <Button variant="ghost" loading={busy} onClick={scan}>
           Actualizar
         </Button>
@@ -382,14 +381,17 @@ export function Markets() {
         <MetricCard
           label="Universo"
           value={r.data?.counters?.universe ?? "—"}
+          sub="Contratos disponibles"
         />
         <MetricCard
           label="Elegibles"
           value={r.data?.counters?.eligible ?? "—"}
+          sub="Cumplen los filtros"
         />
         <MetricCard
           label="Analizados"
           value={r.data?.counters?.analyzed ?? "—"}
+          sub={<><span>Último escaneo</span><DataTimestamp timestamp={r.data?.last} source="Último escaneo completado" compact /></>}
         />
         <MetricCard label="Seguimiento" value={coverage?.fresh ?? "—"}
           sub={connectionCount===null?'Conexiones WS no disponibles':`${connectionCount} ${connectionCount===1?'conexión':'conexiones'} WS`} />
