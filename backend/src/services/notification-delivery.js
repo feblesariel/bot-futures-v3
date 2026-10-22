@@ -109,7 +109,7 @@ class NotificationDelivery {
         text: waiting.has(status) ? m.text : null } }, { transaction });
       return latest;
     });
-    this.logger?.info?.({ type: 'TELEGRAM_ATTEMPT', eventId: saved.id, category: saved.metadata.category,
+    this.logger?.[['SENT','DISABLED'].includes(saved.metadata.status)?'debug':'warn']?.({ type: 'TELEGRAM_ATTEMPT', eventId: saved.id, category: saved.metadata.category,
       attempt: saved.metadata.attemptCount, status: saved.metadata.status, httpStatus, errorCode });
     return this.result(saved, { ok: saved.metadata.status === 'SENT', disabled: result.disabled });
   }

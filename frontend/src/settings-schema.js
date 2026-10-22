@@ -11,9 +11,7 @@ const field = (label, description, unit, range, effect, scale = 1) => ({
 const limitEffect =
   "Aumentarlo permite más exposición; reducirlo limita las operaciones admitidas. No garantiza un mejor resultado.";
 export const futuresFields = {
-  activeScope: {...field('Alcance del seguimiento activo','Todos los elegibles reciben velas y evaluación continua. TOP N limita el seguimiento por ranking.','opción','','Las posiciones abiertas conservan sus datos y protección.'),type:'enum',options:['ALL_ELIGIBLE','TOP_N']},
-  wsDistribution: {...field('Distribución WebSocket','Automática distribuye los streams y su carga entre conexiones compartidas.','opción','','No modifica filtros ni estrategias.'),type:'enum',options:['AUTOMATIC','MANUAL']},
-  wsConnections: field('Conexiones compartidas','Total solicitado entre rutas market y public. El backend puede exigir más conexiones para respetar el máximo seguro de streams.','conexiones','2 a 16','Los recambios seguros pueden abrir una conexión adicional temporal.'),
+  activeScope: {...field('Alcance del seguimiento activo','Selección por ranking entre los candidatos elegibles, hasta el límite configurado y máximo 50.','opción','','Las posiciones abiertas conservan sus datos y protección.'),type:'enum',options:['ALL_ELIGIBLE','TOP_N']},
   allocatedCapital: field(
     "Capital asignado",
     "Autorización base, no saldo ni depósito. Con reinversión ON se amplía con ganancias netas realizadas y confirmadas. Las pérdidas reducen el capital operativo; el resto del saldo de Binance no amplía el patrimonio propio.",
@@ -99,17 +97,17 @@ export const futuresFields = {
     limitEffect,
   ),
   topN: field(
-    "Candidatos del ranking TOP N",
-    "Sólo aplica a TOP N; nunca reduce el seguimiento por debajo de N. TODOS LOS ELEGIBLES ignora este límite.",
+    "Candidatos analizados",
+    "Máximo de elegibles explorados por escaneo, sin conexiones permanentes para los candidatos.",
     "contratos",
     "1 a 2.000",
     "Más mercados amplían la búsqueda y el costo de consultas; menos la acotan.",
   ),
   watchN: field(
-    "N de seguimiento activo",
+    "Contratos en seguimiento",
     "Cantidad de contratos observados de forma continua después del ranking.",
     "contratos",
-    "1 a 2.000",
+    "1 a 50",
     "Más contratos amplían el seguimiento; menos reducen las suscripciones.",
   ),
   watchMinResidenceMinutes: field(
@@ -334,7 +332,7 @@ export function strategyValuePatch(policy,key,value){
 export const rootSections = {
   risk: ["maxRiskPerTradePct", "maxTotalOpenRiskPct", "maxOpenPositions", "maxLeverage"],
   riskAdvanced: ["maxDailyLossPct", "maxWeeklyLossPct", "maxDrawdownPct", "maxDirectionalRiskPct", "maxStrategyRiskPct", "maxCorrelatedRiskPct", "maxSymbolRiskPct", "minimumEffectiveRiskFraction", "correlationThreshold", "liquidationSafetyMultiple"],
-  scanner: ["activeScope", "wsDistribution", "wsConnections", "topN", "watchN", "minQuoteVolume", "maxSpreadPct", "maxFundingAbs", "scanMinutes", "watchMinResidenceMinutes", "symbolCooldownMinutes", "opportunityTtlMinutes"],
+  scanner: ["activeScope", "topN", "watchN", "minQuoteVolume", "maxSpreadPct", "maxFundingAbs", "scanMinutes", "watchMinResidenceMinutes", "symbolCooldownMinutes", "opportunityTtlMinutes"],
   learning: ["minScore", "minimumSampleSize", "learningWindowTrades", "learningHalfLifeDays", "dynamicScoreEnabled", "useRelativeAtr", "learningConfidenceAware"],
   paper: ["paperFeePct", "paperSlippagePct", "paperAdaptiveSlippageMaxPct"],
   live: ["liveFeeEstimatePct"],

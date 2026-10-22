@@ -110,6 +110,7 @@ class PortfolioRiskEngine {
       const key = position.strategy || 'IMPORTED';
       strategyRisk[key] = (strategyRisk[key] || 0) + positionRisk(position);
     }
+    this.lastObservation={mode,settlementAsset:policy.settlementAsset||'USDT',state:status,riskLockReason,reason,at:new Date().toISOString()};
     return {
       ...financial,
       mode,

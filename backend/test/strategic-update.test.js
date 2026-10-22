@@ -31,7 +31,7 @@ function ownershipFixture(strategy='MEAN_REVERSION', extra=[]) {
   const Engine=service('engine'),Market=service('market'),now=Date.now(),opened=[],closed=[],shadow=[];
   const records=[row({id:1,symbol:'OUTUSDT',strategy,direction:'LONG',regime:strategy==='MEAN_REVERSION'?'RANGE':'TREND_UP',status:'DETECTED',
     mode:'PAPER',settlementAsset:'USDT',detectedAt:new Date(now-30000),validUntil:new Date(now+300000),entryReference:101,stopPrice:99,targetPrice:105,
-    decisionHistory:{activeInstance:'episode-1',accountingPeriod:{generation:2}},features:{localSetup:{model:require('../src/services/scalping').MODEL,entryPlanVersion:require('../src/services/entry-window').VERSION},microEntry:{version:1,stage:'WAITING_REVERSAL',startedAt:now-30000,events:[]}}}),...extra];
+    decisionHistory:{activeInstance:'episode-1',accountingPeriod:{generation:2}},features:{localSetup:{model:require('../src/services/scalping').MODEL,strategyRevision:policy.strategyRevision,entryContract:require('../src/services/algorithm-contract').entryPlanConstruction,entryPlanVersion:require('../src/services/entry-window').VERSION},microEntry:{version:1,stage:'WAITING_REVERSAL',startedAt:now-30000,events:[]}}}),...extra];
   const positions=[],bot={mode:'PAPER',settlementAsset:'USDT',state:'RUNNING',paperGeneration:2,accountingPeriod:{generation:2,startedAt:new Date(now-60000)},policy};
   resetModels({Opportunity:{findAll:async q=>{
     assert.equal(q.where.mode,'PAPER');assert.equal(q.where.settlementAsset,'USDT');
@@ -46,14 +46,14 @@ function ownershipFixture(strategy='MEAN_REVERSION', extra=[]) {
   const settle=async()=>{if(e.marketSubscriptionSync)await e.marketSubscriptionSync;};
   return {e,m,records,positions,bot,opened,closed,shadow,watch,settle};
 }
-for(const strategy of ['MEAN_REVERSION','TREND_PULLBACK','BREAKOUT'])test(`${strategy}: active episode outside Watch keeps the same 5m/1m/shadow subscription`,async()=>{
+for(const strategy of ['MEAN_REVERSION','TREND_PULLBACK','BREAKOUT'])test(`${strategy}: active episode outside Watch releases strategic streams without deleting its evidence`,async()=>{
   const x=ownershipFixture(strategy);try{
-    await x.watch();const candle=x.m.streams.get('OUTUSDT'),microSocket=x.m.micro.sockets.get('OUTUSDT');
+    await x.watch();
     x.e.watchRows=x.e.watchRows.filter(r=>r.symbol!=='OUTUSDT').concat({symbol:'REPLACEMENTUSDT'});await x.watch();await x.watch();
     assert.equal(x.e.watchRows.length,25);assert.equal(x.e.watchRows.some(r=>r.symbol==='OUTUSDT'),false);
-    assert.equal(x.m.streams.get('OUTUSDT'),candle);assert.equal(x.m.micro.sockets.get('OUTUSDT'),microSocket);
+    assert.equal(x.m.streams.has('OUTUSDT'),false);assert.equal(x.m.micro.sockets.has('OUTUSDT'),false);assert.equal(x.records[0].status,'DETECTED');
     assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='5m').length,1);assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='1m').length,1);
-    assert.ok(x.shadow.at(-1).includes('OUTUSDT'));assert.equal(x.closed.filter(([s])=>s==='OUTUSDT').length,0);
+    assert.equal(x.shadow.at(-1).includes('OUTUSDT'),false);assert.equal(x.closed.filter(([s])=>s==='OUTUSDT').length,2);
   }finally{x.m.stop();}
 });
 for(const status of ['EXPIRED','INVALIDATED','REJECTED_LOW_RR','CANCELED'])test(`ownership ${status}: terminal episode releases 5m/1m only after the last owner leaves`,async()=>{
@@ -76,31 +76,31 @@ for(const status of ['PENDING_ENTRY','OPEN_UNPROTECTED','CLOSING','RECONCILING',
     x.positions[0].status='CLOSED';x.positions.length=0;x.e.requestMarketSubscriptionSync();await x.settle();assert.equal(x.m.streams.has('OUTUSDT'),false);
   }finally{x.m.stop();}
 });
-test('two active episodes of one symbol and Watch membership retain independent ownership',async()=>{
+test('active episodes do not extend Watch; returning to Watch reopens current data',async()=>{
   const second=row({id:2,symbol:'OUTUSDT',status:'READY'}),x=ownershipFixture('BREAKOUT',[second]);try{
-    await x.watch();x.e.watchRows=[];await x.e.updateOpportunityRecord(x.records[0],()=>({status:'INVALIDATED'}));await x.settle();assert.ok(x.m.streams.has('OUTUSDT'));
+    await x.watch();x.e.watchRows=[];await x.e.updateOpportunityRecord(x.records[0],()=>({status:'INVALIDATED'}));await x.settle();assert.equal(x.m.streams.has('OUTUSDT'),false);
     x.e.watchRows=[{symbol:'OUTUSDT'}];await x.e.updateOpportunityRecord(second,()=>({status:'EXPIRED'}));await x.settle();assert.ok(x.m.streams.has('OUTUSDT'));
     x.e.watchRows=[];x.e.requestMarketSubscriptionSync();await x.settle();assert.equal(x.m.streams.has('OUTUSDT'),false);
-    assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='5m').length,1);
+    assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='5m').length,2);
   }finally{x.m.stop();}
 });
-test('restart desired set restores active DB episodes outside Watch and rearms their micro evidence',async()=>{
-  const x=ownershipFixture();try{x.e.watchRows=[];await x.watch();assert.deepEqual([...x.m.desiredSymbols],['OUTUSDT']);
+test('restart restores episode identity but requires current micro observations on return to Watch',async()=>{
+  const x=ownershipFixture();try{x.e.watchRows=[];await x.watch();assert.deepEqual([...x.m.desiredSymbols],[]);x.e.watchRows=[{symbol:'OUTUSDT'}];await x.watch();
     await x.e.restoreStrategyEpisodes('OUTUSDT',x.bot);const restored=x.e.strategies.alphaPending.get('OUTUSDT:MEAN_REVERSION').raw;
-    assert.equal(restored.id,'episode-1');assert.equal(restored.microEntry.ready,false);assert.ok(restored.microEntry.rearmAt);
+    assert.equal(restored.id,'episode-1');assert.equal(x.m.micro.snapshot('OUTUSDT').microCurrent,null);assert.equal(restored.featuresSnapshot.microEntry.stage,'WAITING_REVERSAL');
     assert.equal(x.m.micro.sockets.has('OUTUSDT'),true);
   }finally{x.m.stop();}
 });
-test('initialize actually subscribes an active episode with no Watch and no open positions',async()=>{
+test('initialize does not subscribe strategic episodes while stopped with no Watch or positions',async()=>{
   const x=ownershipFixture('BREAKOUT');x.bot.state='STOPPED';x.e.watchRows=[];
-  Object.assign(x.e,{restoreCooldowns:async()=>{},execution:{recoverPaperPending:async()=>{}},exits:{restorePaper:()=>{}},events:{add:async()=>{}},binance:{ensureExchangeInfo:async()=>{}}});
-  try{await x.e.initialize();assert.deepEqual([...x.m.desiredSymbols],['OUTUSDT']);assert.ok(x.m.micro.sockets.has('OUTUSDT'));assert.equal(x.bot.state,'STOPPED');}
+  Object.assign(x.e,{restoreDatabasePersistence:async()=>false,restoreCooldowns:async()=>{},execution:{recoverPaperPending:async()=>{}},exits:{restorePaper:()=>{}},events:{add:async()=>{}},binance:{ensureExchangeInfo:async()=>{}}});
+  try{await x.e.initialize();assert.deepEqual([...x.m.desiredSymbols],[]);assert.equal(x.m.micro.sockets.has('OUTUSDT'),false);assert.equal(x.bot.state,'STOPPED');}
   finally{clearInterval(x.e.reconcileTimer);x.m.stop();}
 });
-test('scheduled recycle includes active Opportunity ownership without changing Watch membership',async()=>{
+test('scheduled recycle does not reopen an old strategic episode outside Watch',async()=>{
   const x=ownershipFixture('BREAKOUT');try{await x.watch();x.e.watchRows=[];await x.watch();await x.m.reconnect('SCHEDULED');
-    assert.equal(x.e.watchRows.length,0);assert.deepEqual([...x.m.desiredSymbols],['OUTUSDT']);assert.ok(x.m.streams.has('OUTUSDT'));assert.ok(x.m.micro.sockets.has('OUTUSDT'));
-    assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='5m').length,2);assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='1m').length,1);
+    assert.equal(x.e.watchRows.length,0);assert.deepEqual([...x.m.desiredSymbols],[]);assert.equal(x.m.streams.has('OUTUSDT'),false);assert.equal(x.m.micro.sockets.has('OUTUSDT'),false);
+    assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='5m').length,1);assert.equal(x.opened.filter(([s,f])=>s==='OUTUSDT'&&f==='1m').length,1);
   }finally{x.m.stop();}
 });
 

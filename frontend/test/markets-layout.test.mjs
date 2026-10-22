@@ -47,7 +47,7 @@ test('Markets retains four truthful cards and contracts without a technical pane
     const values=()=>evaluate(`[...document.querySelectorAll('.markets-metrics .metric>strong')].map(e=>e.textContent)`);
     await until('document.querySelectorAll(".markets-table tbody tr").length===2');
     assert.deepEqual(await values(),['524','192','192','150']);
-    assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .metric')[3].querySelector('small').textContent`),'4 conexiones WS');
+    assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .metric')[3].querySelector('small').textContent`),'4 conexiones WS individuales');
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.markets-metrics .metric>small')].slice(0,2).map(e=>e.textContent)`),['Contratos disponibles','Cumplen los filtros']);
     assert.equal(await evaluate(`(()=>{const caption=document.querySelector('.market-scan-caption');return caption.textContent==='Último escaneo: '+caption.querySelector('time').textContent;})()`),true);
     assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .data-timestamp').length`),1);
@@ -78,7 +78,7 @@ test('Markets retains four truthful cards and contracts without a technical pane
     await evaluate(`(()=>{const e=document.querySelector('[aria-label="Buscar contrato"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'ETH');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     await until('document.querySelectorAll(".markets-table tbody tr").length===1');assert.ok(await evaluate(`document.querySelector('.markets-table').textContent.includes('ETHUSDT')`));
     await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent==='Actualizar').click()`);await until('!document.querySelector(".page-header button").disabled');assert.equal(refreshes,1);
-    for(const [next,expected,ws]of [['rotating','144','3 conexiones WS'],['zero','0','0 conexiones WS'],['missing','—','4 conexiones WS'],['missing-ws','150','Conexiones WS no disponibles'],['technical-stale','72','2 conexiones WS'],['technical-error','64','2 conexiones WS'],['stale','—','Conexiones WS no disponibles']]){
+    for(const [next,expected,ws]of [['rotating','144','3 conexiones WS individuales'],['zero','0','0 conexiones WS individuales'],['missing','—','4 conexiones WS individuales'],['missing-ws','150','Conexiones WS no disponibles'],['technical-stale','72','2 conexiones WS individuales'],['technical-error','64','2 conexiones WS individuales'],['stale','—','Conexiones WS no disponibles']]){
       scenario=next;await evaluate('window.__refresh()');await until(`document.querySelectorAll('.markets-metrics .metric>strong')[3]?.textContent===${JSON.stringify(expected)}&&document.querySelectorAll('.markets-metrics .metric')[3].querySelector('small').textContent===${JSON.stringify(ws)}`);
       assert.deepEqual((await values()).slice(0,3),['524','192','192']);
     }

@@ -104,7 +104,8 @@ class OperationalNotifications {
         const position=await db.Position.findOne({where:{mode:bot.mode,symbol:meta.symbol,managedByBot:true,status:'OPEN_PROTECTED'}});
         await this.incident(`market:${bot.mode}:${bot.settlementAsset}:${meta.symbol}`,{mode:bot.mode,settlementAsset:bot.settlementAsset,symbol:meta.symbol,market:true,
           reason:'MARKET_WS_STALE',globalHealthy:this.normalOperation(bot),globalBlocked:this.engine.market.snapshot?.().globalBlocked===true,
-          protectionsConfirmed:position?.status==='OPEN_PROTECTED'&&position?.thesis?.executionState?.protectionsConfirmed===true},{recovered});
+          protectionsConfirmed:position?.status==='OPEN_PROTECTED'&&position?.thesis?.executionState?.protectionsConfirmed===true},
+          {recovered,delayMs:position?this.incidentDelayMs:Math.max(60000,this.incidentDelayMs)});
         return;
       }
       if(recovered&&!this.allWatchedFresh())return;
@@ -319,7 +320,7 @@ class OperationalNotifications {
     }
     if(candidates.length)this.closeRecoveryCursor=Math.max(this.closeRecoveryCursor,...candidates.map(p=>Number(p.id)));
   }
-  async incident(key,data,{recovered=false,immediate=false,type='DEGRADED'}={}) {
+  async incident(key,data,{recovered=false,immediate=false,type='DEGRADED',delayMs=this.incidentDelayMs}={}) {
     const record=await db.sequelize.transaction(async transaction=>{
       await db.Configuration.findOne({where:{singletonKey:1},transaction,lock:transaction.LOCK.UPDATE});
       let previous=await require('./latest-record')(db.Event,{type:'TELEGRAM_INCIDENT',[Op.and]:keyed(key)},{transaction});
@@ -345,7 +346,7 @@ class OperationalNotifications {
       }
       const cooldown=!immediate && previous && this.now()-Date.parse(previous.metadata.recoveredAt)<this.incidentCooldownMs;
       return db.Event.create({mode:data.mode,type:'TELEGRAM_INCIDENT',level:'INFO',message:'Incidente de notificación registrado.',metadata:{key,state:'OPEN',data,type,
-        startedAt:new Date(this.now()).toISOString(),dueAt:new Date(this.now()+(immediate?0:this.incidentDelayMs)).toISOString(),notified:false,suppressed:Boolean(cooldown)}},{transaction});
+        startedAt:new Date(this.now()).toISOString(),dueAt:new Date(this.now()+(immediate?0:delayMs)).toISOString(),notified:false,suppressed:Boolean(cooldown)}},{transaction});
     });
     if (record) {
       if(record.metadata.state==='CLOSED'&&!record.metadata.recoveryPending)await this.delivery.cancel(`incident:${record.id}:open`);
@@ -387,6 +388,7 @@ class OperationalNotifications {
     for(const record of records) {
       const m=record.metadata;
       if (m.data.settlementAsset!==bot.settlementAsset || m.type==='RISK_LOCK') continue;
+      if(m.data.protectionMark&&!this.engine.exits?.markObservation?.(m.data.symbol))continue;
       if (m.data.market && (m.data.sharedMarket?!this.allWatchedFresh():m.data.symbol?!this.engine.market.fresh(m.data.symbol):!this.engine.marketReady())) continue;
       await this.incident(m.key,{...m.data,normalOperation:this.normalOperation(bot)},{recovered:true});
     }
@@ -403,6 +405,23 @@ class OperationalNotifications {
       ['NORMAL','REDUCED_RISK'].includes(risk.state));
   }
   observeRisk(bot,risk) { return this.enqueue(()=>this.riskTransition(bot,risk)); }
+  async observeMarkCoverage(bot){
+    const exits=this.engine.exits;if(!exits?.observedPositions||!exits.markObservation)return;
+    this.markCoverageEpisodes ||= new Map();const active=new Set(),now=this.now();
+    for(const {position:p} of exits.observedPositions.values()){
+      if(p.status==='CLOSED'||p.mode!==bot.mode||(p.settlementAsset||'USDT')!==bot.settlementAsset)continue;
+      const key=`protection-mark:${p.mode}:${bot.settlementAsset}:${p.symbol}`;
+      if(exits.markObservation(p.symbol))continue;active.add(key);
+      let episode=this.markCoverageEpisodes.get(key);
+      if(!episode){episode={since:now,reported:false,data:{mode:p.mode,settlementAsset:bot.settlementAsset,symbol:p.symbol,
+        protectionMark:true,reason:'MARK_PRICE_UNAVAILABLE',state:bot.state}};this.markCoverageEpisodes.set(key,episode);}
+      if(!episode.reported&&now-episode.since>=this.incidentDelayMs){await this.incident(key,episode.data,{immediate:true,type:'CRITICAL'});episode.reported=true;}
+    }
+    for(const [key,episode] of this.markCoverageEpisodes)if(!active.has(key)){
+      if(episode.reported)await this.incident(key,{...episode.data,normalOperation:this.normalOperation(bot)},{recovered:true});
+      this.markCoverageEpisodes.delete(key);
+    }
+  }
   async riskTransition(bot,risk) {
     // Keep the canonical observation for incident recovery copy. Ordinary risk
     // and capacity changes are intentionally silent; financial risk is untouched.
@@ -412,6 +431,7 @@ class OperationalNotifications {
     // Persisted data only: never REST calls, orders or accounting mutations.
     if(this.observing&&!this.initialized)await this.initializeObserver();
     const since=this.sweepSince,next=this.now(),bot=await this.engine.config();
+    await this.observeMarkCoverage(bot);
     await this.delivery.drain();
     await this.recoverCloses(bot);
     await this.recoverLifecycle(bot);

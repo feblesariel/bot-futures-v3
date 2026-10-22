@@ -23,7 +23,7 @@ class ExitManager {
     this.durableObservations = new Map();
     this.pendingBreakEven=new Map();
     this.execution.onPartialConfirmed=position=>this.requestBreakEven(position);
-    this.marks=new Map();this.markStreams=new Map();this.markRetries=new Map();this.markQueues=new Map();
+    this.marks=new Map();this.markStreams=new Map();this.markRetries=new Map();this.markQueues=new Map();this.markFailures=new Map();this.markStarted=new Map();
     this.watchMark=options.watchMark;this.contractPrice=options.contractPrice;
     this.paperRecovery = new (require('./paper-recovery').PaperRecovery)(options.readCandles,options.readMarkCandles);
   }
@@ -49,20 +49,26 @@ class ExitManager {
     if(!this.markProbe){
       this.markProbe=setInterval(()=>{
         const now=Date.now(),timeout=require('../config').staleMs;
-        for(const close of this.markStreams.values())close.probe?.(now,timeout);
+        for(const [symbol,close] of this.markStreams){
+          close.probe?.(now,timeout);
+          if(now-(this.marks.get(symbol)?.receivedAt||this.markStarted.get(symbol)||now)>timeout&&!this.markObservation(symbol,now))
+            this.markStreamFailure(symbol,{code:'WS_MARK_PRICE_STALE'});
+        }
       },5000);this.markProbe.unref?.();
     }
-    const close=this.watchMark(symbol,mark=>this.onMarkPrice(symbol,mark),error=>{
-      const shared=this.markStreams.get(symbol)?.diagnostics?.().shared===true;
-      if(!shared){this.markStreams.get(symbol)?.();this.markStreams.delete(symbol);}this.marks.delete(symbol);
+    this.markStarted.set(symbol,Date.now());
+    try{const close=this.watchMark(symbol,mark=>this.onMarkPrice(symbol,mark),error=>this.markStreamFailure(symbol,error));this.markStreams.set(symbol,close);}
+    catch(error){this.markStreamFailure(symbol,error);}
+  }
+  markStreamFailure(symbol,error){
+      this.markStreams.get(symbol)?.();this.markStreams.delete(symbol);this.marks.delete(symbol);
       if(this.markRetries.has(symbol))return;
       Promise.resolve(this.events.add?.('MARK_PRICE_STREAM_RECONNECT',`${symbol}: reconectando observación pública MARK_PRICE.`,'WARN',
         {symbol,code:error?.code||'WS_ERROR',fillsInferred:false})).catch(()=>{});
-      if(shared)return; // Keep protection ownership; the manager reconnects this group.
       const timer=setTimeout(()=>{this.markRetries.delete(symbol);
         if([...this.observedPositions.values()].some(p=>p.position.symbol===symbol&&p.position.status!=='CLOSED'))this.ensureMarkStream(symbol);
-      },2000);timer.unref?.();this.markRetries.set(symbol,timer);
-    });this.markStreams.set(symbol,close);
+      },Math.min(30000,2000*2**Math.min(this.markFailures.get(symbol)||0,4)));timer.unref?.();this.markRetries.set(symbol,timer);
+      this.markFailures.set(symbol,(this.markFailures.get(symbol)||0)+1);
   }
   requestBreakEven(position) {
     if(position.mode!=='PAPER')return;
@@ -106,18 +112,20 @@ class ExitManager {
     if([...this.observedPositions.values()].some(p=>p.position.symbol===position.symbol&&p.position.status!=='CLOSED'))return;
     this.markStreams.get(position.symbol)?.();this.markStreams.delete(position.symbol);this.marks.delete(position.symbol);
     clearTimeout(this.markRetries.get(position.symbol));this.markRetries.delete(position.symbol);
+    this.markFailures.delete(position.symbol);
+    this.markStarted.delete(position.symbol);
     if(!this.markStreams.size&&!this.markRetries.size){clearInterval(this.markProbe);this.markProbe=null;}
   }
   stopMarkStreams() {
     for(const close of this.markStreams.values())close();for(const timer of this.markRetries.values())clearTimeout(timer);
-    this.markStreams.clear();this.markRetries.clear();this.marks.clear();
+    this.markStreams.clear();this.markRetries.clear();this.marks.clear();this.markFailures.clear();this.markStarted.clear();
     clearInterval(this.markProbe);this.markProbe=null;
   }
   onMarkPrice(symbol,observation) {
     const price=Number(observation.price),eventTime=Number(observation.eventTime),receivedAt=Number(observation.receivedAt??Date.now()),now=Date.now();
     if(![price,eventTime,receivedAt].every(Number.isFinite)||price<=0||now-receivedAt>require('../config').staleMs||
       receivedAt-eventTime>require('../config').staleMs||eventTime>receivedAt+1000||receivedAt>now+1000||eventTime<=(this.marks.get(symbol)?.eventTime||0))return Promise.resolve(false);
-    const mark={price,eventTime,receivedAt,source:observation.source||'PUBLIC_MARK_PRICE_WS'};this.marks.set(symbol,mark);
+    const mark={price,eventTime,receivedAt,source:observation.source||'PUBLIC_MARK_PRICE_WS'};this.marks.set(symbol,mark);this.markFailures.delete(symbol);
     if (db.sequelize.persistenceHealth?.blocked && !db.sequelize.persistenceHealth.writeReady) return Promise.resolve(false);
     // Capture the protection actually installed when this mark arrived. A stop
     // installed later cannot be triggered retrospectively by an earlier mark.

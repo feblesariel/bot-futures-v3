@@ -9,8 +9,8 @@ const policyLimits = {
   maxLeverage: { exclusiveMinimum: 0, max: 20, integer: true },
   maxOpenPositions: { exclusiveMinimum: 0, max: 10, integer: true },
   topN: { exclusiveMinimum: 0, max: 2000, integer: true },
-  watchN: { exclusiveMinimum: 0, max: 2000, integer: true },
-  wsConnections: { min: 2, max: 16, integer: true },
+  watchN: { exclusiveMinimum: 0, max: 50, maxField:'topN', integer: true },
+  watchMinResidenceMinutes: { min: 0 },
   minQuoteVolume: { min: 5000000 },
   maxSpreadPct: { exclusiveMinimum: 0 },
   minScore: { exclusiveMinimum: 0, max: 100 },
@@ -49,7 +49,6 @@ function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
   const issues = [], issue=(field,message)=>issues.push({field,message,rule:'STRATEGIC_POLICY'});
   const scanner = require('./scanner-scope').settings(policy);
   if (!['ALL_ELIGIBLE','TOP_N'].includes(scanner.activeScope)) issue('activeScope','Seleccione TODOS LOS ELEGIBLES o TOP N.');
-  if (!['AUTOMATIC','MANUAL'].includes(scanner.wsDistribution)) issue('wsDistribution','Seleccione distribución automática o manual.');
   if(typeof policy.learningConfidenceAware!=='boolean')issue('learningConfidenceAware','Debe ser booleano.');
   if(!require('./strategy-policy-update').readiness(policy).ready)issue('strategyModel','La configuración estratégica requiere actualización explícita con STOP.');
   for(const [field,min,max]of [['marginReservePct',15,30],['positionMarginTargetPct',20,35]])if(typeof policy[field]!=='number'||!Number.isFinite(policy[field])||policy[field]<min||policy[field]>max)issue(field,'Reserva/concentración prudencial inválida.');
@@ -69,7 +68,7 @@ function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
       c.shortMediumThreshold<c.shortExtremeThreshold&&c.shortExtremeThreshold<=100))issue(name+'.rsi','Umbrales RSI desordenados o fuera de 0–100.');
   }
   for (const [field, limit] of Object.entries(policyLimits)) {
-    const raw = field === 'wsConnections' ? scanner.wsConnections : policy[field], value = Number(raw ?? 0);
+    const raw = policy[field], value = Number(raw ?? 0);
     const add = (rule, message) => issues.push({ field, value: raw ?? null, rule, allowed: { ...limit, ...(limit.maxField ? { maxFieldValue: policy[limit.maxField] } : {}) }, message: `${field}=${String(raw)}: ${message}` });
     if (field === 'allocatedCapital' && allowUnallocatedCapital && raw != null && value === 0) continue;
     if (!Number.isFinite(value)) add('FINITE_NUMBER', 'debe ser un número finito.');

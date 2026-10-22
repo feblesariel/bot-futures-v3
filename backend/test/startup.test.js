@@ -59,7 +59,7 @@ require('./helpers').runIsolatedSuites({
       };
       class Engine {
         constructor() {
-          calls.engine=this;
+          calls.engine=this;this.analysisBot=futures;this.events={};
           this.market = { snapshot: () => futures.market };
           this.binance = {snapshot:()=>({cooldownUntil:null,lastFailure:null})};
           this.closeAll = { busy: false };
@@ -123,7 +123,7 @@ require('./helpers').runIsolatedSuites({
         if (name === "pino")
           return Object.assign(() => ({ info() {}, warn() {}, error(value) {calls.lastError=value;}, fatal() {} }), { multistream() {}, destination() {} });
         if (name === './services/runtime-safety') return { ...require('../src/services/runtime-safety'), journal: () => ({ last: () => null, record() {} }) };
-        if (name === './services/operational-logging') return {resilientDestination:()=>({stream:{write(){}},status:{state:'CONFIRMED'},failed(){}}),resilientLogger:logger=>logger};
+        if (name === './services/operational-logging') return {resilientDestination:()=>({stream:{write(){}},status:{state:'CONFIRMED'},failed(){}}),resilientLogger:logger=>logger,compactConsoleStream:()=>({write(){}})};
         if (name === './services/runtime-observability') return {runtimeObservability:()=>({snapshot:()=>({memory:{rss:123},eventLoop:{p99Ms:1},databasePool:null}),close(){}})};
         if (name === './services/storage-health') return {StorageHealth:class {
           async initialize(){calls.storageInitialized=(calls.storageInitialized||0)+1;}
@@ -160,6 +160,7 @@ require('./helpers').runIsolatedSuites({
           ].includes(name)
         )
           return class {};
+        if(['./services/operational-console','./services/health-summary','./services/candle-stream'].includes(name))return require('../src/'+name.slice(2));
         if (name.startsWith("./services/")) return {};
         return require(name);
       };
@@ -185,6 +186,12 @@ require('./helpers').runIsolatedSuites({
         if (!runtime.server.listening)
           await new Promise((resolve) => runtime.server.once("listening", resolve));
         const url = `http://127.0.0.1:${runtime.server.address().port}`;
+        const originalHealthConfig=calls.engine.config,originalHealthSnapshot=calls.engine.snapshot,originalHealthDb=db.sequelize.authenticate;
+        const forbiddenHealthRead=()=>{throw Error('Compact health must read memory only');};
+        calls.engine.config=forbiddenHealthRead;calls.engine.snapshot=forbiddenHealthRead;db.sequelize.authenticate=forbiddenHealthRead;
+        try{const response=await fetch(url+'/health'),compact=await response.json();assert.equal(response.status,200);assert.equal(compact.engine,'STOPPED');assert.equal(compact.mode,'PAPER');assert.equal(compact.scanner.max,50);assert.equal(compact.market,undefined);assert.equal(compact.lastRecoveredIncident,undefined);assert.ok(JSON.stringify(compact).length<2000);}
+        finally{calls.engine.config=originalHealthConfig;calls.engine.snapshot=originalHealthSnapshot;db.sequelize.authenticate=originalHealthDb;}
+
         const login=await fetch(url+'/api/login',{method:'POST',headers:{'content-type':'application/json','x-requested-with':'TradingBotV3'},body:JSON.stringify({username:'qa@example.test',password:'qa-password'})});
         assert.equal(login.status,200);
         assert.equal((await login.json()).token,undefined);
@@ -216,7 +223,7 @@ require('./helpers').runIsolatedSuites({
         const upgraded=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:settingsPatch})});assert.equal(upgraded.status,200);const savedPolicy=(await upgraded.json()).policy;
         assert.equal(savedPolicy.policyFingerprint,policyFingerprint(savedPolicy));assert.deepEqual(mergePolicy(JSON.parse(JSON.stringify(futures.policy))),savedPolicy);
         assert.deepEqual([savedPolicy.topN,savedPolicy.watchN,savedPolicy.scanMinutes,savedPolicy.minQuoteVolume],[100,25,3,5e6]);
-        for(const patch of [{topN:101},{watchN:26},{topN:24,watchN:25}]){
+        for(const patch of [{topN:2001},{watchN:51},{topN:24,watchN:25}]){
           const rejected=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:patch})});assert.equal(rejected.status,400);
           assert.equal(futures.policy.topN,100);assert.equal(futures.policy.watchN,25);
         }
@@ -254,7 +261,7 @@ require('./helpers').runIsolatedSuites({
         const maximumResponse=await fetch(url+'/api/config',{headers});assert.equal(maximumResponse.status,200,JSON.stringify(calls.lastError));
         const maximumConfig=await maximumResponse.json();assert.equal(maximumConfig.capitalAvailability.maxAssignableCapital,97.63);
         assert.equal(maximumConfig.policy.topN,100);assert.equal(maximumConfig.policy.watchN,25);
-        assert.equal(maximumConfig.policyLimits.topN.max,100);assert.equal(maximumConfig.policyLimits.watchN.max,25);assert.equal(maximumConfig.policyLimits.watchN.maxField,'topN');
+        assert.equal(maximumConfig.policyLimits.topN.max,2000);assert.equal(maximumConfig.policyLimits.watchN.max,50);assert.equal(maximumConfig.policyLimits.watchN.maxField,'topN');
         assert.equal(maximumConfig.policyLimits.allocatedCapital.max,97.63);
         const persistedPolicy=structuredClone(futures.policy),persistedRevision=futures.revision;
         for(const [state,code] of [['NOT_REQUIRED','LIVE_RECONCILIATION_NOT_VERIFIED'],['BLOCKED','LIVE_RECONCILIATION_REQUIRED']]) {
@@ -386,7 +393,7 @@ require('./helpers').runIsolatedSuites({
         assert.equal(futures.paperInitialEquity,0);assert.equal(futures.paperBalance,0);assert.equal(futures.paperGeneration,unfundedGeneration);
         assert.equal(JSON.stringify(capitalStages),ledgersBefore);assert.equal(JSON.stringify(capitalHistory),historyBefore);
         modeSwitchPhase=false;Object.assign(futures,switchContext);calls.engine.contextBusy=false;
-        const health = await fetch(url + "/health");
+        const health = await fetch(url + "/health?detail=1");
         assert.equal(health.status, 200);
         const healthBody = await health.json();
         assert.equal(healthBody.db, 'CONNECTED');
@@ -403,7 +410,7 @@ require('./helpers').runIsolatedSuites({
         assert.equal(healthBody.binance.cooldownUntil,null);
         futures.state = 'RUNNING'; futures.systemHealth = 'DEGRADED';
         futures.decisionPersistence = { state: 'DEGRADED', incidents: [{ operation: 'OBSERVE_DETECTION', symbol: 'ETHUSDT', dbCode: 'ER_LOCK_DEADLOCK' }] };
-        const persistenceHealth = await (await fetch(url + '/health')).json();
+        const persistenceHealth = await (await fetch(url + '/health?detail=1')).json();
         assert.equal(persistenceHealth.db, 'CONNECTED');
         assert.equal(persistenceHealth.systemHealth, 'DEGRADED');
         assert.equal(persistenceHealth.decisionPersistence.incidents[0].dbCode, 'ER_LOCK_DEADLOCK');
@@ -448,7 +455,7 @@ require('./helpers').runIsolatedSuites({
       const bot={mode:'PAPER',state:'STOPPED',settlementAsset:'USDT',policy:require('./helpers').currentPolicy()};
       const engineGate=deferred(),notificationsGate=deferred();
       class Engine {
-        constructor(){controls.engine=this;this.market={snapshot:()=>({})};this.binance={snapshot:()=>({})};this.closeAll={busy:false};}
+        constructor(){controls.engine=this;this.events={};this.analysisBot=bot;this.market={snapshot:()=>({})};this.binance={snapshot:()=>({})};this.closeAll={busy:false};}
         async initialize(){}
         async config(){useDb();if(controls.configGate){controls.configEntered.resolve();await controls.configGate.promise;useDb();}return bot;}
         async snapshot(){controls.snapshotCalls++;useDb();controls.entered?.resolve();if(controls.requestGate)await controls.requestGate.promise;useDb();order.push('request done');return {ok:true};}
@@ -468,7 +475,7 @@ require('./helpers').runIsolatedSuites({
         if(name==='express')return require('express');
         if(name==='pino')return Object.assign(()=>logger,{multistream(){}});
         if(name==='./services/runtime-safety')return {...require('../src/services/runtime-safety'),journal:()=>({last:()=>null,record(){}})};
-        if(name==='./services/operational-logging')return {resilientDestination:()=>({stream:{write(){}},status:{},failed(){}}),resilientLogger:l=>l};
+        if(name==='./services/operational-logging')return {resilientDestination:()=>({stream:{write(){}},status:{},failed(){}}),resilientLogger:l=>l,compactConsoleStream:()=>({write(){}})};
         if(name==='./services/technical-observability')return require('../src/services/technical-observability');
         if(name==='./services/runtime-observability')return {runtimeObservability:()=>({snapshot:()=>({}),close:()=>order.push('metrics stopped')})};
         if(name==='./services/storage-health')return {StorageHealth:class {async initialize(){} snapshot(){return {state:'OK',blockNewEntries:false};} stop(){}}};
@@ -484,6 +491,7 @@ require('./helpers').runIsolatedSuites({
           start(){}stop(){order.push('notifications stopped');}
         };
         if(['./services/events','./services/secrets','./services/binance','./services/telegram'].includes(name))return class {};
+        if(['./services/operational-console','./services/health-summary','./services/candle-stream'].includes(name))return require('../src/'+name.slice(2));
         if(name.startsWith('./services/'))return {};
         return require(name);
       };
@@ -579,7 +587,7 @@ require('./helpers').runIsolatedSuites({
       assert.equal(configurations[0].paperBalance,0);assert.equal(configurations[0].policy.riskProfile,'BALANCED');
       assert.deepEqual(configurations[0].policy.strategyPolicies,require('../src/services/policy').factoryPolicy().strategyPolicies,'fresh db:init creates the canonical strategic defaults directly');
       assert.equal(configurations[0].policy.regimeMinTimeframeEfficiency,undefined);
-      assert.equal(configurations[0].policy.topN,100);assert.equal(configurations[0].policy.watchN,25);assert.equal(configurations[0].policy.scanMinutes,3);assert.equal(configurations[0].policy.watchMinResidenceMinutes,10);assert.equal(configurations[0].policy.minQuoteVolume,5000000);assert.equal(configurations[0].policy.allocatedCapital,0);assert.equal(configurations[0].policy.policyFingerprint,require('../src/services/policy').policyFingerprint(configurations[0].policy));
+      assert.equal(configurations[0].policy.topN,250);assert.equal(configurations[0].policy.watchN,30);assert.equal(configurations[0].policy.scanMinutes,3);assert.equal(configurations[0].policy.watchMinResidenceMinutes,10);assert.equal(configurations[0].policy.minQuoteVolume,5000000);assert.equal(configurations[0].policy.allocatedCapital,0);assert.equal(configurations[0].policy.policyFingerprint,require('../src/services/policy').policyFingerprint(configurations[0].policy));
       configurations[0].policy=require('../src/services/policy').mergePolicy({allocatedCapital:98,strategyPolicies:{TREND_PULLBACK:{minScore:61}}});await initialize(db);assert.equal(configurations[0].policy.strategyPolicies.TREND_PULLBACK.minScore,61,'db:init preserves explicitly saved settings');
       assert.equal(indexes.get('Positions').length,2);
       delete tables.get('Configurations').policy;
@@ -695,7 +703,7 @@ require('./helpers').runIsolatedSuites({
     const { summary, detail } = require('../src/services/decision-view');
     test('market counters count full universe separately from analyzed and watched contracts', () => {
       const engine={universe:{total:600,rows:Array.from({length:600},(_,i)=>({eligible:i<142}))},lastAnalyzedCount:50,watchRows:Array(10).fill({}),lastScan:new Date(),cycleId:'scan'};
-      assert.deepEqual(marketCounters(engine,3),{universe:600,eligible:142,analyzed:50,activeWatch:10,target:142,requested:10,subscribed:0,fresh:10,evaluated:0,stale:0,websocketConnections:null,coverage:'INCOMPLETE',opportunitiesInEvaluation:3,lastScan:engine.lastScan,cycleId:'scan'});
+      assert.deepEqual(marketCounters(engine,3),{universe:600,eligible:142,analyzed:50,activeWatch:10,target:30,requested:10,subscribed:0,fresh:10,evaluated:0,stale:0,websocketConnections:0,coverage:'INCOMPLETE',opportunitiesInEvaluation:3,lastScan:engine.lastScan,cycleId:'scan'});
       engine.market={streams:new Map()};
       assert.equal(marketCounters(engine).activeWatch,0);
       engine.watchRows=[{symbol:'BTCUSDT'},{symbol:'ETHUSDT'}];

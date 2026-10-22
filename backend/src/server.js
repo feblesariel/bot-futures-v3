@@ -23,13 +23,13 @@ const processStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOStr
 const logDirectory = path.resolve(__dirname, '../logs');
 const incidents = journal(logDirectory);
 const previousProcessIncident = incidents.last();
-const { resilientDestination, resilientLogger } = require('./services/operational-logging');
+const { resilientDestination, resilientLogger, compactConsoleStream } = require('./services/operational-logging');
 const logDestination = resilientDestination(path.join(logDirectory, 'backend.jsonl'));
 const runtimeMetrics = require('./services/runtime-observability').runtimeObservability();
 process.stdout.on('error',logDestination.failed);
 process.stderr.on('error',logDestination.failed);
 const logger = resilientLogger(pino({
-    level: "info",
+    level: process.env.DEBUG ? "debug" : "info",
     redact: {
       paths: [
         "*.password",
@@ -41,7 +41,7 @@ const logger = resilientLogger(pino({
       ],
       remove: true,
     },
-  }, pino.multistream([{ stream: process.stdout }, { stream: logDestination.stream }])), logDestination.failed),
+  }, pino.multistream([{ level:20, stream: compactConsoleStream() }, { level:20, stream: logDestination.stream }])), logDestination.failed),
   active = [
     "PENDING_ENTRY",
     "OPEN_UNPROTECTED",
@@ -94,6 +94,9 @@ async function main() {
   const operationalNotifications = new (require('./services/operational-notifications'))(engine, telegram);
   engine.operationalNotifications = operationalNotifications;
   operationalNotifications.start();
+  const operationalConsole=new (require('./services/operational-console'))(engine);
+  engine.operationalConsole=operationalConsole;
+  operationalConsole.start();
   let shutdownPromise, requests = 0;
   const requestTasks = new Set();
   const shuttingDownResponse = res => {
@@ -179,6 +182,11 @@ async function main() {
   app.get(
     "/health",
     wrap(async (req, res) => {
+      if(req.query.detail!=='1') {
+        const summary=require('./services/health-summary').healthSummary(engine,{leaseReady,
+          runtime:runtimeMetrics.snapshot(db.sequelize.connectionManager?.pool)});
+        return res.status(summary.db==='ERROR'?503:200).json(summary);
+      }
       const processHealth = { processStartedAt, pid: process.pid, uptimeSeconds: Math.floor(process.uptime()), previousProcessIncident, backend: 'ALIVE',
         reconciliation: engine.reconciliationStatus?.() || null,
         liveAvailability: cfg.liveEnabled ? 'ENABLED' : 'DISABLED_BY_SERVER',
@@ -503,7 +511,6 @@ async function main() {
       if (modeChanged) await engine.changeMode();
       else if (settlementChanged) await engine.changeSettlement(nextSettlement);
       engine.confirmedConfig?.(bot);
-      engine.binance.sharedStreams?.configure(policy);
       res.json({
         success: true,
         policy:bot.policy,
@@ -899,13 +906,14 @@ async function main() {
   });
   const server = app.listen(cfg.port, () =>
     console.log(
-      `${require("./services/product").PRODUCT_DISPLAY_NAME}\nWeb: http://localhost:${cfg.port}\nHealth: http://localhost:${cfg.port}/health`,
+      `Trading Bot V3\nWeb: http://localhost:${server.address().port}\nModo: ${engine.analysisBot?.mode||'UNKNOWN'} | Motor: ${engine.analysisBot?.state||'UNKNOWN'}\nActive Watch: ${engine.watchRows?.length||0} | Candidatos: ${engine.analysisBot?.policy?.topN??250}\nWebSockets: ${engine.market.snapshot().state} | Conexiones: ${require('./services/candle-stream').snapshot().connections}`,
     ),
   );
   const shutdown = (reason) => {
     if (shutdownPromise) return shutdownPromise;
     // Set the process-wide gate synchronously, before any cleanup awaits.
     cfg.shuttingDown = true;
+    operationalConsole.close();
     logger.warn({ reason }, "shutdown started");
     const watchdog = setTimeout(() => {
       const details = { reason: 'SHUTDOWN_TIMEOUT', trigger: reason, requests, requestTasks: requestTasks.size };

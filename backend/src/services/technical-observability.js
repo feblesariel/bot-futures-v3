@@ -16,8 +16,8 @@ class TechnicalObservability {
     const engine=this.engine,market=engine.market.snapshot(),bot=engine.analysisBot||{},now=Date.now(),rows=Object.values(market.symbols||{}),ages=new Distribution();
     for(const row of rows)ages.observe(row.eventAgeMs);
     const requested=engine.watchRows?.map(r=>r.symbol)||[],fresh=requested.filter(s=>market.symbols?.[s]?.fresh===true);
-    const counters=require('./market-counters').marketCounters(engine),ws=market.sharedStreams;
-    const streamsReady=!ws||ws.requestedStreams===ws.subscribedStreams;
+    const counters=require('./market-counters').marketCounters(engine),ws=market.individualStreams;
+    const streamsReady=requested.every(s=>engine.market.transport(s).subscribed!==false);
     const evaluationReady=!engine.evaluatedSymbols||counters.evaluated===requested.length;
     const runtime=this.runtime.snapshot(this.sequelize?.connectionManager?.pool);
     const storage=engine.storageHealth?.snapshot();const {path:ignored,volumePath:ignoredVolume,...safeStorage}=storage||{};
@@ -38,7 +38,7 @@ class TechnicalObservability {
       persistence:engine.dbPersistence?.snapshot()||null,retention:engine.disposableRetention?.snapshot()||null,metrics:metrics.snapshot(),storage:safeStorage,
       breakout:require('./breakout-observation').breakoutObservation.snapshot(now),
       scanner:{...counters,requested:requested.length,effective:fresh.length,staleSymbols:requested.filter(s=>!fresh.includes(s)),dataAgeMs:ages.snapshot()},
-      websocket:market.sharedStreams||null,positionMarks,market:{state:market.state,health:market.health,globalFresh:market.globalFresh,staleSymbols:market.staleSymbols},
+      websocket:market.individualStreams||null,positionMarks,market:{state:market.state,health:market.health,globalFresh:market.globalFresh,staleSymbols:market.staleSymbols},
       queues:{market:engine.tickScheduler?.snapshot()||null,publicRest:engine.binance.publicBudget?.snapshot()||null,
         observationJobs:engine.observationJobs?.size||0,opportunityWrites:engine.opportunityWrites?.size||0,pendingDecisions:engine.opportunities?.size||0,
         breakEven:engine.exits?.pendingBreakEven?.size||0,telemetry:engine.telemetry?.queue.length||0},

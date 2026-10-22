@@ -137,11 +137,19 @@ require('./helpers').runIsolatedSuites({
       const f=fixture();f.engine.market.snapshot=()=>({watched:['ACEUSDT','BTCUSDT'],globalBlocked:false,globalFresh:true});
       f.bot.state='RUNNING';f.engine.marketReady=()=>true;await f.n.riskTransition(f.bot,{state:'NORMAL',operatingCapital:97.82});
       const e={type:'MARKET_SYMBOL_STALE',mode:'LIVE',metadata:{symbol:'ACEUSDT'}};
-      await f.n.onEvent(e);assert.equal(f.sent.length,0);f.advance(10001);await f.n.sweep();
+      await f.n.onEvent(e);assert.equal(f.sent.length,0);f.advance(15001);await f.n.sweep();assert.equal(f.sent.length,0);
+      f.advance(45000);await f.n.sweep();
       assert.equal(f.sent.length,1);assert.match(f.sent[0],/desactualizados en ACEUSDT/);assert.match(f.sent[0],/bloqueadas para este contrato/);
       assert.doesNotMatch(f.sent[0],/protecciones nativas/);
       await f.n.onEvent({...e,type:'MARKET_SYMBOL_RECOVERED'});await f.n.onEvent({...e,type:'MARKET_SYMBOL_RECOVERED'});
       assert.equal(f.sent.length,2);assert.match(f.sent[1],/recuperados en ACEUSDT/);
+    });
+    test('an individual watch-only socket recovered after its first backoff sends neither alert nor recovery',async()=>{
+      const f=fixture();f.engine.market.snapshot=()=>({watched:['ACEUSDT','BTCUSDT'],globalBlocked:false,globalFresh:true});
+      const event={type:'MARKET_SYMBOL_STALE',mode:'LIVE',metadata:{symbol:'ACEUSDT'}};
+      await f.n.onEvent(event);f.advance(15001);await f.n.sweep();
+      await f.n.onEvent({...event,type:'MARKET_SYMBOL_RECOVERED'});f.advance(60000);await f.n.sweep();
+      assert.equal(f.sent.length,0);assert.equal(f.events.filter(e=>e.type==='TELEGRAM_DELIVERY').length,0);
     });
     test('presentation never claims other entries are operational while paused or blocked by canonical risk',async()=>{
       const f=fixture();f.engine.marketReady=()=>true;f.bot.state='RUNNING';

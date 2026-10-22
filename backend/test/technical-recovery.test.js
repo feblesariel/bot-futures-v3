@@ -26,8 +26,7 @@ function fixture(mode = 'PAPER', locked = true) {
     databasePersistence: () => ({ blocked: flags.dbBlocked, snapshot: () => ({ blockNewEntries: flags.dbBlocked }) }),
     market: {
       snapshot: () => ({ state: flags.globalFresh ? flags.stale.size ? 'PARTIAL' : 'CONNECTED' : 'STALE',
-        watched: symbols, globalFresh: flags.globalFresh, allSymbolsFresh: flags.globalFresh && !flags.stale.size,
-        sharedStreams: { requestedStreams: 500, subscribedStreams: flags.pendingStreams ? 499 : 500 } }),
+        watched: symbols, globalFresh: flags.globalFresh, allSymbolsFresh: flags.globalFresh && !flags.stale.size && !flags.pendingStreams }),
       fresh: s => !flags.stale.has(s), features: () => ({ '5m': {} }), timeframeFresh: () => true,
       lock: false, stop() {},
     },

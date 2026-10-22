@@ -130,6 +130,7 @@ class MarketService {
   bump(symbol){this.symbolRevision.set(symbol,(this.symbolRevision.get(symbol)||0)+1);}
   forget(symbol) {
     this.votes?.delete(symbol);this.micro.forget(symbol);this.featureCache.forget(symbol);this.closedFrames?.delete(symbol);
+    this.shadow.closeSocket?.(symbol);this.shadow.closeDepth?.(symbol);this.shadow.symbols?.delete(symbol);
     this.subscriptions.delete(symbol);this.streams.get(symbol)?.();this.streams.delete(symbol);
     for(const name of ['last','accepted','started','books','frameUpdated','eventTimes','transportErrors','dataErrors','incidents','lastIncidents','retries','featureErrors'])this[name].delete(symbol);
     for(const f of intervals)this.hydrations.delete(symbol+':'+f);
@@ -144,7 +145,7 @@ class MarketService {
     this.lock=true;this.active=true;this.desiredSymbols=new Set(symbols);
     try {
       if(!this.watchdog)this.watchdog=setInterval(taskBoundary(()=>this.check(),error=>this.onStatus?.('ERROR',error.message,error),fatalTask),1000);
-      if(!this.binance.sharedStreams&&!this.recycle&&cfg.recycleMs>0)this.recycle=setInterval(taskBoundary(()=>this.reconnect('SCHEDULED'),error=>this.onStatus?.('ERROR',error.message,error),fatalTask),Math.max(60000,cfg.recycleMs));
+      if(!this.recycle&&cfg.recycleMs>0)this.recycle=setInterval(taskBoundary(()=>this.reconnect('SCHEDULED'),error=>this.onStatus?.('ERROR',error.message,error),fatalTask),Math.max(60000,cfg.recycleMs));
       for(const symbol of previous)if(!this.desiredSymbols.has(symbol))this.forget(symbol);
       const pending=[];
       for(const symbol of this.desiredSymbols)if(!this.streams.has(symbol)) {
@@ -202,7 +203,7 @@ class MarketService {
     const symbols=this.symbols();let cursor=0;await Promise.all(Array.from({length:Math.min(4,symbols.length)},async()=>{while(cursor<symbols.length){const symbol=symbols[cursor++];
       const row=this.diagnose(symbol),retry=this.retries.get(symbol);
       if(this.jobs.has(symbol)||Date.now()<(retry?.nextAt||0))continue;
-      if((row.cause==='TRANSPORT'||this.recoverySymbols.has(symbol))&&!this.binance.sharedStreams)await this.recoverSymbol(symbol,'TRANSPORT');
+      if((row.cause==='TRANSPORT'||this.recoverySymbols.has(symbol))&&!this.transport(symbol).managed)await this.recoverSymbol(symbol,'TRANSPORT');
       else {const frames=this.expiredFrames(symbol).filter(f=>f!=='5m');if(frames.length)await this.recoverSymbol(symbol,'CONTEXT_EXPIRED',frames);}
       // Inactivity is NOT transport failure. Wait for genuine WS market data.
     }}));
@@ -234,7 +235,6 @@ class MarketService {
     this.jobs.set(symbol,job);return job;
   }
   async reconnect(reason) {
-    if(reason==='SCHEDULED'&&this.binance.sharedStreams)return this.binance.sharedStreams.recycle();
     if(this.lock||!this.active||Date.now()<this.nextRetryAt)return;
     if(reason!=='SCHEDULED')return this.check(); // Faults never close healthy sockets.
     // Preserve the existing recycle interval, rotating one socket at a time.
@@ -243,6 +243,7 @@ class MarketService {
     for(const symbol of this.symbols()) {
       if(!this.active||stopToken!==this.stopToken)return;
       if(Date.now()<(this.retries.get(symbol)?.nextAt||0))continue;
+      if(this.binance.contractStreams){this.binance.contractStreams.recycle(symbol);await new Promise(resolve=>setTimeout(resolve,1000));continue;}
       await this.recoverSymbol(symbol,'TRANSPORT');
     }
   }
@@ -258,12 +259,12 @@ class MarketService {
     const a=this.aggregate(),retryAt=Math.min(...[...this.retries.values()].map(r=>r.nextAt),this.nextRetryAt||Infinity);
     return {state:!this.active?this.initialized?'DISCONNECTED':'NOT_INITIALIZED':this.lock?'RECONNECTING':a.globalFresh?a.stale.length?'PARTIAL':'CONNECTED':this.globalIncident?'STALE':'CONNECTING',
       health:a.health,globalFresh:a.globalFresh,globalBlocked:a.globalBlocked,allSymbolsFresh:!a.stale.length&&a.rows.length>0,
-      quorum:{criterion:'STRICT_HEALTHY_MAJORITY',fresh:a.freshCount,total:a.rows.length},watched:this.symbols(),socketCount:this.binance.sharedStreams?.snapshot().connections??this.streams.size,subscriptionCount:this.subscriptions.size,
+      quorum:{criterion:'STRICT_HEALTHY_MAJORITY',fresh:a.freshCount,total:a.rows.length},watched:this.symbols(),socketCount:require('./candle-stream').snapshot().connections,subscriptionCount:this.subscriptions.size,
       symbols:Object.fromEntries(a.rows.map(r=>[r.symbol,{...r,incident:this.incidents.get(r.symbol)||null,lastIncident:this.lastIncidents.get(r.symbol)||null,retryAt:this.retries.get(r.symbol)?.nextAt||null}])),
       staleSymbols:a.stale.map(r=>r.symbol),recoveringSymbols:[...this.jobs.keys()],recoveryPending:a.globalBlocked&&this.active,
       retryAfterMs:Number.isFinite(retryAt)?Math.max(0,retryAt-Date.now()):0,lastUpdates:Object.fromEntries(this.last),
       timeframes:Object.fromEntries([...this.frameUpdated].filter(([s])=>this.streams.has(s))),reconnects:this.reconnects,
-      selectiveReconnects:this.selectiveReconnects,globalReconnects:this.globalReconnects,contextRefreshes:this.contextRefreshes,lastReconnectReason:this.lastReconnectReason,sharedStreams:this.binance.sharedStreams?.snapshot()||null,featureCache:{hits:this.featureCache.hits,misses:this.featureCache.misses}};
+      selectiveReconnects:this.selectiveReconnects,globalReconnects:this.globalReconnects,contextRefreshes:this.contextRefreshes,lastReconnectReason:this.lastReconnectReason,individualStreams:this.binance.contractStreams?.snapshot()||require('./candle-stream').snapshot(),featureCache:{hits:this.featureCache.hits,misses:this.featureCache.misses}};
   }
 }
 function closedContextCandles(rows,interval,now=Date.now()){const duration={'1h':3600000,'4h':14400000}[interval];return duration?rows.filter(row=>Number(row.openTime)+duration<=now):rows;}

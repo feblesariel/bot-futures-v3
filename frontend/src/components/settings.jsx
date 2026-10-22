@@ -17,7 +17,7 @@ import {
   NumericInput,
 } from "./ui";
 const optionLabels = {
-  ALL_ELIGIBLE: 'Todos los elegibles', TOP_N: 'Top N', MANUAL: 'Manual',
+  ALL_ELIGIBLE: 'Todos los elegibles (máximo 50)', TOP_N: 'Top N', MANUAL: 'Manual',
   OFF: "Desactivado",
   AUTOMATIC: "Reinversión automática",
   ISOLATED: "Aislado",
@@ -29,16 +29,14 @@ const strategyNames = {
   BREAKOUT: "Ruptura de rango",
 };
 const scannerGroups = [
-  ['Alcance y WebSockets', ['activeScope', 'wsDistribution', 'watchN', 'topN', 'wsConnections']],
+  ['Alcance y WebSockets', ['activeScope', 'watchN', 'topN']],
   ['Filtros de mercado', ['minQuoteVolume', 'maxSpreadPct', 'maxFundingAbs']],
   ['Funcionamiento del scanner', ['scanMinutes', 'watchMinResidenceMinutes', 'symbolCooldownMinutes', 'opportunityTtlMinutes']],
 ];
 const scannerFieldCopy = {
   activeScope: {label:'Seguimiento activo', description:'Las posiciones siguen protegidas.'},
-  wsDistribution: {label:'Distribución WebSocket', description:''},
-  watchN: {label:'Contratos en seguimiento', description:'Recomendación PAPER: 100; selección según ranking.'},
-  topN: {label:'Candidatos analizados', description:'Se analizan al menos N contratos.'},
-  wsConnections: {label:'Conexiones WebSocket', description:'Cantidad solicitada; puede variar por seguridad.'},
+  watchN: {label:'Contratos en seguimiento', description:'Recomendación PAPER: 30; máximo 50 según ranking.'},
+  topN: {label:'Candidatos analizados', description:'Hasta N elegibles; exploración sin sockets permanentes.'},
   minQuoteVolume: {label:'Volumen mínimo', description:''},
   maxSpreadPct: {label:'Spread máximo', description:''},
   maxFundingAbs: {label:'Funding máximo absoluto', description:'Aplica a tasas positivas y negativas.'},
@@ -110,7 +108,7 @@ export function PolicyField({
         >
           {options.map((o) => (
             <option key={o} value={o}>
-              {name==='wsDistribution'&&o==='AUTOMATIC'?'Automática (recomendada)':optionLabels[o] || o}
+              {optionLabels[o] || o}
             </option>
           ))}
         </select>
@@ -472,7 +470,7 @@ export function FuturesSettings({ connections }) {
             <section className="scanner-group" aria-label={title} key={title}>
               <h3>{title}</h3>
               <div className="form-grid scanner-grid">
-                {keys.filter(key=>!(['topN','watchN'].includes(key)&&draft.activeScope!=='TOP_N')&&!(key==='wsConnections'&&draft.wsDistribution!=='MANUAL')).map(field)}
+                {keys.map(field)}
               </div>
             </section>
           ))}

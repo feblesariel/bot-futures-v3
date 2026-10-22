@@ -22,4 +22,24 @@ function resilientLogger(logger, failed) {
     return (...args) => { try { return value.apply(target, args); } catch (error) { failed(error); } };
   } });
 }
-module.exports = { resilientDestination, resilientLogger };
+function compactConsoleStream(output=process.stdout,{debug=Boolean(process.env.DEBUG),now=Date.now}={}) {
+  const seen=new Map();
+  return new Writable({write(chunk,_encoding,done){
+    try {
+      for(const line of chunk.toString().trim().split('\n')){
+        const record=JSON.parse(line);
+        if(debug){output.write(line+'\n');continue;}
+        if(record.level<40&&!record.operational)continue;
+        const key=[record.level,record.type||record.msg,record.symbol,record.code].join(':');
+        if(seen.has(key)&&now()-seen.get(key)<60000)continue;
+        seen.set(key,now());if(seen.size>256)seen.delete(seen.keys().next().value);
+        const level=record.level>=50?'CRITICAL':record.level>=40?'WARN':record.recovered?'OK':'INFO';
+        const message=String(record.msg||record.type||'Evento operativo').replace(/[\r\n]+/g,' ').slice(0,220);
+        const context=[record.symbol,record.code||record.errorCode].filter(Boolean).join(' ');
+        output.write(`[${level}] ${message}${context?' ('+context+')':''}\n`);
+      }
+    }catch{ /* The durable JSON log remains independent of console formatting. */ }
+    done();
+  }});
+}
+module.exports = { resilientDestination, resilientLogger, compactConsoleStream };

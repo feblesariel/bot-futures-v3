@@ -394,7 +394,7 @@ export function Markets() {
           sub={<span className="market-scan-caption">Último escaneo: <DataTimestamp timestamp={r.data?.last} source="Último escaneo completado" compact /></span>}
         />
         <MetricCard label="Seguimiento" value={coverage?.fresh ?? "—"}
-          sub={connectionCount===null?'Conexiones WS no disponibles':`${connectionCount} ${connectionCount===1?'conexión':'conexiones'} WS`} />
+          sub={connectionCount===null?'Conexiones WS no disponibles':`${connectionCount} ${connectionCount===1?'conexión WS individual':'conexiones WS individuales'}`} />
       </div>
       <Card
         title="Contratos"

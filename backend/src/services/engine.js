@@ -54,8 +54,6 @@ const n = (value) => Number(value || 0),
 class AutonomousEngine {
   constructor(binance, events, telegram, logger) {
     Object.assign(this, { binance, events, telegram, logger });
-    if (binance.sharedStreams) binance.sharedStreams.onControlFailure = details =>
-      this.logger?.warn?.({ type: 'WS_CONTROL_FAILURE', ...details }, 'Solicitud de control WebSocket no confirmada.');
     this.universe = new UniverseService(binance);
     this.scanner = new MarketScanner();
     this.disposableRetention=new (require('./disposable-retention'))();
@@ -288,6 +286,7 @@ class AutonomousEngine {
     this.features.clear(); this.regimes.clear(); this.opportunities.clear();
     this.strategies.reset();this.restoredEpisodeSymbols?.clear();this.marketProcessingIncident=null;this.activeEpisodeCache=null;this.opportunityRecordCache?.clear();this.evaluatedSymbols?.clear();this.positionIndexReady=false;
     this.exits.checkpoints?.clear(); this.exits.observedPositions?.clear(); this.cachedLearning = null; this.learningRead = null; this.lastScan = null;
+    this.healthPositions=null;if(this.portfolio)this.portfolio.lastObservation=null;
     this.diagnosticSlots.clear(); this.journalSlots.clear();
     this.cycleId = null; this.lastError = null; this.marketRecoveryPending = false;
     this.lastReconciliation = null; this.liveAccount = null;
@@ -381,6 +380,7 @@ class AutonomousEngine {
     }
   }
   async positionClosed(position, closedAt) {
+    if(this.healthPositions)this.healthPositions.positions=this.healthPositions.positions.filter(p=>p.id!==position.id);
     this.exits.checkpoints.delete(position.id);
     this.exits.releasePosition?.(position);
     this.cachedLearning = null; this.learningRead = null;
@@ -672,7 +672,6 @@ class AutonomousEngine {
       Boolean(this.scanTimer && this.reconcileTimer && this.lastScan && this.watchRows?.length) &&
       Date.now() - new Date(this.lastScan).getTime() <= 2 * scanIntervalMs(this.policy(bot)) &&
       market.allSymbolsFresh !== false &&
-      (!market.sharedStreams || market.sharedStreams.requestedStreams === market.sharedStreams.subscribedStreams) &&
       this.watchRows.every(row => market.watched.includes(row.symbol) && this.market.fresh(row.symbol) && this.market.features(row.symbol)) &&
       open.every(p => !p.managedByBot || (p.status === 'OPEN_PROTECTED' && market.watched.includes(p.symbol) &&
         (market.globalFresh === true || this.market.fresh(p.symbol) && this.market.features(p.symbol)))) &&
@@ -808,7 +807,6 @@ class AutonomousEngine {
     if (!this.watchRows.every(row => market.watched.includes(row.symbol))) return 'WATCHLIST_NOT_READY';
     if (!this.recoveryStatus(bot, market).marketFresh || market.allSymbolsFresh === false ||
         !this.watchRows.every(row => this.market.fresh(row.symbol) && this.market.features(row.symbol))) return 'MARKET_NOT_READY';
-    if (market.sharedStreams && market.sharedStreams.requestedStreams !== market.sharedStreams.subscribedStreams) return 'WATCHLIST_NOT_READY';
     if (bot.mode === 'LIVE' && cfg.liveEnabled !== true) return 'SERVER_ENABLED';
     return 'POSITION_RECOVERY_NOT_READY';
   }
@@ -931,6 +929,7 @@ class AutonomousEngine {
   }
   onMarketStatus(state, reason, error, details = {}) {
     if (this.shuttingDown) return;
+    this.operationalConsole?.marketEvent(state,reason,details);
     if(state.startsWith('MICRO_')||state.startsWith('DATA_')){
       this.marketDiagnosticSlots ||= new Map();const key=state+':'+reason,now=Date.now();
       if(now-(this.marketDiagnosticSlots.get(key)||0)>60000){this.marketDiagnosticSlots.set(key,now);if(this.marketDiagnosticSlots.size>256)this.marketDiagnosticSlots.delete(this.marketDiagnosticSlots.keys().next().value);void this.trackShutdownJob(this.events.add(state,reason+': '+(details.reason||state),'DEBUG',{symbol:reason,...details}).catch(()=>{}));}return;
@@ -1444,7 +1443,6 @@ class AutonomousEngine {
     if (!administrative && (this.stopping || this.contextBusy)) return { canceled: true };
     this.scanActivity = 'MARKETS';
     this.cycleId = randomUUID();
-    this.binance.sharedStreams?.configure(policy);
     const top = await this.universe.refresh(policy),
       ranked = [];
     // One active-episode read per scan, not one full JSON read per symbol/tick.
@@ -1534,7 +1532,7 @@ class AutonomousEngine {
     const failed = completed.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
     const residence = n(policy.watchMinResidenceMinutes) * 60000,
-      chosen = require('./scanner-scope').select(require('./scanner-scope').settings(policy).activeScope==='ALL_ELIGIBLE'?top.map(item=>ranked.find(row=>row.symbol===item.symbol)||{...item,analysisReady:false,watchPriorityScore:null}):ranked, this.scanner, this.watchResidence, policy),
+      chosen = require('./scanner-scope').select(ranked, this.scanner, this.watchResidence, policy),
       now = Date.now(),
       old = new Set(this.watchRows.map((x) => x.symbol));
     for (const row of chosen)
@@ -1621,6 +1619,7 @@ class AutonomousEngine {
           this.storageHealth?.snapshot().blockNewEntries || this.databaseBlocked || this.databasePersistence().blocked || cfg.databaseLeaseReady === false ||
           this.stopping ||
           bot.state !== "RUNNING" ||
+          Array.isArray(this.watchRows) && !this.watchRows.some(row=>row.symbol===symbol) ||
           !this.market.fresh(symbol) ||
           !this.market.timeframeFresh(symbol) ||
           this.market.lock || !this.marketReady() || this.market.diagnose?.(symbol).fresh === false
@@ -1699,6 +1698,7 @@ class AutonomousEngine {
   }
   validateOpportunity(op, policy, mode=policy.mode||'LIVE') {
     delete op.strategyViabilityPassedAt;
+    if(Array.isArray(this.watchRows)&&!this.watchRows.some(row=>row.symbol===op.symbol))return {valid:false,status:'REJECTED_STALE',reason:'OUTSIDE_ACTIVE_WATCH'};
     if(!require('./strategy-policy-update').readiness(policy).ready)return {valid:false,status:'REJECTED_STRATEGY_POLICY',reason:'STRATEGY_POLICY_UPDATE_REQUIRED'};
     if(op.localSetup?.model!==require('./scalping').MODEL||op.localSetup?.strategyRevision!==policy.strategyRevision)return {valid:false,status:'REJECTED_STRATEGY_POLICY',reason:'OBSOLETE_STRATEGY_EPISODE'};
     if (op.validUntil <= Date.now())
@@ -1835,6 +1835,7 @@ class AutonomousEngine {
       accountAvailable:asset.availableBalance,observedAt:new Date().toISOString()},allocationMargin(positions,settlementAsset)),settlementAsset};
   }
   async financial(bot, positions, presentation = {}) {
+    this.healthPositions={mode:bot.mode,settlementAsset:bot.settlementAsset,positions,at:new Date().toISOString()};
     const views = presentation.positionViews || positions.map(p => this.positionView(p));
     let account;
     if (bot.mode === 'PAPER') {
@@ -2369,17 +2370,16 @@ class AutonomousEngine {
     catch (error) { this.measurementCache = null; throw error; }
   }
   async marketSubscriptionSymbols(bot, positions, watch = this.watchRows || []) {
-    if (!Object.hasOwn(db, 'Opportunity')) return opportunityLifecycle.subscriptionSymbols(watch, positions);
-    const context = await this.measurementContext(bot);
-    const [opportunities, otherPositionOwners] = await Promise.all([
-      db.Opportunity.findAll({ attributes: ['id', 'symbol', 'status'],
-        where: { ...require('./measurement').measurementWhere(context, 'Opportunity'), status: [...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES] } }),
+    const strategic=watch.slice(0,require('./scanner-scope').capacity(bot.policy));
+    if (!Object.hasOwn(db, 'Opportunity')) return opportunityLifecycle.subscriptionSymbols(strategic, positions);
+    const otherPositionOwners = await
       // Do not drop exposure while protection/close/reconciliation is in flight.
       // OPEN_PROTECTED owners were already read by the caller.
       db.Position.findAll({ attributes: ['id', 'symbol', 'status'], where: { mode: bot.mode, settlementAsset: bot.settlementAsset,
-        status: activeStatuses.filter(status => status !== 'OPEN_PROTECTED') } }),
-    ]);
-    return opportunityLifecycle.subscriptionSymbols(watch, [...positions, ...otherPositionOwners.filter(row => activeStatuses.includes(row.status))], opportunities);
+        status: activeStatuses.filter(status => status !== 'OPEN_PROTECTED') } });
+    // An old signal cannot keep strategic streams outside Watch indefinitely.
+    // Financial owners always retain coverage, including incomplete execution.
+    return opportunityLifecycle.subscriptionSymbols(strategic, [...positions, ...otherPositionOwners.filter(row => activeStatuses.includes(row.status))]);
   }
   requestMarketSubscriptionSync() {
     // A persisted episode owns tracking independently of the decision batch.

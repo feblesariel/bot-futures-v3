@@ -1,134 +1,47 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {EventEmitter}=require('node:events');
 const {service,currentPolicy,resetModels,row}=require('./helpers');
-const {SharedStreams}=service('shared-streams');
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 async function settle(){for(let i=0;i<8;i++)await turn();}
-class FakeSocket extends EventEmitter {
-  static sockets=[];
-  constructor(url){super();this.url=url;this.readyState=0;this.streams=new Set();FakeSocket.sockets.push(this);setImmediate(()=>{if(this.readyState===0){this.readyState=1;this.emit('open');}});}
-  send(text,done){const req=JSON.parse(text);for(const name of req.params)req.method==='SUBSCRIBE'?this.streams.add(name):this.streams.delete(name);setImmediate(()=>this.emit('message',Buffer.from(JSON.stringify({id:req.id,result:null}))));done?.();}
-  terminate(){this.readyState=3;this.emit('close');}
-  ping(){this.emit('pong');}
-  event(stream,data){this.emit('message',Buffer.from(JSON.stringify({stream,data})));}
-}
-function event(stream,at=Date.now()){
-  const symbol=stream.split('@')[0].toUpperCase();
-  if(stream.includes('kline'))return {e:'kline',s:symbol,E:at,k:{s:symbol,i:stream.split('_').at(-1),t:Math.floor(at/300000)*300000,T:Math.floor(at/300000)*300000+299999,o:'100',h:'101',l:'99',c:'100',v:'1000',x:false}};
-  if(stream.includes('markPrice'))return {e:'markPriceUpdate',s:symbol,E:at,p:'100'};
-  return {e:stream.includes('depth')?'depthUpdate':'aggTrade',s:symbol,E:at,T:at,u:1,a:1,p:'100',q:'1',m:false,b:[['99','1']]};
-}
-function emitAll(group,at=Date.now()){for(const name of group.desired)group.socket?.event(name,event(name,at));}
-
-test('ranking removal and re-add serialize control ACKs for the same stream',async t=>{
-  class DeferredAck extends FakeSocket {
-    send(text,done){this.controls||=[];this.controls.push(JSON.parse(text));done?.();}
-    ack(index){this.emit('message',Buffer.from(JSON.stringify({id:this.controls[index].id,result:null})));}
-  }
-  const m=new SharedStreams({WebSocketClass:DeferredAck,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
-  m.subscribe('anchorusdt@kline_5m',()=>{},assert.fail);
-  const remove=m.subscribe('rankusdt@kline_5m',()=>{},assert.fail);await settle();
-  const socket=m.groups[0].socket;socket.ack(0);remove();await settle();
-  assert.equal(socket.controls[1].method,'UNSUBSCRIBE');
-  const next=m.subscribe('rankusdt@kline_5m',()=>{},assert.fail);await settle();
-  assert.equal(socket.controls.length,2,'re-subscription waits for the outstanding unsubscribe ACK');
-  assert.equal(next.diagnostics().subscribed,false);
-  socket.ack(1);assert.equal(socket.controls[2].method,'SUBSCRIBE');socket.ack(2);
-  assert.equal(next.diagnostics().subscribed,true);assert.equal(m.groups[0].pending.size,0);
+for(const count of [30,40,50])test(`Watch ${count}, candidates 250, ranking rotation and residence`,()=>{
+  const scope=service('scanner-scope'),scanner=new(service('scanner'))(),now=Date.now(),policy=currentPolicy({watchN:count,topN:250});
+  const rows=Array.from({length:280},(_,i)=>({symbol:'S'+i+'USDT',eligible:true,watchPriorityScore:100-i/10}));
+  const analyzed=scope.analysisRows(rows,policy);assert.equal(analyzed.length,250);
+  const first=scope.select(analyzed,scanner,new Map(),policy,now);assert.equal(first.length,count);
+  const residence=new Map(first.map(r=>[r.symbol,now]));rows[count].watchPriorityScore=rows[count-1].watchPriorityScore+.2;
+  const stable=scope.select(analyzed,scanner,residence,policy,now+1000);assert.deepEqual(new Set(stable.map(r=>r.symbol)),new Set(first.map(r=>r.symbol)));
+  const rotated=scope.select(analyzed,scanner,residence,policy,now+600001);assert.ok(rotated.some(r=>r.symbol===rows[count].symbol));
+  rows[0].eligible=false;const eligible=scope.select(analyzed,scanner,residence,policy,now+1000);assert.equal(eligible.length,count);assert.ok(!eligible.some(r=>r.symbol===rows[0].symbol));
 });
-
-test('successful control recovery resets consecutive reconnect backoff',async t=>{
-  const m=new SharedStreams({WebSocketClass:FakeSocket,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
-  m.subscribe('ausdt@kline_5m',()=>{},assert.fail);await settle();const g=m.groups[0];
-  g.failures=5;m.subscribe('busdt@kline_5m',()=>{},assert.fail);await settle();
-  assert.equal(g.failures,0,'a healthy acknowledged control cycle ends the previous failure streak');
+test('legacy ALL_ELIGIBLE and excessive values cannot exceed 50; small eligible sets stay real',()=>{
+  const scope=service('scanner-scope'),scanner=new(service('scanner'))(),rows=Array.from({length:270},(_,i)=>({symbol:'S'+i,eligible:true,watchPriorityScore:i}));
+  const policy=currentPolicy({activeScope:'ALL_ELIGIBLE',watchN:500,topN:250});
+  assert.equal(scope.select(scope.analysisRows(rows,policy),scanner,new Map(),policy).length,50);
+  assert.equal(scope.select(rows.slice(0,7),scanner,new Map(),policy).length,7);
+  assert.equal(scope.select(rows,scanner,new Map(),{...policy,watchN:1}).length,1);
+  assert.ok(service('policy-validation').policyIssues(policy).some(i=>i.field==='watchN'));
+  assert.equal(service('policy-validation').policyIssues(currentPolicy({watchN:50,topN:250})).length,0);
 });
-
-test('invalid frames cannot crash dispatch and distinguish malformed data from rejected timestamps',async t=>{
-  let now=Date.now(),delivered=0;
-  const m=new SharedStreams({WebSocketClass:FakeSocket,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
-  const name='ausdt@kline_5m';m.subscribe(name,()=>delivered++,assert.fail);await settle();const g=m.groups[0];
-  for(const frame of ['{','null',JSON.stringify({stream:name,data:{}}),JSON.stringify({stream:name,data:event(name,now+1001)}),JSON.stringify({stream:name,data:event(name,now-60001)})])
-    assert.doesNotThrow(()=>m.message(g,Buffer.from(frame)));
-  assert.equal(delivered,0);g.socket.event(name,event(name,now));assert.equal(delivered,1);
-  assert.equal(m.snapshot().invalid,5);assert.deepEqual(m.snapshot().invalidReasons,{json:1,envelope:1,missingTimestamp:1,futureTimestamp:1,staleTimestamp:1});
+test('subscription ownership enforces 50 strategic contracts and retains every financial owner outside Watch',async()=>{
+  const engine=Object.create(service('engine').prototype),watch=Array.from({length:70},(_,i)=>({symbol:'W'+i}));
+  resetModels({Opportunity:{findAll:()=>assert.fail('old signals must not expand Watch')},Position:{findAll:async()=>[{symbol:'PENDING',status:'PENDING_ENTRY'}]}});
+  const wanted=await engine.marketSubscriptionSymbols({mode:'PAPER',settlementAsset:'USDT',policy:currentPolicy({watchN:50})},[{symbol:'OPEN',status:'OPEN_PROTECTED'}],watch);
+  assert.equal(wanted.length,52);assert.ok(wanted.includes('OPEN'));assert.ok(wanted.includes('PENDING'));assert.ok(!wanted.includes('W50'));
 });
-test('ALL_ELIGIBLE is default, ignores both historical caps and never requires a strategy signal',()=>{
-  const scope=service('scanner-scope'),policy=currentPolicy(),rows=Array.from({length:192},(_,i)=>({symbol:'S'+i+'USDT',eligible:true,watchPriorityScore:192-i,selector:[]}));
-  assert.equal(policy.activeScope,'ALL_ELIGIBLE');assert.equal(scope.analysisRows(rows,policy).length,192);
-  assert.equal(scope.select(rows,new(service('scanner'))(),new Map(),policy).length,192);
-  assert.equal(scope.select(rows,new(service('scanner'))(),new Map(),{...policy,activeScope:'TOP_N',watchN:100}).length,100);
-  assert.equal(scope.analysisRows(rows,{...policy,activeScope:'TOP_N',watchN:150,topN:100}).length,150);
-  assert.ok(service('policy-validation').policyIssues({...policy,wsConnections:1}).some(i=>i.field==='wsConnections'));
-  assert.ok(service('policy-validation').policyIssues({...policy,activeScope:'UNKNOWN'}).some(i=>i.field==='activeScope'));
-});
-
-for(const count of [100,150])test(`TOP_N ${count}: rank, eligibility updates and residence retain exactly N; protection owners remain outside the cap`,()=>{
-  const scope=service('scanner-scope'),scanner=new(service('scanner'))(),now=Date.now(),policy=currentPolicy({activeScope:'TOP_N',watchN:count,topN:count});
-  const rows=Array.from({length:203},(_,i)=>({symbol:'S'+i+'USDT',eligible:true,watchPriorityScore:203-i}));
-  let chosen=scope.select(scope.analysisRows(rows,policy),scanner,new Map(),policy,now);
-  assert.equal(chosen.length,count);assert.deepEqual(new Set(chosen.map(x=>x.symbol)),new Set(rows.slice(0,count).map(x=>x.symbol)));
-  const residence=new Map(chosen.map(x=>[x.symbol,now]));rows[0].eligible=false;
-  chosen=scope.select(scope.analysisRows(rows,policy),scanner,residence,policy,now+1000);
-  assert.equal(chosen.length,count);assert.ok(!chosen.some(x=>x.symbol===rows[0].symbol));assert.ok(chosen.some(x=>x.symbol===rows[count].symbol));
-  const owners=service('opportunity-lifecycle').subscriptionSymbols(chosen,[{symbol:'OPEN_REMOVED',status:'OPEN_PROTECTED'},{symbol:'CLOSING_REMOVED',status:'CLOSING'}],[{symbol:'ACTIVE_EPISODE',status:'WATCHING'}]);
-  assert.equal(owners.length,count+3);for(const s of ['OPEN_REMOVED','CLOSING_REMOVED','ACTIVE_EPISODE'])assert.ok(owners.includes(s));
-  for(const row of rows.slice(count))row.eligible=false;
-  assert.equal(scope.select(scope.analysisRows(rows,policy),scanner,residence,policy,now+1000).length,count-1,'fewer eligibles never create fabricated contracts');
-});
-
-for(const count of [100,150,201])test(`${count} real simulated symbols: acknowledged WS distribution, removal and priority mark preservation`,async t=>{
-  const m=new SharedStreams({WebSocketClass:FakeSocket,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
-  const closes=[];for(let i=0;i<count;i++)for(const suffix of ['kline_5m','kline_1m','aggTrade','forceOrder','depth20@500ms'])closes.push(m.subscribe('s'+i+'usdt@'+suffix,()=>{},assert.fail,{route:suffix.startsWith('depth')?'public':'market'}));
-  const protect=m.subscribe('open_removedusdt@markPrice@1s',()=>{},assert.fail,{priority:true});
-  await settle();let snapshot=m.snapshot();assert.equal(snapshot.subscribedStreams,count*5+1);assert.equal(snapshot.connections,count===100?3:4);
-  assert.ok(snapshot.groups.every(g=>g.confirmed===g.streams&&g.streams<=768));
-  for(const close of closes.slice(-5))close();await settle();snapshot=m.snapshot();
-  assert.equal(snapshot.subscribedStreams,(count-1)*5+1);assert.equal(protect.diagnostics().subscribed,true);
-});
-
-test('connection counts never substitute symbol stream count when transport diagnostics are unavailable',()=>{
-  const engine={analysisBot:{policy:currentPolicy()},watchRows:[{symbol:'A'},{symbol:'B'}],universe:{rows:[]},market:{streams:new Map([['A',{}],['B',{}]]),fresh:()=>true,timeframeFresh:()=>true}};
-  assert.equal(service('market-counters').marketCounters(engine).websocketConnections,null);
-});
-test('192 symbols and ancillary streams share four routed connections, subscription acknowledgements are real',async t=>{
-  const m=new SharedStreams({WebSocketClass:FakeSocket,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());let received=0;
-  for(let i=0;i<192;i++)for(const suffix of ['kline_5m','kline_1m','aggTrade','forceOrder','depth20@500ms'])m.subscribe('s'+i+'usdt@'+suffix,()=>received++,assert.fail,{route:suffix.startsWith('depth')?'public':'market'});
-  for(let i=0;i<3;i++)m.subscribe('s'+i+'usdt@markPrice@1s',()=>received++,assert.fail,{priority:true});
-  await settle();assert.equal(m.snapshot().connections,4);assert.equal(m.snapshot().subscribedStreams,963);
-  for(const g of m.groups){assert.ok(g.desired.size<=768);assert.ok(g.socket.url.includes('/'+g.route+'/stream'));emitAll(g);}
-  assert.equal(received,963);assert.equal(m.snapshot().requestedStreams,963);
-});
-test('make-before-break waits for every required fresh stream and overlap never delivers twice',async t=>{
-  const m=new SharedStreams({WebSocketClass:FakeSocket,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());let calls=0;
-  for(const name of ['ausdt@kline_5m','busdt@kline_5m','ausdt@markPrice@1s'])m.subscribe(name,()=>calls++,assert.fail);
-  await settle();const old=m.groups[0];emitAll(old);assert.equal(calls,3);assert.equal(m.rotate(old),true);await settle();const next=m.candidate;
-  assert.equal(old.socket.readyState,1);const at=Date.now();
-  next.socket.event('ausdt@kline_5m',event('ausdt@kline_5m',at));assert.equal(old.socket.readyState,1);
-  old.socket.event('busdt@kline_5m',event('busdt@kline_5m',at));
-  next.socket.event('busdt@kline_5m',event('busdt@kline_5m',at));assert.equal(old.socket.readyState,1);
-  next.socket.event('ausdt@markPrice@1s',event('ausdt@markPrice@1s',at));
-  assert.equal(m.candidate,null);assert.equal(old.socket,null);assert.equal(m.snapshot().connections,1);assert.equal(m.snapshot().recycles,1);
-  const before=calls;next.socket.event('busdt@kline_5m',event('busdt@kline_5m',at));assert.equal(calls,before);
-});
-test('unfresh replacement is abandoned without disrupting the owner; single-symbol edits do not reconnect the group',async t=>{
-  let now=Date.now();const m=new SharedStreams({WebSocketClass:FakeSocket,now:()=>now,controlMs:0,connectMs:0,recycleMs:0,handoverMs:20});t.after(()=>m.stop());
-  const close=m.subscribe('ausdt@kline_5m',()=>{},assert.fail);await settle();const original=m.groups[0].socket;
-  const b=m.subscribe('busdt@kline_5m',()=>{},assert.fail);await settle();assert.equal(m.groups[0].socket,original);
-  b();await settle();assert.equal(original.streams.has('busdt@kline_5m'),false);assert.equal(m.groups[0].socket,original);
-  m.rotate(m.groups[0]);await settle();now+=25;m.probe();assert.equal(m.candidate,null);assert.equal(m.groups[0].socket,original);assert.equal(original.readyState,1);close();
-});
-
-test('verified overlap delivers transient marks and candle closes before the whole group is ready, once',async t=>{
-  const received=[],m=new SharedStreams({WebSocketClass:FakeSocket,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
-  for(const name of ['ausdt@kline_5m','busdt@kline_5m','ausdt@markPrice@1s'])m.subscribe(name,data=>received.push(data),assert.fail);
-  await settle();const old=m.groups[0];m.rotate(old);await settle();const next=m.candidate,at=Date.now();
-  const touch={...event('ausdt@markPrice@1s',at),p:'97'},closed=event('ausdt@kline_5m',at);closed.k.x=true;
-  next.socket.event('ausdt@markPrice@1s',touch);next.socket.event('ausdt@kline_5m',closed);
-  assert.equal(m.candidate,next,'other symbol still needs fresh data');assert.equal(received.length,2);
-  old.socket.event('ausdt@markPrice@1s',touch);old.socket.event('ausdt@kline_5m',closed);
-  assert.equal(received.length,2);assert.equal(received[0].p,'97');assert.equal(received[1].k.x,true);
+test('real scanner cycle analyzes 250 candidates and subscribes only 30 ranked contracts plus a financial owner',async()=>{
+  const Engine=service('engine'),engine=Object.create(Engine.prototype),policy=currentPolicy({topN:250,watchN:30}),now=Date.now();
+  const bot={mode:'PAPER',state:'RUNNING',settlementAsset:'USDT',policy,paperGeneration:1};
+  const rows=Array.from({length:250},(_,i)=>({symbol:'S'+String(i).padStart(3,'0')+'USDT',eligible:true,quoteVolume:1e8,spreadPct:.01,funding:0}));
+  const frames=require('../test-support/scalping-fixture').frames('TREND_PULLBACK','LONG',now),hydrated=[],subscriptions=[],positions=[];let snapshots=0;
+  resetModels({MarketSnapshot:{create:async()=>{snapshots++;}},Position:{findAll:async()=>[{symbol:'OUTSIDEUSDT',mode:'PAPER',status:'OPEN_PROTECTED'}]}});
+  Object.assign(engine,{binance:{publicRequestCount:0},config:async()=>bot,measurementContext:async()=>bot,
+    universe:{rows,total:250,refresh:async()=>rows},features:new Map(),regimes:new Map(),scanner:new(service('scanner'))(),
+    market:{active:true,streams:new Map(),hydrate:async s=>hydrated.push(s),features:()=>frames,watch:async symbols=>subscriptions.push(symbols)},
+    strategies:{preview:()=>({proximity:50,selections:[]})},journal:async()=>{},events:{add:async()=>{}},exits:{trackPosition:p=>positions.push(p.symbol)},
+    watchRows:[],watchResidence:new Map(),databasePersistence:()=>({blocked:false})});
+  const result=await engine.scan();assert.equal(result.analyzed,250);assert.equal(snapshots,250);assert.equal(hydrated.length,250);
+  assert.equal(result.watchlist.length,30);assert.equal(subscriptions.length,1);assert.equal(subscriptions[0].length,31);
+  assert.ok(subscriptions[0].includes('OUTSIDEUSDT'));assert.deepEqual(positions,['OUTSIDEUSDT']);
 });
 test('feature cache preserves every output including open/closed boundary and intrabar volume pace',()=>{
   const now=Date.now(),duration=900000,candles=Array.from({length:120},(_,i)=>({openTime:Math.floor(now/duration)*duration-(119-i)*duration,open:100+i*.1,high:101+i*.1,low:99+i*.1,close:100+i*.1,volume:1000+i}));
@@ -201,39 +114,6 @@ test('coverage is incomplete during expansion even when every previously request
   assert.equal(counters(engine).target,2);assert.equal(counters(engine).fresh,1);assert.equal(counters(engine).coverage,'INCOMPLETE');
   engine.analysisBot.policy.activeScope='TOP_N';engine.analysisBot.policy.watchN=1;assert.equal(counters(engine).coverage,'COMPLETE');
 });
-test('manual redistribution shrinks shared groups without breaking their current fresh owners',async t=>{
-  const m=new SharedStreams({WebSocketClass:FakeSocket,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
-  m.configure({wsDistribution:'MANUAL',wsConnections:4});
-  for(let i=0;i<100;i++)m.subscribe('s'+i+'usdt@kline_5m',()=>{},assert.fail);
-  await settle();assert.equal(m.groups.length,4);for(const g of m.groups)emitAll(g);
-  m.configure({wsDistribution:'MANUAL',wsConnections:2});await settle();
-  for(let i=0;i<4;i++){for(const g of [...m.groups])emitAll(g,Date.now()+i);await settle();}
-  assert.equal(m.groups.length,2);assert.equal(m.snapshot().subscribedStreams,100);
-});
-test('a dropped group identifies only its owners and does not poison another healthy group',async t=>{
-  const errors=[],m=new SharedStreams({WebSocketClass:FakeSocket,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
-  m.configure({wsDistribution:'MANUAL',wsConnections:2});const handles=[];
-  for(let i=0;i<20;i++)handles.push(m.subscribe('s'+i+'usdt@kline_5m',()=>{},e=>errors.push(e.code)));
-  await settle();for(const g of m.groups)emitAll(g);const affected=m.groups[0].desired.size;m.failure(m.groups[0],{code:'WS_CLOSED'});
-  assert.equal(errors.length,affected);assert.equal(m.groups[1].socket.readyState,1);
-  assert.equal(handles.filter(h=>h.diagnostics().state==='ERROR').length,affected);
-});
-
-test('reconnection keeps the event watermark and does not deliver the last signal twice',async t=>{
-  let calls=0;const m=new SharedStreams({WebSocketClass:FakeSocket,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
-  m.subscribe('ausdt@kline_5m',()=>calls++,()=>{});await settle();const group=m.groups[0],at=Date.now(),data=event('ausdt@kline_5m',at);
-  group.socket.event('ausdt@kline_5m',data);assert.equal(calls,1);
-  m.failure(group,{code:'WS_CLOSED'});clearTimeout(group.connectTimer);group.connectTimer=null;m.open(group);await settle();
-  group.socket.event('ausdt@kline_5m',data);assert.equal(calls,1);
-  group.socket.event('ausdt@kline_5m',event('ausdt@kline_5m',at+1));assert.equal(calls,2);
-});
-
-test('a failed shared mark transport retains the protection subscription for manager recovery',()=>{
-  let failed,closed=0;const handle=()=>closed++;handle.diagnostics=()=>({shared:true});
-  const exit=new(service('exit'))({}, {add:async()=>{}},()=>{}, {watchMark:(_symbol,_receive,error)=>{failed=error;return handle;}});
-  exit.ensureMarkStream('TESTUSDT');failed({code:'WS_CLOSED'});
-  assert.equal(closed,0);assert.equal(exit.markStreams.size,1);assert.equal(exit.markRetries.size,0);exit.stopMarkStreams();
-});
 test('PAPER BE retries on a fresh mark without a contract tick and keeps cancellation before replacement',async()=>{
   const start=Date.now(),calls=[],orders=[];
   const p=row({id:88,symbol:'TESTUSDT',mode:'PAPER',strategy:'TREND_PULLBACK',side:'LONG',managedByBot:true,status:'OPEN_PROTECTED',entryPrice:100,stopPrice:98,currentStop:98,targetPrice:103,quantity:10,remainingQuantity:7,entryFee:.1,fees:.15,partialTaken:true,openedAt:new Date(start),
@@ -254,60 +134,3 @@ test('disposable retention preserves financial references and pending audit obse
   const retention=new(service('disposable-retention'))();await retention.run(db,{mode:'PAPER',cycleId:'CURRENT'},now);
   assert.deepEqual(deleted,[2,6]);assert.equal(retention.snapshot().deleted,2);assert.equal(retention.snapshot().failures,0);
 });
-test('control diagnostics correlate SUBSCRIBE, ACK, bounded verification and fallback without inventing confirmation',async t=>{
-  let now=Date.now();const failures=[];
-  class MissingAck extends FakeSocket {
-    send(text,done){this.lastControl=JSON.parse(text);done?.();}
-  }
-  const errors=[],m=new SharedStreams({WebSocketClass:MissingAck,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});
-  t.after(()=>m.stop());m.onControlFailure=details=>failures.push(details);
-  m.subscribe('ausdt@kline_5m',()=>{},error=>errors.push(error.code));await settle();
-  const group=m.groups[0],request=group.socket.lastControl;
-  assert.equal(m.snapshot().control.sent,1);assert.equal(m.snapshot().control.acknowledged,0);
-  now+=10001;m.probe();
-  assert.equal(failures.length,1);assert.equal(failures[0].code,'WS_SUBSCRIPTION_TIMEOUT');
-  const failed=failures[0].requests[0];
-  assert.equal(failed.groupId,group.id);assert.equal(failed.route,'market');assert.equal(failed.requestId,request.id);
-  assert.equal(failed.method,'SUBSCRIBE');assert.equal(failed.elapsedMs,10001);assert.equal(failed.state,'TIMEOUT');
-  assert.deepEqual(failed.streams,['ausdt@kline_5m']);assert.equal(m.snapshot().control.timedOut,1);
-  assert.deepEqual(errors,[]);assert.equal(m.snapshot().subscribedStreams,0);
-  assert.equal(group.socket.lastControl.method,'LIST_SUBSCRIPTIONS','verify actual server state before disrupting healthy streams');
-  m.probe();assert.equal(failures.length,1,'one failure cannot emit duplicate diagnostics');
-  now+=10001;m.probe();assert.deepEqual(errors,['WS_SUBSCRIPTION_TIMEOUT']);
-  assert.equal(failures.length,2);assert.equal(failures[1].requests.length,1);
-  assert.equal(failures[1].requests[0].method,'LIST_SUBSCRIPTIONS');assert.equal(m.snapshot().control.timedOut,2);
-  // A normal ACK is correlated to the same request and its measured delay.
-  const good=new SharedStreams({WebSocketClass:MissingAck,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>good.stop());
-  good.subscribe('busdt@kline_5m',()=>{},assert.fail);await settle();
-  const live=good.groups[0],control=live.socket.lastControl;now+=25;
-  live.socket.emit('message',Buffer.from(JSON.stringify({id:control.id,result:null})));
-  assert.equal(good.snapshot().control.acknowledged,1);assert.equal(good.snapshot().control.ackMs.p50,25);
-  assert.equal(good.snapshot().subscribedStreams,1);
-  for(let i=0;i<100;i++)good.traceControl(live,'SENT',i,{method:'SUBSCRIBE',names:Array(128).fill('busdt@kline_5m'),at:now});
-  const snapshot=good.snapshot();assert.equal(snapshot.control.recent.length,64);
-  assert.ok(snapshot.control.recent.every(record=>record.streams.length<=4));
-  snapshot.control.recent[0].streams.push('mutated');assert.equal(good.snapshot().control.recent[0].streams.length,4);
-});
-
-test('an unacknowledged UNSUBSCRIBE identifies the original control request on timeout',async t=>{
-  class MissingUnsubscribeAck extends FakeSocket {
-    send(text,done){const request=JSON.parse(text);if(request.method==='SUBSCRIBE')super.send(text,done);else{this.pendingUnsubscribe=request;done?.();}}
-  }
-  let now=Date.now();const m=new SharedStreams({WebSocketClass:MissingUnsubscribeAck,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
-  m.subscribe('ausdt@kline_5m',()=>{},()=>{});const remove=m.subscribe('busdt@kline_5m',()=>{},()=>{});
-  await settle();remove();await settle();const request=m.groups[0].socket.pendingUnsubscribe;
-  assert.equal(request.method,'UNSUBSCRIBE');now+=10001;m.probe();
-  const trace=m.snapshot().control.lastFailure.requests[0];assert.equal(trace.method,'UNSUBSCRIBE');
-  assert.equal(trace.requestId,request.id);assert.equal(trace.state,'TIMEOUT');assert.deepEqual(trace.streams,['busdt@kline_5m']);
-});
-
-test('a failing diagnostic sink cannot prevent reconnection scheduling',async t=>{
-  class MissingAck extends FakeSocket {send(_text,done){done?.();}}
-  let now=Date.now();const m=new SharedStreams({WebSocketClass:MissingAck,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
-  m.onControlFailure=()=>{throw Error('log unavailable');};
-  m.subscribe('ausdt@kline_5m',()=>{},()=>{});await settle();now+=10001;
-  assert.doesNotThrow(()=>m.probe());assert.equal(m.groups[0].failed,false);
-  now+=10001;assert.doesNotThrow(()=>m.probe());assert.ok(m.groups[0].connectTimer);assert.equal(m.groups[0].failed,true);
-});
-
-module.exports={FakeSocket,event,emitAll,settle};

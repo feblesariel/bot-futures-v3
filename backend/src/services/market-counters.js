@@ -5,10 +5,8 @@ function activeWatch(engine) {
 }
 function marketCounters(engine, opportunitiesInEvaluation = null) {
   const observed=activeWatch(engine),eligible=engine.universe.rows.filter(row=>row.eligible),
-    scope=require('./scanner-scope').settings(engine.analysisBot?.policy||{}).activeScope,
-    target=scope==='ALL_ELIGIBLE'?eligible.length:Math.min(eligible.length,Number(engine.analysisBot?.policy?.watchN)||engine.watchRows.length),
-    observedSymbols=new Set(observed.map(row=>row.symbol)),
-    covered=observed.length>=target&&(scope!=='ALL_ELIGIBLE'||eligible.every(row=>observedSymbols.has(row.symbol)));
+    target=Math.min(eligible.length,require('./scanner-scope').capacity(engine.analysisBot?.policy)),
+    covered=observed.length>=target;
   return {
     universe: Number(engine.universe.total || 0),
     eligible: engine.universe.rows.filter(row => row.eligible).length,
@@ -20,7 +18,7 @@ function marketCounters(engine, opportunitiesInEvaluation = null) {
     fresh: observed.length,
     evaluated: engine.watchRows.filter(row=>engine.evaluatedSymbols?.has(row.symbol)&&Date.now()-engine.evaluatedSymbols.get(row.symbol)<60000).length,
     stale: engine.watchRows.length-observed.length,
-    websocketConnections: engine.binance?.sharedStreams?.snapshot().connections ?? engine.market?.snapshot?.().sharedStreams?.connections ?? null,
+    websocketConnections: require('./candle-stream').snapshot().connections,
     coverage: covered&&observed.length===engine.watchRows.length?'COMPLETE':'INCOMPLETE',
     opportunitiesInEvaluation,
     lastScan: engine.lastScan || null,

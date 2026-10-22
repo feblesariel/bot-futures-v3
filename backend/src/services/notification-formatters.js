@@ -23,6 +23,7 @@ reasons.BINANCE_ORDER_REJECTED='Binance rechazó la orden';
 reasons.BINANCE_AUTH_FAILURE='Binance rechazó autenticación o permisos Futures';
 reasons.RECONCILIATION_TIMEOUT='Conciliación excedió el plazo; requiere revisión manual';
 reasons.ACCOUNTING_RISK_UNSAFE='El riesgo posterior al fill no cumple los límites autorizados';
+reasons.MARK_PRICE_UNAVAILABLE='Una posición no dispone de mark price válido para su gestión';
 const isKnownReason = code => Object.hasOwn(reasons,code);
 const reason = code => reasons[code] || 'Incidente pendiente de confirmar';
 const state = code => states[code] || 'Estado pendiente de confirmar';
@@ -131,6 +132,7 @@ function formatNotification(type,data={}) {
   if(['DEGRADED','CRITICAL'].includes(type))return render('⚠️ PROBLEMA DETECTADO',modeLine,
     /DATABASE|PERSISTENCE/.test(data.reason||'')?'MySQL no responde.':
       data.market?'Datos de mercado desactualizados'+(data.symbol?' en '+symbol(data.symbol):'')+'.':reason(data.reason)+'.',
+    data.protectionMark?'La gestión de la posición requiere recuperar un mark price válido.':
     data.market&&(data.symbol?!data.globalBlocked:data.globalBlocked===false)?(data.symbol?'🛡️ Nuevas entradas bloqueadas para este contrato.':'🛡️ Nuevas entradas bloqueadas para los contratos afectados.'):'🛡️ Nuevas entradas bloqueadas.',
     data.safetyCloseFailed===true?'⚠️ La protección requiere revisión inmediata.':
       data.protectionsConfirmed===true?'🛡️✅ Protección de la posición confirmada.':null);
