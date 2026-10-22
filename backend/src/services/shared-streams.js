@@ -11,6 +11,7 @@ class SharedStreams {
     Object.assign(this,{WebSocketClass,now,random,controlMs,connectMs,recycleMs,handoverMs,staleMs});
     this.entries = new Map(); this.groups = []; this.sequence = 0; this.options = settings(); this.openAttempts = [];
     this.counts = {messages:0,duplicates:0,invalid:0,reconnects:0,recycles:0,recycleDeferred:0,controlMessages:0,errors:0};
+    this.invalidReasons={json:0,envelope:0,missingTimestamp:0,futureTimestamp:0,staleTimestamp:0};
     this.dispatchMs = new Distribution(); this.eventAgeMs = new Distribution();
     this.controlAckMs = new Distribution(); this.controlTrace = [];
     this.controlCounts = { sent: 0, acknowledged: 0, timedOut: 0, rejected: 0, unknownAcknowledgements: 0 };
@@ -103,7 +104,9 @@ class SharedStreams {
     if(previous){group.deadline=this.now()+this.handoverMs;this.candidate=group;}
   }
   sync(group) {
-    if(group.failed||group.socket?.readyState!==1||group.controlTimer)return;
+    // Do not overlap contradictory SUBSCRIBE/UNSUBSCRIBE requests. Their ACKs
+    // can arrive out of order while scanner ownership is changing.
+    if(group.failed||group.socket?.readyState!==1||group.controlTimer||group.pending?.size)return;
     const add=[...group.desired].filter(n=>!group.sent.has(n)),remove=[...group.sent].filter(n=>!group.desired.has(n));
     const names=(remove.length?remove:add).slice(0,128);if(!names.length)return;
     const wait=Math.max(0,group.nextControlAt-this.now());
@@ -118,16 +121,18 @@ class SharedStreams {
   }
   message(group,buffer) {
     const started=performance.now(),now=this.now();group.heartbeatAt=now;group.probeAt=null;this.counts.messages++;group.rateCount++;
-    let envelope;try{envelope=JSON.parse(buffer.toString());}catch{this.counts.invalid++;return;}
+    let envelope;try{envelope=JSON.parse(buffer.toString());}catch{this.counts.invalid++;this.invalidReasons.json++;return;}
+    if(!envelope||typeof envelope!=='object'||Array.isArray(envelope)){this.counts.invalid++;this.invalidReasons.envelope++;return;}
     if(envelope.id!=null){const request=group.pending.get(envelope.id);if(!request){this.controlCounts.unknownAcknowledgements++;return;}
       if(envelope.result!==null||envelope.code){this.controlCounts.rejected++;this.failure(group,Object.assign(Error('Subscription rejected'),{code:'WS_SUBSCRIPTION_REJECTED'}));return;}
       group.pending.delete(envelope.id);this.controlCounts.acknowledged++;this.controlAckMs.observe(Math.max(0,now-request.at));this.traceControl(group,'ACKNOWLEDGED',envelope.id,request);
       for(const name of request.names){if(request.method==='SUBSCRIBE'){group.acked.add(name);const e=this.entries.get(name);if(!group.previous&&e?.owner===group)for(const l of e.listeners)l.onOpen?.(now);}else group.acked.delete(name);}
+      if(group.sent.size===group.desired.size&&[...group.desired].every(name=>group.acked.has(name)))group.failures=0;
       this.promote(group);this.sync(group);return;
     }
     const name=envelope.stream,data=envelope.data,entry=this.entries.get(name);
     if(!entry||!data||!group.desired.has(name))return;
-    const eventAt=Number(data.E??data.T);if(!Number.isFinite(eventAt)||eventAt>now+1000||now-eventAt>this.staleMs){this.counts.invalid++;return;}
+    const eventAt=Number(data.E??data.T);if(!Number.isFinite(eventAt)||eventAt>now+1000||now-eventAt>this.staleMs){this.counts.invalid++;this.invalidReasons[!Number.isFinite(eventAt)?'missingTimestamp':eventAt>now+1000?'futureTimestamp':'staleTimestamp']++;return;}
     group.seen.set(name,{at:now,eventAt,data});this.promote(group);
     // Verified overlapping sockets share the same per-stream watermark. Admit
     // an observation from a replacement before the group handover as well:
@@ -206,7 +211,7 @@ class SharedStreams {
   snapshot(){const now=this.now(),groups=[...this.groups,...(this.candidate?[this.candidate]:[])];
     return {connections:groups.filter(g=>g.socket?.readyState===1&&!g.failed).length,connecting:groups.filter(g=>g.socket?.readyState===0).length,
       requestedStreams:this.entries.size,subscribedStreams:[...this.entries.values()].filter(e=>e.owner?.acked.has(e.name)&&!e.owner.failed).length,
-      ...this.counts,eventAgeMs:this.eventAgeMs.snapshot(),dispatchMs:this.dispatchMs.snapshot(),
+      ...this.counts,invalidReasons:{...this.invalidReasons},eventAgeMs:this.eventAgeMs.snapshot(),dispatchMs:this.dispatchMs.snapshot(),
       control:{...this.controlCounts,ackMs:this.controlAckMs.snapshot(),recent:this.controlTrace.map(record=>({...record,streams:[...record.streams]})),
         lastFailure:this.lastControlFailure?structuredClone(this.lastControlFailure):null},
       groups:groups.map(g=>({id:g.id,route:g.route,state:g.failed?'ERROR':g.socket?.readyState===1?'OPEN':'CONNECTING',streams:g.desired.size,confirmed:g.acked.size,messagesPerSecond:g.rate||0,ageMs:now-g.openedAt,replacing:Boolean(g.previous)}))};}

@@ -20,6 +20,40 @@ function event(stream,at=Date.now()){
   return {e:stream.includes('depth')?'depthUpdate':'aggTrade',s:symbol,E:at,T:at,u:1,a:1,p:'100',q:'1',m:false,b:[['99','1']]};
 }
 function emitAll(group,at=Date.now()){for(const name of group.desired)group.socket?.event(name,event(name,at));}
+
+test('ranking removal and re-add serialize control ACKs for the same stream',async t=>{
+  class DeferredAck extends FakeSocket {
+    send(text,done){this.controls||=[];this.controls.push(JSON.parse(text));done?.();}
+    ack(index){this.emit('message',Buffer.from(JSON.stringify({id:this.controls[index].id,result:null})));}
+  }
+  const m=new SharedStreams({WebSocketClass:DeferredAck,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
+  m.subscribe('anchorusdt@kline_5m',()=>{},assert.fail);
+  const remove=m.subscribe('rankusdt@kline_5m',()=>{},assert.fail);await settle();
+  const socket=m.groups[0].socket;socket.ack(0);remove();await settle();
+  assert.equal(socket.controls[1].method,'UNSUBSCRIBE');
+  const next=m.subscribe('rankusdt@kline_5m',()=>{},assert.fail);await settle();
+  assert.equal(socket.controls.length,2,'re-subscription waits for the outstanding unsubscribe ACK');
+  assert.equal(next.diagnostics().subscribed,false);
+  socket.ack(1);assert.equal(socket.controls[2].method,'SUBSCRIBE');socket.ack(2);
+  assert.equal(next.diagnostics().subscribed,true);assert.equal(m.groups[0].pending.size,0);
+});
+
+test('successful control recovery resets consecutive reconnect backoff',async t=>{
+  const m=new SharedStreams({WebSocketClass:FakeSocket,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
+  m.subscribe('ausdt@kline_5m',()=>{},assert.fail);await settle();const g=m.groups[0];
+  g.failures=5;m.subscribe('busdt@kline_5m',()=>{},assert.fail);await settle();
+  assert.equal(g.failures,0,'a healthy acknowledged control cycle ends the previous failure streak');
+});
+
+test('invalid frames cannot crash dispatch and distinguish malformed data from rejected timestamps',async t=>{
+  let now=Date.now(),delivered=0;
+  const m=new SharedStreams({WebSocketClass:FakeSocket,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
+  const name='ausdt@kline_5m';m.subscribe(name,()=>delivered++,assert.fail);await settle();const g=m.groups[0];
+  for(const frame of ['{','null',JSON.stringify({stream:name,data:{}}),JSON.stringify({stream:name,data:event(name,now+1001)}),JSON.stringify({stream:name,data:event(name,now-60001)})])
+    assert.doesNotThrow(()=>m.message(g,Buffer.from(frame)));
+  assert.equal(delivered,0);g.socket.event(name,event(name,now));assert.equal(delivered,1);
+  assert.equal(m.snapshot().invalid,5);assert.deepEqual(m.snapshot().invalidReasons,{json:1,envelope:1,missingTimestamp:1,futureTimestamp:1,staleTimestamp:1});
+});
 test('ALL_ELIGIBLE is default, ignores both historical caps and never requires a strategy signal',()=>{
   const scope=service('scanner-scope'),policy=currentPolicy(),rows=Array.from({length:192},(_,i)=>({symbol:'S'+i+'USDT',eligible:true,watchPriorityScore:192-i,selector:[]}));
   assert.equal(policy.activeScope,'ALL_ELIGIBLE');assert.equal(scope.analysisRows(rows,policy).length,192);

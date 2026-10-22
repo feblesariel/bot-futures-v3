@@ -624,11 +624,12 @@ require('./helpers').runIsolatedSuites({
       const f=await fixture(),invalidations=[],rejections=[];
       const e=Object.create(Engine.prototype);Object.assign(e,{market:f.m,opportunities:new Map([['ace',{id:'ace',symbol:'ACEUSDT'}],['btc',{id:'btc',symbol:'BTCUSDT'}]]),
         strategies:{invalidate:s=>invalidations.push(s)},observePendingReset:()=>{},rejectOpportunity:async op=>rejections.push(op.id),events:{add:async()=>{}},
-        marketDegradePromise:Promise.resolve(),entryAdmissionEpoch:0,degrade:async()=>invalidations.push('DEGRADED')});
+        marketDegradePromise:Promise.resolve(),entryAdmissionEpoch:0,marketReady:()=>f.m.snapshot().globalFresh,degrade:async()=>invalidations.push('DEGRADED')});
       try{
         f.stale('ACEUSDT');e.onMarketStatus('SYMBOL_STALE','ACEUSDT',null,f.m.diagnose('ACEUSDT'));await tick();
         assert.deepEqual(invalidations,['ACEUSDT']);assert.deepEqual(rejections,['ace']);assert.ok(e.opportunities.has('btc'));assert.equal(e.marketRecoveryPending,undefined);
-        const valid=e.validateOpportunity({localSetup:{model:require('../src/services/scalping').MODEL,entryPlanVersion:require('../src/services/entry-window').VERSION},symbol:'ACEUSDT',validUntil:Date.now()+60000},require('./helpers').currentPolicy());assert.equal(valid.status,'REJECTED_STALE');
+        const policy=require('./helpers').currentPolicy();
+        const valid=e.validateOpportunity({localSetup:{model:require('../src/services/scalping').MODEL,strategyRevision:policy.strategyRevision},symbol:'ACEUSDT',validUntil:Date.now()+60000},policy);assert.equal(valid.status,'REJECTED_STALE');
         f.stale('BTCUSDT');e.onMarketStatus('GLOBAL_MARKET_STALE','PARTIAL_MARKET_STALE');await e.marketDegradePromise;
         assert.ok(invalidations.includes(undefined));assert.ok(invalidations.includes('DEGRADED'));assert.equal(e.marketRecoveryPending,true);
       }finally{f.m.stop();}
@@ -1772,8 +1773,8 @@ require('./helpers').runIsolatedSuites({
     test('new ENTRY, PARTIAL and another STOP are refused while a legacy financial intent is unresolved',async()=>{
       const p=row({id:2,mode:'LIVE',symbol:'PONSUSDT',managedByBot:true,status:'OPEN_PROTECTED',thesis:{},remainingQuantity:22});
       resetModels({Order:{findAll:async()=>[{kind:'SL_REPLACE',status:'SUBMITTING'}]},Position:{findByPk:async()=>p}});
-      const e=new Execution(noNetwork);
-      await assert.rejects(e.open({localSetup:{model:require('../src/services/scalping').MODEL,entryPlanVersion:require('../src/services/entry-window').VERSION}}, {}, require('./helpers').currentPolicy(),'LIVE',{}),{code:'REJECTED_ENTRY_GUARD'});
+      const e=new Execution(noNetwork),policy=require('./helpers').currentPolicy();
+      await assert.rejects(e.open({localSetup:{model:require('../src/services/scalping').MODEL,strategyRevision:policy.strategyRevision}}, {}, policy,'LIVE',{}),{code:'REJECTED_ENTRY_GUARD'});
       assert.equal(await e.replaceLiveStop(p,.42),false);assert.equal(await e.closeLiveFraction(p,.33),false);
     });
 
@@ -1867,6 +1868,7 @@ require('./helpers').runIsolatedSuites({
     test('restart during reconciliation preserves explicit START requirement and never restores RUNNING', async () => {
       const f = fixture(); f.bot.state = 'RECONCILING';
       require('../src/models').ExchangeCredential = { count: async () => 1 };
+      require('../src/models').Event = { findOne: async () => null };
       f.engine.restoreCooldowns = async () => {}; f.engine.exits = { restorePaper: () => {} };
       try {
         await f.engine.initialize(); assert.equal(f.bot.state, 'STOPPED');
@@ -1903,8 +1905,16 @@ require('./helpers').runIsolatedSuites({
     });
 
     for(const [code,source] of [['ER_LOCK_DEADLOCK','DATABASE'],['ETIMEDOUT','SCANNER'],['ENETUNREACH','MAINTENANCE'],['BINANCE_RATE_LIMIT','SCANNER']])
-    test(`safe ${source}/${code} recovery runs full validation and resumes an authorized session`,async()=>{
+    test(`${source}/${code} respects persistence verification or resumes a verified transient incident`,async()=>{
       const f=fixture();await f.engine.fail(Object.assign(Error('transient'),{code}),source);
+      if(source==='DATABASE'){
+        // A write-path incident must now prove durable write/readback recovery
+        // and require manual START. A mocked healthy SELECT is insufficient.
+        assert.equal(f.engine.degradation.autoRecoverable,false);
+        assert.equal(f.engine.degradation.requiresManualStart,true);
+        assert.equal(f.engine.databasePersistence().blocked,true);
+        await f.engine.recoverDegraded();assert.equal(f.bot.state,'DEGRADED');return;
+      }
       assert.equal(f.engine.degradation.autoRecoverable,true);f.engine.lastScan=new Date(Date.now()+1);
       await f.engine.recoverDegraded();assert.equal(f.bot.state,'RUNNING');assert.equal(f.engine.degradation,null);
     });

@@ -11,7 +11,8 @@ function opportunity(side='LONG',strategy='TREND_PULLBACK'){
 }
 for(const strategy of Object.keys(scalp.overrides))for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: coherent weighted economics and PAPER/LIVE admission`,()=>{
   const p=policy(),op=opportunity(side,strategy),sign=side==='LONG'?1:-1;
-  const [fraction,targetR,weightedR]=[.35,1.25,1.075];
+  // Explicit expectations for the adopted per-strategy exit profiles.
+  const [fraction,targetR,weightedR]={TREND_PULLBACK:[.35,1.25,1.075],MEAN_REVERSION:[.50,1.10,.85],BREAKOUT:[.30,1.75,1.525]}[strategy];
   for(const mode of ['PAPER','LIVE']){
     const e=fees.economicViability(op,p,{mode,quantity:10,fillPrice:100,exchange});
     assert.equal(e.accepted,true,e.reason);assert.ok(Math.abs(e.evidence.grossRiskReward-weightedR)<1e-10);
@@ -86,7 +87,7 @@ test('explicit adoption restores entry defaults and preserves custom goals and a
 });
 for(const side of ['LONG','SHORT'])test(`${side}: clock survives restart/partial and BE requires confirmed fill`,()=>{
   const manager=new Exit({},{}),p=policy(),rules=p.strategyPolicies.BREAKOUT,now=Date.now(),sign=side==='LONG'?1:-1;
-  const position={mode:'PAPER',side,entryPrice:100,stopPrice:100-sign*2,quantity:10,remainingQuantity:10,entryFee:.6,policySnapshot:p,strategy:'BREAKOUT',openedAt:new Date(now),thesis:{entryFilledAt:new Date(now-180*60000).toISOString()},exitState:{}};
+  const position={mode:'PAPER',side,entryPrice:100,stopPrice:100-sign*2,quantity:10,remainingQuantity:10,entryFee:.6,policySnapshot:p,strategy:'BREAKOUT',openedAt:new Date(now),thesis:{entryFilledAt:new Date(now-120*60000).toISOString()},exitState:{}};
   assert.equal(service('stop-improvement').breakEvenEligible(position,1,rules),false);
   assert.equal(manager.holdingDue(position,rules,10,now-1),false);assert.equal(manager.holdingDue(position,rules,10,now),true);
   position.partialTaken=true;position.remainingQuantity=5;

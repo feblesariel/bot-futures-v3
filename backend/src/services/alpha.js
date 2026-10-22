@@ -24,7 +24,7 @@ function checks(op,regime,f,p,now){
    if(!e||e.direction!==op.direction||!e.candidateId||!Number.isFinite(e.extremeRsi)||!Number.isFinite(e.requiredTrail)||e.requiredTrail<=0||!Number.isFinite(e.signalAt)||e.signalAt>now)
      reasons.push('RSI_RECOVERY_EVIDENCE_MISSING');
    else if(!Number.isFinite(m?.rsi)||m.rsi<0||m.rsi>100)reasons.push('FEATURES_INCOMPLETE');
-   else if((m.rsi-e.extremeRsi)*sign<e.requiredTrail)reasons.push('RSI_RECOVERY_LOST');
+   else if(!require('./rsi-state').recoveryReached(m.rsi,e.extremeRsi,e.requiredTrail,op.direction))reasons.push('RSI_RECOVERY_LOST');
  }
  return {valid:reasons.length===0,reasons,transient:false,viabilityEvidence:{at:now,sourceCommit:SOURCE_COMMIT}};
 }

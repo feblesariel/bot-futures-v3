@@ -4,6 +4,7 @@
   "version": "3.0.0",
   "scripts": {
     "dev": "vite",
+    "lint": "node --test test/source-scope.test.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test"

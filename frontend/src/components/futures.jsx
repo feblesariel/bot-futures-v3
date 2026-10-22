@@ -361,6 +361,7 @@ export function Markets() {
     connections=technicalFresh?technical.data.websocket?.connections??coverage?.websocketConnections:coverage?.websocketConnections,
     connectionCount=Number.isInteger(connections)&&connections>=0?connections:null,
     volatility=data?.scan?.watchVolatility,
+    volatilityStale=volatility&&(stale||volatility.status==='STALE'||dataIsStale(Date.parse(volatility.asOf),false,now)),
     watchedContexts=new Map((volatility?.symbols||[]).map(s=>[s.symbol,s]));
   const matchedRows = (r.data?.rows || []).filter((row) =>
       row.symbol?.includes(query.toUpperCase()),

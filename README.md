@@ -208,9 +208,9 @@ Se reutiliza `Configuration.policy`, su revisión, validación, `PUT /api/config
 - `activeScope: ALL_ELIGIBLE` es el nuevo valor predeterminado, también al leer una política anterior que no tenga este campo. Incluye exactamente el primer filtro de mercado existente, sin exigir elegibilidad de una estrategia. No hay recorte Top100/Watch25 en este modo.
 - `activeScope: TOP_N` conserva ranking y residencia. `watchN` es N; `topN` conserva la amplitud de análisis. Se analizan al menos `max(topN, watchN)` para que un Top100 de análisis no impida solicitar un N superior. Ambos aceptan enteros de 1 a 2000.
 
-Para la próxima medición PAPER se recomienda probar `activeScope: TOP_N`,
-`watchN: 150`, `topN: 150` y distribución WS `AUTOMATIC`. Es un perfil experimental,
-no una capacidad óptima demostrada ni un cambio de los defaults o preferencias
+Para la próxima medición PAPER de estabilidad se recomienda `activeScope: TOP_N`,
+`watchN: 100` y distribución WS `AUTOMATIC`, conservando la amplitud de análisis
+actual (`topN` al menos 150). No es una capacidad óptima demostrada ni un cambio de los defaults o preferencias
 guardadas. Aplicarlo desde Configuraciones → Scanner, con el motor detenido y sin
 posiciones ni órdenes pendientes; guardar y revisar antes del próximo START.
 No cambiar volumen, spread, funding ni parámetros financieros para esta prueba.
@@ -218,6 +218,47 @@ Los propietarios de posiciones y oportunidades conservan sus streams fuera del
 ranking. Comparar CPU de un núcleo, RSS/heap, event loop p95/p99, frescura,
 evaluaciones/s, colas, latencia de protección y timeouts/reconexiones WS con 100 y
 201 contratos en períodos comparables. No extrapolar linealmente CPU o conexiones.
+
+La candidata de estabilización parte de `cc43be0`, con correcciones focalizadas;
+no hay evidencia durable de una versión previa estable durante 12–24 h. No se
+revierte el transporte compartido a conexiones por símbolo: perdería compatibilidad
+con ownership, handover y streams prioritarios de las posiciones actuales. Se
+conservan las correcciones financieras, políticas congeladas y persistencia.
+El `ReferenceError` de Mercados era una referencia residual de una etiqueta de fila,
+no de sus tarjetas. La prueba compilada ahora incluye HIGH_VOLATILITY, navegación,
+refresco, configuración, estrategias y detalle de posiciones.
+`npm --prefix frontend run lint` comprueba referencias de ámbito con el parser ya usado por React, sin
+dependencias nuevas. No equivale a una auditoría de estilo o de tipos completa.
+
+WS serializa un control por conexión hasta su ACK y reinicia el backoff sólo al
+confirmar la suscripción deseada completa. Los rechazos de frames separan JSON,
+envoltura y timestamps ausentes, futuros u obsoletos; el agregado histórico
+`invalid` no permite reconstruir esas causas retrospectivamente. No se atribuye
+a Binance/red cada timeout anterior ni se garantiza que desaparezcan con el parche.
+Referencia de protocolo: [ACK de suscripción](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Live-Subscribing-Unsubscribing-to-streams).
+
+Validación posterior, siempre con autorización y sin iniciar automáticamente:
+
+1. Esperar cero posiciones y cero órdenes/transiciones pendientes; STOP manual,
+   verificar contabilidad/checkpoints y confirmar una ventana segura. Desplegar
+   backend y assets sólo en esa ventana, conservando MySQL, configuración e historial.
+2. Revisar TOP N 100 / WS Automático y amplitud del scanner; iniciar PAPER manualmente.
+3. Observar 12 h y extender a 24 h: CPU de 1 y 5 min con margen sostenido respecto
+   de un núcleo, heap tras GC y RSS sin crecimiento continuo después del calentamiento,
+   event loop p95/p99, colas, evaluaciones y lecturas/escrituras MySQL sin acumulación.
+4. Exigir cero excepciones JS, cero pérdidas contables/checkpoints, protección y
+   gestión de toda posición. Certificar mark prices individualmente: cobertura
+   100/100 del scanner por sí sola no demuestra frescura de marks.
+5. Cada timeout/reconexión debe tener causa y recuperación trazables, sin pérdida
+   de gestión; rechazar promoción con degradaciones persistentes o repetidas sin
+   explicar. Comprobar ACK, ownership, rotaciones y ausencia de duplicados.
+6. Conciliar fills, comisiones, funding, balances y notificaciones de apertura,
+   parcial, BE y cierre; API Telegram aceptada no demuestra recepción en el dispositivo.
+
+Un corte HEALTHY y las pruebas aisladas no certifican estabilidad sostenida. Las
+suites históricas con contratos/fixtures obsoletos se informan por separado y no
+se silencian ni se convierten en evidencia de aceptación. No alterar filtros,
+Score mínimo, sizing, Risk o salidas para obtener resultados verdes.
 - `wsDistribution: AUTOMATIC` es el valor predeterminado. `MANUAL` admite `wsConnections` de 2 a 16; el backend puede necesitar más grupos para respetar la capacidad máxima por conexión. El número mostrado corresponde a conexiones realmente abiertas, no al valor solicitado.
 - Universo, elegibles, analizados en el último scan, objetivo de seguimiento, solicitudes, suscripciones confirmadas, frescos y evaluados recientemente son indicadores distintos. La cobertura queda incompleta durante una ampliación aunque los símbolos anteriores sigan frescos.
 

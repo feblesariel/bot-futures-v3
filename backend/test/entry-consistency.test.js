@@ -61,7 +61,7 @@ function mr(side,extreme,trail){
  }
  assert.ok(raw);return {p,e,f,raw,regime};
 }
-for(const [side,extreme,trail]of [['LONG',24,5],['LONG',20,8],['LONG',15,10],['LONG',6,10],['SHORT',76,5],['SHORT',80,8],['SHORT',85,10],['SHORT',94,10]])test(`${side} RSI ${extreme}/${trail}: retain original trail and reject loss at the same 5m input`,()=>{
+for(const [side,extreme,trail]of [['LONG',24,5],['LONG',20,8],['LONG',15,10],['LONG',6,10],['LONG',6.08,10],['SHORT',76,5],['SHORT',80,8],['SHORT',85,10],['SHORT',94,10]])test(`${side} RSI ${extreme}/${trail}: retain original trail and reject loss at the same 5m input`,()=>{
  const {p,e,f,raw,regime}=mr(side,extreme,trail),evidence=structuredClone(raw.meanReversionEvidence);
  assert.equal(evidence.extremeRsi,extreme);assert.equal(evidence.requiredTrail,trail);
  assert.equal(e.revalidateOpportunity(raw,regime,f,p,at+2001).valid,true);

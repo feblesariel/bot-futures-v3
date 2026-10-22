@@ -441,9 +441,11 @@ test(
         }))`);
         for(const item of timestamps) {
           const compact=item.kind.includes('data-timestamp-compact');
-          assert.equal(item.size,compact?'10px':'12px',context+' timestamp size');
+          // The last-scan timestamp moved out of the metric card in cc43be0;
+          // it now shares the canonical 12px metadata style. Compact means text.
+          assert.equal(item.size,'12px',context+' timestamp size');
           assert.equal(item.weight,'400',context+' timestamp weight');
-          assert.equal(item.lineHeight,compact?'15px':'18px',context+' timestamp line height');
+          assert.equal(item.lineHeight,'18px',context+' timestamp line height');
           if(item.kind.includes('data-timestamp'))assert.equal(item.text,compact?item.localTime:'Actualizado '+item.localTime,context+' exact local freshness time');
           if(!item.dateTime)assert.ok(item.text.includes('Sin registro'),context+' absent event has no invented date');
         }

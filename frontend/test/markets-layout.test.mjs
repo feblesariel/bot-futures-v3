@@ -21,8 +21,8 @@ test('Markets retains four truthful cards and contracts without a technical pane
       if(pathname.startsWith('/api/')){
         const fresh=scenario==='zero'?0:scenario==='missing'?undefined:scenario==='rotating'?144:scenario==='technical-error'?64:scenario==='technical-stale'?72:150;
         const asOf=new Date(Date.now()-(scenario==='stale'?60000:0)).toISOString();let value;
-        if(pathname==='/api/overview')value={mode:'PAPER',settlementAsset:'USDT',state:'RUNNING',asOf,scan:{last:scanAt,counters:{...counters,fresh}},market:{symbols:{BTCUSDT:{fresh:true},ETHUSDT:{fresh:false}}}};
-        else if(pathname==='/api/scanner')value={last:scanAt,counters,rows,analyzed:rows,regimes:{}};
+        if(pathname==='/api/overview')value={mode:'PAPER',settlementAsset:'USDT',state:'RUNNING',asOf,scan:{last:scanAt,counters:{...counters,fresh},watchVolatility:{status:'CURRENT',asOf,symbols:[{symbol:'BTCUSDT',name:'TREND_UP',volatility:'HIGH_VOLATILITY',fresh:true}]}},market:{symbols:{BTCUSDT:{fresh:true},ETHUSDT:{fresh:false}}}};
+        else if(pathname==='/api/scanner')value={last:scanAt,counters,rows,analyzed:rows,regimes:{BTCUSDT:{volatility:'HIGH_VOLATILITY'}}};
         else if(pathname==='/api/technical/observability'){
           if(scenario==='technical-error'){res.statusCode=503;res.end('{}');return;}
           value={asOf:scenario==='technical-stale'?new Date(Date.now()-60000).toISOString():asOf,readOnly:true,scanner:{...counters,websocketConnections:scenario==='missing-ws'?null:4,fresh:scenario==='technical-stale'?192:fresh},websocket:{connections:scenario==='zero'?0:scenario==='rotating'?3:scenario==='missing-ws'?undefined:4}};

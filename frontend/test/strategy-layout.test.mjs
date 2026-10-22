@@ -110,7 +110,9 @@ test('strategy margin, accordions, empty Opportunities, keyboard and isolated sa
       assert.equal(writes.length,1);assert.deepEqual(writes[0].policy,{},'unchanged fields do not enter the patch');
       await evaluate('(()=>{const e=document.querySelector("[name=\\"strategyPolicies.TREND_PULLBACK.minVolumeRatio\\"]");e.focus();})()');
       await call('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});await call('Input.insertText',{text:'0.4'});await evaluate('document.activeElement.blur()');await pause(80);
-      await evaluate('document.querySelector(".save-bar button").click()');await until('document.querySelector("[name=\\"strategyPolicies.TREND_PULLBACK.minVolumeRatio\\"]").value==="0.4"');
+      // NumericInput formats the committed value in es-AR after blur. The
+      // payload below must still contain the numeric .4, never localized text.
+      await evaluate('document.querySelector(".save-bar button").click()');await until('document.querySelector("[name=\\"strategyPolicies.TREND_PULLBACK.minVolumeRatio\\"]").value==="0,4"');
       for(let i=0;i<100&&writes.length<2;i++)await pause(50);assert.equal(writes.length,2);assert.equal(saved.strategyPolicies.TREND_PULLBACK.minVolumeRatio,.4);assert.equal(saved.marginReservePct,20);assert.equal(saved.positionMarginTargetPct,30);
       for(const key of require('../../backend/src/services/risk-profiles').controlledFields)assert.equal(saved[key],factory[key],'Risk unchanged '+key);
     }
@@ -151,7 +153,9 @@ test('strategy margin, accordions, empty Opportunities, keyboard and isolated sa
     await until('!!document.querySelector(".saved-note")');
     assert.equal(writes.length,writesBeforeLoad+1);assert.equal(writes.at(-1).updateStrategies,true);
     assert.deepEqual(Object.keys(writes.at(-1).policy).sort(),['marginReservePct','positionMarginTargetPct','strategyPolicies']);
-    assert.equal(saved.strategyModel,factory.strategyModel);assert.deepEqual(saved.strategyPolicies,factory.strategyPolicies);
+    const expectedStrategies=structuredClone(factory.strategyPolicies);
+    expectedStrategies.TREND_PULLBACK.minScore=54; // Explicit saved preference survives adoption.
+    assert.equal(saved.strategyModel,factory.strategyModel);assert.deepEqual(saved.strategyPolicies,expectedStrategies);
     assert.equal(saved.allocatedCapital,300);assert.equal(saved.riskProfile,'AGGRESSIVE');
     for(const key of require('../../backend/src/services/risk-profiles').controlledFields)assert.equal(saved[key],beforeLoad[key],'update preserves Risk '+key);
     await call('Page.navigate',{url:origin+'/__layout-test.html'});await until('!!document.querySelector("[name=marginReservePct]")');

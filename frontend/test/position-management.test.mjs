@@ -64,10 +64,10 @@ test('missing snapshot does not create management defaults or a fabricated BE st
   assert.ok(!html.includes('+0,75R'));assert.ok(!html.includes('180 min'));assert.ok(!html.includes('Desactivado'));
 });
 
-for(const [strategy,fraction,r]of [['TREND_PULLBACK',.35,1.25],['MEAN_REVERSION',.35,1.25],['BREAKOUT',.35,1.25]])test(`${strategy}: compact summary displays the effective differentiated plan without quantity clutter`,()=>{
+for(const [strategy,fraction,r,partialR]of [['TREND_PULLBACK',.35,1.25,.75],['MEAN_REVERSION',.50,1.10,.60],['BREAKOUT',.30,1.75,1]])test(`${strategy}: compact summary displays the effective differentiated plan without quantity clutter`,()=>{
   const p=position();p.strategy=strategy;p.policySnapshot=currentPolicy();p.targetPrice=100+2*r;
   const {html,response}=render(p);
-  assert.ok(html.includes(`Pendiente · +0,75R · ${fraction*100}%`));assert.ok(html.includes(`Pendiente · +${String(r).replace('.',',')}R`));
+  assert.ok(html.includes(`Pendiente · +${String(partialR).replace('.',',')}R · ${fraction*100}%`));assert.ok(html.includes(`Pendiente · +${String(r).replace('.',',')}R`));
   assert.doesNotMatch(html,/previstos|Tras parcial|nominal/);
   assert.equal(response.managementState.target.remainingQuantity,10,'the API quantities are preserved');
 });
@@ -98,6 +98,9 @@ test('existing stop replacement failure is not simplified into a pending BE',()=
 
 for(const mode of ['PAPER','LIVE'])for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const closed of [false,true])test(mode+' '+strategy+' '+(closed?'closed':'open')+': modal uses its own 35/65 snapshot and real protection state',()=>{
  const p=position();p.mode=mode;p.strategy=strategy;p.policySnapshot=currentPolicy();p.targetPrice=102.5;
+ // These rows explicitly represent the former uniform 35/65 snapshot, not
+ // the defaults for a newly opened MR or Breakout position.
+ for(const rules of Object.values(p.policySnapshot.strategyPolicies))Object.assign(rules,{partialAtR:.75,partialFraction:.35,remainingFraction:.65,targetR:1.25,breakEvenAtR:.75,maxHoldingMinutes:180});
  const orders=[{id:1,kind:'SL',status:closed?'CANCELED':mode==='PAPER'?'ACTIVE':'NEW',stopPrice:98}];
  if(closed){p.status='CLOSED';p.closeReason='TAKE_PROFIT';p.remainingQuantity=0;p.partialTaken=true;p.closedAt=new Date(at+30000).toISOString();orders.push({id:2,kind:'PARTIAL',status:'FILLED',filledQuantity:3.5},{id:3,kind:'TP',status:'FILLED',filledQuantity:6.5,stopPrice:102.5});}
  const before=structuredClone(p),{html,response}=render(p,orders);assert.ok(html.includes('35%'));assert.ok(html.includes('65%'));assert.equal(response.managementState.target.triggerR,1.25);assert.equal(response.managementState.stop.state,closed?'CLOSED':'PROTECTED');assert.deepEqual(p,before);

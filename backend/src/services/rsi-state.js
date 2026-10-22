@@ -2,6 +2,11 @@ const {randomUUID}=require('node:crypto');
 
 // Candidate state is runtime-only by design. A restart requires a fresh zone exit/entry.
 class StrategyService{
+  static recoveryReached(rsi,extreme,trail,direction){
+    // Compare the actual trigger level, avoiding cancellation such as
+    // 16.08 - 6.08 = 9.999999999999998. No threshold or tolerance changes.
+    return direction==='SHORT'?rsi<=extreme-trail:rsi>=extreme+trail;
+  }
   constructor(){this.reset();}
   reset(){this.status='WAITING_RESET';this.candidate=null;this.waitingSide=null;this.lastRsi=null;this.cooldownUntil=0;this.lastTransition=null;}
   invalidate(reason='MARKET_RECONNECT'){const from=this.status;this.candidate=null;this.status='WAITING_RESET';this.waitingSide=null;this.lastRsi=null;this.lastTransition={from,to:'WAITING_RESET',reason};return this.lastTransition;}
@@ -56,7 +61,7 @@ class StrategyService{
       candidate.currentRequiredTrail=this.trail(candidate.extremeValue,candidate.direction,c);
       candidate.currentDynamicLevel=this.dynamicLevel(candidate.extremeValue,candidate.direction,c);
       const progress=short?candidate.extremeValue-r:r-candidate.extremeValue;
-      if(progress>=candidate.currentRequiredTrail){
+      if(StrategyService.recoveryReached(r,candidate.extremeValue,candidate.currentRequiredTrail,candidate.direction)){
         const metadata={candidateId:candidate.candidateId,direction:candidate.direction,enteredAt:candidate.enteredAt,extremeRsi:candidate.extremeValue,currentRsi:r,requiredTrail:candidate.currentRequiredTrail,actualPullback:progress,signalAt:now};
         this.status='SIGNAL_TRIGGERED';this.waitingSide=candidate.direction;this.candidate=null;this.lastRsi=r;
         return {action:metadata.direction,symbol:m.symbol,reason:c.dynamicEnabled?'RSI_DYNAMIC_TRAIL':'RSI_FIXED_TRAIL',metadata,transition:{from:'EXTREME_ARMED',to:'SIGNAL_TRIGGERED',reason:'TRAIL_MET',candidateId:metadata.candidateId}};
