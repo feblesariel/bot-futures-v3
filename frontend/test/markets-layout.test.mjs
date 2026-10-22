@@ -49,7 +49,7 @@ test('Markets retains four truthful cards and contracts without a technical pane
     assert.deepEqual(await values(),['524','192','192','150']);
     assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .metric')[3].querySelector('small').textContent`),'4 conexiones WS');
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.markets-metrics .metric>small')].slice(0,2).map(e=>e.textContent)`),['Contratos disponibles','Cumplen los filtros']);
-    assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .metric')[2].querySelector('small>span').textContent`),'Último escaneo');
+    assert.equal(await evaluate(`(()=>{const caption=document.querySelector('.market-scan-caption');return caption.textContent==='Último escaneo: '+caption.querySelector('time').textContent;})()`),true);
     assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .data-timestamp').length`),1);
     assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .metric')[2].querySelector('time').dateTime`),scanAt);
     assert.equal(await evaluate(`document.querySelectorAll('.page-header .data-timestamp,.page-header .markets-scan-time').length`),0,'last scan appears once inside Analizados');
@@ -68,6 +68,9 @@ test('Markets retains four truthful cards and contracts without a technical pane
       assert.ok(Math.max(...layout.cards.map(c=>c.height))-Math.min(...layout.cards.map(c=>c.height))<1);
       assert.ok(Math.abs(layout.cards[0].top-layout.cards[1].top)<1);
       if(width>900)assert.ok(Math.abs(layout.cards[0].top-layout.cards[3].top)<1);
+      const caption=await evaluate(`(()=>{const e=document.querySelector('.market-scan-caption'),time=e.querySelector('time'),s=getComputedStyle(time),other=getComputedStyle(document.querySelector('.markets-metrics .metric>small')),r=document.createRange(),t=document.createRange();r.selectNode(e.firstChild);t.selectNodeContents(time);return {labelTop:r.getBoundingClientRect().top,timeTop:t.getBoundingClientRect().top,font:s.fontSize,otherFont:other.fontSize,color:s.color,otherColor:other.color,fits:e.scrollWidth<=e.clientWidth};})()`);
+      assert.equal(caption.font,caption.otherFont);assert.equal(caption.color,caption.otherColor);assert.equal(caption.fits,true,'caption stays inside its card at '+width);
+      if(width>=768)assert.ok(Math.abs(caption.labelTop-caption.timeTop)<1,'last scan label and dynamic time share one line at '+width);
       if(process.env.V3_VISUAL_REVIEW_DIR&&[375,768,1366].includes(width)){
         const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await writeFile(path.join(process.env.V3_VISUAL_REVIEW_DIR,`markets-${width}.png`),Buffer.from(shot.data,'base64'));
       }

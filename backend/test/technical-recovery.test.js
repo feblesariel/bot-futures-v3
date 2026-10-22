@@ -128,6 +128,38 @@ test('START during technical recovery is rejected without mutation or a duplicat
   assert.equal(f.records.length, count); assert.equal(f.bot.state, 'DEGRADED'); assert.equal(f.financial.dailyLocked, true);
 });
 
+test('scanner wait during recovery is transient, rejects PLAY safely, and preserves DAILY_LOSS',async()=>{
+  const f=fixture();await f.outage();let release;
+  const before=JSON.stringify(f.risk),gate=new Promise(resolve=>{release=resolve;});
+  f.engine.performScan=async()=>{await gate;f.engine.lastScan=new Date();return {analyzed:100};};
+  const scanning=f.engine.scan();
+  try{
+    await f.engine.recoverDegraded();
+    assert.equal(f.engine.degradation.recoveryBlocker,'SCANNER_BUSY');assert.equal(f.bot.state,'DEGRADED');
+    const count=f.records.length;await assert.rejects(f.engine.start(),{code:'AUTO_RECOVERY_PENDING'});
+    assert.equal(f.records.length,count,'PLAY cannot create another incident');
+  }finally{release();await scanning;}
+  assert.equal(f.engine.scanPromise,null);await f.engine.recoverDegraded();
+  assert.equal(f.bot.state,'RUNNING');assert.equal(f.engine.degradation,null);assert.equal(JSON.stringify(f.risk),before);
+});
+
+test('START joins an already running scan, serializes concurrent PLAY and completes after the scan',async t=>{
+  const f=fixture('PAPER',false);f.bot.state='STOPPED';f.engine.scanTimer=null;let release,calls=0;
+  t.after(()=>clearInterval(f.engine.scanTimer));
+  const gate=new Promise(resolve=>{release=resolve;});
+  Object.assign(f.engine,{binance:{},snapshot:async()=>({state:f.bot.state}),
+    performScan:async()=>{calls++;await gate;f.engine.lastScan=new Date();return {analyzed:100};}});
+  f.engine.market.watch=async()=>{};
+  const scanning=f.engine.scan(),starting=f.engine.start();
+  try{
+    for(let i=0;i<10;i++)await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(calls,1);assert.equal(f.bot.state,'STARTING');assert.ok(f.engine.startPromise);
+    await assert.rejects(f.engine.start(),{code:'ENGINE_BUSY'});
+  }finally{release();await scanning;}
+  assert.equal((await starting).state,'RUNNING');assert.equal(calls,1);
+  assert.equal(f.engine.scanPromise,null);assert.equal(f.engine.startPromise,null);assert.equal(f.engine.starting,false);
+});
+
 test('manual restart authorization is preserved while infrastructure recovery ignores DAILY_LOSS', async () => {
   const f = fixture();
   await f.engine.degrade('LEASE_LOST', 'DATABASE_LEASE', null, false);

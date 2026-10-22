@@ -24,6 +24,7 @@ api.interceptors.response.use(
     failure.status = error.response?.status || null;
     failure.code = error.response?.data?.code || error.code || "NETWORK_ERROR";
     failure.endpoint = error.config?.url || null;
+    failure.observedAt = new Date().toISOString();
     failure.details = error.response?.data?.details || null;
     return Promise.reject(failure);
   },

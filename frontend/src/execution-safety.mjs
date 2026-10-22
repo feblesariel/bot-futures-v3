@@ -1,4 +1,10 @@
 // Current execution evidence and a historical HTTP/START error are distinct.
+function recoveryError(data) {
+  // A busy scanner delays validation; it is not the cause of a WS/DB incident.
+  const code = data.recoveryBlocker === 'SCANNER_BUSY' && data.degradedReason
+    ? data.degradedReason : data.recoveryBlocker || data.degradedReason || 'MARKET_WS_STALE';
+  return {code,...(code==='SCANNER_BUSY'?{tone:'warn'}:{})};
+}
 export function executionSafetyError(data, requestError = null) {
   if (requestError && !['ORDER_UNCERTAIN', 'EXECUTION_STATE_UNKNOWN'].includes(requestError.code)) return requestError;
   const responseSafety = requestError?.details?.currentSafety;
@@ -9,16 +15,25 @@ export function executionSafetyError(data, requestError = null) {
   const pending = data.executionIncidents?.some(p => p.reconciliationPending || ['UNKNOWN', 'UNPROTECTED'].includes(p.exposure));
   const uncertain = safety?.blocker === 'ORDER_UNCERTAIN' || (!safety && pending && data.executionState === 'RECONCILIATION_REQUIRED');
   if (uncertain) return { code: safety?.state === 'VERIFYING' ? 'ORDER_RECONCILING' : 'ORDER_UNCERTAIN', details: safety };
-  if (safety?.blocker) return { code: safety.blocker, details: safety };
+  if (safety?.blocker) return safety.blocker==='SCANNER_BUSY' ? {...recoveryError(data),details:safety} : { code: safety.blocker, details: safety };
   if (safety?.state === 'VERIFYING' && (requestError || data.startup?.lastError?.code === 'ORDER_UNCERTAIN')) return { code: 'ORDER_RECONCILING' };
   if (data.startup?.resolution?.state === 'RESOLVED' && safety?.state === 'CONFIRMED') return { code: 'START_FAILURE_RESOLVED' };
   if (requestError || data.degradedReason === 'START_FAILED') return { code: 'START_FAILED_HISTORY' };
-  return data.state === 'DEGRADED' ? { code: data.recoveryBlocker || data.degradedReason || 'MARKET_WS_STALE' } : null;
+  return data.state === 'DEGRADED' ? recoveryError(data) : null;
 }
 
 // One presentation source for the command center and PLAY, without changing
 // any admission/safety gate. Recovered and historical failures are excluded.
 export function operationalError(data, requestError = null) {
+  if (requestError?.code==='SCANNER_BUSY') {
+    const active=data.activeIncident && !['RECOVERED','HISTORICAL'].includes(data.activeIncident.state);
+    const resolved=data.state==='RUNNING' && data.systemHealth==='HEALTHY' && !data.degradedReason && !data.recoveryBlocker &&
+      !data.databasePersistence?.blockNewEntries && !data.currentSafety?.blocker && !active &&
+      Date.parse(data.asOf)>Date.parse(requestError.observedAt);
+    const incidentWins=active && data.activeIncident.code!=='SCANNER_BUSY' ||
+      data.degradedReason && data.degradedReason!=='SCANNER_BUSY';
+    requestError=resolved||incidentWins?null:{...requestError,message:requestError.message,tone:'warn'};
+  }
   const startFailure = error => data.currentSafety?.state==='CONFIRMED' && ['ORDER_UNCERTAIN','EXECUTION_STATE_UNKNOWN'].includes(error?.code)
     ? {code:data.recoveryBlocker || 'START_FAILED',message:`Último inicio: ${error.code}. La ejecución actual está verificada.`,start:true}
     : {...error,start:true};
@@ -42,7 +57,9 @@ export function operationalError(data, requestError = null) {
     const incident=data.activeIncident;
     const start=incident.component==='START' || data.degradedReason==='START_FAILED';
     const cause=start && data.startup?.lastError?.code ? data.startup.lastError : incident;
-    const error={code:cause.code || incident.code || data.recoveryBlocker || 'ENGINE_ERROR',message:cause.message};
+    const fallback=data.recoveryBlocker==='SCANNER_BUSY'?recoveryError(data).code:data.recoveryBlocker;
+    const code=cause.code || incident.code || fallback || 'ENGINE_ERROR';
+    const error={code,message:cause.message,...(code==='SCANNER_BUSY'?{tone:'warn'}:{})};
     return start ? startFailure(error) : error;
   }
   if (data.stopReplacements?.some(p=>p.manualReview)) return {code:'SAFETY_CLOSE_FAILED'};

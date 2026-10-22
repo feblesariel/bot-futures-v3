@@ -1,4 +1,6 @@
 const messages = {
+  SCANNER_BUSY: ['Escaneo en curso', 'El scanner está trabajando o terminando una evaluación. Esperá a que finalice; no es un fallo permanente.'],
+  AUTO_RECOVERY_PENDING: ['Recuperación técnica en curso', 'El motor está verificando el incidente técnico. Esperá a que termine; las nuevas entradas siguen bloqueadas por seguridad.'],
   MANAGED_POSITION_OPEN: ['Hay posiciones propias abiertas', 'La acción requiere no tener posiciones propias abiertas o pendientes. No se cerraron posiciones automáticamente.'],
   CONTEXT_BUSY: ['Operación en curso', 'Esperá a que termine la transición o la operación actual del motor.'],
   LIVE_CONFIRMATION_REQUIRED: ['Confirmación LIVE pendiente', 'Confirmá explícitamente que LIVE utilizará fondos reales cuando lo inicies.'],
@@ -125,6 +127,7 @@ export function presentError(error) {
 export function presentStartError(error, mode = 'LIVE') {
   const code = String(error?.code || 'UNKNOWN_ERROR');
   const startMessages = {
+    SCANNER_BUSY: 'El scanner está trabajando o terminando una evaluación. Esperá a que finalice antes de volver a intentar.',
     PRIVATE_VALIDATION_REQUIRED: 'Binance todavía está validando la conexión.',
     LIVE_TRADING_GUARD: 'El inicio LIVE está deshabilitado en el servidor.',
     BINANCE_CREDENTIALS_REQUIRED: 'Configurá las credenciales de Binance antes de iniciar.',

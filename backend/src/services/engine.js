@@ -1528,7 +1528,11 @@ class AutonomousEngine {
         }
       },
     );
-    await Promise.all(workers);
+    // A rejected worker does not cancel its peers. Retain scan ownership until
+    // every worker has settled, so finally cannot admit an overlapping scan.
+    const completed = await Promise.allSettled(workers);
+    const failed = completed.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
     const residence = n(policy.watchMinResidenceMinutes) * 60000,
       chosen = require('./scanner-scope').select(require('./scanner-scope').settings(policy).activeScope==='ALL_ELIGIBLE'?top.map(item=>ranked.find(row=>row.symbol===item.symbol)||{...item,analysisReady:false,watchPriorityScore:null}):ranked, this.scanner, this.watchResidence, policy),
       now = Date.now(),
