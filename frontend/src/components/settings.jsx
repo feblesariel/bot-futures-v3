@@ -2,7 +2,7 @@ import {inputLimits,limitsText} from '../input-limits.mjs';
 import React, { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
 import { useApiResource, useTrading } from "../trading-context";
-import { futuresFields, strategyField, strategyEntries, strategySections, strategyValuePatch, strategyExitDefaults, rootSections, generalFields, policyPatch } from "../settings-schema";
+import { futuresFields, strategyField, strategyEntries, strategySections, strategyValuePatch, rootSections, generalFields, policyPatch } from "../settings-schema";
 import { num, bps, elapsed, money } from "../format";
 import {
   PageHeader,
@@ -513,13 +513,6 @@ export function FuturesSettings({ connections }) {
         description="Activá las estrategias y revisá sus parámetros."
         className="strategy-settings-card"
       >
-        <div className="configuration-note">
-          <p>Perfil de salidas inicial para experimentar en PAPER. Las posiciones existentes conservan su configuración.</p>
-          <Button variant="ghost" disabled={disabled || busy} onClick={()=>set('strategyPolicies',Object.fromEntries(
-            Object.entries(draft.strategyPolicies).map(([name,policy])=>[name,strategyExitDefaults(policy,strategicDefaults.strategyPolicies[name])])
-          ))}>Usar salidas predeterminadas</Button>
-          <p>Carga solo las salidas en el borrador. Revisá los valores y usá Guardar cambios para aplicarlos a nuevas posiciones.</p>
-        </div>
         <section className="strategy-margin" aria-labelledby="strategy-margin-title">
           <h3 id="strategy-margin-title">Gestión del margen</h3>
           <p className="strategy-margin-intro">Estos porcentajes distribuyen el margen; no fijan el riesgo de pérdida ni obligan a consumir capital.</p>

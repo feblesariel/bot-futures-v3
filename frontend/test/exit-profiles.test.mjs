@@ -23,17 +23,6 @@ for(const [name,values]of Object.entries(expected))test(`${name}: editable real 
  assert.equal(schema.strategyField('maxHoldingMinutes',rules.maxHoldingMinutes,name).unit,'min');
  assert.equal(schema.strategyField('targetR',rules.targetR,name).unit,'R');assert.match(html,/BE requiere parcial confirmado/);
 });
-test('loading exit defaults changes only the draft exits, preserves entries/Risk, and survives the actual save validator',()=>{
- const factory=currentPolicy(),saved=currentPolicy({maxDailyLossPct:2.5});
- for(const c of Object.values(saved.strategyPolicies))Object.assign(c,{partialAtR:.75,partialFraction:.35,remainingFraction:.65,targetR:1.25,breakEvenAtR:.75,maxHoldingMinutes:180});
- saved.strategyPolicies.MEAN_REVERSION.trailMed=9;saved.strategyPolicies.BREAKOUT.enabled=false;
- const before=structuredClone(saved),draft={...saved,strategyPolicies:Object.fromEntries(Object.entries(saved.strategyPolicies).map(([name,rules])=>[name,schema.strategyExitDefaults(rules,factory.strategyPolicies[name])]))};
- assert.deepEqual(saved,before);assert.equal(draft.maxDailyLossPct,2.5);assert.equal(draft.strategyPolicies.MEAN_REVERSION.trailMed,9);assert.equal(draft.strategyPolicies.BREAKOUT.enabled,false);
- const patch=JSON.parse(JSON.stringify(schema.policyPatch(draft,saved)));assert.deepEqual(Object.keys(patch),['strategyPolicies']);
- const reloaded=service('strategy-policy-update').updatedPolicy(saved,patch);
- for(const name of Object.keys(expected))for(const key of service('strategy-profit-plan').fields)assert.equal(reloaded.strategyPolicies[name][key],factory.strategyPolicies[name][key]);
- for(const key of ['allocatedCapital','maxDailyLossPct','maxRiskPerTradePct','maxLeverage','minScore'])assert.equal(reloaded[key],saved[key]);
-});
 test('independent percentage, partial and BE edits retain complements and do not mutate other strategies',()=>{
  const p=currentPolicy(),before=structuredClone(p),name='MEAN_REVERSION';
  let rules=schema.strategyValuePatch(p.strategyPolicies[name],'partialFraction',.4);assert.equal(rules.remainingFraction,.6);
