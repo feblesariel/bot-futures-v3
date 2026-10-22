@@ -21,13 +21,24 @@ class TechnicalObservability {
     const evaluationReady=!engine.evaluatedSymbols||counters.evaluated===requested.length;
     const runtime=this.runtime.snapshot(this.sequelize?.connectionManager?.pool);
     const storage=engine.storageHealth?.snapshot();const {path:ignored,volumePath:ignoredVolume,...safeStorage}=storage||{};
+    // Only existing in-memory observations; no price fetch, reconciliation,
+    // financial state calculation or persistence is performed by this read.
+    const positionMarks=[...(engine.exits?.observedPositions?.values()||[])].filter(point=>point.position?.status!=='CLOSED').map(point=>{
+      const p=point.position,mark=engine.exits.marks?.get(p.symbol),fresh=engine.exits.markObservation?.(p.symbol,now),transport=engine.exits.markStreams?.get(p.symbol)?.diagnostics?.();
+      return {positionId:p.id,symbol:p.symbol,mode:p.mode,status:p.status,
+        mark:{state:!mark?'MISSING':!fresh?'STALE':transport?.subscribed===true?'FRESH':'UNCONFIRMED',price:mark?.price??null,
+          eventAt:mark?.eventTime??null,receivedAt:mark?.receivedAt??null,eventAgeMs:mark?now-mark.eventTime:null,receivedAgeMs:mark?now-mark.receivedAt:null},
+        transport:transport?{state:transport.state,groupId:transport.groupId,subscribed:transport.subscribed}:null,
+        lastContractObservationAt:point.lastAt||null,lastDurableContractObservationAt:engine.exits.durableObservations?.get(p.id)||null,
+        persistenceInterrupted:engine.exits.persistenceFailures?.has(p.id)||false};
+    });
     return {asOf:new Date(now).toISOString(),readOnly:true,scope:'TECHNICAL_NO_FINANCIAL_RECONSTRUCTION',mode:bot.mode||null,engineState:bot.state||'UNKNOWN',
       systemHealth:bot.state==='STOPPED'?'READY':bot.state==='RUNNING'&&counters.coverage==='COMPLETE'&&market.globalFresh&&fresh.length===requested.length&&streamsReady&&evaluationReady&&!engine.marketProcessingIncident&&!engine.dbPersistence?.blocked?'HEALTHY':'DEGRADED',
       runtime,database:this.database,persistenceWrites:structuredClone(require('./record-persistence').metrics),
       persistence:engine.dbPersistence?.snapshot()||null,retention:engine.disposableRetention?.snapshot()||null,metrics:metrics.snapshot(),storage:safeStorage,
       breakout:require('./breakout-observation').breakoutObservation.snapshot(now),
       scanner:{...counters,requested:requested.length,effective:fresh.length,staleSymbols:requested.filter(s=>!fresh.includes(s)),dataAgeMs:ages.snapshot()},
-      websocket:market.sharedStreams||null,market:{state:market.state,health:market.health,globalFresh:market.globalFresh,staleSymbols:market.staleSymbols},
+      websocket:market.sharedStreams||null,positionMarks,market:{state:market.state,health:market.health,globalFresh:market.globalFresh,staleSymbols:market.staleSymbols},
       queues:{market:engine.tickScheduler?.snapshot()||null,publicRest:engine.binance.publicBudget?.snapshot()||null,
         observationJobs:engine.observationJobs?.size||0,opportunityWrites:engine.opportunityWrites?.size||0,pendingDecisions:engine.opportunities?.size||0,
         breakEven:engine.exits?.pendingBreakEven?.size||0,telemetry:engine.telemetry?.queue.length||0},

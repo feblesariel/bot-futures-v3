@@ -254,7 +254,7 @@ test('disposable retention preserves financial references and pending audit obse
   const retention=new(service('disposable-retention'))();await retention.run(db,{mode:'PAPER',cycleId:'CURRENT'},now);
   assert.deepEqual(deleted,[2,6]);assert.equal(retention.snapshot().deleted,2);assert.equal(retention.snapshot().failures,0);
 });
-test('control diagnostics correlate SUBSCRIBE, ACK and timeout without changing ownership or retry policy',async t=>{
+test('control diagnostics correlate SUBSCRIBE, ACK, bounded verification and fallback without inventing confirmation',async t=>{
   let now=Date.now();const failures=[];
   class MissingAck extends FakeSocket {
     send(text,done){this.lastControl=JSON.parse(text);done?.();}
@@ -270,8 +270,12 @@ test('control diagnostics correlate SUBSCRIBE, ACK and timeout without changing 
   assert.equal(failed.groupId,group.id);assert.equal(failed.route,'market');assert.equal(failed.requestId,request.id);
   assert.equal(failed.method,'SUBSCRIBE');assert.equal(failed.elapsedMs,10001);assert.equal(failed.state,'TIMEOUT');
   assert.deepEqual(failed.streams,['ausdt@kline_5m']);assert.equal(m.snapshot().control.timedOut,1);
-  assert.deepEqual(errors,['WS_SUBSCRIPTION_TIMEOUT']);assert.equal(m.snapshot().subscribedStreams,0);
+  assert.deepEqual(errors,[]);assert.equal(m.snapshot().subscribedStreams,0);
+  assert.equal(group.socket.lastControl.method,'LIST_SUBSCRIPTIONS','verify actual server state before disrupting healthy streams');
   m.probe();assert.equal(failures.length,1,'one failure cannot emit duplicate diagnostics');
+  now+=10001;m.probe();assert.deepEqual(errors,['WS_SUBSCRIPTION_TIMEOUT']);
+  assert.equal(failures.length,2);assert.equal(failures[1].requests.length,1);
+  assert.equal(failures[1].requests[0].method,'LIST_SUBSCRIPTIONS');assert.equal(m.snapshot().control.timedOut,2);
   // A normal ACK is correlated to the same request and its measured delay.
   const good=new SharedStreams({WebSocketClass:MissingAck,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>good.stop());
   good.subscribe('busdt@kline_5m',()=>{},assert.fail);await settle();
@@ -302,7 +306,8 @@ test('a failing diagnostic sink cannot prevent reconnection scheduling',async t=
   let now=Date.now();const m=new SharedStreams({WebSocketClass:MissingAck,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
   m.onControlFailure=()=>{throw Error('log unavailable');};
   m.subscribe('ausdt@kline_5m',()=>{},()=>{});await settle();now+=10001;
-  assert.doesNotThrow(()=>m.probe());assert.ok(m.groups[0].connectTimer);assert.equal(m.groups[0].failed,true);
+  assert.doesNotThrow(()=>m.probe());assert.equal(m.groups[0].failed,false);
+  now+=10001;assert.doesNotThrow(()=>m.probe());assert.ok(m.groups[0].connectTimer);assert.equal(m.groups[0].failed,true);
 });
 
 module.exports={FakeSocket,event,emitAll,settle};
