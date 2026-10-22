@@ -90,7 +90,7 @@ export default function Connections() {
   if (!r.data) return r.error ? <ErrorState error={r.error} retry={r.reload} /> : <LoadingState />;
   const b = r.data.binance || {}, t = r.data.telegram || {}, bc = b.credentialsConfigured, tc = t.credentialsConfigured;
   const bstate = !bc ? 'No configurado' : b.status === 'ERROR' ? 'Error' : b.status === 'CONNECTED' ? 'Verificado' : 'Configurado';
-  const tstate = !tc ? 'No configurado' : t.lastVerifiedAt ? 'Verificado' : 'Configurado';
+  const tstate = !t.enabled ? 'Deshabilitado' : !tc ? 'Faltan credenciales' : t.status === 'CONNECTED' ? 'Operativo' : t.status === 'INVALID_CREDENTIALS' ? 'Credenciales inválidas' : ['ERROR','TEMPORARY_ERROR'].includes(t.status) ? 'Fallo temporal' : t.status === 'MESSAGE_REJECTED' ? 'Mensaje rechazado' : 'Sin verificar';
   return <>
     <PageHeader title="Conexiones" description="Acceso a Binance Futures y notificaciones. Las claves se almacenan cifradas." />
     <div className="connections-grid">
@@ -109,9 +109,9 @@ export default function Connections() {
           {bc ? <><Button variant="ghost" loading={busy} onClick={() => run(() => api.post('/binance/test'), 'Conexión Futures verificada en lectura.')}>Verificar conexión</Button><Button variant="ghost" disabled={busy} onClick={() => edit('binance')}>Editar</Button><Button variant="danger ghost" disabled={busy} onClick={() => { setError(null); setDeleting('binance'); }}>Eliminar</Button></> : <Button variant="primary" disabled={busy} onClick={() => edit('binance')}>Configurar Binance</Button>}
         </div>
       </Card>
-      <Card className="connection-card" title="Telegram" extra={<Badge tone={tc && t.enabled && t.lastVerifiedAt ? 'good' : 'neutral'}>{tstate}</Badge>}>
+      <Card className="connection-card" title="Telegram" extra={<Badge tone={tstate==='Operativo'?'good':tstate==='Credenciales inválidas'?'danger':tstate==='Fallo temporal'?'warn':'neutral'}>{tstate}</Badge>}>
         <ConnectionFacts rows={[
-          ['Estado', !tc ? 'Pendiente de configuración' : t.enabled ? 'Notificaciones activas' : 'Notificaciones desactivadas'],
+          ['Estado', tstate],
           ['Bot', tc ? 'Configurado' : 'Sin configurar'], ['Chat', t.chatIdMasked || 'Sin configurar'],
           ['Prueba', t.lastVerifiedAt ? <DataTimestamp timestamp={t.lastVerifiedAt} source="Última prueba Telegram" /> : 'Sin registro'],
         ]} />

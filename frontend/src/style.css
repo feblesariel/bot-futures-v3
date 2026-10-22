@@ -566,7 +566,7 @@ details > summary::-webkit-details-marker {
 .metrics.four.markets-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
 .markets-metrics .metric{display:grid;grid-template-rows:auto auto minmax(34px,auto);align-content:start}
 .markets-metrics .metric>small{display:flex;flex-direction:column;gap:3px;line-height:1.4;align-self:start}
-.markets-metrics .data-timestamp{font-size:10px;line-height:1.5;opacity:.75}
+.markets-scan-time{color:var(--muted);font-size:11px;line-height:1.5;display:flex;flex-direction:column}
 @media(max-width:900px){
   .metrics.four.markets-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
 }

@@ -29,6 +29,35 @@ test('ALL_ELIGIBLE is default, ignores both historical caps and never requires a
   assert.ok(service('policy-validation').policyIssues({...policy,wsConnections:1}).some(i=>i.field==='wsConnections'));
   assert.ok(service('policy-validation').policyIssues({...policy,activeScope:'UNKNOWN'}).some(i=>i.field==='activeScope'));
 });
+
+for(const count of [100,150])test(`TOP_N ${count}: rank, eligibility updates and residence retain exactly N; protection owners remain outside the cap`,()=>{
+  const scope=service('scanner-scope'),scanner=new(service('scanner'))(),now=Date.now(),policy=currentPolicy({activeScope:'TOP_N',watchN:count,topN:count});
+  const rows=Array.from({length:203},(_,i)=>({symbol:'S'+i+'USDT',eligible:true,watchPriorityScore:203-i}));
+  let chosen=scope.select(scope.analysisRows(rows,policy),scanner,new Map(),policy,now);
+  assert.equal(chosen.length,count);assert.deepEqual(new Set(chosen.map(x=>x.symbol)),new Set(rows.slice(0,count).map(x=>x.symbol)));
+  const residence=new Map(chosen.map(x=>[x.symbol,now]));rows[0].eligible=false;
+  chosen=scope.select(scope.analysisRows(rows,policy),scanner,residence,policy,now+1000);
+  assert.equal(chosen.length,count);assert.ok(!chosen.some(x=>x.symbol===rows[0].symbol));assert.ok(chosen.some(x=>x.symbol===rows[count].symbol));
+  const owners=service('opportunity-lifecycle').subscriptionSymbols(chosen,[{symbol:'OPEN_REMOVED',status:'OPEN_PROTECTED'},{symbol:'CLOSING_REMOVED',status:'CLOSING'}],[{symbol:'ACTIVE_EPISODE',status:'WATCHING'}]);
+  assert.equal(owners.length,count+3);for(const s of ['OPEN_REMOVED','CLOSING_REMOVED','ACTIVE_EPISODE'])assert.ok(owners.includes(s));
+  for(const row of rows.slice(count))row.eligible=false;
+  assert.equal(scope.select(scope.analysisRows(rows,policy),scanner,residence,policy,now+1000).length,count-1,'fewer eligibles never create fabricated contracts');
+});
+
+for(const count of [100,150,201])test(`${count} real simulated symbols: acknowledged WS distribution, removal and priority mark preservation`,async t=>{
+  const m=new SharedStreams({WebSocketClass:FakeSocket,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
+  const closes=[];for(let i=0;i<count;i++)for(const suffix of ['kline_5m','kline_1m','aggTrade','forceOrder','depth20@500ms'])closes.push(m.subscribe('s'+i+'usdt@'+suffix,()=>{},assert.fail,{route:suffix.startsWith('depth')?'public':'market'}));
+  const protect=m.subscribe('open_removedusdt@markPrice@1s',()=>{},assert.fail,{priority:true});
+  await settle();let snapshot=m.snapshot();assert.equal(snapshot.subscribedStreams,count*5+1);assert.equal(snapshot.connections,count===100?3:4);
+  assert.ok(snapshot.groups.every(g=>g.confirmed===g.streams&&g.streams<=768));
+  for(const close of closes.slice(-5))close();await settle();snapshot=m.snapshot();
+  assert.equal(snapshot.subscribedStreams,(count-1)*5+1);assert.equal(protect.diagnostics().subscribed,true);
+});
+
+test('connection counts never substitute symbol stream count when transport diagnostics are unavailable',()=>{
+  const engine={analysisBot:{policy:currentPolicy()},watchRows:[{symbol:'A'},{symbol:'B'}],universe:{rows:[]},market:{streams:new Map([['A',{}],['B',{}]]),fresh:()=>true,timeframeFresh:()=>true}};
+  assert.equal(service('market-counters').marketCounters(engine).websocketConnections,null);
+});
 test('192 symbols and ancillary streams share four routed connections, subscription acknowledgements are real',async t=>{
   const m=new SharedStreams({WebSocketClass:FakeSocket,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());let received=0;
   for(let i=0;i<192;i++)for(const suffix of ['kline_5m','kline_1m','aggTrade','forceOrder','depth20@500ms'])m.subscribe('s'+i+'usdt@'+suffix,()=>received++,assert.fail,{route:suffix.startsWith('depth')?'public':'market'});

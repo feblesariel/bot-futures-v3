@@ -36,7 +36,7 @@ const scannerGroups = [
 const scannerFieldCopy = {
   activeScope: {label:'Seguimiento activo', description:'Las posiciones siguen protegidas.'},
   wsDistribution: {label:'Distribución WebSocket', description:''},
-  watchN: {label:'Contratos en seguimiento', description:'Los mejores N según el ranking.'},
+  watchN: {label:'Contratos en seguimiento', description:'Recomendación PAPER: 150; selección según ranking.'},
   topN: {label:'Candidatos analizados', description:'Se analizan al menos N contratos.'},
   wsConnections: {label:'Conexiones WebSocket', description:'Cantidad solicitada; puede variar por seguridad.'},
   minQuoteVolume: {label:'Volumen mínimo', description:''},

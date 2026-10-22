@@ -14,18 +14,18 @@ test('Markets retains four truthful cards and contracts without a technical pane
   const root=await mkdtemp(path.join(os.tmpdir(),'v3-markets-layout-'));
   let browser,socket,call,refreshes=0,scenario='partial';const errors=[];
   const scanAt=new Date().toISOString(),rows=['BTCUSDT','ETHUSDT'].map((symbol,i)=>({symbol,quoteVolume:20000000+i*10000000,settlementAsset:'USDT',score:80-i,confidence:70,activeWatch:true}));
-  const counters={universe:524,eligible:192,analyzed:192,target:192,requested:192,subscribed:192,activeWatch:192};
+  const counters={universe:524,eligible:192,analyzed:192,target:192,requested:192,subscribed:192,activeWatch:192,websocketConnections:2};
   const server=await createServer({root:path.resolve(import.meta.dirname,'..'),configFile:false,cacheDir:path.join(root,'cache'),
     plugins:[(await import('@vitejs/plugin-react')).default(),{name:'isolated-markets-layout',configureServer(s){s.middlewares.use(async(req,res,next)=>{
       const pathname=new URL(req.url,'http://fixture').pathname;
       if(pathname.startsWith('/api/')){
-        const fresh=scenario==='zero'?0:scenario==='missing'?undefined:scenario==='technical-error'?64:scenario==='technical-stale'?72:150;
+        const fresh=scenario==='zero'?0:scenario==='missing'?undefined:scenario==='rotating'?144:scenario==='technical-error'?64:scenario==='technical-stale'?72:150;
         const asOf=new Date(Date.now()-(scenario==='stale'?60000:0)).toISOString();let value;
         if(pathname==='/api/overview')value={mode:'PAPER',settlementAsset:'USDT',state:'RUNNING',asOf,scan:{last:scanAt,counters:{...counters,fresh}},market:{symbols:{BTCUSDT:{fresh:true},ETHUSDT:{fresh:false}}}};
         else if(pathname==='/api/scanner')value={last:scanAt,counters,rows,analyzed:rows,regimes:{}};
         else if(pathname==='/api/technical/observability'){
           if(scenario==='technical-error'){res.statusCode=503;res.end('{}');return;}
-          value={asOf:scenario==='technical-stale'?new Date(Date.now()-60000).toISOString():asOf,readOnly:true,scanner:{...counters,fresh:scenario==='technical-stale'?192:fresh},websocket:{connections:4}};
+          value={asOf:scenario==='technical-stale'?new Date(Date.now()-60000).toISOString():asOf,readOnly:true,scanner:{...counters,websocketConnections:scenario==='missing-ws'?null:4,fresh:scenario==='technical-stale'?192:fresh},websocket:{connections:scenario==='zero'?0:scenario==='rotating'?3:scenario==='missing-ws'?undefined:4}};
         }else if(pathname==='/api/scanner/refresh'&&req.method==='POST'){refreshes++;value={ok:true};}
         else{res.statusCode=404;res.end('{}');return;}
         res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));return;
@@ -47,6 +47,10 @@ test('Markets retains four truthful cards and contracts without a technical pane
     const values=()=>evaluate(`[...document.querySelectorAll('.markets-metrics .metric>strong')].map(e=>e.textContent)`);
     await until('document.querySelectorAll(".markets-table tbody tr").length===2');
     assert.deepEqual(await values(),['524','192','192','150']);
+    assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .metric')[3].querySelector('small').textContent`),'4 conexiones WS');
+    assert.equal(await evaluate(`document.querySelectorAll('.markets-metrics .data-timestamp').length`),0);
+    assert.ok(await evaluate(`document.querySelector('.page-header .markets-scan-time').textContent.includes('Último escaneo')`));
+    assert.equal(await evaluate(`document.querySelector('.markets-metrics').textContent.includes('Volatilidad')`),false);
     assert.deepEqual(await evaluate(`[...document.querySelector('.workspace-data').children].map(e=>e.classList.contains('page-header')?'header':e.classList.contains('markets-metrics')?'metrics':e.querySelector('h2')?.textContent)`),['header','metrics','Contratos']);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.markets-metrics .metric>span')].map(e=>e.textContent)`),['Universo','Elegibles','Analizados','Seguimiento']);
     assert.equal(await evaluate(`document.querySelectorAll('.configuration-note').length`),0);
@@ -68,8 +72,8 @@ test('Markets retains four truthful cards and contracts without a technical pane
     await evaluate(`(()=>{const e=document.querySelector('[aria-label="Buscar contrato"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'ETH');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     await until('document.querySelectorAll(".markets-table tbody tr").length===1');assert.ok(await evaluate(`document.querySelector('.markets-table').textContent.includes('ETHUSDT')`));
     await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent==='Actualizar').click()`);await until('!document.querySelector(".page-header button").disabled');assert.equal(refreshes,1);
-    for(const [next,expected]of [['zero','0'],['missing','—'],['technical-stale','72'],['technical-error','64'],['stale','—']]){
-      scenario=next;await evaluate('window.__refresh()');await until(`document.querySelectorAll('.markets-metrics .metric>strong')[3]?.textContent===${JSON.stringify(expected)}`);
+    for(const [next,expected,ws]of [['rotating','144','3 conexiones WS'],['zero','0','0 conexiones WS'],['missing','—','4 conexiones WS'],['missing-ws','150','Conexiones WS no disponibles'],['technical-stale','72','2 conexiones WS'],['technical-error','64','2 conexiones WS'],['stale','—','Conexiones WS no disponibles']]){
+      scenario=next;await evaluate('window.__refresh()');await until(`document.querySelectorAll('.markets-metrics .metric>strong')[3]?.textContent===${JSON.stringify(expected)}&&document.querySelectorAll('.markets-metrics .metric')[3].querySelector('small').textContent===${JSON.stringify(ws)}`);
       assert.deepEqual((await values()).slice(0,3),['524','192','192']);
     }
     assert.equal(await evaluate(`document.querySelectorAll('.market-status .badge.good').length`),0,'old observations are not presented as fresh');

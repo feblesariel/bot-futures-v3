@@ -20,7 +20,7 @@ function marketCounters(engine, opportunitiesInEvaluation = null) {
     fresh: observed.length,
     evaluated: engine.watchRows.filter(row=>engine.evaluatedSymbols?.has(row.symbol)&&Date.now()-engine.evaluatedSymbols.get(row.symbol)<60000).length,
     stale: engine.watchRows.length-observed.length,
-    websocketConnections: engine.binance?.sharedStreams?.snapshot().connections ?? engine.market?.streams?.size ?? null,
+    websocketConnections: engine.binance?.sharedStreams?.snapshot().connections ?? engine.market?.snapshot?.().sharedStreams?.connections ?? null,
     coverage: covered&&observed.length===engine.watchRows.length?'COMPLETE':'INCOMPLETE',
     opportunitiesInEvaluation,
     lastScan: engine.lastScan || null,

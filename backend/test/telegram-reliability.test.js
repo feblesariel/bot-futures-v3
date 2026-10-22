@@ -26,6 +26,7 @@ function matches(value, predicate = {}) {
 function fixture() {
   let now = Date.parse('2026-10-22T08:00:00Z'), tail = Promise.resolve();
   const events = [], positions = [], orders = [], fills = [], sent = [], logs = [];
+  const telegramConfig=row({enabled:true,notificationPreferences:{},...Object.fromEntries(service('credential-status').credentialFields('telegram').map(k=>[k,'encrypted-fixture']))});
   const bot = {mode:'PAPER',state:'RUNNING',settlementAsset:'USDT',paperGeneration:1,paperAccountStartedAt:new Date(now-3600000)};
   const select = (rows, {where,order,limit} = {}) => {
     const found = rows.filter(r => matches(r,where));
@@ -34,14 +35,14 @@ function fixture() {
   };
   resetModels({
     sequelize:{transaction:fn=>{const task=tail.then(()=>fn({LOCK:{UPDATE:'UPDATE'}}));tail=task.catch(()=>{});return task;}},
-    Configuration:{findOne:async()=>bot},TelegramConfiguration:{findOne:async()=>({enabled:true,notificationPreferences:{}})},
+    Configuration:{findOne:async()=>bot},TelegramConfiguration:{findOne:async()=>telegramConfig},
     Event:{findOne:async options=>select(events,options)[0]||null,findAll:async options=>select(events,options),
       max:async(_field,options)=>Math.max(0,...select(events,options).map(r=>r.id))||null,findByPk:async id=>events.find(r=>r.id===id),
       create:async data=>{const record=row({...data,id:events.length+1,createdAt:new Date(now)});events.push(record);return record;}},
     Position:{findOne:async options=>select(positions,options)[0]||null,findAll:async options=>select(positions,options),findByPk:async id=>positions.find(r=>r.id===id)},
     Order:{findAll:async options=>select(orders,options)},Fill:{findAll:async options=>select(fills,options)},
   });
-  const telegram={send:async(text,options)=>{sent.push({text,options});return {ok:true,httpStatus:200,messageId:sent.length};}};
+  const telegram={availability:async()=>service('credential-status').telegramAvailability(telegramConfig),send:async(text,options)=>{sent.push({text,options});return {ok:true,httpStatus:200,messageId:sent.length};}};
   const engine={config:async()=>bot,events:{},execution:{lock:false},positionView:p=>p,market:{fresh:()=>true,snapshot:()=>({watched:[]})},marketReady:()=>true,
     logger:{info:v=>logs.push(v),warn:v=>logs.push(v)}};
   const make=()=>new Notifications(engine,telegram,{now:()=>now});
@@ -59,7 +60,7 @@ function fixture() {
     p.remainingQuantity-=quantity;p.grossPnl+=gross;p.fees+=1;p.netPnl=p.grossPnl-p.fees+p.funding;p.realizedR=p.netPnl/100;p.updatedAt=new Date(now);return id;
   };
   const close=(reason='TAKE_PROFIT',gross=200)=>{exit(p.remainingQuantity,gross);p.status='CLOSED';p.closeReason=reason;p.closedAt=new Date(now);return p;};
-  return {n,make,p,bot,engine,telegram,sent,events,orders,fills,positions,logs,exit,close,now:()=>now,advance:ms=>now+=ms,
+  return {n,make,p,bot,engine,telegram,telegramConfig,sent,events,orders,fills,positions,logs,exit,close,now:()=>now,advance:ms=>now+=ms,
     deliveries:category=>events.filter(e=>e.type==='TELEGRAM_DELIVERY'&&(!category||e.metadata.category===category))};
 }
 const readable=text=>text.replace(/<\/?b>/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&');
@@ -237,13 +238,14 @@ test('financial event persistence never waits for a Telegram network promise',as
 
 test('HTTP adapter validates Telegram JSON, records safe errors and never leaks credentials',async()=>{
   const vm=require('node:vm'),fs=require('node:fs'),filename=require.resolve('../src/services/telegram');
-  const requests=[],errors=[],config={enabled:true,status:'CONNECTED'};let response={status:200,data:{ok:true,result:{message_id:42}}},failure;
+  const requests=[],errors=[],config={enabled:true,status:'CONNECTED',...Object.fromEntries(service('credential-status').credentialFields('telegram').map(k=>[k,'encrypted-fixture']))};let response={status:200,data:{ok:true,result:{message_id:42}}},failure;
   const module={exports:{}};
   vm.runInNewContext(fs.readFileSync(filename,'utf8'),{module,process:{env:{}},require:name=>{
     if(name==='axios')return {post:async(url,body,options)=>{requests.push({url,body,options});if(failure)throw failure;return response;}};
     if(name==='../models')return {TelegramConfiguration:{findOne:async()=>({...config,update:async()=>{}})}};
     if(name==='../utils/crypto')return {decrypt:()=> 'secret-must-not-be-logged'};
-    if(name==='./connection-diagnostics')return {observe:(_a,_b,_c,fn)=>fn()};throw Error(name);
+    if(name==='./connection-diagnostics')return {observe:(_a,_b,_c,fn)=>fn()};
+    if(name==='./credential-status')return service('credential-status');throw Error(name);
   }});
   const telegram=new module.exports({add:async(...args)=>errors.push(args)});
   assert.equal((await telegram.send('safe',{parseMode:'HTML'})).messageId,42);assert.equal(requests[0].body.parse_mode,'HTML');assert.equal(requests[0].options.timeout,10000);
@@ -253,4 +255,88 @@ test('HTTP adapter validates Telegram JSON, records safe errors and never leaks 
   failure=null;response={status:200,data:{ok:false,error_code:400}};assert.equal((await telegram.send('safe')).retryable,false);
   response={status:200,data:{ok:true}};assert.equal((await telegram.send('safe')).ok,false);
   assert.equal((await telegram.send('x'.repeat(4097))).errorCode,'MESSAGE_TOO_LONG');assert.doesNotMatch(JSON.stringify(errors),/secret-must-not-be-logged/);
+});
+
+function dynamicAdapters(f){
+  const vm=require('node:vm'),fs=require('node:fs'),models=require('../src/models');let failure;
+  class Clock extends Date{constructor(...args){super(...(args.length?args:[f.now()]));}static now(){return f.now();}}
+  const load=name=>{const module={exports:{}};vm.runInNewContext(fs.readFileSync(require.resolve('../src/services/'+name),'utf8'),{module,process,Date:Clock,require:dependency=>{
+    if(dependency==='../models')return models;
+    if(dependency==='./credential-status')return service('credential-status');
+    if(dependency==='../utils/crypto')return {encrypt:()=>({ciphertext:'encrypted',iv:'iv',tag:'tag'}),decrypt:()=> 'private-fixture'};
+    if(dependency==='./connection-diagnostics')return {observe:(_a,_b,_c,fn)=>fn()};
+    if(dependency==='axios')return {post:async(_url,{text},options)=>{f.sent.push({text,options});if(failure)throw failure;return {status:200,data:{ok:true,result:{message_id:f.sent.length}}};}};
+    throw Error(dependency);
+  }});return module.exports;};
+  const adapter=new(load('telegram'))({add:async(...data)=>f.logs.push(data)});
+  f.telegram.send=adapter.send.bind(adapter);f.telegram.availability=adapter.availability.bind(adapter);
+  return {secrets:new(load('secrets'))(),adapter,fail:error=>failure=error};
+}
+
+test('RUNNING OFF -> save credentials -> ON sends future partial, BE and close, never the old entry',async()=>{
+  const f=fixture(),{secrets}=dynamicAdapters(f);f.telegramConfig.enabled=false;
+  await f.n.observePosition(f.p);await f.n.observePosition(f.p);await f.n.delivery.drain();
+  assert.equal(f.bot.state,'RUNNING');assert.equal(f.sent.length,0);assert.equal(f.logs.length,0);
+  assert.equal(f.deliveries()[0].metadata.status,'DISABLED');assert.equal(f.deliveries()[0].metadata.attemptCount,0);
+  f.advance(2000);await secrets.saveTelegram('new-private-token','new-private-chat',true);f.advance(1000);
+  f.exit(35,35,'PARTIAL');await f.n.observePosition(f.p);assert.equal(f.sent.length,1);assert.match(f.sent[0].text,/PARCIAL EJECUTADO/);
+  f.advance(1000);f.p.currentStop=100.1;f.p.exitState={stopUpdates:[{price:100.1,reason:'BREAK_EVEN',at:new Date(f.now()).toISOString()}]};
+  f.orders.push({id:3,positionId:1,kind:'SL',status:'ACTIVE',stopPrice:100.1});await f.n.observePosition(f.p);
+  assert.equal(f.sent.length,2);assert.match(f.sent[1].text,/BREAK-EVEN CONFIRMADO/);
+  f.close();await f.n.observePosition(f.p);assert.equal(f.sent.length,3);assert.match(f.sent[2].text,/POSICIÓN CERRADA/);
+  assert.ok(f.sent.every(x=>!/NUEVA POSICIÓN/.test(x.text)));assert.equal(f.bot.state,'RUNNING');
+});
+
+test('RUNNING ON -> OFF drops pending retries without attempts or retry writes on subsequent sweeps',async()=>{
+  const f=fixture(),{secrets,fail}=dynamicAdapters(f);fail({code:'ETIMEDOUT'});
+  await f.n.observePosition(f.p);assert.equal(f.deliveries()[0].metadata.status,'RETRY');
+  await secrets.saveTelegram(undefined,undefined,false);f.advance(1000);await f.n.delivery.drain();
+  assert.equal(f.deliveries()[0].metadata.status,'DISABLED');assert.equal(f.deliveries()[0].metadata.attemptCount,1);
+  const before=JSON.stringify(f.events),logs=f.logs.length;
+  for(let i=0;i<5;i++){f.advance(60000);await f.n.delivery.drain();await f.n.observePosition(f.p);}
+  assert.equal(JSON.stringify(f.events),before);assert.equal(f.logs.length,logs);assert.equal(f.sent.length,1);assert.equal(f.bot.state,'RUNNING');
+});
+
+test('activation boundary survives observer restart and excludes an unobserved historical close',async()=>{
+  const f=fixture(),{secrets}=dynamicAdapters(f);f.telegramConfig.enabled=false;f.close();f.advance(1000);
+  await secrets.saveTelegram(undefined,undefined,true);f.advance(1000);
+  const restarted=f.make();restarted.notificationSince=f.now()-10000;
+  await restarted.observePosition(f.p);assert.equal(f.sent.length,0);assert.equal(f.deliveries('CLOSE')[0].metadata.status,'DISABLED');
+  assert.equal(f.events.find(e=>e.type==='TELEGRAM_PENDING').metadata.state,'DONE','OFF is a normal terminal notification outcome, not a request for manual review');
+  const marker=await restarted.delivery.register('old-pending',f.bot,'CLOSE','old',{occurredAt:f.now()-5000});
+  await restarted.delivery.attempt(marker);assert.equal(marker.metadata.status,'DISABLED');assert.equal(marker.metadata.attemptCount,0);
+});
+
+test('missing and invalid credentials are distinct from normal OFF and from temporary network errors',async()=>{
+  const f=fixture(),{adapter,fail}=dynamicAdapters(f);f.telegramConfig.enabled=false;
+  assert.equal((await adapter.send('off')).disabled,true);assert.equal(f.telegramConfig.status,undefined);assert.equal(f.logs.length,0);
+  f.telegramConfig.enabled=true;f.telegramConfig.tokenIv=null;
+  assert.equal((await adapter.availability()).state,'MISSING_CREDENTIALS');
+  assert.equal((await adapter.send('missing')).errorCode,'TELEGRAM_CREDENTIALS_REQUIRED');assert.equal(f.sent.length,0);
+  await assert.rejects(adapter.send('missing',{strict:true}),{code:'TELEGRAM_CREDENTIALS_REQUIRED'});assert.equal(f.logs.length,0);
+  f.telegramConfig.tokenIv='iv';fail({response:{status:401,data:{}}});const invalid=await adapter.send('invalid');
+  assert.equal(invalid.retryable,false);assert.equal(f.telegramConfig.status,'INVALID_CREDENTIALS');
+  fail({code:'ECONNABORTED'});const timeout=await adapter.send('timeout');assert.equal(timeout.errorCode,'TIMEOUT');assert.equal(timeout.retryable,true);assert.equal(f.telegramConfig.status,'TEMPORARY_ERROR');
+  fail(null);await adapter.send('ok');assert.equal(f.telegramConfig.status,'CONNECTED');
+  assert.doesNotMatch(JSON.stringify(f.logs),/private-fixture|new-private-token|new-private-chat/);
+});
+
+test('activation admits a new confirmed opening and real START/STOP transitions',async()=>{
+  const f=fixture(),{secrets}=dynamicAdapters(f);f.telegramConfig.enabled=false;await secrets.saveTelegram(undefined,undefined,true);
+  f.advance(1000);f.p.openedAt=new Date(f.now());await f.n.observePosition(f.p);assert.equal(f.sent.length,1);
+  await f.n.onEvent({id:500,mode:'PAPER',type:'ENGINE_STATE_CHANGED',createdAt:new Date(f.now()),metadata:{from:'STARTING',to:'RUNNING'}});
+  f.bot.state='STOPPED';f.advance(1000);await f.n.onEvent({id:501,mode:'PAPER',type:'ENGINE_STATE_CHANGED',createdAt:new Date(f.now()),metadata:{from:'RUNNING',to:'STOPPED'}});
+  assert.equal(f.sent.length,3);assert.match(f.sent[1].text,/INICIADO/);assert.match(f.sent[2].text,/DETENIDO/);
+});
+
+test('one shared WS failure across 100 symbols creates one alert and recovery waits for every affected symbol',async()=>{
+  const f=fixture(),symbols=Array.from({length:100},(_,i)=>'S'+i+'USDT'),unfresh=new Set(symbols);
+  f.engine.market={fresh:s=>!unfresh.has(s),timeframeFresh:()=>true,snapshot:()=>({watched:symbols,globalBlocked:unfresh.size>50})};
+  for(const symbol of symbols)await f.n.onEvent({type:'MARKET_SYMBOL_STALE',mode:'PAPER',metadata:{symbol,transport:{shared:true,groupId:8}}});
+  assert.equal(f.events.filter(e=>e.type==='TELEGRAM_INCIDENT').length,1);f.advance(10001);
+  await f.n.flushIncident(f.events.find(e=>e.type==='TELEGRAM_INCIDENT'));assert.equal(f.sent.length,1);
+  for(const symbol of symbols.slice(0,99)){unfresh.delete(symbol);await f.n.onEvent({type:'MARKET_SYMBOL_RECOVERED',metadata:{symbol,transport:{shared:true,groupId:8}}});}
+  await f.n.recoverIncidents(f.bot);assert.equal(f.sent.length,1);
+  unfresh.clear();await f.n.onEvent({type:'MARKET_SYMBOL_RECOVERED',metadata:{symbol:symbols.at(-1),transport:{shared:true,groupId:8}}});
+  await f.n.onEvent({type:'MARKET_SYMBOL_RECOVERED',metadata:{symbol:symbols.at(-1),transport:{shared:true,groupId:8}}});assert.equal(f.sent.length,2);assert.match(f.sent[1].text,/SISTEMA RECUPERADO/);
 });

@@ -207,6 +207,17 @@ Se reutiliza `Configuration.policy`, su revisión, validación, `PUT /api/config
 
 - `activeScope: ALL_ELIGIBLE` es el nuevo valor predeterminado, también al leer una política anterior que no tenga este campo. Incluye exactamente el primer filtro de mercado existente, sin exigir elegibilidad de una estrategia. No hay recorte Top100/Watch25 en este modo.
 - `activeScope: TOP_N` conserva ranking y residencia. `watchN` es N; `topN` conserva la amplitud de análisis. Se analizan al menos `max(topN, watchN)` para que un Top100 de análisis no impida solicitar un N superior. Ambos aceptan enteros de 1 a 2000.
+
+Para la próxima medición PAPER se recomienda probar `activeScope: TOP_N`,
+`watchN: 150`, `topN: 150` y distribución WS `AUTOMATIC`. Es un perfil experimental,
+no una capacidad óptima demostrada ni un cambio de los defaults o preferencias
+guardadas. Aplicarlo desde Configuraciones → Scanner, con el motor detenido y sin
+posiciones ni órdenes pendientes; guardar y revisar antes del próximo START.
+No cambiar volumen, spread, funding ni parámetros financieros para esta prueba.
+Los propietarios de posiciones y oportunidades conservan sus streams fuera del
+ranking. Comparar CPU de un núcleo, RSS/heap, event loop p95/p99, frescura,
+evaluaciones/s, colas, latencia de protección y timeouts/reconexiones WS con 100 y
+201 contratos en períodos comparables. No extrapolar linealmente CPU o conexiones.
 - `wsDistribution: AUTOMATIC` es el valor predeterminado. `MANUAL` admite `wsConnections` de 2 a 16; el backend puede necesitar más grupos para respetar la capacidad máxima por conexión. El número mostrado corresponde a conexiones realmente abiertas, no al valor solicitado.
 - Universo, elegibles, analizados en el último scan, objetivo de seguimiento, solicitudes, suscripciones confirmadas, frescos y evaluados recientemente son indicadores distintos. La cobertura queda incompleta durante una ampliación aunque los símbolos anteriores sigan frescos.
 
@@ -268,6 +279,22 @@ aperturas, parciales, BE confirmado y cierres definitivos. No informa scanner, S
 rankings ni cambios habituales de capacidad/riesgo. Cada mensaje identifica PAPER/LIVE.
 La cola observadora no bloquea ejecución ni protección; sólo consulta evidencia durable.
 Las preferencias y credenciales se administran en Conexiones.
+
+Telegram puede activarse o desactivarse con PAPER/LIVE en marcha: cada envío y
+reintento comprueba la configuración vigente. OFF es normal y no consume intentos
+HTTP ni genera errores de conexión. El outbox conserva una marca terminal por
+evento omitido, sin reintentos; no se recupera ese historial al activar Telegram.
+`notificationPreferences._delivery.enabledAt` conserva la fecha de activación en
+el JSON existente, sin migración, para excluir hechos anteriores aunque el
+observador los descubra después. Las preferencias elegidas se conservan. Los
+DATETIME financieros tienen precisión de segundo: un hecho de la misma fracción
+de segundo que la activación puede omitirse de forma conservadora si no existe una
+marca más precisa. No se reconstruye ni reenvía automáticamente ese borde ambiguo.
+Los estados distinguen OFF, credenciales incompletas, rechazo de credenciales/chat,
+problema temporal y aceptación operativa. Un POST que ya estaba en vuelo al pulsar
+OFF no puede retirarse. Los incidentes de mercado se agrupan por episodio y entorno,
+con una alerta y una recuperación cuando todos los símbolos seguidos están frescos;
+los incidentes críticos de protección mantienen su identidad independiente.
 
 [notification-delivery.js](backend/src/services/notification-delivery.js) reutiliza `Events`
 como outbox, sin migración. Una clave estable distingue apertura, cada parcial, BE y cierre.

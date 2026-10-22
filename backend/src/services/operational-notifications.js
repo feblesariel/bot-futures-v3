@@ -78,10 +78,14 @@ class OperationalNotifications {
     const category = ({START:'engine',STOP:'engine',RECOVERY:'incident',ENTRY:'entry',PARTIAL:'partial',BREAK_EVEN:'partial',CLOSE:'close',DEGRADED:'incident',CRITICAL:'incident'})[type];
     const config=await db.TelegramConfiguration.findOne();
     if(category && config?.notificationPreferences?.[category] === false) return {disabled:true};
+    const occurredAt=options.occurredAt??this.now(),enabledAt=Date.parse(config?.notificationPreferences?._delivery?.enabledAt);
+    const beforeActivation=Number.isFinite(enabledAt)&&timestamp(occurredAt)<enabledAt;
+    const disabled=process.env.DISABLE_NOTIFICATIONS==='true'||!config?.enabled||beforeActivation;
     const message=formatNotification(type,data);
     if (!message) return {ignored:true};
     const context=data.position||data;
-    const marker=await this.delivery.register(key,context,type,message,options);
+    const marker=await this.delivery.register(key,context,type,message,{...options,occurredAt,disabled,errorCode:disabled?(beforeActivation?'BEFORE_ACTIVATION':'TELEGRAM_DISABLED'):null});
+    if(marker.metadata.status==='DISABLED')return this.delivery.result(marker,{disabled:true});
     if (marker.metadata.suppressed) return {suppressed:true};
     return this.delivery.attempt(marker);
   }
@@ -95,9 +99,19 @@ class OperationalNotifications {
     }
     if (['MARKET_SYMBOL_STALE','MARKET_SYMBOL_RECOVERED'].includes(event.type)) {
       const bot=await this.engine.config();
-      const position=await db.Position.findOne({where:{mode:bot.mode,symbol:meta.symbol,managedByBot:true,status:'OPEN_PROTECTED'}});
-      await this.incident(`market:${bot.mode}:${bot.settlementAsset}:${meta.symbol}`,{mode:bot.mode,settlementAsset:bot.settlementAsset,symbol:meta.symbol,market:true,
-        reason:'MARKET_WS_STALE',globalHealthy:this.normalOperation(bot),globalBlocked:this.engine.market.snapshot?.().globalBlocked===true,protectionsConfirmed:position?.status==='OPEN_PROTECTED'&&position?.thesis?.executionState?.protectionsConfirmed===true}, {recovered:event.type==='MARKET_SYMBOL_RECOVERED'});
+      const recovered=event.type==='MARKET_SYMBOL_RECOVERED';
+      if(meta.transport?.shared!==true){
+        const position=await db.Position.findOne({where:{mode:bot.mode,symbol:meta.symbol,managedByBot:true,status:'OPEN_PROTECTED'}});
+        await this.incident(`market:${bot.mode}:${bot.settlementAsset}:${meta.symbol}`,{mode:bot.mode,settlementAsset:bot.settlementAsset,symbol:meta.symbol,market:true,
+          reason:'MARKET_WS_STALE',globalHealthy:this.normalOperation(bot),globalBlocked:this.engine.market.snapshot?.().globalBlocked===true,
+          protectionsConfirmed:position?.status==='OPEN_PROTECTED'&&position?.thesis?.executionState?.protectionsConfirmed===true},{recovered});
+        return;
+      }
+      if(recovered&&!this.allWatchedFresh())return;
+      // Shared transport incidents are one market episode, never one alert per
+      // affected contract. Financial protection incidents retain their own keys.
+      await this.incident(`market:${bot.mode}:${bot.settlementAsset}:global`,{mode:bot.mode,settlementAsset:bot.settlementAsset,market:true,sharedMarket:true,
+        occurredAt:event.createdAt||this.now(),reason:'MARKET_WS_STALE',globalHealthy:this.normalOperation(bot),globalBlocked:this.engine.market.snapshot?.().globalBlocked===true}, {recovered});
       return;
     }
     if (event.type!=='ENGINE_STATE_CHANGED' && event.type!=='ENGINE_DEGRADATION_ESCALATED' && !criticalEvents.has(event.type)) return;
@@ -125,6 +139,7 @@ class OperationalNotifications {
     else if (meta.to==='RECONCILING' && ['RUNNING','DEGRADED','RECONCILING'].includes(meta.from)) type='DEGRADED';
     if (type) {
       data.market=['MARKET_WS_STALE','MARKET_NOT_READY'].includes(data.reason);
+      if(data.market){data.sharedMarket=true;data.symbol=undefined;data.occurredAt=event.createdAt||this.now();}
       const family=reconciliationReasons.has(data.reason)?'reconciliation':data.reason;
       const scope=family==='reconciliation'?'global':data.symbol || 'global';
       const key=data.market?`market:${event.mode}:${data.settlementAsset}:global`:`problem:${event.mode}:${data.settlementAsset}:${family}:${scope}`;
@@ -153,7 +168,7 @@ class OperationalNotifications {
     const observed=this.capitalObservations.get(`${data.mode}:${data.settlementAsset}`);
     if(observed && this.now()-observed.at>=0 && this.now()-observed.at<=30000) data.operatingCapital=observed.capital;
     if (bot.mode===data.mode && bot.settlementAsset===data.settlementAsset &&
-        (type==='START'?bot.state==='RUNNING':['PAUSED','STOPPED'].includes(bot.state))) await this.deliver(key,type,data);
+        (type==='START'?bot.state==='RUNNING':['PAUSED','STOPPED'].includes(bot.state))) await this.deliver(key,type,data,{occurredAt:record.createdAt});
     await record.update({metadata:{...record.metadata,state:'DONE'}});
   }
   async observePosition(record,{openingEvent=null}={}) {
@@ -189,7 +204,7 @@ class OperationalNotifications {
     // OPEN_PROTECTED precedes the final net post-fill check. A sweep must
     // wait until that execution releases its lock, even if the stop is ready.
     if (entryConfirmed && ownedEntryFill && !this.engine.execution?.lock && !this.baselineOpen.has(p.id)) {
-      await this.deliver(`position:${p.id}:entry`,'ENTRY',{position:historicalOpen?{...position,status:'OPEN_PROTECTED'}:position},{positionId:p.id});
+      await this.deliver(`position:${p.id}:entry`,'ENTRY',{position:historicalOpen?{...position,status:'OPEN_PROTECTED'}:position},{positionId:p.id,occurredAt:p.openedAt});
     }
     for (const event of audit.managementTimeline) {
       if (new Date(event.at).getTime()<since) continue;
@@ -202,9 +217,9 @@ class OperationalNotifications {
         const net=partialNet(p,event.orderId,orders,fills);
         await this.deliver(`position:${p.id}:partial:${event.orderId}`,'PARTIAL',{position,partial:{netPnl:net,
           accountingConfirmed:net!==null,valuationPending:net===null,
-          bePending:p.exitState?.breakEven?.eligible===true&&!p.exitState.breakEven.applied}},{positionId:p.id});
+          bePending:p.exitState?.breakEven?.eligible===true&&!p.exitState.breakEven.applied}},{positionId:p.id,occurredAt:event.at});
       }
-      if(beConfirmed(p,event,orders))await this.deliver(`position:${p.id}:be:${event.id}`,'BREAK_EVEN',{position,confirmed:true},{positionId:p.id});
+      if(beConfirmed(p,event,orders))await this.deliver(`position:${p.id}:be:${event.id}`,'BREAK_EVEN',{position,confirmed:true},{positionId:p.id,occurredAt:event.at});
     }
     if(p.status==='CLOSED' && Number.isFinite(timestamp(p.closedAt)) && timestamp(p.closedAt)>=since) {
       const result=audit.realizedResult;
@@ -229,7 +244,7 @@ class OperationalNotifications {
       if(blockingReason)return;
       // The outbox owns retries; the position key is independent of partials.
       let delivery;
-      try {delivery=await this.deliver(`position:${p.id}:close`,'CLOSE',{position},{positionId:p.id});}
+      try {delivery=await this.deliver(`position:${p.id}:close`,'CLOSE',{position},{positionId:p.id,occurredAt:p.closedAt});}
       catch {
         await this.waitPosition(p,since,{blockingReason:'NOTIFICATION_PREPARATION_FAILED'});
         return;
@@ -243,7 +258,7 @@ class OperationalNotifications {
     const pending=pendingRecord || await db.Event.findOne({where:{type:'TELEGRAM_PENDING',[Op.and]:keyed(`position:${id}:accounting`)}});
     if(!pending)return;
     const status=delivery?.deliveryStatus;
-    const state=!delivery || status==='SENT' ? 'DONE' : waiting.has(status) ? 'WAITING' : status ? 'REVIEW_REQUIRED' : 'WAITING';
+    const state=!delivery || ['SENT','DISABLED'].includes(status) ? 'DONE' : waiting.has(status) ? 'WAITING' : status ? 'REVIEW_REQUIRED' : 'WAITING';
     const metadata={...pending.metadata,state,finalStatus:status || (delivery?.disabled?'DISABLED':delivery?.ignored?'FORMATTER_UNAVAILABLE':'DONE'),
       ...(delivery?{attemptCount:delivery.attemptCount ?? (status==='CLAIMED'?null:['SENT','DELIVERY_UNCONFIRMED'].includes(status)?1:0),
         lastAttemptAt:delivery.attemptedAt || null,blockingReason:state==='WAITING'?(waiting.has(status)?'DELIVERY_RETRY_PENDING':delivery.disabled?'NOTIFICATION_DISABLED':'FORMATTER_UNAVAILABLE'):
@@ -344,7 +359,7 @@ class OperationalNotifications {
       const alert=await db.Event.findOne({where:{type:'TELEGRAM_DELIVERY',[Op.and]:keyed(`incident:${record.id}:open`)}});
       if (alert?.metadata.status!=='SENT') {await record.update({metadata:{...m,recoveryPending:false}});return;}
       await this.deliver(`incident:${record.id}:recovery`,'RECOVERY',{...m.data,normalOperation:m.normalOperation,
-        incidentSeconds:(Date.parse(m.recoveredAt)-Date.parse(m.startedAt))/1000});
+        incidentSeconds:(Date.parse(m.recoveredAt)-Date.parse(m.startedAt))/1000},{occurredAt:m.recoveredAt});
       await record.update({metadata:{...record.metadata,recoveryPending:false}});return;
     }
     if (m.notified || m.alertAttempted || m.suppressed || this.now()<Date.parse(m.dueAt)) return;
@@ -361,7 +376,7 @@ class OperationalNotifications {
       m.data.globalHealthy=this.normalOperation(await this.engine.config());
     }
     const key=`incident:${record.id}:open`;
-    await this.deliver(key,m.type,m.data);
+    await this.deliver(key,m.type,m.data,{occurredAt:m.data.occurredAt||m.startedAt});
     const delivery=await db.Event.findOne({where:{type:'TELEGRAM_DELIVERY',[Op.and]:keyed(key)}});
     await record.update({metadata:{...record.metadata,alertAttempted:Boolean(delivery),notified:delivery?.metadata.status==='SENT',suppressed:!delivery || ['DISABLED','SUPPRESSED'].includes(delivery?.metadata.status)}});
   }
@@ -372,9 +387,13 @@ class OperationalNotifications {
     for(const record of records) {
       const m=record.metadata;
       if (m.data.settlementAsset!==bot.settlementAsset || m.type==='RISK_LOCK') continue;
-      if (m.data.market && (m.data.symbol?!this.engine.market.fresh(m.data.symbol):!this.engine.marketReady())) continue;
+      if (m.data.market && (m.data.sharedMarket?!this.allWatchedFresh():m.data.symbol?!this.engine.market.fresh(m.data.symbol):!this.engine.marketReady())) continue;
       await this.incident(m.key,{...m.data,normalOperation:this.normalOperation(bot)},{recovered:true});
     }
+  }
+  allWatchedFresh() {
+    const market=this.engine.market.snapshot?.(),watched=market?.watched;
+    return Boolean(watched?.length&&watched.every(symbol=>this.engine.market.fresh(symbol)&&this.engine.market.timeframeFresh?.(symbol)!==false));
   }
   normalOperation(bot) {
     const risk=this.capitalObservations.get(`${bot.mode}:${bot.settlementAsset}`),safe=this.engine.currentLiveSafety?.(bot);

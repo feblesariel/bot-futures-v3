@@ -81,9 +81,9 @@ test('Scanner groups align responsively and retain every field, validation and s
     assert.equal(await evaluate('document.querySelector("[name=maxFundingAbs]").value'),'0,1');
     await responsive('all');
     await select('activeScope','TOP_N');await until('!!document.querySelector("[name=watchN]")');
-    await number('watchN',100);await select('wsDistribution','MANUAL');await until('!!document.querySelector("[name=wsConnections]")');await number('wsConnections',4);
+    await number('watchN',150);await select('wsDistribution','MANUAL');await until('!!document.querySelector("[name=wsConnections]")');await number('wsConnections',4);
     assert.deepEqual((await evaluate(`[...document.querySelectorAll('.scanner-settings input,.scanner-settings select')].map(e=>e.name)`)).sort(),[...rootSections.scanner,'whitelist','blacklist'].sort());
-    for(const [name,bad,good]of [['wsConnections',1,4],['watchN',100.5,100],['topN',2001,150],['minQuoteVolume',4999999,12000000],['maxSpreadPct',0,.08],['scanMinutes',0,3.5]]){
+    for(const [name,bad,good]of [['wsConnections',1,4],['watchN',100.5,150],['topN',2001,150],['minQuoteVolume',4999999,12000000],['maxSpreadPct',0,.08],['scanMinutes',0,3.5]]){
       await number(name,bad);assert.equal(await evaluate(`document.querySelector('[name="${name}"]').checkValidity()`),false,name+' invalid');
       await number(name,good);assert.equal(await evaluate(`document.querySelector('[name="${name}"]').checkValidity()`),true,name+' valid');
     }
@@ -91,20 +91,20 @@ test('Scanner groups align responsively and retain every field, validation and s
     await text('whitelist',' btcusdt, ethusdt ');await text('blacklist',' dogeusdt ');
     await responsive('limited');
     await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent==='Guardar cambios').click()`);await until('document.body.textContent.includes("guardada")');
-    assert.equal(writes.length,1);assert.equal(saved.activeScope,'TOP_N');assert.equal(saved.watchN,100);assert.equal(saved.wsDistribution,'MANUAL');assert.equal(saved.wsConnections,4);
-    const expected={...initial,activeScope:'TOP_N',watchN:100,topN:150,wsDistribution:'MANUAL',wsConnections:4,minQuoteVolume:12000000,maxSpreadPct:.08,maxFundingAbs:.0015,scanMinutes:3.5,watchMinResidenceMinutes:15,symbolCooldownMinutes:25,opportunityTtlMinutes:7,whitelist:['BTCUSDT','ETHUSDT'],blacklist:['DOGEUSDT']};
+    assert.equal(writes.length,1);assert.equal(saved.activeScope,'TOP_N');assert.equal(saved.watchN,150);assert.equal(saved.wsDistribution,'MANUAL');assert.equal(saved.wsConnections,4);
+    const expected={...initial,activeScope:'TOP_N',watchN:150,topN:150,wsDistribution:'MANUAL',wsConnections:4,minQuoteVolume:12000000,maxSpreadPct:.08,maxFundingAbs:.0015,scanMinutes:3.5,watchMinResidenceMinutes:15,symbolCooldownMinutes:25,opportunityTtlMinutes:7,whitelist:['BTCUSDT','ETHUSDT'],blacklist:['DOGEUSDT']};
     for(const key of [...rootSections.scanner,'whitelist','blacklist'])assert.deepEqual(saved[key],expected[key],key+' saved');
     assert.deepEqual(saved.strategyPolicies,factory.strategyPolicies);
     await call('Page.enable');
     const loaded=new Promise(resolve=>{const listener=b=>{const m=JSON.parse(b);if(m.method==='Page.loadEventFired'){socket.off('message',listener);resolve();}};socket.on('message',listener);});
-    await call('Page.reload');await loaded;await until('document.querySelector("[name=watchN]")?.value==="100"');
+    await call('Page.reload');await loaded;await until('document.querySelector("[name=watchN]")?.value==="150"');
     assert.equal(await evaluate('document.querySelector("[name=activeScope]").value'),'TOP_N');
-    assert.equal(await evaluate('document.querySelector("[name=watchN]").value'),'100');
+    assert.equal(await evaluate('document.querySelector("[name=watchN]").value'),'150');
     for(const [name,value]of Object.entries({topN:'150',minQuoteVolume:'12000000',maxSpreadPct:'0,08',maxFundingAbs:'0,15',scanMinutes:'3,5',watchMinResidenceMinutes:'15',symbolCooldownMinutes:'25',opportunityTtlMinutes:'7',wsConnections:'4',whitelist:'BTCUSDT, ETHUSDT',blacklist:'DOGEUSDT'}))assert.equal(await evaluate(`document.querySelector('[name="${name}"]').value`),value,name+' reloaded');
     await select('activeScope','ALL_ELIGIBLE');await select('wsDistribution','AUTOMATIC');
     await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent==='Guardar cambios').click()`);await until('document.body.textContent.includes("guardada")');
     assert.equal(writes.length,2);assert.equal(saved.activeScope,'ALL_ELIGIBLE');assert.equal(saved.wsDistribution,'AUTOMATIC');
-    assert.equal(saved.watchN,100);assert.equal(saved.topN,150);assert.equal(saved.wsConnections,4,'hidden values retained');
+    assert.equal(saved.watchN,150);assert.equal(saved.topN,150);assert.equal(saved.wsConnections,4,'hidden values retained');
     assert.deepEqual(saved.strategyPolicies,factory.strategyPolicies);assert.deepEqual(errors,[]);
   }finally{
     if(call)await call('Browser.close').catch(()=>{});socket?.close();await server.close();

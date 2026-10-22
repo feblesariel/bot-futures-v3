@@ -28,13 +28,13 @@ class NotificationDelivery {
         metadata: { key: 'outbox:v1', since: Math.floor(startedAt/1000)*1000 } }, { transaction }));
     return Number(record.metadata.since);
   }
-  async register(key, context, category, message, { suppressed = false, positionId = null } = {}) {
+  async register(key, context, category, message, { suppressed = false, positionId = null, disabled = false, errorCode = null, occurredAt = this.now() } = {}) {
     return this.locked(async transaction =>
       await db.Event.findOne({ where: { type: 'TELEGRAM_DELIVERY', [Op.and]: keyed(key) }, transaction }) ||
-      db.Event.create({ mode: context.mode, type: 'TELEGRAM_DELIVERY', level: 'INFO', message: 'Aviso operativo pendiente.',
+      db.Event.create({ mode: context.mode, type: 'TELEGRAM_DELIVERY', level: 'INFO', message: disabled?'Aviso omitido por la configuración de Telegram.':'Aviso operativo pendiente.',
         metadata: { key, category, positionId, settlementAsset: context.settlementAsset, outboxVersion: 1,
-          text: message, parseMode: 'HTML', suppressed, status: suppressed ? 'SUPPRESSED' : 'PENDING', attemptCount: 0,
-          nextAttemptAt: this.now(), attempts: [] } }, { transaction }));
+          text: disabled||suppressed?null:message, parseMode: 'HTML', suppressed, status: suppressed ? 'SUPPRESSED' : disabled?'DISABLED':'PENDING', attemptCount: 0,
+          occurredAt, errorCode, nextAttemptAt: disabled||suppressed?null:this.now(), attempts: [] } }, { transaction }));
   }
   result(record, extra = {}) {
     const m = record.metadata;
@@ -54,6 +54,11 @@ class NotificationDelivery {
     });
   }
   async attempt(record) {
+    if(!waiting.has(record.metadata.status))return this.result(record,{duplicate:true});
+    const availability=await this.telegram.availability?.();
+    if(availability && (!availability.ready || availability.enabledAt &&
+        new Date(record.metadata.occurredAt||record.createdAt).getTime()<Date.parse(availability.enabledAt)))
+      return this.skip(record,availability.ready?'BEFORE_ACTIVATION':availability.errorCode);
     await this.cooldown();
     if (!this.canSend() || this.now() < this.notBefore) return this.result(record);
     const claimed = await this.locked(async transaction => {
@@ -108,8 +113,20 @@ class NotificationDelivery {
       attempt: saved.metadata.attemptCount, status: saved.metadata.status, httpStatus, errorCode });
     return this.result(saved, { ok: saved.metadata.status === 'SENT', disabled: result.disabled });
   }
+  async skip(record,errorCode) {
+    const saved=await this.locked(async transaction=>{
+      const current=await db.Event.findOne({where:{id:record.id,type:'TELEGRAM_DELIVERY'},transaction});
+      // An HTTP request already in flight may have been accepted. Preserve its
+      // lease/result rather than claiming that disabling could recall it.
+      if(current&&waiting.has(current.metadata.status)&&!(current.metadata.status==='SENDING'&&Number(current.metadata.leaseUntil)>this.now()))
+        await current.update({metadata:{...current.metadata,status:errorCode==='TELEGRAM_CREDENTIALS_REQUIRED'?'CONFIGURATION_REQUIRED':'DISABLED',errorCode,text:null,nextAttemptAt:null,leaseUntil:null}},{transaction});
+      return current||record;
+    });
+    return this.result(saved,{disabled:true});
+  }
   async drain() {
-    await this.cooldown();
+    const availability=await this.telegram.availability?.();
+    if(!availability||availability.ready)await this.cooldown();
     const records = await db.Event.findAll({ where: { type: 'TELEGRAM_DELIVERY', [Op.and]: [
       where(json('metadata.outboxVersion'), 1),
       { [Op.or]: [

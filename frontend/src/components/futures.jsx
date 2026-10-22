@@ -355,15 +355,12 @@ export function Markets() {
     }
   }
   const overviewFresh=!dataIsStale(Date.parse(data?.asOf),stale,now),
-    coverage=technical.data?.scanner&&!technical.error&&!dataIsStale(Date.parse(technical.data.asOf),false,now)
+    technicalFresh=technical.data&&!technical.error&&!dataIsStale(Date.parse(technical.data.asOf),false,now),
+    coverage=technicalFresh&&technical.data.scanner
       ? technical.data.scanner : overviewFresh ? data?.scan?.counters : null,
+    connections=technicalFresh?technical.data.websocket?.connections??coverage?.websocketConnections:coverage?.websocketConnections,
+    connectionCount=Number.isInteger(connections)&&connections>=0?connections:null,
     volatility=data?.scan?.watchVolatility,
-    volatilityStale=volatility&&(stale||volatility.status==='STALE'||dataIsStale(Date.parse(volatility.asOf),false,now)),
-    volatilityLoading=!volatility||volatility.status==='CALCULATING',
-    volatilityText=volatilityLoading?'Volatilidad: calculando…':volatilityStale?'Volatilidad: desactualizada':`Alta volatilidad: ${volatility.highVolatilityWatchCount}`,
-    volatilityHelp=volatilityLoading?'Esperando contextos válidos de los mercados en seguimiento.':
-      volatilityStale?'El último estado de volatilidad está desactualizado. Esperando datos actuales.':
-      `${volatility.highVolatilityWatchCount} de los ${volatility.watchCount} mercados en seguimiento presentan volatilidad alta. La etiqueta es informativa; las entradas requieren contexto estratégico válido y controles de riesgo.`,
     watchedContexts=new Map((volatility?.symbols||[]).map(s=>[s.symbol,s]));
   const matchedRows = (r.data?.rows || []).filter((row) =>
       row.symbol?.includes(query.toUpperCase()),
@@ -375,6 +372,7 @@ export function Markets() {
         title="Mercados"
         description="Universo de contratos y condiciones observadas en el último escaneo."
       >
+        <span className="markets-scan-time">Último escaneo <DataTimestamp timestamp={r.data?.last} source="Último escaneo completado" compact /></span>
         <Button variant="ghost" loading={busy} onClick={scan}>
           Actualizar
         </Button>
@@ -391,12 +389,9 @@ export function Markets() {
         <MetricCard
           label="Analizados"
           value={r.data?.counters?.analyzed ?? "—"}
-          sub={<><span>Último scan</span><DataTimestamp timestamp={r.data?.last} source="Último escaneo completado" compact /></>}
         />
         <MetricCard label="Seguimiento" value={coverage?.fresh ?? "—"}
-          sub={<><span className="watch-volatility" title={volatilityHelp} tabIndex={0} aria-label={`${volatilityText}. ${volatilityHelp}`}>
-            {volatilityText}
-          </span><DataTimestamp timestamp={volatility?.asOf} source="Corte del estado de seguimiento" compact /></>} />
+          sub={connectionCount===null?'Conexiones WS no disponibles':`${connectionCount} ${connectionCount===1?'conexión':'conexiones'} WS`} />
       </div>
       <Card
         title="Contratos"

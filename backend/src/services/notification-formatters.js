@@ -131,7 +131,7 @@ function formatNotification(type,data={}) {
   if(['DEGRADED','CRITICAL'].includes(type))return render('⚠️ PROBLEMA DETECTADO',modeLine,
     /DATABASE|PERSISTENCE/.test(data.reason||'')?'MySQL no responde.':
       data.market?'Datos de mercado desactualizados'+(data.symbol?' en '+symbol(data.symbol):'')+'.':reason(data.reason)+'.',
-    data.symbol&&data.market&&!data.globalBlocked?'🛡️ Nuevas entradas bloqueadas para este contrato.':'🛡️ Nuevas entradas bloqueadas.',
+    data.market&&(data.symbol?!data.globalBlocked:data.globalBlocked===false)?(data.symbol?'🛡️ Nuevas entradas bloqueadas para este contrato.':'🛡️ Nuevas entradas bloqueadas para los contratos afectados.'):'🛡️ Nuevas entradas bloqueadas.',
     data.safetyCloseFailed===true?'⚠️ La protección requiere revisión inmediata.':
       data.protectionsConfirmed===true?'🛡️✅ Protección de la posición confirmada.':null);
   return null;

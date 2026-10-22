@@ -24,7 +24,7 @@ require('./helpers').runIsolatedSuites({
       };
       resetModels({sequelize:{transaction:async fn=>fn({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({})},
         FinancialAccount:{findOne:async()=>({accountKey:'LIVE:USDT',startedAt:new Date(now-1)})},
-        TelegramConfiguration:{findOne:async()=>({notificationPreferences:{}})},
+        TelegramConfiguration:{findOne:async()=>({enabled:true,notificationPreferences:{}})},
         Event:{max:async(_f,{where})=>events.filter(e=>matches(e,where)).at(-1)?.id??null,findByPk:async id=>events.find(e=>e.id===id),findOne:async({where})=>events.filter(e=>matches(e,where)).at(-1)||null,findAll:async({where})=>events.filter(e=>matches(e,where)),create:async data=>{const e=row({...data,id:events.length+1,createdAt:new Date(now)});events.push(e);return e;}},
         Position:{findAll:async()=>positions,findOne:async()=>positions.find(p=>p.status==='OPEN_PROTECTED')||null,findByPk:async id=>positions.find(p=>p.id===id)},
         Order:{findAll:async()=>orders},Fill:{findAll:async()=>fills}});
