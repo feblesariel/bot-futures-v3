@@ -1664,6 +1664,7 @@ class AutonomousEngine {
               { ...raw, historicalMultiplier: historical.multiplier, learning: historical },
               {
                 historicalAdjustment: historical.points,
+                policy,mode:bot.mode,
                 weights: {},
               },
             );
@@ -1760,7 +1761,11 @@ class AutonomousEngine {
       if(!current||current.id!==op.id||current.signalStage!=='CONFIRMED'||current.confirmation?.conditionValidSince!==op.confirmation?.conditionValidSince)
         return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'La confirmación vigente desapareció o se reinició.'};
       const checked=this.strategies.revalidateOpportunity(op,regime,features,policy);
-      if(!checked.valid){op.featuresSnapshot={...op.featuresSnapshot,viabilityEvidence:checked.viabilityEvidence};return checked;}
+      if(!checked.valid){
+        op.featuresSnapshot={...op.featuresSnapshot,viabilityEvidence:checked.viabilityEvidence};
+        if(checked.reason?.includes('RSI_RECOVERY_')&&current.id===op.id)this.strategies.alphaPending.delete(`${op.symbol}:${op.strategy}`);
+        return checked;
+      }
       Object.assign(op,checked.opportunity);
       op.strategyViabilityPassedAt=Date.now();
     }
@@ -1870,7 +1875,7 @@ class AutonomousEngine {
     const positions = (await db.Position.findAll({ where: { mode, settlementAsset: bot.settlementAsset, status: activeStatuses } }))
       .filter(p => p.id !== position.id);
     const portfolio = await this.portfolio.state(mode, policy, await this.financial(bot, positions), positions);
-    const economic=this.entryEconomics(op,policy,{mode,quantity:Number(params.quantity),liquidity:op.executionLiquidity,feeEstimate:exchange.accountCapabilities?.feeEstimate});
+    const economic=this.entryEconomics(op,policy,{mode,quantity:Number(params.quantity),exchange,liquidity:op.executionLiquidity,feeEstimate:exchange.accountCapabilities?.feeEstimate});
     await position.update({thesis:{...position.thesis,economicViability:economic.evidence}});
     if(!economic.accepted)reject(economic.reason);
     const proofAt = Date.now(), account = this.liveAccount, reconciliation = this.lastReconciliation;
@@ -1908,7 +1913,7 @@ class AutonomousEngine {
       const valid = this.validateOpportunity(op, policy, mode);
       if (!valid.valid) {
         position.thesis={...position.thesis,entryAdmissionEvidence:op.featuresSnapshot?.viabilityEvidence,economicViability:op.featuresSnapshot?.economicViability};
-        reject(valid.reason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'?valid.reason:['PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED','PULLBACK_STRUCTURE_AMBIGUOUS'].find(code=>valid.reason?.includes(code))||valid.status);
+        reject(valid.reason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'?valid.reason:['RSI_RECOVERY_LOST','RSI_RECOVERY_EVIDENCE_MISSING','PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED','PULLBACK_STRUCTURE_AMBIGUOUS'].find(code=>valid.reason?.includes(code))||valid.status);
       }
       if (mode==='LIVE'&&(this.liveReconciliationPromise || this.lastReconciliation !== reconciliation || this.liveAccount !== account ||
           Date.now() - proofAt > cfg.staleMs || Date.now() < proofAt || this.liveRecoveryBlocker(positions, true) ||
@@ -1922,7 +1927,7 @@ class AutonomousEngine {
       }
       if(['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'].includes(op.strategy)){
         const historical=this.learning.adjustment(this.cachedLearning?.stats||[],op);
-        Object.assign(op,scoring.score({...op,historicalMultiplier:historical.multiplier,learning:historical},{weights:{},
+        Object.assign(op,scoring.score({...op,historicalMultiplier:historical.multiplier,learning:historical},{weights:{},policy,mode,economicContext:{quantity:Number(params.quantity),exchange,feeEstimate:exchange.accountCapabilities?.feeEstimate},
           correlation:this.portfolio.exposure(op,policy,portfolio,positions,this.features).maxCorrelation,historicalAdjustment:historical.points}));
         if(op.score<strategyMinScore(policy,op.strategy))reject('REJECTED_LOW_SCORE');
       }
@@ -1943,7 +1948,7 @@ class AutonomousEngine {
         authorizedRiskUsd:finalPlan.riskUsd,effectiveRiskPct:finalPlan.riskPct,effectiveRiskFraction:finalPlan.riskUsd/plan.sizing.requestedRiskUsd};
       // Recheck the capped quantity too: keeping a smaller previous authorization
       // must still satisfy meaningful sizing, filters, budgets and available margin.
-      const knownEntryFee=mode==='PAPER'?sizingPrice*final.quantity*Number(require('./live-fees').economicViability(op,policy,{mode,quantity:final.quantity}).evidence.feeRatePct)/100:0;
+      const knownEntryFee=mode==='PAPER'?sizingPrice*final.quantity*Number(require('./live-fees').economicViability(op,policy,{mode,quantity:final.quantity,exchange,feeEstimate:exchange.accountCapabilities?.feeEstimate}).evidence.feeRatePct)/100:0;
       const risk=this.portfolio.validatePostFill({op,fillPrice:sizingPrice,entryCommission:knownEntryFee,quantity:final.quantity,leverage:plan.leverage,
         policy,portfolio,positions,featureMap:this.features,exchange,plan:finalPlan});
       if(!risk.accepted)reject(risk.violations?.[0]||risk.reason);
@@ -1955,14 +1960,24 @@ class AutonomousEngine {
       // The existing depth proof was acquired for at least this quantity. Reusing
       // its larger-order VWAP/worst price is conservative; no second depth GET.
       if(!Number.isFinite(Number(liquidity.quantity))||Number(liquidity.quantity)<=0||final.quantity>Number(liquidity.quantity))reject('EXECUTION_CONTEXT_EXPIRED');
-      const economic=this.entryEconomics(op,policy,{mode,quantity:final.quantity,liquidity,feeEstimate:exchange.accountCapabilities?.feeEstimate});
+      const economic=this.entryEconomics(op,policy,{mode,quantity:final.quantity,exchange,liquidity,feeEstimate:exchange.accountCapabilities?.feeEstimate});
       position.thesis={...position.thesis,economicViability:economic.evidence};
       if(!economic.accepted)reject(economic.reason);
+      // Final quantity/lot rounding and fee capability must also be the Score
+      // basis. Never authorize a larger quantity than today's unchanged sizer.
+      Object.assign(op,scoring.score(op,{economicResult:economic,
+        historicalAdjustment:op.scoreBreakdown?.historicalAdjustment||0,
+        correlation:this.portfolio.exposure(op,policy,portfolio,positions,this.features).maxCorrelation}));
+      if(op.score<strategyMinScore(policy,op.strategy))reject('REJECTED_LOW_SCORE');
+      let scoredPlan=this.portfolio.plan(op,policy,portfolio,positions,this.features,{...exchange,mode});
+      if(scoredPlan.accepted&&this.portfolio.prepareAdmissionPlan)scoredPlan=this.portfolio.prepareAdmissionPlan(op,scoredPlan,policy,portfolio,positions,this.features,{...exchange,mode});
+      if(!scoredPlan.accepted)reject(scoredPlan.reason||'RISK_ADMISSION_CHANGED');
+      if(lotQuantity(scoredPlan.quantity,stepSize).steps<final.steps)reject('RISK_ADMISSION_CHANGED');
       // Synchronous calculation can consume the last milliseconds of validity.
       if (!this.marketReady() || !this.market.fresh(op.symbol) || !this.market.timeframeFresh(op.symbol)) reject('MARKET_NOT_FRESH');
       if (op.validUntil <= Date.now()) reject('EXPIRED');
       const finalAdmission={accepted:true,at:Date.now(),mode,strategy:op.strategy,direction:op.direction,score:op.score,scoreBreakdown:op.scoreBreakdown,
-        currentExecutablePrice:op.entryReference,stop:op.stopPrice,target:op.targetCandidates[0],leverage:finalPlan.leverage,
+        currentExecutablePrice:op.entryReference,stop:op.stopPrice,target:economic.evidence.targetPrice,structuralTarget:op.targetCandidates[0],scoreEconomics:op.scoreEconomics,leverage:finalPlan.leverage,
         quantity:final.quantity,quantitySteps:final.steps.toString(),stepSize,plannedRiskUsd:finalPlan.riskUsd,
         contractFilters:exchange.filters||[],accountCapabilities:exchange.accountCapabilities||null,brackets:exchange.brackets||[],
         depth:liquidity,economicViability:economic.evidence,viabilityEvidence:op.featuresSnapshot?.viabilityEvidence};
@@ -2100,6 +2115,7 @@ class AutonomousEngine {
           { ...raw, historicalMultiplier: historical.multiplier, learning: historical },
           {
             historicalAdjustment: historical.points,
+            policy,mode:bot.mode,
             correlation: exposure.maxCorrelation,
             weights: {},
           },
@@ -2201,6 +2217,7 @@ class AutonomousEngine {
             this.observeOpportunity(op, { key: 'revalidation:execution', type: 'REVALIDATION_APPROVED', at: new Date().toISOString(), checks: ['revalidation', 'freshness', 'regime', 'spread', 'funding'], evidence: { phase: 'BEFORE_EXECUTION' } });
             const historical=this.learning.adjustment(this.cachedLearning?.stats||[],op);
             Object.assign(op,scoring.score({...op,historicalMultiplier:historical.multiplier,learning:historical},{
+              policy,mode:bot.mode,economicContext:{exchange,feeEstimate:exchange.accountCapabilities?.feeEstimate},
               weights:{},
               correlation:this.portfolio.exposure(op,policy,portfolio,positions,this.features).maxCorrelation,
               historicalAdjustment:historical.points,
@@ -2235,7 +2252,7 @@ class AutonomousEngine {
             this.observeOpportunity(op, {key:'execution:approved',type:'EXECUTION_APPROVED',at:new Date().toISOString(),checks:['execution'],evidence:{quantity:plan.quantity,observedAt:liquidity.at}});
             op.executionApprovedAt=Date.now();require('./technical-metrics').metrics.observe('signalToApproval',op.executionApprovedAt-(op.confirmation?.confirmationAt||op.timestamp));
           }
-          const economic=this.entryEconomics(op,policy,{mode:bot.mode,quantity:plan.quantity,liquidity:op.executionLiquidity,entryCost:plan.sizing?.estimatedEntryCost});
+          const economic=this.entryEconomics(op,policy,{mode:bot.mode,quantity:plan.quantity,exchange,feeEstimate:exchange.accountCapabilities?.feeEstimate,liquidity:op.executionLiquidity,entryCost:plan.sizing?.estimatedEntryCost});
           if(!economic.accepted){await this.rejectOpportunity(op,economic.reason,economic.reason,{portfolio,plan,economicViability:economic.evidence});continue;}
           this.observeOpportunity(op,{key:'economics:approved',type:'ECONOMICS_APPROVED',at:new Date().toISOString(),checks:['economics'],evidence:{quantity:plan.quantity,expectedNetTargetR:economic.evidence.expectedNetTargetR}});
           { this.opportunityHandoffs ||= new Set(); this.opportunityHandoffs.add(op.id); }
@@ -2314,6 +2331,7 @@ class AutonomousEngine {
     const historical = this.learning.adjustment(this.cachedLearning?.stats || [], op);
     Object.assign(op, scoring.score({ ...op, historicalMultiplier: historical.multiplier, learning: historical }, {
       historicalAdjustment: historical.points,
+      policy:this.policy(bot),mode:bot.mode,
       correlation: this.portfolio.exposure(op, this.policy(bot), portfolio, positions, this.features).maxCorrelation,
       weights: {},
     }));
@@ -2545,9 +2563,12 @@ class AutonomousEngine {
         decisionHistory: { ...history, terminal } };
     });
     { op.lifecycleTerminal = opportunityLifecycle.isTerminal(record); if (op.lifecycleTerminal) this.opportunities?.delete(op.id); }
+    if(record.strategy==='BREAKOUT'&&record.status===status&&op.lifecycleTerminal&&['EXECUTED','EXPIRED','INVALIDATED'].includes(status))
+      require('./breakout-observation').breakoutObservation.stage(status);
     return record;
   }
   async rejectOpportunity(op, status, reason, portfolio = {}) {
+    if(op.strategy==='BREAKOUT')require('./breakout-observation').breakoutObservation.rejection(status);
     const pending=this.strategies?.alphaPending?.get(`${op.symbol}:${op.strategy}`)?.raw;
     const admissionOnly=op.localSetup?.model===require('./scalping').MODEL&&pending?.id===op.id&&pending.validUntil>Date.now()&&!this.opportunityHandoffs?.has(op.id)&&['NET_RISK_REWARD_INSUFFICIENT','REJECTED_LOW_RR','REJECTED_EXECUTION_LIQUIDITY','REJECTED_STALE','REJECTED_SPREAD','REJECTED_FUNDING'].includes(status);
     if(admissionOnly){
@@ -2613,6 +2634,7 @@ class AutonomousEngine {
     this.observationKeys ||= new Map();
     const observationKey = `${op.dbId}:${event.key}`;
     if (op.dbId && this.observationKeys.has(observationKey)) return;
+    if(op.strategy==='BREAKOUT')require('./breakout-observation').breakoutObservation.stage(event.type);
     if (op.dbId) {
       this.observationKeys.set(observationKey, true);
       if (this.observationKeys.size > 4096) this.observationKeys.delete(this.observationKeys.keys().next().value);

@@ -160,7 +160,7 @@ class ExecutionService {
       const protection=require('./live-orders').entryProtection(op,exchange);
       op.stopPrice=protection.stopPrice;op.targetCandidates[0]=protection.targetPrice;op.referenceTarget=protection.targetPrice;
       if(mode==='PAPER'){
-        const economics=require('./live-fees').economicViability(op,policy,{mode,quantity:plan.quantity,liquidity:op.executionLiquidity});
+        const economics=require('./live-fees').economicViability(op,policy,{mode,quantity:plan.quantity,exchange,feeEstimate:exchange.accountCapabilities?.feeEstimate,liquidity:op.executionLiquidity});
         op.featuresSnapshot={...op.featuresSnapshot,economicViability:economics.evidence};
         if(!economics.accepted)throw Object.assign(Error(economics.reason),{code:economics.reason,postNotSent:true});
       }
@@ -278,7 +278,7 @@ class ExecutionService {
   }
   async recordPostFillEconomics(position,op,commission){
     const result=require('./live-fees').economicViability({...op,stopPrice:Number(position.stopPrice),referenceTarget:Number(position.targetPrice)},position.policySnapshot,
-      {mode:position.mode,quantity:Number(position.quantity),fillPrice:Number(position.entryPrice),entryCommission:commission,liquidity:op.executionLiquidity});
+      {mode:position.mode,exchange:position.exchangeSnapshot,quantity:Number(position.quantity),fillPrice:Number(position.entryPrice),entryCommission:commission,liquidity:op.executionLiquidity});
     const previous=position.thesis?.economicViability?.expectedNetTargetR??null;
     const evidence={...result.evidence,postFillExpectedNetTargetR:result.evidence.expectedNetTargetR,degradation:previous==null?null:previous-result.evidence.expectedNetTargetR,timestamp:new Date().toISOString()};
     const degraded=!result.accepted;
@@ -299,7 +299,7 @@ class ExecutionService {
       // No await between the last common check and the first exposure write.
       check.verifyFinancialState?.(bot);check();
       const fill=this.paperFill(op,policy);
-      const economics=require('./live-fees').economicViability(op,policy,{mode:'PAPER',quantity:Number(params.quantity),liquidity:op.executionLiquidity});
+      const economics=require('./live-fees').economicViability(op,policy,{mode:'PAPER',quantity:Number(params.quantity),exchange:position.exchangeSnapshot,feeEstimate:position.exchangeSnapshot?.accountCapabilities?.feeEstimate,liquidity:op.executionLiquidity});
       if(!economics.accepted||economics.evidence.projectedFill!==fill.entry)throw Object.assign(Error(economics.reason||'PAPER_PROJECTION_CHANGED'),{code:'REJECTED_ENTRY_ADMISSION',postNotSent:true,economicRejectionReason:economics.reason,economicViability:economics.evidence});
       position.thesis={...position.thesis,economicViability:economics.evidence,postFillExpectedNetTargetR:economics.evidence.expectedNetTargetR};
     const entryFilledAt=new Date().toISOString();

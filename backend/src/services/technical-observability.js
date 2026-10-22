@@ -25,6 +25,7 @@ class TechnicalObservability {
       systemHealth:bot.state==='STOPPED'?'READY':bot.state==='RUNNING'&&counters.coverage==='COMPLETE'&&market.globalFresh&&fresh.length===requested.length&&streamsReady&&evaluationReady&&!engine.marketProcessingIncident&&!engine.dbPersistence?.blocked?'HEALTHY':'DEGRADED',
       runtime,database:this.database,persistenceWrites:structuredClone(require('./record-persistence').metrics),
       persistence:engine.dbPersistence?.snapshot()||null,retention:engine.disposableRetention?.snapshot()||null,metrics:metrics.snapshot(),storage:safeStorage,
+      breakout:require('./breakout-observation').breakoutObservation.snapshot(now),
       scanner:{...counters,requested:requested.length,effective:fresh.length,staleSymbols:requested.filter(s=>!fresh.includes(s)),dataAgeMs:ages.snapshot()},
       websocket:market.sharedStreams||null,market:{state:market.state,health:market.health,globalFresh:market.globalFresh,staleSymbols:market.staleSymbols},
       queues:{market:engine.tickScheduler?.snapshot()||null,publicRest:engine.binance.publicBudget?.snapshot()||null,

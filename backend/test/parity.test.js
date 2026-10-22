@@ -69,7 +69,7 @@ async function authority(mode,x,patch=()=>{}){
     opportunityHandoffs:new Set([op.id]),entryAdmissions:new Map(),persistenceHealth:()=>({snapshot:()=>({state:'HEALTHY'})})});
   const config=require('../src/config');config.liveEnabled=true;config.databaseLeaseReady=true;
   const valid=engine.validateOpportunity(op,policy,mode);assert.equal(valid.valid,true,valid.reason);
-  Object.assign(op,scoring.score(op));const protection=entryProtection(op,exchange);
+  Object.assign(op,scoring.score(op,{policy,mode}));const protection=entryProtection(op,exchange);
   Object.assign(op,{stopPrice:protection.stopPrice,targetCandidates:[protection.targetPrice],referenceTarget:protection.targetPrice});
   const plan=portfolio.plan(op,policy,financial,positions,engine.features,exchange);
   assert.equal(plan.accepted,true,plan.reason);

@@ -19,6 +19,13 @@ function checks(op,regime,f,p,now){
  const selected=new (require('./selector'))().select({regime,features:f,policy:p}).find(x=>x.strategy===op.strategy);
  if(regime?.name!==op.regime||!selected?.eligible||selected.direction&&selected.direction!==op.direction)reasons.push('REGIME_NO_LONGER_ELIGIBLE');
  if(!Number.isFinite(op.stopPrice)||!Number.isFinite(op.referenceTarget)||(m?.close-op.stopPrice)*sign<=0)reasons.push('STRATEGIC_PLAN_INVALID');
+ if(op.strategy==='MEAN_REVERSION'){
+   const e=op.meanReversionEvidence||op.featuresSnapshot?.meanReversionEvidence;
+   if(!e||e.direction!==op.direction||!e.candidateId||!Number.isFinite(e.extremeRsi)||!Number.isFinite(e.requiredTrail)||e.requiredTrail<=0||!Number.isFinite(e.signalAt)||e.signalAt>now)
+     reasons.push('RSI_RECOVERY_EVIDENCE_MISSING');
+   else if(!Number.isFinite(m?.rsi)||m.rsi<0||m.rsi>100)reasons.push('FEATURES_INCOMPLETE');
+   else if((m.rsi-e.extremeRsi)*sign<e.requiredTrail)reasons.push('RSI_RECOVERY_LOST');
+ }
  return {valid:reasons.length===0,reasons,transient:false,viabilityEvidence:{at:now,sourceCommit:SOURCE_COMMIT}};
 }
 function detect(engine,symbol,regime,f,market,rawPolicy,now){
@@ -27,11 +34,14 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
  engine.alphaPending ||= new Map();
  for(const selected of selections){
   const key=symbol+':'+selected.strategy;
+  const breakout=selected.strategy==='BREAKOUT'?require('./breakout-observation').breakoutObservation:null;
+  breakout?.selection(regime?.name,selected.eligible,now);
   if(!selected.eligible){engine.alphaPending.delete(key);outcomes.push({...selected,status:'DISABLED'});continue;}
   let previous=engine.alphaPending.get(key)?.raw;
   if(previous&&now>=previous.validUntil){engine.alphaPending.delete(key);previous=null;}
   const started=performance.now();
   const result=previous?{opportunity:previous}:engine[methods[selected.strategy]](symbol,selected,regime,f,market,p,now);
+  if(previous)breakout?.stage('REUSED',now);
   const metrics=require('./technical-metrics').metrics;
   metrics.count((previous?'detectorReused.':'detectorInvoked.')+selected.strategy);
   metrics.observe('detector.'+selected.strategy,performance.now()-started);
@@ -43,8 +53,9 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
     localSetup:{model:MODEL,strategyRevision:p.strategyRevision,sourceCommit:SOURCE_COMMIT,entryTimeframe:'5m',structureSource:'HISTORICAL_15M',entryContract:require('./algorithm-contract').entryPlanConstruction},exitPolicy:exitPolicy(p.strategyPolicies[selected.strategy])};
   }
   const valid=checks(op,regime,f,p,now);
-  if(!valid.valid){engine.alphaPending.delete(key);outcomes.push({...selected,status:'NO_SETUP',reason:valid.reasons.join('; '),...evidence});continue;}
+  if(!valid.valid){breakout?.stage('DETECTION_INVALIDATED',now);engine.alphaPending.delete(key);outcomes.push({...selected,status:'NO_SETUP',reason:valid.reasons.join('; '),...evidence});continue;}
   const raw=observed(op,f,market,p,now);raw.featuresSnapshot.signalConfirmation=raw.confirmation;
+  if(!previous)breakout?.stage('CONFIRMED',now);
   engine.alphaPending.set(key,{since:raw.timestamp,raw});opportunities.push(raw);
   outcomes.push({...selected,direction:raw.direction,status:'CONFIRMED',reason:'HISTORICAL_CURRENT_CONDITIONS',...evidence});
  }
@@ -53,7 +64,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
 function revalidate(op,regime,f,rawPolicy,now=Date.now()){
  if(!require('./strategy-policy-update').readiness(rawPolicy).ready)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'STRATEGY_POLICY_UPDATE_REQUIRED'};
  const result=checks(op,regime,f,mergePolicy(rawPolicy),now);
- return result.valid?{valid:true,opportunity:{...op,signalStage:'EXECUTABLE'}}:{valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:result.reasons.join('; '),viabilityEvidence:result.viabilityEvidence};
+ return result.valid?{valid:true,opportunity:{...op,signalStage:'EXECUTABLE'}}:{valid:false,status:result.reasons.some(r=>r.startsWith('RSI_RECOVERY_'))?'INVALIDATED':'REJECTED_SETUP_NO_LONGER_VALID',reason:result.reasons.join('; '),viabilityEvidence:result.viabilityEvidence};
 }
 function restore(record,now=Date.now()){
  const f=record.features||{},setup=f.localSetup,until=Date.parse(record.validUntil),timestamp=Date.parse(record.detectedAt);
