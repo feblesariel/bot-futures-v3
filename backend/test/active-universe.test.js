@@ -191,4 +191,55 @@ test('disposable retention preserves financial references and pending audit obse
   const retention=new(service('disposable-retention'))();await retention.run(db,{mode:'PAPER',cycleId:'CURRENT'},now);
   assert.deepEqual(deleted,[2,6]);assert.equal(retention.snapshot().deleted,2);assert.equal(retention.snapshot().failures,0);
 });
+test('control diagnostics correlate SUBSCRIBE, ACK and timeout without changing ownership or retry policy',async t=>{
+  let now=Date.now();const failures=[];
+  class MissingAck extends FakeSocket {
+    send(text,done){this.lastControl=JSON.parse(text);done?.();}
+  }
+  const errors=[],m=new SharedStreams({WebSocketClass:MissingAck,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});
+  t.after(()=>m.stop());m.onControlFailure=details=>failures.push(details);
+  m.subscribe('ausdt@kline_5m',()=>{},error=>errors.push(error.code));await settle();
+  const group=m.groups[0],request=group.socket.lastControl;
+  assert.equal(m.snapshot().control.sent,1);assert.equal(m.snapshot().control.acknowledged,0);
+  now+=10001;m.probe();
+  assert.equal(failures.length,1);assert.equal(failures[0].code,'WS_SUBSCRIPTION_TIMEOUT');
+  const failed=failures[0].requests[0];
+  assert.equal(failed.groupId,group.id);assert.equal(failed.route,'market');assert.equal(failed.requestId,request.id);
+  assert.equal(failed.method,'SUBSCRIBE');assert.equal(failed.elapsedMs,10001);assert.equal(failed.state,'TIMEOUT');
+  assert.deepEqual(failed.streams,['ausdt@kline_5m']);assert.equal(m.snapshot().control.timedOut,1);
+  assert.deepEqual(errors,['WS_SUBSCRIPTION_TIMEOUT']);assert.equal(m.snapshot().subscribedStreams,0);
+  m.probe();assert.equal(failures.length,1,'one failure cannot emit duplicate diagnostics');
+  // A normal ACK is correlated to the same request and its measured delay.
+  const good=new SharedStreams({WebSocketClass:MissingAck,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>good.stop());
+  good.subscribe('busdt@kline_5m',()=>{},assert.fail);await settle();
+  const live=good.groups[0],control=live.socket.lastControl;now+=25;
+  live.socket.emit('message',Buffer.from(JSON.stringify({id:control.id,result:null})));
+  assert.equal(good.snapshot().control.acknowledged,1);assert.equal(good.snapshot().control.ackMs.p50,25);
+  assert.equal(good.snapshot().subscribedStreams,1);
+  for(let i=0;i<100;i++)good.traceControl(live,'SENT',i,{method:'SUBSCRIBE',names:Array(128).fill('busdt@kline_5m'),at:now});
+  const snapshot=good.snapshot();assert.equal(snapshot.control.recent.length,64);
+  assert.ok(snapshot.control.recent.every(record=>record.streams.length<=4));
+  snapshot.control.recent[0].streams.push('mutated');assert.equal(good.snapshot().control.recent[0].streams.length,4);
+});
+
+test('an unacknowledged UNSUBSCRIBE identifies the original control request on timeout',async t=>{
+  class MissingUnsubscribeAck extends FakeSocket {
+    send(text,done){const request=JSON.parse(text);if(request.method==='SUBSCRIBE')super.send(text,done);else{this.pendingUnsubscribe=request;done?.();}}
+  }
+  let now=Date.now();const m=new SharedStreams({WebSocketClass:MissingUnsubscribeAck,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
+  m.subscribe('ausdt@kline_5m',()=>{},()=>{});const remove=m.subscribe('busdt@kline_5m',()=>{},()=>{});
+  await settle();remove();await settle();const request=m.groups[0].socket.pendingUnsubscribe;
+  assert.equal(request.method,'UNSUBSCRIBE');now+=10001;m.probe();
+  const trace=m.snapshot().control.lastFailure.requests[0];assert.equal(trace.method,'UNSUBSCRIBE');
+  assert.equal(trace.requestId,request.id);assert.equal(trace.state,'TIMEOUT');assert.deepEqual(trace.streams,['busdt@kline_5m']);
+});
+
+test('a failing diagnostic sink cannot prevent reconnection scheduling',async t=>{
+  class MissingAck extends FakeSocket {send(_text,done){done?.();}}
+  let now=Date.now();const m=new SharedStreams({WebSocketClass:MissingAck,now:()=>now,controlMs:0,connectMs:0,recycleMs:0});t.after(()=>m.stop());
+  m.onControlFailure=()=>{throw Error('log unavailable');};
+  m.subscribe('ausdt@kline_5m',()=>{},()=>{});await settle();now+=10001;
+  assert.doesNotThrow(()=>m.probe());assert.ok(m.groups[0].connectTimer);assert.equal(m.groups[0].failed,true);
+});
+
 module.exports={FakeSocket,event,emitAll,settle};

@@ -54,7 +54,7 @@ export function systemStatusRows(data, stale = false) {
     ...(data.paperIntegrity?.state === 'REVIEW_REQUIRED' ? [['Medición PAPER', 'Requiere revisión',
       'Hay intervalos sin gestión comprobada. Posiciones: ' + data.paperIntegrity.affectedPositions.map(p => '#' + p.positionId + ' ' + p.symbol).join(', ') + '. Los resultados registrados se conservan.', 'warn']] : []),
     ...(data.storage ? [['Disco MySQL', data.storage.state === 'OK' ? 'Disponible' : data.storage.blockNewEntries ? 'Entradas bloqueadas' : 'Atención',
-      data.storage.freeBytes != null ? `${(data.storage.freeBytes / 1024 ** 3).toFixed(2)} GiB libres.${data.storage.fastGrowth ? ' Crecimiento elevado del volumen.' : ''} La gestión requiere backend y base de datos disponibles.` : 'No se pudo comprobar el almacenamiento. La protección PAPER requiere backend y base de datos disponibles.',
+      data.storage.freeBytes != null ? `${(data.storage.freeBytes / 1024 ** 3).toFixed(2)} GiB libres.${data.storage.fastGrowth ? ' Crecimiento elevado del volumen completo; puede provenir de otros procesos, no sólo de MySQL.' : ''} La gestión requiere backend y base de datos disponibles.` : 'No se pudo comprobar el almacenamiento. La protección PAPER requiere backend y base de datos disponibles.',
       data.storage.state === 'OK' ? 'good' : 'warn']] : []),
     ['Backend', ...infrastructure(system.backend, 'La API respondió a esta actualización.')],
     ['Base de datos', ...infrastructure(system.database, 'El backend pudo consultar la base de datos.')],

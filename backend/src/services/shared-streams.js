@@ -12,6 +12,17 @@ class SharedStreams {
     this.entries = new Map(); this.groups = []; this.sequence = 0; this.options = settings(); this.openAttempts = [];
     this.counts = {messages:0,duplicates:0,invalid:0,reconnects:0,recycles:0,recycleDeferred:0,controlMessages:0,errors:0};
     this.dispatchMs = new Distribution(); this.eventAgeMs = new Distribution();
+    this.controlAckMs = new Distribution(); this.controlTrace = [];
+    this.controlCounts = { sent: 0, acknowledged: 0, timedOut: 0, rejected: 0, unknownAcknowledgements: 0 };
+  }
+  traceControl(group, state, id, request, code) {
+    const record = { at: this.now(), groupId: group.id, route: group.route, openedAt: group.openedAt,
+      replacement: Boolean(group.previous), state, requestId: id, method: request.method,
+      streamCount: request.names.length, streams: request.names.slice(0, 4), elapsedMs: Math.max(0, this.now() - request.at),
+      ...(code ? { code } : {}) };
+    this.controlTrace.push(record);
+    if (this.controlTrace.length > 64) this.controlTrace.shift();
+    return record;
   }
   configure(policy) { this.options = settings(policy); this.schedule(); }
   subscribe(name,callback,onError,{route='market',onOpen,priority=false}={}) {
@@ -98,7 +109,9 @@ class SharedStreams {
     const wait=Math.max(0,group.nextControlAt-this.now());
     if(wait){group.controlTimer=setTimeout(()=>{group.controlTimer=null;this.sync(group);},wait);group.controlTimer.unref?.();return;}
     const method=remove.length?'UNSUBSCRIBE':'SUBSCRIBE',id=++this.sequence;
-    group.pending.set(id,{method,names,at:this.now()});for(const n of names)method==='SUBSCRIBE'?group.sent.add(n):group.sent.delete(n);
+    const request = {method,names,at:this.now()};
+    group.pending.set(id,request);this.controlCounts.sent++;this.traceControl(group,'SENT',id,request);
+    for(const n of names)method==='SUBSCRIBE'?group.sent.add(n):group.sent.delete(n);
     group.nextControlAt=this.now()+this.controlMs;this.counts.controlMessages++;
     try{group.socket.send(JSON.stringify({method,params:names,id}),error=>{if(error)this.failure(group,error);});}catch(error){this.failure(group,error);}
     this.sync(group);
@@ -106,8 +119,9 @@ class SharedStreams {
   message(group,buffer) {
     const started=performance.now(),now=this.now();group.heartbeatAt=now;group.probeAt=null;this.counts.messages++;group.rateCount++;
     let envelope;try{envelope=JSON.parse(buffer.toString());}catch{this.counts.invalid++;return;}
-    if(envelope.id!=null){const request=group.pending.get(envelope.id);if(!request)return;
-      group.pending.delete(envelope.id);if(envelope.result!==null||envelope.code){this.failure(group,Object.assign(Error('Subscription rejected'),{code:'WS_SUBSCRIPTION_REJECTED'}));return;}
+    if(envelope.id!=null){const request=group.pending.get(envelope.id);if(!request){this.controlCounts.unknownAcknowledgements++;return;}
+      if(envelope.result!==null||envelope.code){this.controlCounts.rejected++;this.failure(group,Object.assign(Error('Subscription rejected'),{code:'WS_SUBSCRIPTION_REJECTED'}));return;}
+      group.pending.delete(envelope.id);this.controlCounts.acknowledged++;this.controlAckMs.observe(Math.max(0,now-request.at));this.traceControl(group,'ACKNOWLEDGED',envelope.id,request);
       for(const name of request.names){if(request.method==='SUBSCRIBE'){group.acked.add(name);const e=this.entries.get(name);if(!group.previous&&e?.owner===group)for(const l of e.listeners)l.onOpen?.(now);}else group.acked.delete(name);}
       this.promote(group);this.sync(group);return;
     }
@@ -142,6 +156,17 @@ class SharedStreams {
   }
   failure(group,error) {
     if(group.failed||!group.desired.size)return;group.failed=true;this.counts.errors++;
+    if (group.pending?.size) {
+      const pending = [...group.pending], code = error.code || 'WS_ERROR';
+      const timedOut = pending.filter(([, request]) => code === 'WS_SUBSCRIPTION_TIMEOUT' && this.now() - request.at > 10000);
+      this.controlCounts.timedOut += timedOut.length;
+      const details = { groupId: group.id, route: group.route, openedAt: group.openedAt,
+        replacement: Boolean(group.previous), code, pendingCount: pending.length,
+        requests: pending.slice(0, 8).map(([id, request]) => this.traceControl(group,
+          code === 'WS_SUBSCRIPTION_TIMEOUT' && this.now() - request.at > 10000 ? 'TIMEOUT' : 'FAILED', id, request, code)) };
+      this.lastControlFailure = details;
+      try { this.onControlFailure?.(details); } catch { /* Diagnostics never interrupt reconnect or protection. */ }
+    }
     this.disposeSocket(group);
     if(group.previous){clearTimeout(group.connectTimer);group.connectTimer=null;this.candidate=null;this.counts.recycleDeferred++;group.previous.retryRecycleAt=this.now()+30000;return;}
     for(const name of group.desired){const entry=this.entries.get(name);if(entry?.owner===group){entry.lastReceivedAt=null;for(const l of entry.listeners)l.onError?.(Object.assign(Error('Shared market group unavailable'),{code:error.code||'WS_ERROR'}));}}
@@ -182,6 +207,8 @@ class SharedStreams {
     return {connections:groups.filter(g=>g.socket?.readyState===1&&!g.failed).length,connecting:groups.filter(g=>g.socket?.readyState===0).length,
       requestedStreams:this.entries.size,subscribedStreams:[...this.entries.values()].filter(e=>e.owner?.acked.has(e.name)&&!e.owner.failed).length,
       ...this.counts,eventAgeMs:this.eventAgeMs.snapshot(),dispatchMs:this.dispatchMs.snapshot(),
+      control:{...this.controlCounts,ackMs:this.controlAckMs.snapshot(),recent:this.controlTrace.map(record=>({...record,streams:[...record.streams]})),
+        lastFailure:this.lastControlFailure?structuredClone(this.lastControlFailure):null},
       groups:groups.map(g=>({id:g.id,route:g.route,state:g.failed?'ERROR':g.socket?.readyState===1?'OPEN':'CONNECTING',streams:g.desired.size,confirmed:g.acked.size,messagesPerSecond:g.rate||0,ageMs:now-g.openedAt,replacing:Boolean(g.previous)}))};}
 }
 module.exports={SharedStreams,urls};

@@ -119,10 +119,10 @@ class MarketService {
     }
     if(a.globalBlocked&&(a.rows.some(r=>!r.fresh&&r.reportable)||!this.clockHealthy)&&!this.lock&&!this.globalIncident) {
       this.globalIncident=true;this.globalIncidentAt=now;this.connected=false;
-      this.onStatus?.('GLOBAL_MARKET_STALE',a.health,null,{classification:a.health,scope:'GLOBAL',startedAt:new Date(now).toISOString(),freshCount:a.freshCount,total:a.rows.length,symbols:a.stale.map(r=>r.symbol),cause:this.clockHealthy?'HEALTHY_QUORUM_LOST':'CLOCK_UNCERTAIN'});
+      this.onStatus?.('GLOBAL_MARKET_STALE',a.health,null,{classification:a.health,scope:'GLOBAL',startedAt:new Date(now).toISOString(),freshCount:a.freshCount,total,symbols:this.symbols().filter(s=>!this.votes.get(s)),cause:this.clockHealthy?'HEALTHY_QUORUM_LOST':'CLOCK_UNCERTAIN'});
     } else if(a.globalFresh&&(!this.connected||this.globalIncident)) {
       this.connected=true;this.globalIncident=false;this.failureCount=0;this.nextRetryAt=0;
-      this.onStatus?.('CONNECTED','Fuente con mayoria de simbolos integros.',null,{classification:a.health,scope:'GLOBAL',freshCount:a.freshCount,total:a.rows.length,
+      this.onStatus?.('CONNECTED','Fuente con mayoria de simbolos integros.',null,{classification:a.health,scope:'GLOBAL',freshCount:a.freshCount,total,
         ...(this.globalIncidentAt?{startedAt:new Date(this.globalIncidentAt).toISOString(),recoveredAt:new Date(now).toISOString(),durationMs:now-this.globalIncidentAt}:{})});
       this.globalIncidentAt=null;
     }

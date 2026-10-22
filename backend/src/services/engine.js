@@ -54,6 +54,8 @@ const n = (value) => Number(value || 0),
 class AutonomousEngine {
   constructor(binance, events, telegram, logger) {
     Object.assign(this, { binance, events, telegram, logger });
+    if (binance.sharedStreams) binance.sharedStreams.onControlFailure = details =>
+      this.logger?.warn?.({ type: 'WS_CONTROL_FAILURE', ...details }, 'Solicitud de control WebSocket no confirmada.');
     this.universe = new UniverseService(binance);
     this.scanner = new MarketScanner();
     this.disposableRetention=new (require('./disposable-retention'))();
@@ -512,6 +514,7 @@ class AutonomousEngine {
       errorCode: metadata.code || null,
       autoRecoverable: this.degradation?.autoRecoverable || false,
       requiresManualStart: this.degradation?.requiresManualStart || false,
+      ...(metadata.entryRisk ? { infrastructureRecovered: true, entryRisk: metadata.entryRisk } : {}),
     });
     const { recoveryPositions, ...eventMetadata } = metadata;
     await this.events.add(`ENGINE_${value}`, message, 'INFO', eventMetadata);
@@ -662,13 +665,15 @@ class AutonomousEngine {
   recoveryReady(bot, d, open = [], validationOnly = false) {
     const market = this.market.snapshot();
     return ['DEGRADED', 'RECONCILING'].includes(bot.state) && bot.mode === d.mode && bot.settlementAsset === d.settlementAsset &&
-      !this.starting && !this.stopping && !this.contextBusy && !this.databaseBlocked &&
+      !this.starting && !this.stopping && !this.contextBusy && !this.databaseBlocked && !this.databasePersistence().blocked &&
       cfg.databaseLeaseReady === true && !this.leaseLossPending &&
       !this.execution.lock && !this.execution.closing.size && !this.decisionBusy && !this.scanPromise &&
       !this.manualPositionActions && !this.closeAll?.busy && !this.liveReconciliationPromise &&
       Boolean(this.scanTimer && this.reconcileTimer && this.lastScan && this.watchRows?.length) &&
       Date.now() - new Date(this.lastScan).getTime() <= 2 * scanIntervalMs(this.policy(bot)) &&
-      this.watchRows.every(row => market.watched.includes(row.symbol)) &&
+      market.allSymbolsFresh !== false &&
+      (!market.sharedStreams || market.sharedStreams.requestedStreams === market.sharedStreams.subscribedStreams) &&
+      this.watchRows.every(row => market.watched.includes(row.symbol) && this.market.fresh(row.symbol) && this.market.features(row.symbol)) &&
       open.every(p => !p.managedByBot || (p.status === 'OPEN_PROTECTED' && market.watched.includes(p.symbol) &&
         (market.globalFresh === true || this.market.fresh(p.symbol) && this.market.features(p.symbol)))) &&
       this.recoveryStatus(bot, market).marketFresh &&
@@ -801,7 +806,9 @@ class AutonomousEngine {
     if (Date.now()-new Date(this.lastScan).getTime() > 2*scanIntervalMs(this.policy(bot))) return 'SCAN_STALE';
     const market = this.market.snapshot();
     if (!this.watchRows.every(row => market.watched.includes(row.symbol))) return 'WATCHLIST_NOT_READY';
-    if (!this.recoveryStatus(bot, market).marketFresh) return 'MARKET_NOT_READY';
+    if (!this.recoveryStatus(bot, market).marketFresh || market.allSymbolsFresh === false ||
+        !this.watchRows.every(row => this.market.fresh(row.symbol) && this.market.features(row.symbol))) return 'MARKET_NOT_READY';
+    if (market.sharedStreams && market.sharedStreams.requestedStreams !== market.sharedStreams.subscribedStreams) return 'WATCHLIST_NOT_READY';
     if (bot.mode === 'LIVE' && cfg.liveEnabled !== true) return 'SERVER_ENABLED';
     return 'POSITION_RECOVERY_NOT_READY';
   }
@@ -849,9 +856,13 @@ class AutonomousEngine {
         }
         open = await db.Position.findAll({ where: { mode: 'LIVE', status: activeStatuses } });
         const readiness=await this.canResumeLiveSafely(this.policy(bot));
-        if(!readiness.ready){
+        // Recovery proves infrastructure, not permission to open a new trade.
+        // Manual START still requires every preflight check, including Risk.
+        const failed = readiness.checks?.filter(check => !check.ok) || [];
+        const technicalFailures = failed.filter(check => check.code !== 'RISK_UNLOCKED');
+        if(!readiness.ready && (!failed.length || technicalFailures.length)){
           d.infrastructureRecovered=false;
-          d.recoveryBlocker=readiness.checks.find(check=>!check.ok)?.code||'RECOVERY_VALIDATION_FAILED';
+          d.recoveryBlocker=technicalFailures[0]?.code||'RECOVERY_VALIDATION_FAILED';
           const manual = readiness.checks.find(check => !check.ok &&
             ['MANUAL_REVIEW_REQUIRED','LIVE_ACCOUNTING_INVALID','STOP_REPLACEMENT_CONFLICT','SAFETY_CLOSE_FAILED'].includes(check.code));
           if (manual && d.autoRecoverable) await this.blockLiveRecovery(d, { reason: manual.code, component: 'LIVE_RECONCILIATION' });
@@ -865,9 +876,11 @@ class AutonomousEngine {
       this.validatePolicy(this.policy(bot));
       const equity = await this.financial(bot, open);
       const risk = await this.portfolio.state(bot.mode, this.policy(bot), equity, open);
-      if (risk.state === 'RISK_LOCKED' || (bot.mode === 'LIVE' && !['NORMAL', 'REDUCED_RISK'].includes(risk.state))) {
-        d.recoveryBlocker = 'RISK_UNLOCKED'; return;
+      if (!['NORMAL', 'REDUCED_RISK', 'RISK_LOCKED'].includes(risk.state)) {
+        d.recoveryBlocker = 'RISK_STATE_UNCONFIRMED'; return;
       }
+      const entryRisk = { state: risk.state, blockNewEntries: risk.state === 'RISK_LOCKED',
+        riskLockReason: risk.riskLockReason || null };
       const current = await this.config();
       if (epoch !== this.stateEpoch || executionRevision !== (this.execution.revision||0) || this.degradation !== d || !this.recoveryReady(current, d, open, true)) return;
       if (bot.mode === 'LIVE') {
@@ -882,19 +895,19 @@ class AutonomousEngine {
         }
         if (!d.recoveredEventSent) {
           d.recoveredEventSent = true;
-          await this.events.add('ENGINE_RECOVERED_WAITING_FOR_MANUAL_START', 'Infraestructura validada; nuevas entradas requieren START explícito.', 'WARN', { reason: d.reason, component: d.component });
+          await this.events.add('ENGINE_RECOVERED_WAITING_FOR_MANUAL_START', 'Infraestructura validada; nuevas entradas requieren START explícito.', 'WARN', { reason: d.reason, component: d.component, infrastructureRecovered: true, entryRisk });
         }
         if (bot.state === 'RECONCILING') await this.setState('DEGRADED', 'Conciliación confirmada; la policy exige START manual.',
           { reason: d.reason, code: d.errorCode, component: d.component, autoRecoverable: false,
             expectedFrom: 'RECONCILING', expectedIncident: d });
         return;
       }
-      d.infrastructureRecovered=true;d.recoveryBlocker=null;
       this.execution.recoveryGate=true;
       try {
         if(d.component==='LIVE_RECONCILIATION')await this.events.add('LIVE_RECONCILIATION_RECOVERED', 'Conciliación y preflight LIVE confirmados; se retoma la autorización vigente.', 'INFO', { positionIds: d.positionIds || [], reason: d.reason, durationMs: Date.now()-new Date(d.since).getTime() });
         if(d.component==='EXECUTION')await this.events.add('EXECUTION_RECONCILED','Estado financiero verificado con Binance.','INFO',{positionIds:d.positionIds||[],reason:d.reason,durationMs:Date.now()-new Date(d.since).getTime()});
-        await this.setState('RUNNING', 'Recuperación automática validada.', { reason: 'AUTO_RECOVERY', component: d.component,
+        await this.setState('RUNNING', entryRisk.blockNewEntries
+          ? 'Infraestructura recuperada. Nuevas entradas bloqueadas por Risk.' : 'Recuperación técnica automática validada.', { reason: 'AUTO_RECOVERY', component: d.component, entryRisk,
           expectedFrom: bot.state, expectedEpoch: epoch, expectedIncident: d, expectedExecutionRevision:executionRevision, recoveryPositions: bot.mode === 'LIVE' ? open : undefined });
       } finally {this.execution.recoveryGate=false;}
     } catch (error) {
@@ -1032,6 +1045,15 @@ class AutonomousEngine {
     this.startPromise=pending;
     try{return await pending;}finally{if(this.startPromise===pending)this.startPromise=null;}
   }
+  async assertStartRisk(bot) {
+    // No cached recovery result authorizes START or resets a financial period.
+    const open = await db.Position.findAll({ where: { mode: bot.mode, settlementAsset: bot.settlementAsset, status: activeStatuses } });
+    const risk = await this.portfolio.state(bot.mode, this.policy(bot), await this.financial(bot, open), open);
+    if (!['NORMAL', 'REDUCED_RISK'].includes(risk.state)) throw Object.assign(
+      Error(risk.state === 'RISK_LOCKED' ? 'START no autorizado: nuevas entradas bloqueadas por Risk. ' + (risk.reason || '') : 'START no autorizado: estado financiero sin confirmar.'),
+      { status: 409, code: risk.state === 'RISK_LOCKED' ? 'RISK_LOCKED' : 'RISK_STATE_UNCONFIRMED',
+        riskLockReason: risk.riskLockReason || null, expectedGuard: true });
+  }
   async performStart(confirmLive = false) {
     if (this.shuttingDown) throw Object.assign(Error('El proceso se está apagando.'), { code: 'SHUTTING_DOWN', status: 503, expectedGuard: true });
     if (this.databaseBlocked || cfg.databaseLeaseReady === false) throw Object.assign(Error('La conexión exclusiva con MySQL no está confirmada.'), { status: 503, code: 'DATABASE_LEASE_LOST' });
@@ -1042,9 +1064,10 @@ class AutonomousEngine {
       });
     const bot = await this.config();
     if (this.degradation?.autoRecoverable && bot.state === 'DEGRADED')
-      throw Object.assign(Error('Recuperación automática en curso. Nuevas entradas temporalmente bloqueadas.'),
+      throw Object.assign(Error('Recuperación técnica pendiente. START no autorizado; se conservan los bloqueos financieros de nuevas entradas.'),
         { status: 409, code: 'AUTO_RECOVERY_PENDING' });
     require('./strategy-policy-update').assertCurrent(bot.policy);
+    if (bot.mode === 'PAPER' || bot.state === 'RUNNING') await this.assertStartRisk(bot);
     if (bot.state === "RUNNING") return this.snapshot();
     if(this.closeAll?.busy)throw Object.assign(Error('Cierre conjunto en curso; entradas pausadas.'),{code:'CLOSE_ALL_BUSY',status:409});
     const initialState = bot.state, initialIncident = this.degradation, marketWasActive = this.market.active;
@@ -1121,6 +1144,7 @@ class AutonomousEngine {
             throw Object.assign(Error('La conciliación de Binance no está confirmada.'),
               {code:'LIVE_RECONCILIATION_REQUIRED',status:409,details:{reconciliation:this.reconciliationStatus()}});
         }
+        if (bot.mode === 'PAPER') await this.assertStartRisk(bot);
         if (!this.startMarketReady(watch)) throw Object.assign(Error('No fue posible obtener datos de mercado actualizados.'), {code:'MARKET_NOT_READY',status:503,expectedGuard:true});
         await this.setState("RUNNING", "Autonomous Engine iniciado.",{expectedFrom:'STARTING',expectedEpoch:startEpoch,expectedExecutionRevision:startRevision});
         if(bot.mode==='LIVE' && this.stateEpoch===startEpoch+1)this.lastResolvedExecutionRevision=startRevision;

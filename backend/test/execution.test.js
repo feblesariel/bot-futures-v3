@@ -162,6 +162,17 @@ require('./helpers').runIsolatedSuites({
       f.b.lookupWait=async()=>{};const p=await f.open();assert.equal(p.status,'OPEN_PROTECTED');
       assert.equal(f.posts.length,1);assert.equal(reads,3);assert.equal(f.orders[0].status,'FILLED');assert.equal(f.orders[0].exchangeOrderId,'123');
     });
+    test('technically RUNNING with durable DAILY_LOSS fails real Risk admission and sends ZERO ENTRY POST',async t=>{
+      const f=fixture(t),risk={state:'RISK_LOCKED',riskBasis:100,riskLockReason:'DAILY_LOSS',reason:'Límite diario alcanzado.'};
+      f.op.localSetup.strategyRevision=f.bot.policy.strategyRevision;
+      f.e.lastRecoveryAt=new Date();
+      f.e.portfolio.state=async()=>risk;
+      f.e.portfolio.plan=service('portfolio').PortfolioRiskEngine.prototype.plan;
+      await assert.rejects(f.open(),{postNotSent:true,admissionReason:'RISK_LOCKED'});
+      assert.equal(f.bot.state,'RUNNING');assert.equal(f.posts.length,0);
+      assert.equal(f.orders[0].status,'NOT_SENT');assert.equal(f.positions[0].remainingQuantity,0);
+      assert.equal(risk.state,'RISK_LOCKED');assert.equal(risk.riskLockReason,'DAILY_LOSS');
+    });
     const blockers={
       'global quorum lost':f=>{f.fresh.set('BTCUSDT',Date.now()-66844);f.fresh.set('ETHUSDT',Date.now()-66844);},
       'engine DEGRADED':f=>{f.bot.state='DEGRADED';f.e.entryAdmissionEpoch++;},

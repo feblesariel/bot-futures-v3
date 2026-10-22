@@ -1687,7 +1687,7 @@ require('./helpers').runIsolatedSuites({
         f=>{const p=f.protectedPosition();p.thesis.stopReplacement={state:'MANUAL_REVIEW_REQUIRED'};f.positions.push(p);},
         f=>{cfg.databaseLeaseReady=false;},f=>{f.engine.market.fresh=()=>false;},
         f=>{f.engine.liveReadiness=async()=>({checks:[{code:'ACCOUNT_TRADING',ok:false}]});},
-        f=>{f.engine.portfolio.state=async()=>({state:'RISK_LOCKED'});},
+        f=>{f.engine.portfolio.state=async()=>({state:'UNKNOWN'});},
         f=>{f.orders.push({kind:'ENTRY',status:'PARTIALLY_FILLED',positionId:2});}];
       for(const change of changes){const f=fixture();await f.engine.fail(Object.assign(Error('timeout'),{code:'ORDER_UNCERTAIN',positionIds:[2]}));change(f);await f.engine.recoverDegraded();assert.equal(f.bot.state,'DEGRADED');}
     });

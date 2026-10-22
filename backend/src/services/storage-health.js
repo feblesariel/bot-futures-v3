@@ -41,7 +41,11 @@ class StorageHealth {
     // No DB events. Bound each alert class even if free space fluctuates.
     if (next.state !== 'OK' && this.now() - (this.notified.get(next.state) ?? -Infinity) >= 600000) {
       this.notified.set(next.state, this.now());
-      this.logger?.warn?.({ type: 'MYSQL_STORAGE_HEALTH', ...this.state }, 'Almacenamiento MySQL requiere atención');
+      const drive = /^[a-z]:/i.exec(this.path || '')?.[0];
+      const volume = drive ? `volumen ${drive} completo` : 'volumen completo que aloja MySQL';
+      this.logger?.warn?.({ type: 'MYSQL_STORAGE_HEALTH', ...this.state }, next.reason === 'VOLUME_GROWTH_HIGH'
+        ? `Crecimiento elevado de ocupación del ${volume}. No atribuye el crecimiento a MySQL.`
+        : 'El volumen que aloja MySQL requiere atención; la medición incluye todos los procesos del volumen.');
     }
   }
   async check(force = false) {

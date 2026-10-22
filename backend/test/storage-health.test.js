@@ -53,3 +53,19 @@ test('frontend exposes low-space and unavailable protection warnings without cla
   const row = rows.find(x => x.label === 'Disco MySQL');
   assert.equal(row.tone, 'warn'); assert.equal(row.text, 'Entradas bloqueadas'); assert.match(row.detail, /backend y base de datos disponibles/);
 });
+
+test('high growth reports the whole C: volume, never MySQL directory growth, with unchanged protections', async () => {
+  let now=1000000,free=153*GiB;const logs=[];
+  const monitor=new StorageHealth({now:()=>now,logger:{warn:(...args)=>logs.push(args)},
+    statfs:async()=>({bsize:1,blocks:240*GiB,bavail:free})});
+  await monitor.initialize({}, {storagePath:'C:/mysql/data'});
+  try {
+    now+=60000;free-=GiB/10;await monitor.check(true);
+    assert.equal(monitor.snapshot().reason,'VOLUME_GROWTH_HIGH');assert.equal(monitor.snapshot().growthScope,'WHOLE_VOLUME');
+    assert.equal(monitor.snapshot().blockNewEntries,false);assert.equal(logs.length,1);
+    assert.match(logs[0][1],/volumen C: completo/);assert.match(logs[0][1],/No atribuye el crecimiento a MySQL/);
+    const {systemStatusRows}=await import('../../frontend/src/system-status.mjs');
+    const detail=systemStatusRows({storage:monitor.snapshot()}).find(r=>r.label==='Disco MySQL').detail;
+    assert.match(detail,/volumen completo/);assert.match(detail,/otros procesos/);
+  }finally{monitor.stop();}
+});

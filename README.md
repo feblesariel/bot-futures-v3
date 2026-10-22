@@ -212,6 +212,10 @@ Se reutiliza `Configuration.policy`, su revisión, validación, `PUT /api/config
 
 El scanner actualiza el universo periódicamente. Los símbolos admitidos continúan evaluándose por eventos 5m; el intervalo del scanner no limita su evaluación. Se conservan las reglas de velas abiertas/cerradas y las funciones históricas de Trend Pullback, Mean Reversion y Breakout. No se modifican Score, Risk, sizing, apalancamiento ni umbrales financieros.
 
+La recuperación técnica valida persistencia, ownership, suscripciones confirmadas, frescura de todo el seguimiento y posiciones protegidas. Un `RISK_LOCKED`, incluido `DAILY_LOSS`, no retiene un incidente técnico ya resuelto: `RUNNING` permite observación y gestión, pero no autoriza entradas. Los eventos de recuperación incluyen `entryRisk` para distinguir ambos estados. START y la admisión final conservan su autorización financiera; los incidentes que requieren START manual mantienen ese requisito. Un proceso reiniciado recupera la gestión en STOPPED, sin resetear períodos financieros ni reanudar entradas automáticamente.
+
+`websocket.control` en observabilidad expone contadores de solicitudes/ACK/timeouts, latencia de ACK, las últimas 64 trazas y el último fallo, con grupo, ruta, ID, método, antigüedad y una muestra acotada de streams. Los fallos de control se registran como `WS_CONTROL_FAILURE`, sin credenciales ni payloads de cuenta. Esta instrumentación no cambia timeout, backoff, ownership ni entrega de eventos.
+
 La lista de suscripciones es la unión del seguimiento solicitado, posiciones y episodios todavía activos que requieren resolución, mediante el mecanismo existente `marketSubscriptionSymbols`/`subscriptionSymbols`. Un contrato que salga del filtro o de TOP N conserva la gestión que aún necesite. El mark price de posiciones se suscribe por separado dentro del mismo administrador compartido.
 
 ### Conexiones compartidas y renovación
