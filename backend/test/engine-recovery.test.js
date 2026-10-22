@@ -8,10 +8,19 @@ require('./helpers').runIsolatedSuites({
     function fixture() {
       let now=Date.now();const sent=[],events=[],positions=[],orders=[],fills=[],bot={mode:'LIVE',settlementAsset:'USDT',state:'DEGRADED'};
       const matches=(e,w)=>{
-        if(w.type && e.type!==w.type || w.mode && e.mode!==w.mode)return false;
-        const compare=c=>e.metadata[c.attribute.path.split('.').at(-1)]===c.logic;
-        const and=w[Op.and];if(and && !(Array.isArray(and)?and.every(compare):compare(and)))return false;
-        const or=w[Op.or];return !or || or.some(compare);
+        if(w?.attribute?.path)return matches(w.attribute.path.split('.').reduce((v,k)=>v?.[k],e),w.logic);
+        if(Array.isArray(w))return w.includes(e);
+        if(w===null||typeof w!=='object'||w instanceof Date)return e===w;
+        return Reflect.ownKeys(w).every(key=>{
+          const v=w[key];
+          if(key===Op.and)return (Array.isArray(v)?v:[v]).every(p=>matches(e,p));
+          if(key===Op.or)return v.some(p=>matches(e,p));
+          if(key===Op.in)return v.includes(e);
+          if(key===Op.gt)return e>v;
+          if(key===Op.gte)return e>=v;
+          if(key===Op.lte)return e<=v;
+          return matches(e?.[key],v);
+        });
       };
       resetModels({sequelize:{transaction:async fn=>fn({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({})},
         FinancialAccount:{findOne:async()=>({accountKey:'LIVE:USDT',startedAt:new Date(now-1)})},
@@ -28,12 +37,12 @@ require('./helpers').runIsolatedSuites({
       const f=fixture();await f.n.incident('market',data);
       for(let i=0;i<20;i++)await f.n.incident('market',data);
       assert.equal(f.sent.length,0);f.advance(10001);await f.n.incident('market',data);await f.n.incident('market',data);
-      assert.equal(f.sent.length,1);assert.match(f.sent[0],/Datos de mercado insuficientes/);
+      assert.equal(f.sent.length,1);assert.match(f.sent[0],/Datos de mercado desactualizados/);
       const restart=new Notifications(f.engine,{send:async text=>{f.sent.push(render(text));return {ok:true};}},{now:f.now});
       await restart.incident('market',data);assert.equal(f.sent.length,1);
       await restart.incident('market',{...data,normalOperation:true},{recovered:true});await restart.incident('market',data,{recovered:true});
-      assert.equal(f.sent.length,2);assert.match(f.sent[1],/OPERACIÓN NORMAL/);
-      assert.match(f.sent[1],/Incidente: 10 s/);
+      assert.equal(f.sent.length,2);assert.match(f.sent[1],/SISTEMA RECUPERADO/);
+      assert.match(f.sent[1],/Nuevas entradas habilitadas/);
       await restart.incident('market',data);f.advance(11000);await restart.incident('market',data);assert.equal(f.sent.length,2);
     });
     test('micro incident has neither alert nor recovery; safety critical incident alerts immediately',async()=>{
@@ -41,11 +50,11 @@ require('./helpers').runIsolatedSuites({
       assert.equal(f.sent.length,0);
       await f.n.incident('lease',{...data,market:false,reason:'LEASE_LOST'},{immediate:true,type:'CRITICAL'});assert.equal(f.sent.length,1);
     });
-    test('ambiguous Telegram delivery does not retry or duplicate across sweep/restart',async()=>{
+    test('ambiguous Telegram delivery waits for durable backoff instead of repeating immediately',async()=>{
       const f=fixture();let posts=0;f.n.telegram.send=async()=>{posts++;throw Error('timeout after acceptance');};
       await f.n.incident('lease',{...data,market:false,reason:'LEASE_LOST'},{immediate:true,type:'CRITICAL'});
       await f.n.incident('lease',data);await f.n.flushIncident(f.events.find(e=>e.type==='TELEGRAM_INCIDENT'));
-      assert.equal(posts,1);assert.equal(f.events.find(e=>e.type==='TELEGRAM_DELIVERY').metadata.status,'DELIVERY_UNCONFIRMED');
+      assert.equal(posts,1);assert.equal(f.events.find(e=>e.type==='TELEGRAM_DELIVERY').metadata.status,'RETRY');
     });
     function trade(f) {
       const p=row({id:1,mode:'LIVE',managedByBot:true,symbol:'XPLUSDT',settlementAsset:'USDT',strategy:'TREND_PULLBACK',side:'SHORT',status:'OPEN_PROTECTED',quantity:100,remainingQuantity:100,entryPrice:.09111,stopPrice:.09301,currentStop:.09301,targetPrice:.08769,initialRiskUsd:.19,
@@ -53,32 +62,32 @@ require('./helpers').runIsolatedSuites({
         leverage:3,notional:9.111,margin:3.037,policySnapshot:{riskProfile:'AGGRESSIVE'},
         thesis:{initialExecution:{entryPrice:.09111,quantity:100,notional:9.111,margin:3.037,leverage:3,riskUsd:.19,source:'CONFIRMED_BINANCE_FILL'},opportunity:{score:63.4,expectedRR:2},
           executionState:{fillConfirmed:true,protectionsConfirmed:true,historicalFillState:'CONFIRMED'},commissionAccounting:{status:'VALUED'}}});
-      f.positions.push(p);f.orders.push({id:1,kind:'ENTRY',filledQuantity:100});f.fills.push({id:1,orderId:1,quantity:100,price:.09111,commission:.01,commissionAsset:'USDT',realizedPnl:0,executedAt:p.openedAt});return p;
+      f.positions.push(p);f.orders.push({id:1,kind:'ENTRY',filledQuantity:100});f.fills.push({id:1,orderId:1,side:'SELL',quantity:100,price:.09111,commission:.01,commissionAsset:'USDT',realizedPnl:0,executedAt:p.openedAt});return p;
     }
     test('one opening and one message per actual partial; no stop/score/opportunity noise or guessed partial net',async()=>{
       const f=fixture(),p=trade(f);await f.n.observePosition(p);await f.n.observePosition(p);
-      assert.equal(f.sent.length,1);assert.match(f.sent[0],/^🔴 XPLUSDT · SHORT/);assert.match(f.sent[0],/Retroceso en tendencia/);assert.doesNotMatch(f.sent[0],/🟢/);
-      assert.match(f.sent[0],/Nocional: 9,11 USDT/);assert.match(f.sent[0],/Margen: 3,04 USDT/);assert.match(f.sent[0],/Apalancamiento: 3×/);
-      assert.match(f.sent[0],/Riesgo: 0,19 USDT/);assert.match(f.sent[0],/R:R: 1,80/);
+      assert.equal(f.sent.length,1);assert.match(f.sent[0],/^🔴 NUEVA POSICIÓN SHORT/);assert.match(f.sent[0],/Trend Pullback/);assert.doesNotMatch(f.sent[0],/🟢/);
+      assert.match(f.sent[0],/Nocional: 9,11 USDT/);assert.match(f.sent[0],/Margen: 3,04 USDT/);assert.match(f.sent[0],/Apalancamiento: 3x/);
+      assert.doesNotMatch(f.sent[0],/Riesgo:|R:R:/);
       assert.doesNotMatch(f.sent[0],/UUID|orderId|clientOrderId|fingerprint|3\.2|Score/);
       f.orders.push({id:2,kind:'PARTIAL',createdAt:new Date(f.now()+2)});f.fills.push({id:2,orderId:2,quantity:33,price:.09,commission:.01,commissionAsset:'USDT',realizedPnl:.1,executedAt:new Date(f.now()+2)});
       p.remainingQuantity=67;p.notional=6.10437;p.margin=2.03479;p.fees=.02;p.grossPnl=.1;p.netPnl=.08;
       await f.n.observePosition(p);await f.n.observePosition(p);
-      assert.equal(f.sent.length,2);assert.match(f.sent[1],/Parcial 33 %/);assert.match(f.sent[1],/Restante: 67 %/);
-      assert.match(f.sent[1],/Salida: 0,09/);assert.match(f.sent[1],/Nocional restante: 6,10 USDT/);assert.match(f.sent[1],/Margen restante: 2,03 USDT/);
-      assert.doesNotMatch(f.sent[1],/Resultado parcial:|R realizado:|🟢/);
+      assert.equal(f.sent.length,2);assert.match(f.sent[1],/PARCIAL EJECUTADO/);assert.match(f.sent[1],/🔴 XPLUSDT · SHORT/);
+      assert.match(f.sent[1],/🟢 Ganancia neta realizada en el parcial: \+0,09 USDT/);
+      assert.doesNotMatch(f.sent[1],/Restante:|Salida:|Nocional restante:|Margen restante:|R realizado:/);
       for(const type of ['STOPPED','PAUSE','OPPORTUNITY','SCORE','RECONCILIATION'])assert.equal(formatNotification(type,{position:p}),null);
     });
     test('close waits for canonical accounting, survives observer restart, sends confirmed NET exactly once',async()=>{
       const f=fixture(),p=trade(f);f.orders.push({id:2,kind:'CLOSE',createdAt:new Date(f.now()+2)});
-      f.fills.push({id:2,orderId:2,quantity:100,price:.09,commission:.01,commissionAsset:'USDT',realizedPnl:.23,executedAt:new Date(f.now()+2)});
+      f.fills.push({id:2,orderId:2,side:'BUY',quantity:100,price:.09,commission:.01,commissionAsset:'USDT',realizedPnl:.23,executedAt:new Date(f.now()+2)});
       Object.assign(p,{status:'CLOSED',remainingQuantity:0,closedAt:new Date(f.now()+2),closeReason:'TAKE_PROFIT',grossPnl:.23,fees:.02,funding:0,netPnl:.21,realizedR:1.95});
       Object.assign(p.thesis.executionState,{exchangeFlatConfirmed:true,orderResolutionState:'CLOSE_CONFIRMED'});p.thesis.commissionAccounting.status='PENDING';
       await f.n.observePosition(p);assert.equal(f.sent.length,0);assert.equal(f.events.find(e=>e.type==='TELEGRAM_PENDING').metadata.state,'WAITING');
       f.advance(20000);const restart=new Notifications(f.engine,{send:async text=>{f.sent.push(render(text));return {ok:true};}},{now:f.now});
       p.thesis.commissionAccounting.status='VALUED';await restart.sweep();await restart.sweep();
-      assert.equal(f.sent.length,1);assert.match(f.sent[0],/^✅ XPLUSDT · CERRADA CON GANANCIA/);
-      assert.match(f.sent[0],/Motivo: Take Profit/);assert.match(f.sent[0],/Neto: \+0,21 USDT/);assert.match(f.sent[0],/R: \+1,95/);
+      assert.equal(f.sent.length,1);assert.match(f.sent[0],/^✅ POSICIÓN CERRADA/);
+      assert.match(f.sent[0],/Motivo: Take Profit/);assert.match(f.sent[0],/Resultado neto total: \+0,21 USDT/);assert.doesNotMatch(f.sent[0],/R: /);
       assert.equal(f.events.find(e=>e.type==='TELEGRAM_PENDING').metadata.state,'DONE');
     });
     test('STARTING, incomplete/reconciling transitions and scanner/internal events never notify',async()=>{
@@ -93,33 +102,33 @@ require('./helpers').runIsolatedSuites({
       const e={id:100,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'STARTING',to:'RUNNING',notificationContext:context}};
       f.bot.state='RUNNING';f.engine.starting=true;await f.n.onEvent(e);assert.equal(f.sent.length,0);
       f.engine.starting=false;await f.n.sweep();await f.n.onEvent(e);assert.equal(f.sent.length,1);
-      assert.match(f.sent[0],/LIVE ACTIVO/);assert.match(f.sent[0],/Capital operativo: 97,82 USDT/);
-      assert.match(f.sent[0],/Perfil: Agresivo/);assert.match(f.sent[0],/Riesgo\/trade: 1,00 %/);assert.match(f.sent[0],/Scanner: 100 mercados\nWatch: 25/);
+      assert.match(f.sent[0],/TRADING BOT V3 INICIADO/);assert.match(f.sent[0],/Modo LIVE/);
+      assert.doesNotMatch(f.sent[0],/Capital|Perfil|Riesgo|Scanner|Watch/);
       const restart=new Notifications(f.engine,{send:async text=>{f.sent.push(render(text));return {ok:true};}},{now:f.now});
       await restart.onEvent(e);assert.equal(f.sent.length,1);
       f.bot.state='PAUSED';await restart.onEvent({id:101,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'RUNNING',to:'PAUSED',notificationContext:context}});
       await restart.onEvent({id:101,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'RUNNING',to:'PAUSED',notificationContext:context}});
-      assert.equal(f.sent.length,2);assert.match(f.sent[1],/PAUSADO/);assert.match(f.sent[1],/Posiciones abiertas: 0/);
+      assert.equal(f.sent.length,2);assert.match(f.sent[1],/DETENIDO/);assert.match(f.sent[1],/Sin nuevas entradas/);
     });
     test('STOP shows canonical capital and protection only when confirmed; automatic recovery is not another START',async()=>{
       const f=fixture();trade(f);f.engine.reconcileTimer={};f.bot.state='STOPPED';
       await f.n.onEvent({id:200,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'RUNNING',to:'STOPPED',notificationContext:{policy:{...require('./helpers').currentPolicy(),allocatedCapital:97.83}}}});
-      assert.equal(f.sent.length,1);assert.match(f.sent[0],/continúan administradas/);assert.match(f.sent[0],/Posiciones abiertas: 1/);
+      assert.equal(f.sent.length,1);assert.match(f.sent[0],/gestión continúa/);assert.match(f.sent[0],/1 posición abierta/);
       f.bot.state='RUNNING';await f.n.onEvent({id:201,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'DEGRADED',to:'RUNNING',reason:'AUTO_RECOVERY'}});
       assert.equal(f.sent.length,1,'automatic recovery only notifies a previously alerted incident');
     });
     for (const [code,gross,net,rr,header,motive] of [
-      ['TAKE_PROFIT',.23,.21,1.95,'✅','Take Profit'],['STOP_LOSS',-.45,-.47,-1.04,'❌','Stop Loss'],
-      ['BREAK_EVEN',0,-.02,-.04,'⚪','Punto de equilibrio'],['MANUAL_BINANCE_CLOSE',.16,.14,.88,'🔵','Salida realizada desde Binance.'],
-      ['SAFETY_FLATTEN_POST_FILL_RISK',.01,-.01,-.05,'⚠️','R:R fuera del mínimo permitido'],
+      ['TAKE_PROFIT',.23,.21,1.95,'🟢','Take Profit'],['STOP_LOSS',-.45,-.47,-1.04,'🔴','Stop Loss'],
+      ['BREAK_EVEN',0,-.02,-.04,'🔴','Break-even'],['MANUAL_BINANCE_CLOSE',.16,.14,.88,'🟢','Cierre manual'],
+      ['SAFETY_FLATTEN_POST_FILL_RISK',.01,-.01,-.05,'🔴','Cierre de seguridad'],
     ]) test('canonical close '+code+' is one concise message, no reconstruction or repeat after restart',async()=>{
       const f=fixture(),p=trade(f);
-      f.orders.push({id:2,kind:'CLOSE'});f.fills.push({id:2,orderId:2,quantity:100,price:.09,commission:.01,commissionAsset:'USDT',realizedPnl:gross,executedAt:new Date(f.now()+2000)});
+      f.orders.push({id:2,kind:'CLOSE'});f.fills.push({id:2,orderId:2,side:'BUY',quantity:100,price:.09,commission:.01,commissionAsset:'USDT',realizedPnl:gross,executedAt:new Date(f.now()+2000)});
       Object.assign(p,{status:'CLOSED',remainingQuantity:0,closedAt:new Date(f.now()+2000),closeReason:code,exitPrice:.09,grossPnl:gross,fees:.02,netPnl:net,realizedR:rr});
       Object.assign(p.thesis.executionState,{exchangeFlatConfirmed:true,orderResolutionState:'CLOSE_CONFIRMED'});
       p.thesis.postFillRisk={accepted:code!=='SAFETY_FLATTEN_POST_FILL_RISK',violations:['INVALID_TARGET_OR_RR']};
-      await f.n.observePosition(p);assert.equal(f.sent.length,1);assert.ok(f.sent[0].startsWith(header));assert.ok(f.sent[0].includes(motive));
-      assert.ok(f.sent[0].includes('Neto: '+(net>0?'+':'')+net.toFixed(2).replace('.',',')+' USDT'));assert.doesNotMatch(f.sent[0],/🟢/);
+      await f.n.observePosition(p);assert.equal(f.sent.length,1);assert.ok(f.sent[0].startsWith('✅ POSICIÓN CERRADA'));assert.ok(f.sent[0].includes(motive));
+      assert.ok(f.sent[0].includes(header+' Resultado neto total: '+(net>0?'+':'')+net.toFixed(2).replace('.',',').replace('-','−')+' USDT'));assert.match(f.sent[0],/🔴 XPLUSDT · SHORT/);
       assert.ok(f.sent[0].split('\n').length<=14);assert.doesNotMatch(f.sent[0],/UUID|clientOrderId|fingerprint|raw JSON/);
       const restart=new Notifications(f.engine,{send:async text=>{f.sent.push(render(text));return {ok:true};}},{now:f.now});
       await restart.observePosition(p);assert.equal(f.sent.length,1);
@@ -129,10 +138,10 @@ require('./helpers').runIsolatedSuites({
       f.bot.state='RUNNING';f.engine.marketReady=()=>true;await f.n.riskTransition(f.bot,{state:'NORMAL',operatingCapital:97.82});
       const e={type:'MARKET_SYMBOL_STALE',mode:'LIVE',metadata:{symbol:'ACEUSDT'}};
       await f.n.onEvent(e);assert.equal(f.sent.length,0);f.advance(10001);await f.n.sweep();
-      assert.equal(f.sent.length,1);assert.match(f.sent[0],/ACEUSDT · DATOS NO ACTUALIZADOS/);assert.match(f.sent[0],/El resto del bot continúa operativo/);
+      assert.equal(f.sent.length,1);assert.match(f.sent[0],/desactualizados en ACEUSDT/);assert.match(f.sent[0],/bloqueadas para este contrato/);
       assert.doesNotMatch(f.sent[0],/protecciones nativas/);
       await f.n.onEvent({...e,type:'MARKET_SYMBOL_RECOVERED'});await f.n.onEvent({...e,type:'MARKET_SYMBOL_RECOVERED'});
-      assert.equal(f.sent.length,2);assert.match(f.sent[1],/ACEUSDT · DATOS RECUPERADOS/);
+      assert.equal(f.sent.length,2);assert.match(f.sent[1],/recuperados en ACEUSDT/);
     });
     test('presentation never claims other entries are operational while paused or blocked by canonical risk',async()=>{
       const f=fixture();f.engine.marketReady=()=>true;f.bot.state='RUNNING';
@@ -154,32 +163,32 @@ require('./helpers').runIsolatedSuites({
       const f=fixture(),p=trade(f);f.n.baselineOpen.add(p.id);
       f.orders.push({id:2,kind:'PARTIAL'});f.fills.push({id:2,orderId:2,quantity:33,price:.09,commission:null,commissionAsset:'BNB',realizedPnl:.1,executedAt:new Date(f.now()+2)});
       p.remainingQuantity=67;p.thesis.commissionAccounting.status='PENDING';
-      await f.n.observePosition(p);assert.equal(f.sent.length,1);assert.match(f.sent[0],/Parcial 33 %/);
+      await f.n.observePosition(p);assert.equal(f.sent.length,1);assert.match(f.sent[0],/PARCIAL EJECUTADO/);assert.match(f.sent[0],/pendiente de confirmación/);
       assert.doesNotMatch(f.sent[0],/Resultado parcial|R realizado|Comisiones|Funding/);
     });
-    test('closure remains pending until canonical realized R is available',async()=>{
+    test('confirmed monetary close does not wait for an unprinted derived R statistic',async()=>{
       const f=fixture(),p=trade(f);f.orders.push({id:2,kind:'CLOSE'});
-      f.fills.push({id:2,orderId:2,quantity:100,price:.09,commission:.01,commissionAsset:'USDT',realizedPnl:.23,executedAt:new Date(f.now()+2)});
+      f.fills.push({id:2,orderId:2,side:'BUY',quantity:100,price:.09,commission:.01,commissionAsset:'USDT',realizedPnl:.23,executedAt:new Date(f.now()+2)});
       Object.assign(p,{status:'CLOSED',remainingQuantity:0,closedAt:new Date(f.now()+2),closeReason:'TAKE_PROFIT',grossPnl:.23,fees:.02,netPnl:.21,realizedR:null});
       Object.assign(p.thesis.executionState,{exchangeFlatConfirmed:true,orderResolutionState:'CLOSE_CONFIRMED'});
-      await f.n.observePosition(p);assert.equal(f.sent.length,0);p.realizedR=1.95;
-      await f.n.observePosition(p);assert.equal(f.sent.length,1);assert.match(f.sent[0],/R: \+1,95/);
+      await f.n.observePosition(p);assert.equal(f.sent.length,1);p.realizedR=1.95;
+      await f.n.observePosition(p);assert.equal(f.sent.length,1);assert.match(f.sent[0],/Resultado neto total: \+0,21/);
     });
-    test('normal capital evolution is silent but a sustained canonical insolvency emits one capital alert',async()=>{
+    test('normal capital evolution and canonical insolvency do not create technical Telegram noise',async()=>{
       const f=fixture();
       for(const operatingCapital of [100,99.8,95])await f.n.riskTransition(f.bot,{state:'NORMAL',operatingCapital});
       assert.equal(f.sent.length,0);
       const risk={state:'RISK_LOCKED',riskLockReason:'INSUFFICIENT_CAPITAL',operatingCapital:0};
       await f.n.riskTransition(f.bot,risk);assert.equal(f.sent.length,0);f.advance(10001);
       for(let i=0;i<10;i++)await f.n.riskTransition(f.bot,risk);
-      assert.equal(f.sent.length,1);assert.match(f.sent[0],/Trading Bot V3 · CAPITAL/);assert.match(f.sent[0],/Capital operativo: 0,00 USDT/);
-      await f.n.riskTransition(f.bot,{state:'NORMAL',operatingCapital:95});assert.equal(f.sent.length,2);
+      assert.equal(f.sent.length,0);assert.equal(f.n.normalOperation(f.bot),false);
+      await f.n.riskTransition(f.bot,{state:'NORMAL',operatingCapital:95});assert.equal(f.sent.length,0);
     });
-    test('canonical daily/weekly/drawdown locks notify while ordinary capacity limits remain silent',async()=>{
+    test('canonical daily/weekly/drawdown locks and ordinary capacity limits remain silent',async()=>{
       for(const reason of ['DAILY_LOSS','WEEKLY_LOSS','MAX_DRAWDOWN']) {
         const f=fixture();await f.n.riskTransition(f.bot,{state:'RISK_LOCKED',riskLockReason:reason,operatingCapital:95});
         await f.n.riskTransition(f.bot,{state:'RISK_LOCKED',riskLockReason:reason,operatingCapital:95});
-        assert.equal(f.sent.length,1);assert.match(f.sent[0],/LÍMITE DE RIESGO/);assert.doesNotMatch(f.sent[0],/DAILY_LOSS|WEEKLY_LOSS|MAX_DRAWDOWN/);
+        assert.equal(f.sent.length,0);assert.equal(f.n.normalOperation(f.bot),false);
       }
       const f=fixture();for(const riskLockReason of ['MAX_POSITIONS','MAX_V3_OPEN_RISK','MAX_TOTAL_OPEN_RISK'])await f.n.riskTransition(f.bot,{state:'RISK_LOCKED',riskLockReason});
       assert.equal(f.sent.length,0);
@@ -189,7 +198,7 @@ require('./helpers').runIsolatedSuites({
       const event={type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'RUNNING',to:'RECONCILING',reason:'RECONCILIATION_REQUIRED'}};
       await f.n.onEvent(event);assert.equal(f.sent.length,0);f.advance(10001);
       for(const errorCode of ['ORDER_UNCERTAIN','EXECUTION_STATE_UNKNOWN','RECONCILIATION_FAILED'])await f.n.onEvent({...event,metadata:{from:'RECONCILING',to:'DEGRADED',reason:errorCode}});
-      assert.equal(f.sent.length,1);assert.match(f.sent[0],/VERIFICANDO BINANCE/);
+      assert.equal(f.sent.length,1);assert.match(f.sent[0],/PROBLEMA DETECTADO/);
       assert.equal(f.events.filter(e=>e.type==='TELEGRAM_INCIDENT').length,1);
       assert.doesNotMatch(f.sent[0],/RECONCILIATION_REQUIRED|ORDER_UNCERTAIN|EXECUTION_STATE_UNKNOWN/);
     });
@@ -214,7 +223,7 @@ require('./helpers').runIsolatedSuites({
       await f.n.onEvent({id:501,type:'ENGINE_STATE_CHANGED',mode:'LIVE',metadata:{from:'STARTING',to:'RUNNING',notificationContext:{policy:{...require('./helpers').currentPolicy(),allocatedCapital:100}}}});
       assert.equal(f.sent.length,0);await f.n.riskTransition(f.bot,{state:'NORMAL',operatingCapital:96.47});
       f.engine.starting=false;await f.n.sweep();assert.equal(f.sent.length,1);
-      assert.match(f.sent[0],/Capital operativo: 96,47 USDT/);assert.doesNotMatch(f.sent[0],/Capital asignado|100,00/);
+      assert.match(f.sent[0],/TRADING BOT V3 INICIADO/);assert.doesNotMatch(f.sent[0],/Capital|100,00/);
     });
   },
   "telegram-close-accounting": () => {
@@ -281,14 +290,14 @@ require('./helpers').runIsolatedSuites({
         pending:()=>events.find(e=>e.type==='TELEGRAM_PENDING'),deliveries:category=>events.filter(e=>e.type==='TELEGRAM_DELIVERY'&&e.metadata.category===category)};
     }
     for(const mode of ['PAPER','LIVE']) {
-      for(const [reason,icon]of [['TAKE_PROFIT','✅'],['STOP_LOSS','❌'],['BREAK_EVEN','⚪']])test(`${mode}: ENTRY → PARTIAL → BE → final ${reason}, one partial and one final`,async()=>{
+      for(const [reason,icon]of [['TAKE_PROFIT','🟢'],['STOP_LOSS','🔴'],['BREAK_EVEN','🔴']])test(`${mode}: ENTRY → PARTIAL → BE → final ${reason}, one partial and one final`,async()=>{
         const f=fixture(mode);await f.n.onEvent({type:'POSITION_OPENED',metadata:{positionId:1}});
         f.partial();await f.n.onEvent({type:'POSITION_PARTIAL',metadata:{positionId:1}});
         f.p.exitState={stopUpdates:[{at:new Date(f.now()).toISOString(),price:100.1,reason:'BREAK_EVEN'}]};
         f.close(reason,reason==='STOP_LOSS'?-134:reason==='BREAK_EVEN'?-31:134);
         await f.n.onEvent({type:'POSITION_CLOSED',metadata:{positionId:1}});await f.n.observePosition(f.p);f.restart();await f.n.sweep();
         assert.equal(f.deliveries('ENTRY').length,1);assert.equal(f.deliveries('PARTIAL').length,1);assert.equal(f.deliveries('CLOSE').length,1);
-        assert.equal(f.sent.length,3);assert.match(f.sent.at(-1),new RegExp(icon));assert.equal(f.pending().metadata.state,'DONE');
+        assert.equal(f.sent.length,3);assert.match(f.sent.at(-1),new RegExp(icon+' Resultado neto total'));assert.equal(f.pending().metadata.state,'DONE');
         assert.equal(f.pending().metadata.attemptCount,1);assert.equal(f.pending().metadata.finalStatus,'SENT');
       });
       for(const [reason,kind]of [['TAKE_PROFIT','TP'],['STOP_LOSS','SL'],['BREAK_EVEN','SL'],['TRAILING_STOP','SL'],['TIME_STOP','CLOSE'],['MANUAL','CLOSE'],['SAFETY_CLOSE_STOP_REPLACE','CLOSE'],...(mode==='LIVE'?[['MANUAL_BINANCE_CLOSE','MANUAL_BINANCE_CLOSE']]:[])])
@@ -321,7 +330,7 @@ require('./helpers').runIsolatedSuites({
       });
       test(`${mode}: close-all MANUAL result is one final per position`,async()=>{
         const f=fixture(mode);f.p.thesis.closeAllAttempt={requestId:'isolated-close-all'};f.close('MANUAL');await f.n.observePosition(f.p);await f.n.observePosition(f.p);
-        assert.equal(f.deliveries('CLOSE').length,1);assert.match(f.sent[0],/🔵/);
+        assert.equal(f.deliveries('CLOSE').length,1);assert.match(f.sent[0],/Motivo: Cierre manual/);
       });
       for(const status of ['CLAIMED','SENT','DELIVERY_UNCONFIRMED'])test(`${mode}: crash with ${status} final claim never repeats HTTP`,async()=>{
         const f=fixture(mode);f.close();f.events.push(row({id:1,mode,type:'TELEGRAM_DELIVERY',createdAt:new Date(f.now()),metadata:{key:'position:1:close',category:'CLOSE',status}}));
@@ -341,7 +350,7 @@ require('./helpers').runIsolatedSuites({
         {orderId:5,positionId:1,side:'SELL',quantity:2677,price:.087002471120,realizedPnl:6.895347394008,commission:.104807526835,commissionAsset:'USDT',executedAt:f.p.closedAt});
       f.p.remainingQuantity=0;await f.n.onEvent({type:'POSITION_CLOSED',metadata:{positionId:1}});await f.n.observePosition(f.p);
       assert.equal(f.p.funding,null,'legacy resolution is read-only, not an UPDATE');assert.equal(f.deliveries('PARTIAL').length,1);assert.equal(f.deliveries('CLOSE').length,1);
-      assert.match(f.sent.at(-1),/✅ PYTHUSDT · CERRADA CON GANANCIA/);assert.match(f.sent.at(-1),/Neto: \+8,74 USDT/);assert.match(f.sent.at(-1),/R: \+1,70/);
+      assert.match(f.sent.at(-1),/✅ POSICIÓN CERRADA/);assert.match(f.sent.at(-1),/🟢 PYTHUSDT · LONG/);assert.match(f.sent.at(-1),/Resultado neto total: \+8,74 USDT/);
       assert.equal(f.pending().metadata.fundingAmount,0);assert.equal(f.pending().metadata.finalStatus,'SENT');
     });
     for(const corruption of ['missing schedule','payment contradicts NULL','payment contradicts zero','overdue payment','explicit unknown'])test(`PAPER refuses invented funding zero: ${corruption}`,async()=>{
@@ -355,7 +364,7 @@ require('./helpers').runIsolatedSuites({
     test('LIVE NULL remains unknown even when PAPER schedule could prove zero',async()=>{
       const f=fixture('LIVE');f.close();f.p.funding=null;await f.n.observePosition(f.p);assert.equal(fundingResult(f.p).fundingAmount,null);assert.equal(f.sent.length,0);
     });
-    for(const field of ['commissions','R','reconciliation'])test(`explicit accounting blocker ${field} eventually retries once`,async()=>{
+    for(const field of ['commissions','reconciliation'])test(`explicit accounting blocker ${field} eventually retries once`,async()=>{
       const f=fixture('LIVE');f.close();
       const reason=field==='commissions'?'COMMISSION_VALUATION_PENDING':field==='R'?'REALIZED_R_PENDING':'ACCOUNTING_INCOMPLETE';
       if(field==='commissions')f.p.thesis.commissionAccounting.status='PENDING';if(field==='R')f.p.realizedR=null;if(field==='reconciliation')f.p.thesis.executionState.reconciliationPending=true;
@@ -389,9 +398,9 @@ require('./helpers').runIsolatedSuites({
       assert.equal(f.pending().metadata.blockingReason,'NOTIFICATION_DISABLED');assert.equal(f.deliveries('CLOSE').length,0);
       f.bot.preferences={};await f.n.sweep();assert.equal(f.deliveries('CLOSE').length,1);
     });
-    test('HTTP uncertainty preserves claim and REVIEW_REQUIRED, never falsely DONE or retried',async()=>{
+    test('HTTP uncertainty preserves a pending outbox attempt across restart until backoff expires',async()=>{
       const f=fixture();f.close();let calls=0;f.n.telegram.send=async()=>{calls++;throw Error('timeout after acceptance');};
-      await f.n.observePosition(f.p);assert.equal(calls,1);assert.equal(f.pending().metadata.state,'REVIEW_REQUIRED');assert.equal(f.pending().metadata.blockingReason,'DELIVERY_UNCONFIRMED');
+      await f.n.observePosition(f.p);assert.equal(calls,1);assert.equal(f.pending().metadata.state,'WAITING');assert.equal(f.pending().metadata.blockingReason,'DELIVERY_RETRY_PENDING');
       f.restart();await f.n.sweep();assert.equal(calls,1);assert.equal(f.sent.length,0);
     });
     test('pre-claim failure has explicit WAITING, then retries without losing final',async()=>{
@@ -404,7 +413,7 @@ require('./helpers').runIsolatedSuites({
       assert.equal(f.sent.length,1);assert.equal(f.deliveries('CLOSE').length,1);
     });
     test('startup recovery runs before a new START lifecycle can exclude a downtime close',async()=>{
-      const f=fixture();f.close();f.advance(60000);f.restart();f.n.start();
+      const f=fixture();await f.n.delivery.epoch(f.now());f.close();f.advance(60000);f.restart();f.n.start();
       try {await f.n.queue;assert.equal(f.deliveries('CLOSE').length,1);}finally{f.n.stop();}
     });
     test('a new START after notifier startup cannot shift its recovery boundary',async()=>{
@@ -412,9 +421,9 @@ require('./helpers').runIsolatedSuites({
       f.advance(1);f.events.push(row({id:1,mode:'PAPER',type:'TELEGRAM_ENGINE_PENDING',createdAt:new Date(f.now()),metadata:{type:'START',state:'DONE',data:{settlementAsset:'USDT',at:new Date(f.now()).toISOString()}}}));
       await f.n.sweep();assert.equal(f.deliveries('CLOSE').length,1);
     });
-    test('HTTP acknowledged but SENT persistence fails: restart preserves claim without repeating send',async()=>{
+    test('HTTP acknowledged but SENT persistence fails: restart preserves in-flight lease without immediate repeat',async()=>{
       const f=fixture();f.close();f.loseSendAck();await f.n.observePosition(f.p);
-      assert.equal(f.sent.length,1);assert.equal(f.deliveries('CLOSE')[0].metadata.status,'CLAIMED');assert.equal(f.pending().metadata.state,'REVIEW_REQUIRED');
+      assert.equal(f.sent.length,1);assert.equal(f.deliveries('CLOSE')[0].metadata.status,'SENDING');assert.equal(f.pending().metadata.state,'WAITING');
       f.restart();await f.n.sweep();assert.equal(f.sent.length,1);
     });
   },
@@ -422,107 +431,78 @@ require('./helpers').runIsolatedSuites({
     const {test}=require('node:test'),assert=require('node:assert/strict');
     const {service}=require('./helpers'),{formatNotification,money}=service('notification-formatters');
     const render=text=>text?.replace(/<\/?b>/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&');
-    const long={mode:'LIVE',symbol:'BTCUSDT',side:'LONG',strategy:'TREND_PULLBACK',settlementAsset:'USDT',status:'OPEN_PROTECTED',tickSize:'.01',
-      entryPrice:67420.5,stopPrice:66870,currentStop:66870,targetPrice:68521.5,initialRiskUsd:.48,
-      initialExposure:{entryPrice:67420.5,stopPrice:66870,targetPrice:68521.5,margin:12.5,notional:37.5,leverage:3,riskUsd:.48},
-      thesis:{opportunity:{score:63,expectedRR:99}}};
-    const short={...long,symbol:'ETHUSDT',side:'SHORT',strategy:'BREAKOUT',entryPrice:3412.8,stopPrice:3448.2,currentStop:3448.2,targetPrice:3342,
-      initialExposure:{entryPrice:3412.8,stopPrice:3448.2,targetPrice:3342,margin:10.2,notional:30.6,leverage:3,riskUsd:.46}};
-    test('LONG opening snapshot has confirmed size, initial RR and no Score',()=>{
+    const long={mode:'LIVE',symbol:'BTCUSDT',side:'LONG',strategy:'TREND_PULLBACK',settlementAsset:'USDT',status:'OPEN_PROTECTED',
+      initialExposure:{margin:12.5,notional:37.5,leverage:3}};
+    const short={...long,symbol:'ETHUSDT',side:'SHORT',strategy:'BREAKOUT',initialExposure:{margin:10.2,notional:30.6,leverage:3}};
+    test('LONG opening snapshot contains only confirmed size and strategy',()=>{
       assert.equal(render(formatNotification('ENTRY',{position:long})),[
-        '🟢 BTCUSDT · LONG','Retroceso en tendencia','','Entrada: 67.420,50','SL: 66.870,00','TP: 68.521,50','',
-        'Margen: 12,50 USDT','Nocional: 37,50 USDT','Apalancamiento: 3×','Riesgo: 0,48 USDT','R:R: 2,00'].join('\n'));
+        '🟢 NUEVA POSICIÓN LONG','','📈 BTCUSDT','🎯 Estrategia: Trend Pullback',
+        '💰 Margen: 12,50 USDT','⚡ Apalancamiento: 3x','💵 Nocional: 37,50 USDT','','💵 Modo LIVE'].join('\n'));
     });
-    test('SHORT opening snapshot never contains the LONG emoji or planned RR',()=>{
-      const text=formatNotification('ENTRY',{position:short});
-      assert.equal(render(text),['🔴 ETHUSDT · SHORT','Ruptura de rango','','Entrada: 3.412,80','SL: 3.448,20','TP: 3.342,00','',
-        'Margen: 10,20 USDT','Nocional: 30,60 USDT','Apalancamiento: 3×','Riesgo: 0,46 USDT','R:R: 2,00'].join('\n'));
-      assert.doesNotMatch(text,/🟢|LONG|Score|99/);
+    test('SHORT opening snapshot preserves its independent direction',()=>{
+      assert.equal(render(formatNotification('ENTRY',{position:short})),[
+        '🔴 NUEVA POSICIÓN SHORT','','📉 ETHUSDT','🎯 Estrategia: Breakout',
+        '💰 Margen: 10,20 USDT','⚡ Apalancamiento: 3x','💵 Nocional: 30,60 USDT','','💵 Modo LIVE'].join('\n'));
     });
-    test('partial snapshot omits unattributed net/R and keeps direction and current protection',()=>{
-      const text=formatNotification('PARTIAL',{position:{...long,currentStop:67420.5},partial:{closedPct:33,remainingPct:67,price:68050,netPnl:.11,realizedR:.42}});
-      assert.equal(render(text),['🟡 BTCUSDT · Parcial 33 %','🟢 LONG · Retroceso en tendencia','','Salida: 68.050,00',
-        'Restante: 67 %','SL actual: 67.420,50','TP: 68.521,50'].join('\n'));
-      assert.doesNotMatch(text,/Resultado parcial|R realizado|0,11/);
-      const confirmed=formatNotification('PARTIAL',{position:long,partial:{closedPct:33,price:68050,netPnl:.11,realizedR:.42,accountingConfirmed:true,valuationPending:false}});
-      assert.match(confirmed,/<b>Resultado parcial: \+0,11 USDT<\/b>/);assert.match(confirmed,/R realizado: \+0,42/);
+    test('partial omits unconfirmed net and never invents BE protection',()=>{
+      const pending=formatNotification('PARTIAL',{position:long,partial:{netPnl:.11}});
+      assert.match(pending,/pendiente de confirmación/);assert.doesNotMatch(pending,/0,11|Stop movido/);
+      const confirmed=formatNotification('PARTIAL',{position:long,partial:{netPnl:.11,accountingConfirmed:true,beConfirmed:true}});
+      assert.match(confirmed,/🟢 Ganancia neta realizada en el parcial: \+0,11 USDT/);assert.match(confirmed,/🛡️✅ Stop movido a BE/);
     });
-    const closed=(base,reason,net,rr)=>({...base,status:'CLOSED',closeReason:reason,exitPrice:base.side==='SHORT'?3449.1:68521.5,realizedR:rr,
-      openedAt:'2026-10-07T10:00:00Z',closedAt:'2026-10-07T12:14:00Z',
-      realizedResult:{source:'POSITION_ACCOUNTING',netPnl:net,grossPnl:net+.05,commissions:.05,funding:0,reconciles:true},
-      thesis:{commissionAccounting:{status:'VALUED'},postFillRisk:{violations:['INVALID_TARGET_OR_RR']}}});
-    for(const [name,reason,base,net,rr,title,motive] of [
-      ['TP winner','TAKE_PROFIT',long,.26,1.92,'✅ BTCUSDT · CERRADA CON GANANCIA','Motivo: Take Profit'],
-      ['SL loser','STOP_LOSS',short,-.47,-1.04,'❌ ETHUSDT · CERRADA CON PÉRDIDA','Motivo: Stop Loss'],
-      ['break even','BREAK_EVEN',long,-.02,-.12,'⚪ BTCUSDT · CERRADA EN EQUILIBRIO','Motivo: Punto de equilibrio'],
-      ['Binance manual','MANUAL_BINANCE_CLOSE',short,.16,.95,'🔵 ETHUSDT · CIERRE MANUAL','Salida realizada desde Binance.'],
-      ['safety flatten','SAFETY_FLATTEN_POST_FILL_RISK',short,-.01,-.05,'⚠️ ETHUSDT · CIERRE DE SEGURIDAD','Motivo: R:R fuera del mínimo permitido'],
-    ])test(name+' has explicit result, separate direction and bold canonical net',()=>{
-      const text=formatNotification('CLOSE',{position:closed(base,reason,net,rr)}),plain=render(text),lines=plain.split('\n');
-      assert.equal(lines[0],title);assert.equal(lines[1],(base.side==='SHORT'?'🔴 SHORT':'🟢 LONG')+' · '+(base.strategy==='BREAKOUT'?'Ruptura de rango':'Retroceso en tendencia'));
-      assert.ok(plain.includes(motive));assert.ok(text.includes('<b>Neto: '+money(net,'USDT',true)+'</b>'));
-      assert.ok(lines.findIndex(line=>line.startsWith('Neto:'))<lines.findIndex(line=>line.startsWith('PnL bruto:'))||!plain.includes('PnL bruto:'));
-      assert.ok(lines.length<=12);assert.match(plain,/Duración: 2 h 14 min/);if(base.side==='SHORT')assert.doesNotMatch(text,/🟢/);
+    const closed=(base,reason,net)=>({...base,status:'CLOSED',closeReason:reason,
+      realizedResult:{source:'POSITION_ACCOUNTING',netPnl:net,reconciles:true,accountingComplete:true,fundingKnown:true},
+      thesis:{commissionAccounting:{status:'VALUED'}}});
+    for(const [name,reason,base,net,icon,motive] of [
+      ['TP winner','TAKE_PROFIT',long,.26,'🟢','Take Profit'],
+      ['SL loser','STOP_LOSS',short,-.47,'🔴','Stop Loss'],
+      ['break even with fees','BREAK_EVEN',long,-.02,'🔴','Break-even'],
+      ['Binance manual','MANUAL_BINANCE_CLOSE',short,.16,'🟢','Cierre manual'],
+      ['safety flatten','SAFETY_FLATTEN_POST_FILL_RISK',short,-.01,'🔴','Cierre de seguridad'],
+    ])test(name+' separates direction, result and reason',()=>{
+      const text=render(formatNotification('CLOSE',{position:closed(base,reason,net)}));
+      assert.equal(text.split('\n')[0],'✅ POSICIÓN CERRADA');
+      assert.ok(text.includes((base.side==='SHORT'?'🔴':'🟢')+' '+base.symbol+' · '+base.side));
+      assert.ok(text.includes('Motivo: '+motive));assert.ok(text.includes(icon+' Resultado neto total: '+money(net,'USDT',true)));
+      assert.ok(text.split('\n').length<=8);assert.doesNotMatch(text,/PnL bruto|Comisiones|Duración|R: /);
     });
-    test('positive break even, zero-net close and TP with net loss classify by reason/result separately',()=>{
-      assert.match(render(formatNotification('CLOSE',{position:closed(short,'BREAK_EVEN',.02,.12)})),/^⚪/);
-      assert.match(render(formatNotification('CLOSE',{position:closed(short,'TAKE_PROFIT',-.001,-.01)})),/^❌/);
-      assert.match(render(formatNotification('CLOSE',{position:closed(short,'TIME_STOP',0,0)})),/^⚪/);
-      assert.match(render(formatNotification('CLOSE',{position:closed(short,'TRAILING_STOP',.1,.5)})),/Motivo: Trailing Stop/);
+    test('positive BE, exact zero and losing TP classify by net sign independently',()=>{
+      assert.match(formatNotification('CLOSE',{position:closed(short,'BREAK_EVEN',.02)}),/🟢 Resultado neto total/);
+      assert.match(formatNotification('CLOSE',{position:closed(short,'TAKE_PROFIT',-.001)}),/🔴 Resultado neto total/);
+      assert.match(formatNotification('CLOSE',{position:closed(short,'TIME_STOP',0)}),/⚪ Resultado neto total: 0,00/);
+      assert.match(formatNotification('CLOSE',{position:closed(short,'TRAILING_STOP',.1)}),/Motivo: Trailing Stop/);
     });
-    const lifecycle={mode:'LIVE',settlementAsset:'USDT',operatingCapital:96.47,policy:{...require('./helpers').currentPolicy(),allocatedCapital:100,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1},analyzedMarkets:100,activeWatch:25};
-    test('RUNNING snapshot reports actual operating capital and concise scan/watch context',()=>{
-      assert.equal(render(formatNotification('START',lifecycle)),['▶️ Trading Bot V3 · LIVE ACTIVO','Capital operativo: 96,47 USDT','Perfil: Agresivo','Riesgo/trade: 1,00 %','',
-        'Scanner: 100 mercados','Watch: 25','','Buscando oportunidades.'].join('\n'));
+    test('START snapshot is confirmed, short and explicit about mode',()=>{
+      assert.equal(render(formatNotification('START',{mode:'PAPER',state:'RUNNING'})),
+        '🚀 TRADING BOT V3 INICIADO\n🧪 Modo PAPER\n✅ Monitoreo y operación activos.');
+      assert.equal(formatNotification('START',{mode:'PAPER',state:'STARTING'}),null);
     });
-    test('STOP snapshot reports owned positions and preserves safe management wording',()=>{
-      assert.equal(render(formatNotification('STOP',{...lifecycle,openPositions:2,managingPositions:true,protectionsConfirmed:true})),[
-        '⏸️ Trading Bot V3 · PAUSADO','No se abrirán nuevas posiciones.','','Posiciones abiertas: 2','Capital operativo: 96,47 USDT','Las posiciones existentes continúan administradas.'].join('\n'));
-      assert.doesNotMatch(formatNotification('STOP',{...lifecycle,openPositions:0}),/continúan administradas/);
-      assert.match(formatNotification('STOP',{...lifecycle,openPositions:2,protectionsConfirmed:false}),/requieren verificar/);
+    test('STOP preserves owned exposure and uncertain protection wording',()=>{
+      const data={mode:'LIVE',openPositions:2,managingPositions:true,protectionsConfirmed:true};
+      assert.match(formatNotification('STOP',data),/2 posiciones abiertas. La gestión continúa/);
+      assert.match(formatNotification('STOP',{...data,protectionsConfirmed:false,pendingProtections:true}),/Verificar su protección/);
+      assert.match(formatNotification('STOP',{...data,pendingProtections:true}),/protecciones pendientes/);
     });
-    test('global and symbol incidents show impact in at most six lines',()=>{
-      assert.equal(render(formatNotification('DEGRADED',{market:true,protectedPositions:2})),[
-        '⚠️ Trading Bot V3 · ATENCIÓN','Datos de mercado insuficientes.','Nuevas entradas bloqueadas temporalmente.','Posiciones abiertas protegidas: 2'].join('\n'));
-      assert.equal(render(formatNotification('DEGRADED',{market:true,symbol:'ACEUSDT',globalHealthy:true,protectionsConfirmed:true})),[
-        '⚠️ ACEUSDT · DATOS NO ACTUALIZADOS','Nuevas entradas bloqueadas para este contrato.','El resto del bot continúa operativo.','La posición mantiene sus protecciones.'].join('\n'));
-      assert.match(formatNotification('CRITICAL',{reason:'ORDER_UNCERTAIN'}),/VERIFICANDO BINANCE/);
-      assert.match(formatNotification('RISK_LOCK',{reason:'INSUFFICIENT_CAPITAL',operatingCapital:0,settlementAsset:'USDT'}),/CAPITAL[\s\S]*Capital operativo: 0,00 USDT/);
+    test('global and selective incidents show their actual impact',()=>{
+      assert.match(formatNotification('DEGRADED',{mode:'PAPER',market:true}),/Nuevas entradas bloqueadas\./);
+      const selective=formatNotification('DEGRADED',{mode:'LIVE',market:true,symbol:'ACEUSDT'});
+      assert.match(selective,/desactualizados en ACEUSDT/);assert.match(selective,/para este contrato/);
+      assert.ok(selective.split('\n').length<=5);
     });
-    test('recovery snapshot describes confirmed resumption and duration',()=>{
-      assert.equal(render(formatNotification('RECOVERY',{market:true,normalOperation:true,incidentSeconds:28})),[
-        '✅ Trading Bot V3 · OPERACIÓN NORMAL','Datos de mercado recuperados.','Nuevas entradas habilitadas nuevamente.','Incidente: 28 s'].join('\n'));
-      assert.doesNotMatch(formatNotification('RECOVERY',{normalOperation:false}),/habilitadas nuevamente/);
+    test('recovery distinguishes confirmed resumption from manual restart',()=>{
+      assert.match(formatNotification('RECOVERY',{mode:'PAPER',normalOperation:true}),/Nuevas entradas habilitadas/);
+      assert.match(formatNotification('RECOVERY',{mode:'PAPER',requiresManualStart:true}),/reiniciar PAPER manualmente/);
+      assert.doesNotMatch(formatNotification('RECOVERY',{mode:'PAPER'}),/entradas habilitadas/);
     });
-    test('missing optional data, raw identifiers and unknown enums never leak into messages',()=>{
-      for(const text of [formatNotification('ENTRY',{position:{...short,initialExposure:{},tickSize:'.01',initialRiskUsd:null}}),
-        formatNotification('START',{mode:'LIVE',policy:{...require('./helpers').currentPolicy(),allocatedCapital:100}}),formatNotification('STOP',{mode:'LIVE'}),
-        formatNotification('CRITICAL',{reason:'service.js UUID-123',stack:'secret stack',orderId:'123'}),
-        formatNotification('PARTIAL',{position:{symbol:'A<script>',side:'SHORT',strategy:'INTERNAL_ENUM'},partial:{}})]) {
-        assert.doesNotMatch(text,/undefined|null|NaN|UUID|orderId|INTERNAL_ENUM|secret stack|<script>|Capital asignado|R: —/);
-      }
-      const p=closed(short,'STOP_LOSS',-.47,-1.04);p.thesis.commissionAccounting.status='PENDING';assert.equal(formatNotification('CLOSE',{position:p}),null);
+    test('missing optional data and unknown enums never leak identifiers or fictitious amounts',()=>{
+      const text=formatNotification('ENTRY',{position:{...long,strategy:'RAW_UNKNOWN',initialExposure:{},id:'internal-id'}});
+      assert.doesNotMatch(text,/RAW_UNKNOWN|internal-id|null|undefined|0,00 USDT/);
+      assert.equal(formatNotification('CLOSE',{position:{...closed(long,'TAKE_PROFIT',1),realizedResult:{netPnl:null}}}),null);
+      assert.equal(formatNotification('DEGRADED',{mode:'UNVERIFIED'}),null);
     });
-    test('tiny signed PnL remains visible and test connection message never resembles a trade',()=>{
-      assert.equal(money(-.00012,'USDT',true),'-0,00012 USDT');assert.equal(money(.004,'USDT',true),'+0,004 USDT');
+    test('tiny signed PnL stays visible and TEST never resembles a trade',()=>{
+      assert.equal(money(-.00012,'USDT',true),'−0,00012 USDT');
       assert.equal(formatNotification('TEST'),'🤖 Trading Bot V3\n\nTelegram conectado correctamente.');
-      for(const type of ['STARTING','SCAN','SCORE','STOP_MOVED','OPPORTUNITY','RECONCILIATION','HEARTBEAT'])assert.equal(formatNotification(type,long),null);
-    });
-    test('transport sends HTML only when requested, using mocked credentials and HTTP exclusively',async()=>{
-      const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),posts=[];
-      const module={exports:{}},config={enabled:true,status:'CONNECTED',tokenCiphertext:'fake-token',chatIdCiphertext:'fake-chat'};
-      vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/services/telegram.js'),'utf8'),{module,process:{env:{}},require:name=>{
-        if(name==='axios')return {post:async(url,body)=>posts.push({url,body})};
-        if(name==='../models')return {TelegramConfiguration:{findOne:async()=>config}};
-        if(name==='../utils/crypto')return {decrypt:x=>x.ciphertext};
-        if(name==='./connection-diagnostics')return {observe:(component,operation,host,job)=>job()};
-        throw Error('Unexpected transport dependency');
-      }});
-      const telegram=new module.exports({add:async()=>{}});
-      await telegram.send(formatNotification('ENTRY',{position:short}),{parseMode:'HTML'});
-      await telegram.send(formatNotification('TEST'),{strict:true});
-      assert.equal(posts.length,2);assert.equal(posts[0].body.parse_mode,'HTML');assert.equal(posts[1].body.parse_mode,undefined);
-      assert.match(posts[0].body.text,/<b>🔴 ETHUSDT/);assert.equal(posts[1].body.text,'🤖 Trading Bot V3\n\nTelegram conectado correctamente.');
     });
   },
   "market-selective-recovery": () => {

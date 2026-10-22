@@ -259,10 +259,50 @@ la transición y no autorizan a suponer que una orden incierta no existió. Las
 posiciones externas/importadas se distinguen de las propias y se consideran en
 los controles de exposición correspondientes.
 
-Telegram informa posiciones, riesgo e incidentes mediante una cola observadora:
-la espera de entrega no forma parte de la confirmación de una operación financiera.
-Las preferencias y credenciales se administran en Conexiones; un aviso enviado no
-reemplaza el estado durable de órdenes, fills o protecciones.
+Telegram informa inicio/stop confirmados, incidentes técnicos relevantes y recuperación,
+aperturas, parciales, BE confirmado y cierres definitivos. No informa scanner, Score,
+rankings ni cambios habituales de capacidad/riesgo. Cada mensaje identifica PAPER/LIVE.
+La cola observadora no bloquea ejecución ni protección; sólo consulta evidencia durable.
+Las preferencias y credenciales se administran en Conexiones.
+
+[notification-delivery.js](backend/src/services/notification-delivery.js) reutiliza `Events`
+como outbox, sin migración. Una clave estable distingue apertura, cada parcial, BE y cierre.
+Registra intentos y un lease antes del POST; recupera pendientes nuevos tras un reinicio.
+Hace hasta cuatro intentos con backoff de 1/4/16 segundos, más el tiempo de barrido;
+429 respeta `retry_after` también después de reiniciar. Los rechazos permanentes no
+se reintentan. `SENT` acredita aceptación por la API, no recepción en el dispositivo.
+Un timeout o caída entre aceptación y persistencia puede duplicar un mensaje al reintentar:
+Telegram no ofrece una clave idempotente para `sendMessage`. Se conserva el resultado ambiguo.
+El estado de configuración posterior al POST no invalida una aceptación ya confirmada.
+
+La primera activación establece `TELEGRAM_OUTBOX_EPOCH`, con precisión de segundo como
+los DATETIME financieros; no recupera el historial anterior ni reenvía claims heredados.
+Instalar con el motor plano y sin transiciones evita ambigüedad en ese segundo inicial.
+No reenviar automáticamente el cierre histórico de VVVUSDT que quedó sin confirmar.
+Si MySQL está completamente inaccesible, el outbox no puede registrar ni enviar hasta
+recuperar persistencia; el log local deja el fallo del observador, sin credenciales.
+
+El cierre muestra el neto canónico de toda la posición, con todos sus fills, comisiones
+y funding, sin sumar nuevamente parciales. Exige conciliación y cantidades cerradas.
+El neto presentado por parcial descuenta comisiones de salida y la proporción de la
+comisión real de apertura según cantidad ejecutada; funding queda en el total final.
+Esta asignación sólo presenta datos y no modifica contabilidad. Si faltan comisiones
+confirmadas, muestra resultado pendiente. BE exige estado protegido y orden de stop
+persistida coincidente; un reemplazo solicitado o fallido nunca se anuncia confirmado.
+Un R derivado pendiente no bloquea un cierre cuyo importe monetario ya está confirmado.
+
+Validación aislada (modelos y HTTP simulados, sin mensajes reales):
+
+```powershell
+node --test backend/test/telegram-reliability.test.js
+node --test --test-name-pattern=telegram backend/test/engine-recovery.test.js
+```
+
+Para instalar únicamente estas correcciones Telegram, esperar a terminar la medición
+y quedar plano, confirmar STOP/checkpoints y reiniciar el backend en una ventana controlada.
+No requiere build frontend, cambios de configuración, migración, seeder ni reset.
+Comprobar el snapshot técnico y los registros del outbox antes de iniciar otra medición
+por acción del usuario. La copia de código en disco no actualiza el proceso que sigue activo.
 
 ## 8. MySQL y almacenamiento
 

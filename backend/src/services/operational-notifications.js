@@ -1,10 +1,12 @@
 const db = require('../models');
 const { Op, where, json } = require('sequelize');
-const { formatNotification, isKnownReason, reconciliationReasons, capitalReasons } = require('./notification-formatters');
+const { formatNotification, isKnownReason, reconciliationReasons } = require('./notification-formatters');
 const { projectPositionHistory, historicalSize } = require('./position-history');
+const { NotificationDelivery, waiting } = require('./notification-delivery');
+const { partialNet, finalFillsConfirmed, beConfirmed } = require('./notification-accounting');
 const plain = row => row?.toJSON ? row.toJSON() : row;
 const keyed = key => where(json('metadata.key'), key);
-const positionEvents = new Set(['POSITION_OPENED','POSITION_CLOSED','POSITION_PARTIAL','MANUAL_BINANCE_CLOSE','MANUAL_BINANCE_PARTIAL','COMMISSION_VALUED','SAFETY_POSITION_CLOSED']);
+const positionEvents = new Set(['POSITION_OPENED','POSITION_CLOSED','POSITION_PARTIAL','MANUAL_BINANCE_CLOSE','MANUAL_BINANCE_PARTIAL','COMMISSION_VALUED','SAFETY_POSITION_CLOSED','STOP_UPDATED','SL_REPLACE_STATE']);
 const criticalEvents = new Set(['UNPROTECTED_AUTO_CLOSE','UNPROTECTED_CLOSE_FAILED','LIVE_OWNERSHIP_CONFLICT','LIVE_MANUAL_REVIEW_REQUIRED','LIVE_ORDER_ERROR','PROTECTION_FAILED','LEASE_LOST','LIVE_RECONCILIATION_TIMEOUT','BINANCE_AUTH_FAILURE']);
 const timestamp = value => value==null ? NaN : new Date(value).getTime();
 
@@ -20,13 +22,17 @@ class OperationalNotifications {
     this.pendingPositions=new Set();
     this.pendingSince=new Map();
     this.capitalObservations=new Map();
+    this.delivery=new NotificationDelivery(telegram,{now,logger:engine.logger,canSend:()=>!this.closed});
   }
   enqueue(task) {
     // Only the observer waits for Telegram. Financial callbacks never do.
-    this.queue = this.queue.then(() => this.closed ? undefined : task()).catch(() => {});
+    this.queue = this.queue.then(() => this.closed ? undefined : task()).catch(() => {
+      this.engine.logger?.warn?.({type:'TELEGRAM_OBSERVER_ERROR',code:'NOTIFICATION_PROCESSING_FAILED'});
+    });
     return this.queue;
   }
   start() {
+    this.observing=true;
     // Observe the existing risk computation wherever it runs, including
     // headless decisions and post-fill checks. Never compute risk here.
     if (this.engine.portfolio?.state) {
@@ -39,10 +45,7 @@ class OperationalNotifications {
       };
       portfolio.state=this.observedRiskState;
     }
-    this.enqueue(async()=>{
-      this.baselineOpen=new Set((await db.Position.findAll({where:{managedByBot:true,status:'OPEN_PROTECTED'}})).map(p=>p.id));
-      await this.recoverCloses(await this.engine.config());
-    });
+    this.enqueue(async()=>{await this.initializeObserver();await this.recoverLifecycle(await this.engine.config());});
     this.engine.events.onOperationalEvent = event => {
       if(positionEvents.has(event.type)||criticalEvents.has(event.type)||['ENGINE_STATE_CHANGED','ENGINE_DEGRADATION_ESCALATED','MARKET_SYMBOL_STALE','MARKET_SYMBOL_RECOVERED'].includes(event.type))
         return this.enqueue(() => this.onEvent(event));
@@ -50,47 +53,44 @@ class OperationalNotifications {
     this.timer = setInterval(() => { if (!this.sweeping) { this.sweeping=true; void this.enqueue(() => this.sweep()).finally(()=>{this.sweeping=false;}); } }, 5000);
     this.timer.unref();
   }
+  async initializeObserver() {
+    this.notificationSince=await this.delivery.epoch(this.startedAt);
+    const open=await db.Position.findAll({where:{managedByBot:true,status:'OPEN_PROTECTED'}});
+    this.baselineOpen=new Set(open.filter(p=>timestamp(p.openedAt)<this.notificationSince).map(p=>p.id));
+    this.initialized=true;
+    await this.delivery.drain();
+    for(const p of open)if(!this.baselineOpen.has(p.id))await this.observePosition(p);
+    const bot=await this.engine.config();
+    await this.recoverLifecycle(bot);
+    await this.recoverCloses(bot);
+  }
+  async recoverLifecycle(bot) {
+    if(this.notificationSince==null)return;
+    const records=await db.Event.findAll({where:{mode:bot.mode,type:['ENGINE_STATE_CHANGED','POSITION_OPENED'],
+      createdAt:{[Op.gte]:new Date(this.notificationSince)},id:{[Op.gt]:this.lifecycleCursor||0}},order:[['id','ASC']],limit:25});
+    for(const event of records){await this.onEvent(event);this.lifecycleCursor=event.id;}
+  }
   stop() {
     this.closed=true; clearInterval(this.timer); this.engine.events.onOperationalEvent=null;
     if(this.observedRiskState&&this.engine.portfolio?.state===this.observedRiskState)this.engine.portfolio.state=this.originalRiskState;
   }
-  async claim(key, context, type, { suppressed = false, positionId = null } = {}) {
-    return db.sequelize.transaction(async transaction => {
-      // The singleton lock serializes claims across workers/restarts. No
-      // financial row is changed, and the HTTP call is outside this lock.
-      await db.Configuration.findOne({ where:{singletonKey:1}, transaction, lock:transaction.LOCK.UPDATE });
-      if (await db.Event.findOne({where:{type:'TELEGRAM_DELIVERY',[Op.and]:keyed(key)},transaction})) return null;
-      return db.Event.create({mode:context.mode,type:'TELEGRAM_DELIVERY',level:'INFO',message:'Notificación operativa registrada.',metadata:{key,category:type,positionId,settlementAsset:context.settlementAsset,suppressed,status:suppressed?'SUPPRESSED':'CLAIMED'}},{transaction});
-    });
-  }
   async deliver(key, type, data, options={}) {
-    const category = ({START:'engine',STOP:'engine',RECOVERY:'engine',ENTRY:'entry',PARTIAL:'partial',CLOSE:'close',RISK_LOCK:'risk',DEGRADED:'incident',CRITICAL:'incident'})[type];
+    const category = ({START:'engine',STOP:'engine',RECOVERY:'incident',ENTRY:'entry',PARTIAL:'partial',BREAK_EVEN:'partial',CLOSE:'close',DEGRADED:'incident',CRITICAL:'incident'})[type];
     const config=await db.TelegramConfiguration.findOne();
     if(category && config?.notificationPreferences?.[category] === false) return {disabled:true};
     const message=formatNotification(type,data);
     if (!message) return {ignored:true};
     const context=data.position||data;
-    const marker=await this.claim(key,context,type,options);
-    if (!marker) {
-      const existing=await db.Event.findOne({where:{type:'TELEGRAM_DELIVERY',[Op.and]:keyed(key)}});
-      return {duplicate:true,deliveryStatus:existing?.metadata.status || 'CLAIMED',attemptCount:existing?.metadata.attemptCount,
-        attemptedAt:existing?.metadata.lastAttemptAt};
-    }
+    const marker=await this.delivery.register(key,context,type,message,options);
     if (marker.metadata.suppressed) return {suppressed:true};
-    // At most one POST. A transport timeout can mean Telegram accepted it;
-    // automatic retries cannot guarantee idempotency on Telegram's API.
-    let result;
-    const attemptedAt=new Date(this.now()).toISOString();
-    try { result=await this.telegram.send(message,{parseMode:'HTML'}); } catch { result={ok:false}; }
-    let deliveryStatus=result?.ok?'SENT':result?.disabled?'DISABLED':'DELIVERY_UNCONFIRMED';
-    try {await marker.update({metadata:{...marker.metadata,status:deliveryStatus,attemptCount:1,lastAttemptAt:attemptedAt}});} catch {deliveryStatus='CLAIMED';}
-    return {...result,deliveryStatus,attemptCount:1,attemptedAt};
+    return this.delivery.attempt(marker);
   }
   async onEvent(event) {
+    if(this.observing&&!this.initialized)await this.initializeObserver();
     const meta=event.metadata||{};
     if (positionEvents.has(event.type) && meta.positionId) {
       const position=await db.Position.findByPk(meta.positionId);
-      if (position) await this.observePosition(position);
+      if (position) await this.observePosition(position,{openingEvent:event.type==='POSITION_OPENED'?event:null});
       return;
     }
     if (['MARKET_SYMBOL_STALE','MARKET_SYMBOL_RECOVERED'].includes(event.type)) {
@@ -106,6 +106,7 @@ class OperationalNotifications {
     const affected=positions.find(p=>(meta.positionIds||[]).includes(p.id));
     const data={mode:event.mode,settlementAsset:meta.settlementAsset||bot.settlementAsset,openPositions:positions.length,state:meta.to||bot.state,reason:isKnownReason(meta.errorCode)?meta.errorCode:meta.reason||meta.errorCode,symbol:affected?.symbol,
       autoRecoverable:meta.autoRecoverable,requiresManualStart:meta.requiresManualStart,entriesBlocked:true,at:event.createdAt,
+      pendingProtections:positions.some(p=>Number(p.remainingQuantity)>0&&(p.status!=='OPEN_PROTECTED'||p.mode==='LIVE'&&p.thesis?.executionState?.protectionsConfirmed!==true)),
       protectedPositions:positions.filter(p=>p.status==='OPEN_PROTECTED'&&(p.mode!=='LIVE'||p.thesis?.executionState?.protectionsConfirmed===true)).length,
       managingPositions:Boolean(this.engine.reconcileTimer),protectionsConfirmed:positions.length>0&&positions.every(p=>p.status==='OPEN_PROTECTED'&&(p.mode!=='LIVE'||p.thesis?.executionState?.protectionsConfirmed===true))};
     let type;
@@ -145,7 +146,7 @@ class OperationalNotifications {
   }
   async flushLifecycle(record) {
     if (record.metadata.state!=='WAITING' || this.engine.starting || this.engine.stopping) return;
-    if (new Date(record.createdAt).getTime()<this.startedAt) {
+    if (new Date(record.createdAt).getTime()<(this.notificationSince ?? this.startedAt)) {
       await record.update({metadata:{...record.metadata,state:'DONE'}});return;
     }
     const {type,data,key}=record.metadata,bot=await this.engine.config();
@@ -155,7 +156,7 @@ class OperationalNotifications {
         (type==='START'?bot.state==='RUNNING':['PAUSED','STOPPED'].includes(bot.state))) await this.deliver(key,type,data);
     await record.update({metadata:{...record.metadata,state:'DONE'}});
   }
-  async observePosition(record) {
+  async observePosition(record,{openingEvent=null}={}) {
     const p=plain(record);
     if (!p.managedByBot || p.strategy==='IMPORTED') return;
     const bot=await this.engine.config();
@@ -170,18 +171,25 @@ class OperationalNotifications {
     if (!audit) return;
     const size=historicalSize(p,orders,fills),position={...view,...audit,baseAsset:this.engine.universe?.get(p.symbol)?.baseAsset,exitPrice:p.exitPrice||size?.averageExitPrice};
     const state=p.thesis?.executionState||{};
-    const since=this.pendingSince.get(p.id) ?? this.startedAt;
+    const since=Math.max(this.pendingSince.get(p.id) ?? this.notificationSince ?? this.startedAt,this.notificationSince ?? -Infinity);
     let accountingPending=false;
     const liveReady=p.mode!=='LIVE'||(state.fillConfirmed===true&&state.protectionsConfirmed===true&&!state.reconciliationPending&&
       !['ORDER_UNCERTAIN','AWAITING_RECONCILIATION','MANUAL_REVIEW_REQUIRED'].includes(state.orderResolutionState)&&p.thesis?.commissionAccounting?.status!=='FILL_UNKNOWN'&&
       p.thesis?.postFillRisk?.accepted!==false&&!p.thesis?.accountingRiskUnsafe);
-    const entryConfirmed=p.status==='OPEN_PROTECTED'&&liveReady&&size?.quantity>0;
     const entryOrderIds=new Set(orders.filter(o=>o.kind==='ENTRY').map(o=>String(o.id)));
-    const ownedEntryFill=p.mode!=='LIVE'||fills.some(f=>entryOrderIds.has(String(f.orderId))&&Number(f.quantity)>0);
+    const hasEntryFill=fills.some(f=>entryOrderIds.has(String(f.orderId))&&Number(f.quantity)>0);
+    const ownedEntryFill=p.mode!=='LIVE'||hasEntryFill;
+    // POSITION_OPENED is emitted after protected execution/post-fill admission.
+    // A short-lived trade may already be CLOSED when its observer runs. Keep
+    // that durable opening fact without changing the actual position status.
+    const historicalOpen=p.status==='CLOSED'&&hasEntryFill&&size?.quantity>0&&openingEvent?.type==='POSITION_OPENED'&&
+      Number(openingEvent.metadata?.positionId)===Number(p.id)&&timestamp(openingEvent.createdAt)>=since&&
+      p.thesis?.postFillRisk?.accepted!==false&&!p.thesis?.accountingRiskUnsafe;
+    const entryConfirmed=p.status==='OPEN_PROTECTED'&&liveReady&&size?.quantity>0||historicalOpen;
     // OPEN_PROTECTED precedes the final net post-fill check. A sweep must
     // wait until that execution releases its lock, even if the stop is ready.
     if (entryConfirmed && ownedEntryFill && !this.engine.execution?.lock && !this.baselineOpen.has(p.id)) {
-      await this.deliver(`position:${p.id}:entry`,'ENTRY',{position},{positionId:p.id});
+      await this.deliver(`position:${p.id}:entry`,'ENTRY',{position:historicalOpen?{...position,status:'OPEN_PROTECTED'}:position},{positionId:p.id});
     }
     for (const event of audit.managementTimeline) {
       if (new Date(event.at).getTime()<since) continue;
@@ -191,17 +199,19 @@ class OperationalNotifications {
         if (p.mode==='LIVE' && (p.thesis?.commissionAccounting?.status==='FILL_UNKNOWN' || state.reconciliationPending || state.historicalFillState!=='CONFIRMED')) {
           accountingPending=true;await this.waitPosition(p,since);continue;
         }
-        const d=event.data;
-        // The audit's partial result excludes entry fees and funding; there is
-        // no canonical net allocation to a partial. Omit it rather than invent
-        // a net PnL or derive R from the trigger level.
-        await this.deliver(`position:${p.id}:partial:${event.orderId}`,'PARTIAL',{position,partial:{closedPct:d.percentage,price:d.price,netPnl:null,realizedR:null,manual:event.type==='MANUAL_BINANCE_PARTIAL',
-          accountingConfirmed:false,remainingExposure:Number(audit.currentExposure.quantity)===Number(d.remainingQuantity)?audit.currentExposure:null,
-          triggerR:d.triggerR,remainingPct:size?.quantity>0&&d.remainingQuantity!=null?d.remainingQuantity/size.quantity*100:null,commission:d.commission,valuationPending:d.netPnl==null||d.commission==null}},{positionId:p.id});
+        const net=partialNet(p,event.orderId,orders,fills);
+        await this.deliver(`position:${p.id}:partial:${event.orderId}`,'PARTIAL',{position,partial:{netPnl:net,
+          accountingConfirmed:net!==null,valuationPending:net===null,
+          bePending:p.exitState?.breakEven?.eligible===true&&!p.exitState.breakEven.applied}},{positionId:p.id});
       }
+      if(beConfirmed(p,event,orders))await this.deliver(`position:${p.id}:be:${event.id}`,'BREAK_EVEN',{position,confirmed:true},{positionId:p.id});
     }
     if(p.status==='CLOSED' && Number.isFinite(timestamp(p.closedAt)) && timestamp(p.closedAt)>=since) {
       const result=audit.realizedResult;
+      // R is a derived statistic and is no longer printed. A missing R must
+      // not silence a durable close with fully reconciled fills/fees/funding.
+      const notificationBlock=result.blockingReason==='REALIZED_R_PENDING'?null:result.blockingReason;
+      if(result.blockingReason==='REALIZED_R_PENDING')position.realizedResult={...result,accountingComplete:true,blockingReason:null};
       const previousDelivery=await db.Event.findOne({where:{type:'TELEGRAM_DELIVERY',[Op.and]:keyed(`position:${p.id}:close`)}});
       if(previousDelivery){
         const pending=await db.Event.findOne({where:{type:'TELEGRAM_PENDING',[Op.and]:keyed(`position:${p.id}:accounting`)}}) ||
@@ -211,13 +221,13 @@ class OperationalNotifications {
           attemptCount:previousDelivery.metadata.attemptCount,attemptedAt:previousDelivery.metadata.lastAttemptAt},pending);
         return;
       }
-      const blockingReason=!(size?.quantity>0) ? 'ENTRY_FILL_EVIDENCE_MISSING' : result.blockingReason ||
+      const blockingReason=!(size?.quantity>0) ? 'ENTRY_FILL_EVIDENCE_MISSING' : notificationBlock || (!finalFillsConfirmed(p,orders,fills) ? 'EXIT_FILL_EVIDENCE_INCOMPLETE' : null) ||
         (p.mode==='LIVE' && result.source!=='POSITION_ACCOUNTING' ? 'ACCOUNTING_INCOMPLETE' : null);
       const pending=await this.waitPosition(p,since,{kind:'FINAL_CLOSE',dedupeKey:`position:${p.id}:close`,closeReason:p.closeReason,closedAt:p.closedAt,
-        accountingComplete:result.accountingComplete,fundingKnown:result.fundingKnown,fundingAmount:result.fundingAmount,
+        accountingComplete:blockingReason===null,fundingKnown:result.fundingKnown,fundingAmount:result.fundingAmount,
         fundingSource:result.fundingSource,realizedR:result.realizedR,blockingReason});
       if(blockingReason)return;
-      // A durable claim is never retried, including an ambiguous HTTP outcome.
+      // The outbox owns retries; the position key is independent of partials.
       let delivery;
       try {delivery=await this.deliver(`position:${p.id}:close`,'CLOSE',{position},{positionId:p.id});}
       catch {
@@ -233,10 +243,10 @@ class OperationalNotifications {
     const pending=pendingRecord || await db.Event.findOne({where:{type:'TELEGRAM_PENDING',[Op.and]:keyed(`position:${id}:accounting`)}});
     if(!pending)return;
     const status=delivery?.deliveryStatus;
-    const state=!delivery || status==='SENT' ? 'DONE' : status ? 'REVIEW_REQUIRED' : 'WAITING';
+    const state=!delivery || status==='SENT' ? 'DONE' : waiting.has(status) ? 'WAITING' : status ? 'REVIEW_REQUIRED' : 'WAITING';
     const metadata={...pending.metadata,state,finalStatus:status || (delivery?.disabled?'DISABLED':delivery?.ignored?'FORMATTER_UNAVAILABLE':'DONE'),
       ...(delivery?{attemptCount:delivery.attemptCount ?? (status==='CLAIMED'?null:['SENT','DELIVERY_UNCONFIRMED'].includes(status)?1:0),
-        lastAttemptAt:delivery.attemptedAt || null,blockingReason:state==='WAITING'?(delivery.disabled?'NOTIFICATION_DISABLED':'FORMATTER_UNAVAILABLE'):
+        lastAttemptAt:delivery.attemptedAt || null,blockingReason:state==='WAITING'?(waiting.has(status)?'DELIVERY_RETRY_PENDING':delivery.disabled?'NOTIFICATION_DISABLED':'FORMATTER_UNAVAILABLE'):
           state==='REVIEW_REQUIRED'?(status==='DISABLED'?'NOTIFICATION_DISABLED':status==='SUPPRESSED'?'NOTIFICATION_SUPPRESSED':'DELIVERY_UNCONFIRMED'):null}:{} )};
     await pending.update({metadata});
     if(state==='WAITING'){this.pendingPositions.add(id);this.pendingSince.set(id,metadata.since);}
@@ -277,6 +287,7 @@ class OperationalNotifications {
   }
   async recoverCloses(bot) {
     const scope=await this.closeRecoveryScope(bot);
+    if(scope && this.notificationSince!=null)scope.startedAt=Math.max(scope.startedAt,this.notificationSince);
     this.activeCloseScope=scope;
     if(!scope)return;
     const scopeKey=JSON.stringify(scope);
@@ -287,7 +298,7 @@ class OperationalNotifications {
       const p=plain(record);
       if(p.mode!==scope.mode || p.settlementAsset!==scope.settlementAsset || p.status!=='CLOSED' || timestamp(p.closedAt)<scope.startedAt ||
         Number(p.mode==='PAPER'?p.paperGeneration:p.thesis?.accountingPeriod?.generation || 1)!==scope.generation)continue;
-      // All claims, not just SENT, prevent a second physical POST after a crash.
+      // Existing legacy claims stay terminal. Only v1 outbox records retry.
       this.pendingSince.set(p.id,scope.startedAt);
       await this.observePosition(record);
     }
@@ -307,7 +318,8 @@ class OperationalNotifications {
       }
       if (recovered) {
         if (!previous || previous.metadata.state!=='OPEN') return null;
-        await previous.update({metadata:{...previous.metadata,data:{...previous.metadata.data,...data},state:'CLOSED',recoveredAt:new Date(this.now()).toISOString(),recoveryPending:Boolean(previous.metadata.notified),normalOperation:data.normalOperation===true}},{transaction});
+        const alert=await db.Event.findOne({where:{type:'TELEGRAM_DELIVERY',[Op.and]:keyed(`incident:${previous.id}:open`)},transaction});
+        await previous.update({metadata:{...previous.metadata,data:{...previous.metadata.data,...data},state:'CLOSED',recoveredAt:new Date(this.now()).toISOString(),recoveryPending:alert?.metadata.status==='SENT',normalOperation:data.normalOperation===true}},{transaction});
         return previous;
       }
       if (previous?.metadata.state==='OPEN') {
@@ -320,7 +332,10 @@ class OperationalNotifications {
       return db.Event.create({mode:data.mode,type:'TELEGRAM_INCIDENT',level:'INFO',message:'Incidente de notificación registrado.',metadata:{key,state:'OPEN',data,type,
         startedAt:new Date(this.now()).toISOString(),dueAt:new Date(this.now()+(immediate?0:this.incidentDelayMs)).toISOString(),notified:false,suppressed:Boolean(cooldown)}},{transaction});
     });
-    if (record) await this.flushIncident(record);
+    if (record) {
+      if(record.metadata.state==='CLOSED'&&!record.metadata.recoveryPending)await this.delivery.cancel(`incident:${record.id}:open`);
+      await this.flushIncident(record);
+    }
   }
   async flushIncident(record) {
     const m=record.metadata;
@@ -370,26 +385,23 @@ class OperationalNotifications {
   }
   observeRisk(bot,risk) { return this.enqueue(()=>this.riskTransition(bot,risk)); }
   async riskTransition(bot,risk) {
-    // Observe canonical output; never calculate risk or query Binance here.
+    // Keep the canonical observation for incident recovery copy. Ordinary risk
+    // and capacity changes are intentionally silent; financial risk is untouched.
     this.capitalObservations.set(`${bot.mode}:${bot.settlementAsset}`,{capital:risk.operatingCapital,state:risk.state,at:this.now()});
-    const locked=risk.state==='RISK_LOCKED' && !['MAX_POSITIONS','MAX_V3_OPEN_RISK','MAX_TOTAL_OPEN_RISK'].includes(risk.riskLockReason),key=`risk:${bot.mode}:${bot.settlementAsset}`;
-    const marker=await db.sequelize.transaction(async transaction=>{
-      await db.Configuration.findOne({where:{singletonKey:1},transaction,lock:transaction.LOCK.UPDATE});
-      const previous=await require('./latest-record')(db.Event,{type:'TELEGRAM_RISK_STATE',[Op.and]:keyed(key)},{transaction});
-      if (previous?.metadata?.locked===locked&&previous?.metadata?.reason===(risk.riskLockReason||null))return null;
-      return db.Event.create({mode:bot.mode,type:'TELEGRAM_RISK_STATE',level:'INFO',message:'Estado de notificación de riesgo.',metadata:{key,locked,reason:risk.riskLockReason||null}},{transaction});
-    });
-    if(marker || locked)await this.incident(key,{mode:bot.mode,settlementAsset:bot.settlementAsset,state:risk.state,reason:risk.riskLockReason,openPositions:risk.ownPositionCount,operatingCapital:risk.operatingCapital,
-      dailyLoss:risk.riskLockReason==='DAILY_LOSS'&&risk.riskMetrics?.dailyPnl!=null?Math.max(0,-risk.riskMetrics.dailyPnl):null,dailyLimit:risk.riskLockReason==='DAILY_LOSS'?risk.riskMetrics?.dailyLossLimit:null,
-      weeklyLoss:risk.riskLockReason==='WEEKLY_LOSS'&&risk.riskMetrics?.weeklyPnl!=null?Math.max(0,-risk.riskMetrics.weeklyPnl):null,weeklyLimit:risk.riskLockReason==='WEEKLY_LOSS'?risk.riskMetrics?.weeklyLossLimit:null,managingPositions:Boolean(this.engine.reconcileTimer)}, {type:'RISK_LOCK',immediate:!capitalReasons.has(risk.riskLockReason),recovered:!locked});
   }
   async sweep() {
     // Persisted data only: never REST calls, orders or accounting mutations.
+    if(this.observing&&!this.initialized)await this.initializeObserver();
     const since=this.sweepSince,next=this.now(),bot=await this.engine.config();
+    await this.delivery.drain();
     await this.recoverCloses(bot);
+    await this.recoverLifecycle(bot);
     for(const record of await db.Event.findAll({where:{type:'TELEGRAM_ENGINE_PENDING',[Op.and]:where(json('metadata.state'),'WAITING')}})) await this.flushLifecycle(record);
     const pending=await db.Event.findAll({where:{mode:bot.mode,type:'TELEGRAM_PENDING',[Op.and]:where(json('metadata.state'),'WAITING')}});
-    for(const row of pending){this.pendingPositions.add(row.metadata.positionId);this.pendingSince.set(row.metadata.positionId,row.metadata.since);}
+    for(const row of pending){
+      if(this.notificationSince!=null&&row.metadata.kind==='FINAL_CLOSE'&&timestamp(row.metadata.closedAt)<this.notificationSince)continue;
+      this.pendingPositions.add(row.metadata.positionId);this.pendingSince.set(row.metadata.positionId,row.metadata.since);
+    }
     const positions=await db.Position.findAll({where:{mode:bot.mode,settlementAsset:bot.settlementAsset,...(bot.mode==='PAPER' && Number(bot.paperGeneration)>0?{paperGeneration:Number(bot.paperGeneration)}:{}),managedByBot:true,status:['OPEN_PROTECTED','CLOSED'],[Op.or]:[
       {updatedAt:{[Op.gte]:new Date(since-1000)}},{id:{[Op.in]:[...this.pendingPositions]}},
       // A restart must not lose a close waiting on canonical fees/funding.
