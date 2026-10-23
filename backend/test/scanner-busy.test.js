@@ -26,7 +26,7 @@ test('a failing scan retains ownership until all its workers finish, then report
   Object.assign(e,{config:async()=>({mode:'PAPER',state:'STOPPED',settlementAsset:'USDT',paperGeneration:1,policy:p}),
     binance:{},universe:{total:2,rows,refresh:async()=>rows},features:new Map(),regimes:new Map(),watchRows:[],watchResidence:new Map(),
     market:{active:false,hydrate:async symbol=>{hydrating++;if(symbol==='BADUSDT')throw failure;await gate.promise;},features:()=>features},
-    strategies:{preview:()=>({selections:[],proximity:0})},scanner:{priority:()=>({watchPriorityScore:1})},journal:async()=>{},
+    strategies:{preview:()=>({selections:[],proximity:0})},scanner:new(service('scanner'))(),journal:async()=>{},
     events:{add:async()=>{}},fail:async()=>{failures++;}});
   const first=e.scan().then(()=>assert.fail('scan must reject'),error=>{settled=true;return error;});
   try{

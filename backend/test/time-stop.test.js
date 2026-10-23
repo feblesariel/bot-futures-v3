@@ -107,7 +107,7 @@ test('real entry adapter freezes the two configured time fields; later edits do 
  const execution=new(service('execution'))(noNetwork,{add:async()=>{}},noNetwork);
  execution.exclusive=fn=>fn();execution.openPaper=async()=>{};
  const op={symbol:'TESTUSDT',strategy:'BREAKOUT',direction:'LONG',entryReference:100,stopPrice:98,invalidationPrice:98,
-  referenceTarget:102.5,targetCandidates:[102.5],funding:0,spreadPct:.01,volatility:1,featuresSnapshot:{},
+  exitTargetConstraint:{price:106,knownAt:0,observedAt:Date.now()},referenceTarget:106,targetCandidates:[106],funding:0,spreadPct:.01,volatility:1,featuresSnapshot:{},
   localSetup:{model:service('scalping').MODEL,strategyRevision:policy.strategyRevision}};
  await execution.open(op,{quantity:10,notional:1000,margin:500,leverage:2,riskUsd:20},policy,'PAPER',{tick:'0.01',step:'0.1'});
  policy.strategyPolicies.BREAKOUT.timeStopEnabled=true;policy.strategyPolicies.BREAKOUT.maxHoldingMinutes=5;

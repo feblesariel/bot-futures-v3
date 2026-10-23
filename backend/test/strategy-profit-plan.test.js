@@ -6,12 +6,14 @@ const policy=()=>currentPolicy({...service('risk-profiles').presets.AGGRESSIVE,a
 function op(side='LONG',strategy='MEAN_REVERSION'){
   const sign=side==='LONG'?1:-1,r=policy().strategyPolicies[strategy].targetR;
   return {id:'isolated',strategy,symbol:'TESTUSDT',direction:side,entryReference:100,stopPrice:100-sign*2,invalidationPrice:100-sign*2,
-    referenceTarget:100+sign*2*r,targetCandidates:[100+sign*2*r],expectedRR:r,score:85,spreadPct:.01,volatility:1,quoteVolume:1e9,liquidity:1e9,funding:0,
+    exitTargetConstraint:{price:100+sign*2*r,knownAt:at-1,observedAt:at},referenceTarget:100+sign*2*r,targetCandidates:[100+sign*2*r],expectedRR:r,score:85,spreadPct:.01,volatility:1,quoteVolume:1e9,liquidity:1e9,funding:0,
     timestamp:at,validUntil:at+300000,featuresSnapshot:{exchangeFilters:exchange.filters}};
 }
+// Immutable old positions must retain the old economic/exit contract.
+function legacyPolicy(){const p=policy();p.strategyModel='HISTORICAL_C54C5D7';Object.assign(p.strategyPolicies.MEAN_REVERSION,{partialFraction:.5,remainingFraction:.5,targetR:1.1});return p;}
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,`${a} != ${b}`);
 for(const side of ['LONG','SHORT'])test(`${side}: significant MR reference caps actual-fill target through economics, Risk and both admissions`,()=>{
-  const p=policy(),o=op(side),sign=side==='LONG'?1:-1;
+  const p=legacyPolicy(),o=op(side),sign=side==='LONG'?1:-1;
   o.exitTargetConstraint={price:100+sign*1.805,knownAt:at-60000,observedAt:at};
   const expected=100+sign*1.8;
   for(const mode of ['PAPER','LIVE']){
@@ -30,26 +32,23 @@ for(const side of ['LONG','SHORT'])test(`${side}: significant MR reference caps 
 for(const side of ['LONG','SHORT'])test(`${side}: an obstacle before the partial is rejected, never rescued by another SL or target`,()=>{
   const o=op(side),before=structuredClone(o),sign=side==='LONG'?1:-1;
   o.exitTargetConstraint={price:100+sign*1.19,knownAt:at-1,observedAt:at};
-  const result=fees.economicViability(o,policy(),{quantity:10,fillPrice:100,exchange,now:at});
+  const result=fees.economicViability(o,legacyPolicy(),{quantity:10,fillPrice:100,exchange,now:at});
   assert.equal(result.accepted,false);assert.equal(result.reason,'ECONOMIC_EXIT_PLAN_INVALID');
   assert.equal(o.stopPrice,before.stopPrice);assert.equal(o.referenceTarget,before.referenceTarget);
   assert.ok(Number.isNaN(orders.initialTarget(100,o.stopPrice,side,policy(),'MEAN_REVERSION',exchange,o.referenceTarget,{price:101,knownAt:at+1,observedAt:at})));
 });
 
-test('MR freezes only known corroborated references; later features cannot change the exit limit, including restore',()=>{
-  const p=policy(),engine=new(service('strategies').StrategyEngine)();
-  const f=require('./fixtures/intraday-5m').features(at);
-  f['5m'].close=100;f['5m'].local.rangeLow=98;f['5m'].local.rangeHigh=104;
-  f['15m'].structuralReferences=[{side:'RESISTANCE',price:102.5,knownAt:at-60000,source:'CORROBORATED_TURNS_FIRST_REFERENCE_V2',tests:2,timeframe:'15m'},
-    {side:'RESISTANCE',price:100.2,knownAt:at+60000}];
-  const tick=(rsi,now)=>{f['5m'].rsi=rsi;for(const frame of Object.values(f))frame.lastUpdated=now;return engine.detect('TESTUSDT',service('scalping').classify(f),f,{quoteVolume:1e9,liquidityProxy:1e9,spreadPct:.01,filters:exchange.filters},p,now);};
-  tick(50,at);tick(25,at+1);tick(20,at+2);const o=tick(28,at+3)[0];assert.ok(o);assert.equal(o.referenceTarget,102.5);
-  f['15m'].structuralReferences=[{side:'RESISTANCE',price:102.1,knownAt:at+4}];
-  const again=tick(28,at+5)[0];assert.equal(again.id,o.id);assert.equal(again.referenceTarget,102.5);assert.equal(again.exitTargetConstraint.price,102.5);
-  const restored=service('alpha').restore({id:1,symbol:o.symbol,strategy:o.strategy,direction:o.direction,regime:o.regime,features:again.featuresSnapshot,
-    entryReference:o.entryReference,stopPrice:o.stopPrice,invalidationPrice:o.stopPrice,targetPrice:o.referenceTarget,detectedAt:new Date(o.timestamp),validUntil:new Date(o.validUntil),decisionHistory:{activeInstance:o.id}},at+6);
-  assert.equal(restored.exitTargetConstraint.price,102.5);
-  assert.equal(orders.initialTarget(100,restored.stopPrice,'LONG',p,'MEAN_REVERSION',exchange,restored.referenceTarget,restored.exitTargetConstraint),102.5);
+test('MR freezes known corroborated references and restores exact geometry',()=>{
+ const p=policy(),engine=new(service('strategies').StrategyEngine)(),f=require('../test-support/causal-fixture').frames('LONG',at),regime={name:'RANGE',confidence:90};
+ f['15m'].closedRange={low:96,high:112,knownAt:at-60000,compression:.5};
+ f['15m'].structuralReferences=[{side:'RESISTANCE',price:100.8,knownAt:at-60000},{side:'RESISTANCE',price:97.2,knownAt:at+60000}];
+ const tick=(rsi,now)=>{f['5m'].close=97;f['5m'].rsi=rsi;for(const frame of Object.values(f)){frame.lastUpdated=now;frame.observedAt=now;}return engine.detect('TESTUSDT',regime,f,{quoteVolume:1e9,spreadPct:.01,filters:exchange.filters},p,now);};
+ tick(35,at);tick(24,at+1);tick(20,at+2);const o=tick(30,at+3)[0];assert.ok(o);assert.equal(o.referenceTarget,100.8);
+ f['15m'].structuralReferences=[{side:'RESISTANCE',price:99.5,knownAt:at+4}];
+ assert.equal(tick(30,at+5).length,0,'a new obstacle blocks admission without moving the target');f['15m'].structuralReferences=[];const again=tick(30,at+6)[0];assert.equal(again.id,o.id);assert.equal(again.referenceTarget,100.8);
+ const restored=service('alpha').restore({id:1,symbol:o.symbol,strategy:o.strategy,direction:o.direction,regime:o.regime,features:again.featuresSnapshot,entryReference:o.entryReference,stopPrice:o.stopPrice,invalidationPrice:o.stopPrice,targetPrice:o.referenceTarget,detectedAt:new Date(o.timestamp),validUntil:new Date(o.validUntil),decisionHistory:{activeInstance:o.id}},at+7);
+ assert.equal(restored.exitTargetConstraint.price,100.8);assert.deepEqual(restored.setupEvidence,o.setupEvidence);
+ assert.equal(orders.initialTarget(97,restored.stopPrice,'LONG',p,'MEAN_REVERSION',exchange,restored.referenceTarget,restored.exitTargetConstraint),100.8);
 });
 
 for(const strategy of Object.keys(plans.plans))test(`${strategy}: two exact lot legs account for fees/slippage, original stop and cost-adjusted BE`,()=>{
@@ -63,7 +62,7 @@ for(const strategy of Object.keys(plans.plans))test(`${strategy}: two exact lot 
 });
 
 for(const [strategy,events]of [['TREND_PULLBACK',3],['MEAN_REVERSION',1],['BREAKOUT',2]])test(strategy+': quoted funding respects the configured horizon without inventing future credits',()=>{
-  const p=policy(),o=op('LONG',strategy);o.nextFundingTime=at+60000;o.fundingIntervalHours=1;o.funding=.001;
+  const p=legacyPolicy(),o=op('LONG',strategy);o.nextFundingTime=at+60000;o.fundingIntervalHours=1;o.funding=.001;
   const r=fees.economicViability(o,p,{quantity:10,fillPrice:100,exchange,now:at});assert.equal(r.accepted,true);
   assert.equal(r.evidence.expectedFundingCostUsd,events);assert.equal(r.evidence.fundingReserve.events,events);
   const plain=fees.economicViability({...o,nextFundingTime:null},p,{quantity:10,fillPrice:100,exchange,now:at});
@@ -81,7 +80,7 @@ test('valid saved50/50 snapshots remain ready and are never silently upgraded to
   const next=api.updatedPolicy(old);assert.equal(api.readiness(next).ready,true);
   for(const name of Object.keys(plans.plans))for(const [key,value] of Object.entries(old.strategyPolicies[name]))if(!plans.fields.includes(key))assert.equal(next.strategyPolicies[name][key],value);
   assert.deepEqual(old,before);assert.equal(old.strategyPolicies.MEAN_REVERSION.trailMed,9);
-  assert.equal(orders.initialTarget(100,98,'LONG',old,'TREND_PULLBACK',exchange,102.5),102.5);
+  assert.equal(orders.initialTarget(100,98,'LONG',old,'TREND_PULLBACK',exchange,102.5,{price:102.5,knownAt:0,observedAt:at}),102.5);
   assert.equal(next.maxRiskPerTradePct,old.maxRiskPerTradePct);assert.equal(next.allocatedCapital,old.allocatedCapital);
 });
 

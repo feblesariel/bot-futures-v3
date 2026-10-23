@@ -65,7 +65,7 @@ test('missing snapshot does not create management defaults or a fabricated BE st
 });
 
 for(const [strategy,fraction,r,partialR]of [['TREND_PULLBACK',.35,1.25,.75],['MEAN_REVERSION',.50,1.10,.60],['BREAKOUT',.30,1.75,1]])test(`${strategy}: compact summary displays the effective differentiated plan without quantity clutter`,()=>{
-  const p=position();p.strategy=strategy;p.policySnapshot=currentPolicy();p.targetPrice=100+2*r;
+  const p=position();p.strategy=strategy;p.policySnapshot=currentPolicy();Object.assign(p.policySnapshot.strategyPolicies[strategy],{partialAtR:partialR,partialFraction:fraction,remainingFraction:1-fraction,targetR:r});p.targetPrice=100+2*r;
   const {html,response}=render(p);
   assert.ok(html.includes(`Pendiente · +${String(partialR).replace('.',',')}R · ${fraction*100}%`));assert.ok(html.includes(`Pendiente · +${String(r).replace('.',',')}R`));
   assert.doesNotMatch(html,/previstos|Tras parcial|nominal/);

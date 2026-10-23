@@ -22,6 +22,8 @@ function identity(context, op) {
   return `${context.mode}:${asset}:${op.symbol}:${op.strategy}:${op.direction}`;
 }
 function episodeStructure(op) {
+  const evidence=op.setupEvidence||op.featuresSnapshot?.setupEvidence||op.features?.setupEvidence;
+  if(evidence)return op.strategy==='TREND_PULLBACK'?{regime:op.regime,peakAt:evidence.peakAt,extremeAt:evidence.extremeAt}:op.strategy==='BREAKOUT'?{regime:op.regime,level:evidence.level,rangeKnownAt:evidence.range.knownAt}:{regime:op.regime,candidate:(op.meanReversionEvidence||op.featuresSnapshot?.meanReversionEvidence||op.features?.meanReversionEvidence)?.candidateId};
   const f = op.featuresSnapshot || op.features || {}, trace = op.setupTrace || f.setupTrace;
   if (op.strategy === 'TREND_PULLBACK') {
     const setup=op.localSetup||f.localSetup,e=setup?.entryTimeframe==='5m'?setup.confirmation:null;
@@ -69,6 +71,7 @@ const transientCodes = new Set(['MOMENTUM_LOST', 'VOLUME_CONDITION_LOST', 'PRICE
 transientCodes.add('PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED');transientCodes.add('PULLBACK_STRUCTURE_AMBIGUOUS');
 transientCodes.add('BREAKOUT_CLOSE_QUALITY_LOST');
 for(const code of ['BREAKOUT_OVEREXPANDED_RETEST_REQUIRED','KNOWN_CURRENT_5M_RANGE_UNAVAILABLE','MICRO_TRIGGER_NOT_CROSSED','MICRO_CANDLE_STALE_OR_MISSING'])transientCodes.add(code);
+for(const code of require('./strategy-conditions').transientCodes)transientCodes.add(code);
 const localTransientCodes=new Set(['SCALP_STOP_BELOW_FINANCIAL_MINIMUM','SCALP_CONTEXT_INCOMPLETE','SCALP_CONTEXT_STALE','SCALP_CLOSED_LOCAL_WINDOW_STALE','SCALP_GEOMETRY_INVALID','SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON','SCALP_TARGET_TOO_DISTANT','SCALP_PARTICIPATION_INSUFFICIENT','SCALP_RECOVERY_OR_EXTENSION_INVALID','SCALP_RANGE_EXTREME_LOST','SCALP_BREAKOUT_EXTENSION_OR_EXPANSION_INVALID','SCALP_MICRO_QUALITY_OR_AGE','SCALP_REGIME_UNCERTAIN','MICRO_CONFIRMATION_MISSING','MICRO_STREAM_STALE','SCALP_FEE_ONLY_INSUFFICIENT']);
 localTransientCodes.add('STRUCTURAL_TARGET_OBSTRUCTED');localTransientCodes.add('PULLBACK_ENTRY_OUTSIDE_RECOVERY');
 localTransientCodes.add('INTRADAY_ENTRY_PRICE_OUTSIDE_WINDOW');

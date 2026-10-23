@@ -64,14 +64,19 @@ se reinicia al editar archivos. `npm run build` compila producción y reemplaza
 
 El contexto usa 1h/4h, la estructura 15m y la señal 5m:
 
-- **Trend Pullback:** tendencia EMA20/50 alineada, retroceso hacia EMA20 de 15m
-  y recuperación de momentum, RSI y volumen en 5m.
+- **Trend Pullback:** tendencia EMA20/50 alineada, retroceso significativo observado
+  y recuperación vigente de precio, momentum, RSI y participación en 5m,
+  con estructura 15m coherente.
 - **Mean Reversion:** régimen RANGE, cruce nuevo de RSI14 de 5m hacia un extremo
   y recuperación posterior, con vencimiento y cooldown del candidato.
 - **Breakout:** ruptura del rango de las 20 velas anteriores de 15m a favor de
   tendencia, con compresión, volumen y expansión, limitando la extensión de entrada.
 
-La confirmación exige condiciones actuales observadas y datos frescos. El Score
+La confirmación exige condiciones actuales observadas y datos frescos. El retroceso
+mínimo es max(0,5 ATR5m; 0,2 ATR15m; 8 ticks; 2 spreads). La recuperación mínima
+es max(0,25 ATR5m; 20% del retroceso; 3 ticks; un spread), observada después del
+extremo. No se infieren señales durante reinicios ni se exige esperar un cierre.
+El volumen se divide por max(fracción de vela transcurrida; 0,20). El Score
 pondera contexto, setup, estructura, momentum, volumen, liquidez, volatilidad,
 beneficio neto frente al riesgo, spread, funding, correlación y ajuste histórico.
 El mínimo de fábrica es 70 por estrategia. Antes de enviar una orden se vuelven
@@ -85,11 +90,19 @@ su configuración de entrada. El SL nace de la invalidación de la señal.
 
 | Estrategia | Parcial de fábrica | TP final / remanente | TIME_STOP |
 | --- | --- | --- | --- |
-| Trend Pullback | +0,75 R / 35% | +1,25 R / 65% | 180 minutos |
-| Mean Reversion | +0,60 R / 50% | +1,10 R / 50% | 60 minutos |
-| Breakout | +1 R / 30% | +1,75 R / 70% | 120 minutos |
+| Trend Pullback | +0,75 R / 25% | hasta +2,50 R / 75% | 180 minutos |
+| Mean Reversion | +0,60 R / 25% | hasta +2,50 R / 75% | 60 minutos |
+| Breakout | +1 R / 25% | hasta +3 R / 75% | 120 minutos |
 
-Los objetivos son configurables por estrategia. BE está habilitado de fábrica:
+Los objetivos son techos configurables: el máximo previo al retroceso, el borde
+opuesto del rango o la proyección de su amplitud limitan el target, sin extenderlo
+al fill. El mínimo R:R de fábrica, 1,5, compara ganancia neta del recorrido favorable
+(parcial más remanente) con pérdida neta al SL, incluyendo costos. Es admisión, no
+una estimación de expectativa: BE, TIME_STOP y gaps pueden producir otros resultados.
+Los perfiles y umbrales causales nuevos requieren validación PAPER prospectiva.
+Las políticas anteriores bloquean nuevas entradas hasta guardar explícitamente
+Estrategias con el motor detenido; sus posiciones conservan los snapshots.
+BE está habilitado de fábrica:
 mejora el stop tras confirmar el parcial, respetando costos, tick y precio válido.
 TIME_STOP está activado de fábrica y puede desactivarse; su reloj parte del fill
 inicial y no se reinicia con parciales o reinicios. Reemplazar SL exige cancelar
@@ -126,7 +139,9 @@ confirmadas; el saldo de cuenta no amplía por sí solo el capital autorizado.
 Filtra perpetuos compatibles por estado, moneda, datos válidos, volumen, spread,
 funding y listas permitidas/excluidas. Analiza los elegibles disponibles bajo el
 presupuesto REST y forma el ranking del Active Watch. La rotación combina ranking,
-permanencia, promociones y cobertura de contextos RANGE.
+permanencia, promociones y cobertura de contextos RANGE. La permanencia mínima
+protege a los contratos todavía elegibles; el ranking asigna las vacantes y rota
+los residentes cuyo plazo ya venció. Bajar la capacidad puede retirar residentes.
 
 | Control de Scanner | Valor de fábrica |
 | --- | --- |
@@ -200,6 +215,7 @@ Pruebas principales desde la raíz:
 
 ```sh
 npm run docs:check
+node --test --test-concurrency=1 backend/test/causal-strategies.test.js backend/test/causal-runtime.test.js backend/test/stable-paper-flow.test.js
 node --test --test-concurrency=1 backend/test/automatic-margin.test.js backend/test/depth-sizing.test.js backend/test/dynamic-streams.test.js backend/test/health-console.test.js backend/test/position-management.test.js backend/test/stable-paper-flow.test.js
 node --test frontend/test/source-scope.test.mjs frontend/test/scanner-settings.test.mjs frontend/test/strategy-layout.test.mjs
 npm run build

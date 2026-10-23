@@ -1,11 +1,12 @@
-// Lifecycle adapter for the single historical detector implementation.
+// Frozen causal evidence with strict current-condition revalidation.
 const {mergePolicy}=require('./policy');
 const {MODEL,SOURCE_COMMIT,qualities}=require('./scalping');
+const conditions=require('./strategy-conditions');
 const methods={MEAN_REVERSION:'meanReversion',TREND_PULLBACK:'trendPullback',BREAKOUT:'breakout'};
 const exitPolicy=c=>({mode:'HARD_TARGET',targetR:c.targetR,hardStopRequired:true,hardTargetRole:'FINAL',partialRequired:c.partialAtR>0});
 function observed(op,f,market,p,now){
  const price=Number(f['5m'].close),sign=op.direction==='LONG'?1:-1;
- return {...op,entryReference:price,referenceTarget:op.referenceTarget??op.targetCandidates[0],
+ return {...op,...conditions.qualities(op,f),volatility:Number(f['5m'].atrPct),entryReference:price,referenceTarget:op.referenceTarget??op.targetCandidates[0],
   confirmation:{mode:'CURRENT_CONDITIONS',conditionValidSince:op.timestamp,confirmationAt:op.timestamp,requiredMs:0,observedAt:f['5m'].lastUpdated},signalStage:'CONFIRMED',
   spreadPct:market.spreadPct,quoteVolume:market.quoteVolume,liquidity:market.liquidityProxy??market.quoteVolume,
   expectedRR:((op.referenceTarget??op.targetCandidates[0])-price)*sign/((price-op.stopPrice)*sign),
@@ -26,7 +27,8 @@ function checks(op,regime,f,p,now){
    else if(!Number.isFinite(m?.rsi)||m.rsi<0||m.rsi>100)reasons.push('FEATURES_INCOMPLETE');
    else if(!require('./rsi-state').recoveryReached(m.rsi,e.extremeRsi,e.requiredTrail,op.direction))reasons.push('RSI_RECOVERY_LOST');
  }
- return {valid:reasons.length===0,reasons,transient:false,viabilityEvidence:{at:now,sourceCommit:SOURCE_COMMIT}};
+ if(!reasons.includes('FEATURES_INCOMPLETE'))reasons.push(...conditions.checks(op,f,p,now));
+ return {valid:reasons.length===0,reasons,transient:reasons.length>0&&reasons.every(r=>conditions.transientCodes.has(r)),viabilityEvidence:{at:now,sourceCommit:SOURCE_COMMIT}};
 }
 function detect(engine,symbol,regime,f,market,rawPolicy,now){
  const p=rawPolicy===engine.normalizedPolicy?rawPolicy:mergePolicy(rawPolicy),selections=engine.selectorResult(regime,f,p),outcomes=[],opportunities=[];
@@ -50,27 +52,32 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   if(!op){outcomes.push({...selected,status:'NO_SETUP',reason:result.reason,...evidence});continue;}
   if(!previous){
    op={...op,referenceTarget:op.targetCandidates[0],volatilityRegime:regime.volatility,
-    localSetup:{model:MODEL,strategyRevision:p.strategyRevision,sourceCommit:SOURCE_COMMIT,entryTimeframe:'5m',structureSource:'HISTORICAL_15M',entryContract:require('./algorithm-contract').entryPlanConstruction},exitPolicy:exitPolicy(p.strategyPolicies[selected.strategy])};
+    localSetup:{model:MODEL,strategyRevision:p.strategyRevision,sourceCommit:SOURCE_COMMIT,entryTimeframe:'5m',structureSource:'CAUSAL_CORRECTION_OR_CLOSED_15M_RANGE',entryContract:require('./algorithm-contract').entryPlanConstruction},exitPolicy:exitPolicy(p.strategyPolicies[selected.strategy])};
   }
   const valid=checks(op,regime,f,p,now);
-  if(!valid.valid){breakout?.stage('DETECTION_INVALIDATED',now);engine.alphaPending.delete(key);outcomes.push({...selected,status:'NO_SETUP',reason:valid.reasons.join('; '),...evidence});continue;}
+  if(!valid.valid){
+    breakout?.stage('DETECTION_INVALIDATED',now);
+    if(valid.transient){op={...op,signalStage:'DETECTED',confirmation:{...op.confirmation,conditionValidSince:op.timestamp,confirmationAt:null}};engine.alphaPending.set(key,{since:op.timestamp,raw:op});}
+    else engine.alphaPending.delete(key);
+    outcomes.push({...selected,status:'NO_SETUP',reason:valid.reasons.join('; '),...evidence});continue;
+  }
   const raw=observed(op,f,market,p,now);raw.featuresSnapshot.signalConfirmation=raw.confirmation;
   if(!previous)breakout?.stage('CONFIRMED',now);
   engine.alphaPending.set(key,{since:raw.timestamp,raw});opportunities.push(raw);
-  outcomes.push({...selected,direction:raw.direction,status:'CONFIRMED',reason:'HISTORICAL_CURRENT_CONDITIONS',...evidence});
+  outcomes.push({...selected,direction:raw.direction,status:'CONFIRMED',reason:'CAUSAL_CURRENT_CONDITIONS',...evidence});
  }
  return {selections,outcomes,opportunities,detected:[]};
 }
 function revalidate(op,regime,f,rawPolicy,now=Date.now()){
  if(!require('./strategy-policy-update').readiness(rawPolicy).ready)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'STRATEGY_POLICY_UPDATE_REQUIRED'};
  const result=checks(op,regime,f,mergePolicy(rawPolicy),now);
- return result.valid?{valid:true,opportunity:{...op,signalStage:'EXECUTABLE'}}:{valid:false,status:result.reasons.some(r=>r.startsWith('RSI_RECOVERY_'))?'INVALIDATED':'REJECTED_SETUP_NO_LONGER_VALID',reason:result.reasons.join('; '),viabilityEvidence:result.viabilityEvidence};
+ return result.valid?{valid:true,opportunity:{...observed(op,f,{spreadPct:op.spreadPct,quoteVolume:op.quoteVolume,liquidityProxy:op.liquidity},mergePolicy(rawPolicy),now),signalStage:'EXECUTABLE'}}:{valid:false,status:result.reasons.some(r=>r.startsWith('RSI_RECOVERY_'))?'INVALIDATED':'REJECTED_SETUP_NO_LONGER_VALID',reason:result.reasons.join('; '),viabilityEvidence:result.viabilityEvidence};
 }
 function restore(record,now=Date.now()){
  const f=record.features||{},setup=f.localSetup,until=Date.parse(record.validUntil),timestamp=Date.parse(record.detectedAt);
  if(setup?.model!==MODEL||setup.strategyRevision!==require('./live-fees').REVISION||setup.entryContract!==require('./algorithm-contract').entryPlanConstruction||!record.decisionHistory?.activeInstance||!Number.isFinite(timestamp)||timestamp>now||!Number.isFinite(until)||until<=now)return null;
- return {id:record.decisionHistory.activeInstance,dbId:record.id,symbol:record.symbol,settlementAsset:record.settlementAsset,strategy:record.strategy,direction:record.direction,regime:record.regime,regimeConfidence:record.regimeConfidence,timestamp,validUntil:until,entryReference:Number(record.entryReference),stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),referenceTarget:Number(record.targetPrice),targetCandidates:[Number(record.targetPrice)],localSetup:setup,featuresSnapshot:f,exitPolicy:f.exitPolicy,confirmation:{...f.signalConfirmation,confirmationAt:null},signalStage:'DETECTED',holdingHorizonHours:f.originalQualities?.holdingHorizonHours,reasons:record.reasons?.items||[],risks:record.risks?.items||[],warnings:record.warnings?.items||[],...f.originalQualities};
+ return {id:record.decisionHistory.activeInstance,dbId:record.id,symbol:record.symbol,settlementAsset:record.settlementAsset,strategy:record.strategy,direction:record.direction,regime:record.regime,regimeConfidence:record.regimeConfidence,timestamp,validUntil:until,entryReference:Number(record.entryReference),stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),referenceTarget:Number(record.targetPrice),targetCandidates:[Number(record.targetPrice)],localSetup:setup,featuresSnapshot:f,setupEvidence:f.setupEvidence,setupTrace:f.setupTrace,meanReversionEvidence:f.meanReversionEvidence,exitTargetConstraint:f.exitTargetConstraint,exitPolicy:f.exitPolicy,confirmation:{...f.signalConfirmation,confirmationAt:null},signalStage:'DETECTED',holdingHorizonHours:f.originalQualities?.holdingHorizonHours,reasons:record.reasons?.items||[],risks:record.risks?.items||[],warnings:record.warnings?.items||[],...f.originalQualities};
 }
 const preview=(engine,symbol,regime,f,p)=>engine.historicalPreview(symbol,regime,f,null,p);
-const volumeEvidence=m=>({raw:Number(m.volumeRatio),pace:Number(m.volumeRatio),source:'HISTORICAL_RAW_5M'});
+const volumeEvidence=m=>({raw:Number(m.volumeRatio),pace:conditions.participation(m),source:'CURRENT_5M_MIN_20_PERCENT_EXPOSURE',reliable:Number.isFinite(conditions.participation(m))});
 module.exports={detect,revalidate,restore,preview,checks,qualities,exitPolicy,volumeEvidence,triggerVolume:f=>volumeEvidence(f['5m'])};

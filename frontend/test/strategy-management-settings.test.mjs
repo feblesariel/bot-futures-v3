@@ -13,10 +13,10 @@ const policy=require('../../backend/src/services/policy'),validation=require('..
 const factory=policy.factoryPolicy(),names=Object.keys(factory.strategyPolicies);
 const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
 const schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
-test('three historical strategies expose actual editable management fields with ATR15m stops',()=>{
+test('three causal strategies expose actual management fields and their structural stop units',()=>{
  for(const name of names){const rules=factory.strategyPolicies[name];
   for(const key of ['partialAtR','partialFraction','remainingFraction','targetR','breakEvenEnabled','breakEvenAtR','breakEvenStopR']){assert.equal(schema.strategyField(key,rules[key],name).readOnly,false);assert.ok(schema.strategyEntries(name,rules).some(([k])=>k===key));}
-  assert.equal(schema.strategyField('stopAtrBuffer',rules.stopAtrBuffer,name).unit,'ATR15m');
+  assert.equal(schema.strategyField('stopAtrBuffer',rules.stopAtrBuffer,name).unit,name==='TREND_PULLBACK'?'ATR5m':'ATR15m');
  }
  assert.deepEqual(names.map(n=>factory.strategyPolicies[n].stopAtrBuffer),[.35,.45,.6]);
 });

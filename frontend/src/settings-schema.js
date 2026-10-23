@@ -293,7 +293,7 @@ const strategyMetadata={
   partialAtR:["TP parcial","","number","R"],
   partialFraction:["Porcentaje del parcial","","number","%"],
   remainingFraction:["Porcentaje restante","","number","%"],
-  targetR:["TP final","","number","R"],
+  targetR:["Límite del TP final","Objetivo limitado por estructura conocida; no garantiza admisión.","number","R"],
   breakEvenEnabled:["Break-even habilitado","","boolean","activado / desactivado"],
   breakEvenAtR:["Activación de BE","","number","R"],
   breakEvenStopR:["Nivel del stop BE","Desde entrada, con el tratamiento actual de costos.","number","R"],
@@ -315,13 +315,13 @@ const strategyMetadata={
 };
 const managementKeys=new Set(['partialAtR','partialFraction','remainingFraction','targetR','breakEvenEnabled','breakEvenAtR','breakEvenStopR','timeStopEnabled','maxHoldingMinutes']);
 export const strategySections=[['Entrada y setup',k=>!managementKeys.has(k)],['Objetivos y gestión de posición',k=>managementKeys.has(k)]];
-export const strategyFlowHelp={TREND_PULLBACK:'Tendencia 1h/4h, estructura 15m y momentum 5m.',MEAN_REVERSION:'RANGE 1h/4h y recuperación RSI 5m con reset y cruce nuevo.',BREAKOUT:'Rango de 20 cierres 15m, compresion y ruptura con precio 5m.'};
+export const strategyFlowHelp={TREND_PULLBACK:'Tendencia 1h/4h y estructura 15m coherentes, corrección significativa observada y recuperación 5m vigente.',MEAN_REVERSION:'RANGE 1h/4h, rango cerrado 15m y recuperación RSI 5m con reset y cruce nuevo.',BREAKOUT:'Rango de 20 cierres 15m, compresión y ruptura 5m con expansión ATR respecto de su propio historial.'};
 export const fixedStrategyFields=new Set(['breakEvenAfterPartial','trailingAtR','strictHoldingLimit']);
-export const strategyStopCriteria={TREND_PULLBACK:{value:'Swing 15m y ATR15m',description:'Estructura historica y distancia mínima de un ATR15m.'},MEAN_REVERSION:{value:'Estructura 15m y ATR15m',description:'Stop historico detras del swing, no de un rango local 5m.'},BREAKOUT:{value:'Borde roto 15m y ATR15m',description:'Buffer desde el nivel roto del rango de 20 cierres 15m.'}};
+export const strategyStopCriteria={TREND_PULLBACK:{value:'Extremo del retroceso y ATR5m',description:'Invalidación del retroceso observado con buffer de ruido ATR5m.'},MEAN_REVERSION:{value:'Borde del rango 15m y ATR15m',description:'Stop detrás del límite del rango cerrado, con buffer ATR15m.'},BREAKOUT:{value:'Borde roto 15m y ATR15m',description:'Buffer desde el nivel roto del rango de 20 cierres 15m.'}};
 export function strategyEntries(name,policy,include=()=>true){return Object.entries(policy).filter(([key])=>strategyMetadata[key]&&include(key));}
 export function strategyField(key,value,name){
  const m=strategyMetadata[key];if(!m)return {label:key,description:'',unit:'',readOnly:true};
- return {...field(m[0],m[1],m[3],'','',['partialFraction','remainingFraction'].includes(key)?100:1),type:m[2],readOnly:false};
+ return {...field(m[0],key==='minVolumeRatio'?'Volumen actual normalizado por tiempo transcurrido, con exposición mínima del 20%.':m[1],key==='stopAtrBuffer'&&name==='TREND_PULLBACK'?'ATR5m':m[3],'','',['partialFraction','remainingFraction'].includes(key)?100:1),type:m[2],readOnly:false};
 }
 export function strategyValuePatch(policy,key,value){
  const patch={...policy,[key]:value};

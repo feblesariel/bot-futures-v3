@@ -60,9 +60,7 @@ function mergePolicy(policy={}){
   for(const [name,value] of Object.entries(strategyDefaults)){
     const saved=policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{};
     merged.strategyPolicies[name]=Object.fromEntries(Object.entries(value).map(([key,defaultValue])=>[key,key==='setupTimeframe'?saved[key]:Object.hasOwn(saved,key)?saved[key]:defaultValue]));
-    // Optional detector flag: retain an explicitly saved choice, without
-    // enabling it or adding a new default during a read.
-    if(name==='TREND_PULLBACK'&&typeof saved.requirePriorPullback==='boolean')merged.strategyPolicies[name].requirePriorPullback=saved.requirePriorPullback;
+    // Significant correction evidence is mandatory in the causal entry model.
   }
   delete merged.strategyPolicies.MEAN_REVERSION.weakTrendAllowed;delete merged.correlationScorePenalty;
   merged.exitRules=merged.strategyPolicies;merged.algorithmContract=require('./algorithm-contract');merged.policyFingerprint=policyFingerprint(merged);return merged;

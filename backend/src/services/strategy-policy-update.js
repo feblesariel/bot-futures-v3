@@ -31,14 +31,14 @@ function configuration(policy={}) {
    const compatibleRsi=['overbought','oversold','dynamicEnabled','fixedTrail','shortMediumThreshold','shortExtremeThreshold','longMediumThreshold','longExtremeThreshold','trailMin','trailMed','trailMax','extremeValidityMinutes','cooldownMinutes'];
    const compatiblePullback=policy.algorithmContract?.trendPullbackTriggerModel==='SEPTEMBER_1H_4H_15M_EMA_STRUCTURE_5M_RSI48_52_ROC';
    const compatible=name==='MEAN_REVERSION'?compatibleRsi:name==='TREND_PULLBACK'&&compatiblePullback?
-     ['pullbackAtr','recoveryRsiLong','recoveryRsiShort','minVolumeRatio','stopAtrBuffer']:[];
+     ['pullbackAtr','recoveryRsiLong','recoveryRsiShort','minVolumeRatio']:[];
    for(const key of compatible)if(saved[key]!=null)rules[key]=saved[key];
   }
-  // An explicit saved exit value wins even if it matched an older factory
-  // profile. A preview/read must not silently adopt today's experiment.
-  for(const key of require('./strategy-profit-plan').fields)if(Object.hasOwn(saved,key))rules[key]=saved[key];
-  if(Object.hasOwn(saved,'partialFraction')&&!Object.hasOwn(saved,'remainingFraction'))rules.remainingFraction=Number((1-rules.partialFraction).toFixed(12));
-  if(Object.hasOwn(saved,'partialAtR')&&!Object.hasOwn(saved,'breakEvenAtR'))rules.breakEvenAtR=rules.partialAtR;
+  // Upgrading a different entry model explicitly adopts coherent exit defaults.
+  // Existing open positions retain their immutable policy snapshots.
+  for(const key of require('./strategy-profit-plan').fields)if(current&&Object.hasOwn(saved,key))rules[key]=saved[key];
+  if(current&&Object.hasOwn(saved,'partialFraction')&&!Object.hasOwn(saved,'remainingFraction'))rules.remainingFraction=Number((1-rules.partialFraction).toFixed(12));
+  if(current&&Object.hasOwn(saved,'partialAtR')&&!Object.hasOwn(saved,'breakEvenAtR'))rules.breakEvenAtR=rules.partialAtR;
   return [name,rules];
  }));
  return {strategyPolicies,...Object.fromEntries(strategicFields.filter(k=>k!=='strategyPolicies').map(k=>[k,policy[k]??factory[k]]))};

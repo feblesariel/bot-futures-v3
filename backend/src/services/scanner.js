@@ -31,6 +31,11 @@ class MarketScanner{
     const capacity=Math.max(0,Math.min(50,Math.floor(watchN)||0));
     const byScore=[...new Map(rows.filter(row=>row.eligible!==false&&Number.isFinite(row.watchPriorityScore)).map(row=>[row.symbol,row])).values()]
       .sort((a,b)=>b.watchPriorityScore-a.watchPriorityScore||a.symbol.localeCompare(b.symbol));
+    // Eligible residents keep their promised minimum residence. Ranking and
+    // RANGE coverage allocate vacancies, never preempt an unexpired resident.
+    const retained=byScore.filter(row=>current.has(row.symbol)&&now-current.get(row.symbol)<residenceMs).slice(0,capacity);
+    const retainedSymbols=new Set(retained.map(row=>row.symbol));
+    const available=byScore.filter(row=>!retainedSymbols.has(row.symbol));
     const pick=(pool,count)=>{
       if(count<=0)return [];
       const cutoff=pool[Math.min(count-1,pool.length-1)]?.watchPriorityScore||0;
@@ -42,9 +47,9 @@ class MarketScanner{
     };
     // Coverage, never fabricated regimes/setups: reserve up to 4/25 for valid MR
     // contexts. Unused capacity and any additional RANGE rows compete normally.
-    const ranges=byScore.filter(rangeCandidate),reserved=pick(ranges,Math.min(ranges.length,Math.ceil(capacity*4/25)));
+    const ranges=available.filter(rangeCandidate),reserved=pick(ranges,Math.max(0,Math.min(ranges.length,capacity-retained.length,Math.ceil(capacity*4/25)-retained.filter(rangeCandidate).length)));
     const symbols=new Set(reserved.map(row=>row.symbol));
-    return [...reserved,...pick(byScore.filter(row=>!symbols.has(row.symbol)),capacity-reserved.length)];
+    return [...retained,...reserved,...pick(available.filter(row=>!symbols.has(row.symbol)),capacity-retained.length-reserved.length)];
   }
 }
 module.exports=MarketScanner;

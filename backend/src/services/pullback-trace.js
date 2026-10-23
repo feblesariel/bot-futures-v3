@@ -1,53 +1,27 @@
-// Diagnostic only: no production thresholds are changed by this recorder.
+const {constants:C,tickOf}=require('./strategy-conditions');
+// Real observations only: never replay OHLC as a tradable recovery.
 class PullbackTrace {
-  constructor() { this.states = new Map(); }
-  clear() { this.states.clear(); }
-  observe(symbol, direction, features, now, near, recovery) {
-    const m = features['5m'], s = features['15m'], long = direction === 'LONG';
-    let state = this.states.get(symbol);
-    // Trace retention is 48 candle slots (4h). An unobserved gap or expired
-    // correction cannot qualify a new setup as a prior pullback.
-    if (state && (now - (state.samples.at(-1)?.at ?? now) > 300000 || state.pullbackStartedAt && now - state.pullbackStartedAt >= 48 * 300000)) state = null;
-    if (!state || state.direction !== direction) {
-      state = { version: '2', diagnosticOnly: true, direction, trendDetectedAt: now, trendReference: m.close, localExtreme: m.close, maxPullbackDepth: 0, samples: [], stage: near ? 'NEAR_EMA' : 'TREND_OBSERVED' };
-      this.states.set(symbol, state);
-    }
-    const previous = state.samples.at(-1), price = Number(m.close);
-    if (near && !state.candidateAt) { state.candidateAt = now; state.candidateVolumeRatio = m.volumeRatio; state.candidateAverageVolume = m.averageVolume; }
-    const adverse = long ? price < state.localExtreme : price > state.localExtreme;
-    if (adverse && previous && !state.pullbackStartedAt) {
-      state.pullbackStartedAt = now; state.localHighLowBeforePullback = state.localExtreme;
-      const local=features['5mClosed']?.local;
-      // A continuation reference must already exist when the correction starts.
-      // Never replace it with a high/low discovered during recovery.
-      state.priorImpulseTarget=long?Math.max(state.localExtreme,local?.rangeHigh??state.localExtreme):Math.min(state.localExtreme,local?.rangeLow??state.localExtreme);
-      state.priorImpulseKnownAt=local?.lastCloseAt??now;
-      state.priorImpulseAtr=long?local?.impulseLongAtr:local?.impulseShortAtr;
-    }
-    state.localExtreme = long ? Math.max(state.localExtreme, price) : Math.min(state.localExtreme, price);
-    if (state.pullbackStartedAt) {
-      const depth=(state.localHighLowBeforePullback-price)*(long?1:-1);
-      if(depth>state.maxPullbackDepth){state.maxPullbackDepth=depth;state.correctionObservedAt=now;}
-    }
-    const signedDistance = (s.close - s.ema20) / Math.max(s.atr, 1e-12);
-    const sample = { at: now, candleTime: m.openTime, price, distanceEma20Atr: signedDistance, rsi: m.rsi, roc5: m.roc5, volumeRatio: m.volumeRatio, averageVolume: m.averageVolume, higherLow: Boolean(s.higherLow), lowerHigh: Boolean(s.lowerHigh), nearEma: near };
-    if (previous && previous.distanceEma20Atr * signedDistance <= 0) state.ema20CrossedAt = now;
-    if (Math.abs(signedDistance) <= .1) state.ema20TouchedAt = now;
-    if (!previous || previous.candleTime !== sample.candleTime) state.samples.push(sample); else state.samples[state.samples.length - 1] = sample;
-    state.samples = state.samples.slice(-48);
-    const recovering = previous && (long ? price > previous.price : price < previous.price);
-    state.stage = state.pullbackStartedAt ? 'REAL_PULLBACK_OCCURRED' : near ? 'NEAR_EMA' : 'TREND_OBSERVED';
-    if (state.pullbackStartedAt && recovering && recovery) { state.stage = 'RECOVERY_CONFIRMED'; state.priceRecoveryEvent = { at: now, from: previous.price, to: price }; state.confirmationTimestamp = now; }
-    state.recoveryVolumeRatio = recovery ? m.volumeRatio : null;
-    return JSON.parse(JSON.stringify(state));
+ constructor(){this.states=new Map();}
+ clear(){this.states.clear();}
+ observe(symbol,direction,f,now,market={}){
+  const m=f['5m'],s=f['15m'],q=direction==='LONG'?1:-1,price=m.close;
+  let t=this.states.get(symbol);
+  if(!t||t.direction!==direction||now-t.lastAt>300000||now-t.peakAt>4*3600000){t={version:3,direction,peak:price,peakAt:now,extreme:price,extremeAt:now,depth:0,lastAt:now,stage:'TREND_OBSERVED'};this.states.set(symbol,t);}
+  if(now<t.lastAt)return {...t};
+  if(q*(price-t.peak)>=0){t.peak=price;t.peakAt=now;t.extreme=price;t.extremeAt=now;t.depth=0;t.recoveryAt=null;}
+  else if(q*(price-t.extreme)<0){
+   t.extreme=price;t.extremeAt=now;t.depth=q*(t.peak-price);t.recoveryAt=null;
+   t.minimumDepth=Math.max(C.minimumCorrectionAtr5*m.atr,C.minimumCorrectionAtr15*s.atr,C.minimumCorrectionTicks*tickOf(market),2*price*(Number(market.spreadPct)||0)/100);
+   t.minimumRecovery=Math.max(C.recoveryAtr5*m.atr,C.recoveryDepthFraction*t.depth,3*tickOf(market),price*(Number(market.spreadPct)||0)/100);
+   t.atr5m=m.atr;
   }
-  triggered(symbol, features, now) {
-    const state = this.states.get(symbol);
-    if (!state) return null;
-    state.triggerVolumeRatio = features['5m'].volumeRatio;
-    state.triggerAverageVolume = features['5m'].averageVolume;
-    state.triggerTimestamp = now;
-    return JSON.parse(JSON.stringify(state));
-  }
+  t.lastAt=now;
+  const significant=t.depth>=t.minimumDepth&&t.depth<=C.maximumCorrectionAtr5*t.atr5m;
+  if(significant&&now>t.extremeAt&&q*(price-t.extreme)>=t.minimumRecovery){t.recoveryAt=now;t.stage='RECOVERY_CONFIRMED';}
+  else t.stage=significant?'SIGNIFICANT_CORRECTION':'TREND_OBSERVED';
+  t.knownAt=now;
+  return {...t};
+ }
+ triggered(symbol){return {...this.states.get(symbol)};}
 }
-module.exports = PullbackTrace;
+module.exports=PullbackTrace;

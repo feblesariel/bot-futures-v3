@@ -12,7 +12,7 @@ function opportunity(side='LONG',strategy='TREND_PULLBACK'){
   const sign=side==='LONG'?1:-1,targetR=policy().strategyPolicies[strategy].targetR;
   return {id:'margin-test',symbol:'TESTUSDT',strategy,direction:side,entryReference:100,
     stopPrice:100-sign*2,invalidationPrice:100-sign*2,referenceTarget:100+sign*2*targetR,
-    targetCandidates:[100+sign*2*targetR],expectedRR:targetR,score:80,spreadPct:.01,
+    exitTargetConstraint:{price:100+sign*2*targetR,knownAt:0,observedAt:Date.now()},targetCandidates:[100+sign*2*targetR],expectedRR:targetR,score:80,spreadPct:.01,
     quoteVolume:1e9,liquidity:1e9,volatility:1,funding:0,validUntil:Date.now()+60000};
 }
 function existing(count,p){return Array.from({length:count},(_,i)=>({id:i+1,symbol:'OLD'+i,managedByBot:true,

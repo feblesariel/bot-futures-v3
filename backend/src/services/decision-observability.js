@@ -7,6 +7,7 @@ function capture(strategies, symbol) {
   };
 }
 const reasonCodes = {
+ ...Object.fromEntries(['TREND_STRUCTURE_LOST','PULLBACK_EXTREME_BREACHED','PULLBACK_RECOVERY_LOST','EMA_PROXIMITY_LOST','CONTINUATION_MOMENTUM_LOST','PARTICIPATION_INSUFFICIENT','BREAKOUT_EXPANSION_LOST','BREAKOUT_LEVEL_LOST','ENTRY_OVEREXTENDED','RANGE_INVALIDATED','RANGE_RECOVERY_EXHAUSTED'].map(c=>[c,c])),
   RSI_RECOVERY_LOST:'RSI_RECOVERY_LOST',RSI_RECOVERY_EVIDENCE_MISSING:'RSI_RECOVERY_EVIDENCE_MISSING',
   INTRADAY_ENTRY_PRICE_OUTSIDE_WINDOW:'INTRADAY_ENTRY_PRICE_OUTSIDE_WINDOW',
   SCALP_RECOVERY_INVALIDATED:'SCALP_RECOVERY_INVALIDATED',
@@ -71,10 +72,10 @@ function failureEvidence(reason, previous, features, policy, now, viabilityEvide
     const e = previous.meanReversionEvidence;
     Object.assign(result, { previousValue: old?.rsi, currentValue: m.rsi, requiredValue: e.extremeRsi + (previous.direction === 'LONG' ? 1 : -1) * e.trail, threshold: e.trail });
   }
-  if (result.code === 'MOMENTUM_LOST' && m) Object.assign(result, { previousValue: { rsi: old?.rsi, roc5: old?.roc5, price: old?.close, ema20: old?.ema20 }, currentValue: { rsi: m.rsi, roc5: m.roc5, price: m.close, ema20: m.ema20 }, requiredValue: { signedRocAbove: 0, ...(previous.strategy === 'TREND_PULLBACK' ? { priceSideOfEma20: previous.direction === 'LONG' ? 'ABOVE' : 'BELOW' } : {}) } });
-  if (result.code === 'VOLUME_CONDITION_LOST' && m && now != null) {
+  if (['MOMENTUM_LOST','CONTINUATION_MOMENTUM_LOST'].includes(result.code) && m) Object.assign(result, { previousValue: { rsi: old?.rsi, roc5: old?.roc5, price: old?.close, ema20: old?.ema20 }, currentValue: { rsi: m.rsi, roc5: m.roc5, price: m.close, ema20: m.ema20 }, requiredValue: { signedRocAbove: 0, ...(previous.strategy === 'TREND_PULLBACK' ? { priceSideOfEma20: previous.direction === 'LONG' ? 'ABOVE' : 'BELOW' } : {}) } });
+  if (['VOLUME_CONDITION_LOST','PARTICIPATION_INSUFFICIENT'].includes(result.code) && m && now != null) {
     const v = require('./alpha').triggerVolume(features, c, now);
-    Object.assign(result, { previousValue: old?.volumePaceNormalized, currentValue: v.pace, threshold: c.minParticipationRatio, reliable: v.reliable, source: v.source, valueKind: 'VOLUME_PACE' });
+    Object.assign(result, { previousValue: old?.volumePaceNormalized, currentValue: v.pace, threshold: c.minVolumeRatio, reliable: v.reliable, source: v.source, valueKind: 'VOLUME_PACE' });
   }
   if (result.code === 'BREAKOUT_EXTENSION_INVALID' && m && previous.breakoutEvidence) {
     const sign = previous.direction === 'LONG' ? 1 : -1, level = previous.breakoutEvidence.level;
@@ -87,7 +88,8 @@ function confirmationChanges(before, strategies, result, symbol, features, polic
   const events = [];
   for (const [key, previous] of before.pending) {
     const current = strategies.alphaPending?.get(key)?.raw;
-    if (current && current.id === previous.id && current.confirmation?.conditionValidSince === previous.confirmation?.conditionValidSince) continue;
+    if (current && current.id === previous.id && current.confirmation?.conditionValidSince === previous.confirmation?.conditionValidSince && current.signalStage === previous.signalStage) continue;
+    if(current?.id===previous.id&&current.signalStage==='CONFIRMED')continue;
     const outcome = result.outcomes.find(item => item.strategy === previous.strategy);
     const expired = now >= previous.validUntil;
     // Keep whole reasons containing semicolons (e.g. structural fallback).

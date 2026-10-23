@@ -11,7 +11,7 @@ function matches(value,where){
     k===Op.or?where[k].some(w=>matches(value,w)):k===Op.in?where[k].includes(value):k===Op.ne?value!==where[k]:
     k===Op.gt?value>where[k]:k===Op.gte?value>=where[k]:k===Op.lte?value<=where[k]:matches(value?.[k],where[k]));
 }
-async function runPaperFlow(){
+async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG'}={}){
   const policy=currentPolicy(),symbol='TESTUSDT',now=Date.now(),base=now-150000;
   const positions=[],orders=[],fills=[],records=[],sent=[];
   const bot=row({mode:'PAPER',state:'RUNNING',revision:1,settlementAsset:'USDT',paperGeneration:1,paperAccountStartedAt:new Date(base),paperInitialEquity:10000,paperBalance:10000,policy});
@@ -25,14 +25,22 @@ async function runPaperFlow(){
     Position:{...table(positions),create:async values=>table(positions).create({managedByBot:true,partialTaken:false,grossPnl:0,...values})},Order:table(orders),Fill:table(fills),Event:table(records),FinancialAccount:{findOne:async()=>row({id:1})},
     TelegramConfiguration:{findOne:async()=>({enabled:true,notificationPreferences:{}})}});
   const events=new(service('events'))(),telegram={send:async text=>{sent.push(text);return {ok:true,httpStatus:200,messageId:sent.length};}};
-  const strategies=new(service('strategies').StrategyEngine)(),fixture=require('./scalping-fixture'),f=fixture.frames('TREND_PULLBACK','LONG',base);
+  const strategies=new(service('strategies').StrategyEngine)(),fixture=require('./causal-fixture'),f=fixture.frames(side,base);
   const marketRow={symbol,eligible:true,settlementAsset:'USDT',quoteVolume:1e9,liquidityProxy:1e9,spreadPct:.01,funding:0};
   const scanner=new(service('scanner'))(),chosen=service('scanner-scope').select([{...marketRow,watchPriorityScore:90}],scanner,new Map(),{...policy,activeScope:'TOP_N',watchN:100},now);
   assert.equal(chosen[0].symbol,symbol);
   let op;
-  for(const [price,ms]of [[101,0],[99.8,30000],[99.9,60000],[100.2,150000]]){
-    f['5m'].close=price;for(const tf of ['5m','15m','1h','4h','5mClosed']){f[tf].lastUpdated=base+ms;f[tf].observedAt=base+ms;}
-    op=strategies.detect(symbol,service('regime').classify(f,policy),f,marketRow,policy,base+ms)[0]||op;
+  if(strategy==='MEAN_REVERSION'){
+    for(const tf of ['1h','4h'])Object.assign(f[tf],{ema20:100,ema50:100,ema20Slope:0});
+    for(const x of Object.values(f))x.closedRange={low:side==='LONG'?96:88,high:side==='LONG'?112:104,knownAt:base-60000,compression:.5};
+  }
+  const observations=strategy==='TREND_PULLBACK'?[[108,0],[102.4,30000],[102.6,60000],[103.6,150000]]:
+    strategy==='MEAN_REVERSION'?[[97,0,35],[97,30000,24],[97,60000,20],[97,150000,30]]:[[104.5,150000]];
+  for(const [rawPrice,ms,rsi]of observations){
+    f['5m'].close=side==='LONG'?rawPrice:200-rawPrice;f['5m'].elapsedFraction=.5;
+    if(rsi!=null)f['5m'].rsi=side==='LONG'?rsi:100-rsi;
+    for(const tf of ['5m','15m','1h','4h','5mClosed']){f[tf].lastUpdated=base+ms;f[tf].observedAt=base+ms;}
+    op=strategies.detect(symbol,service('regime').classify(f,policy),f,marketRow,policy,base+ms).find(o=>o.strategy===strategy)||op;
   }
   assert.ok(op,'real detector must confirm the observed pullback');
   const exchange={mode:'PAPER',tick:'0.0001',step:'0.001',filters:[{filterType:'PRICE_FILTER',tickSize:'0.0001'},{filterType:'LOT_SIZE',stepSize:'0.001',minQty:'0.001',maxQty:'100000'}],brackets:[{notionalFloor:0,notionalCap:1e7,initialLeverage:5,maintMarginRatio:.005}]};
@@ -58,13 +66,13 @@ async function runPaperFlow(){
     assert.equal(p.status,'OPEN_PROTECTED');assert.equal(orders.filter(o=>o.status==='ACTIVE').length,2);
     const open=JSON.parse(JSON.stringify(service('position-history').projectPositionHistory({...p,currentPrice:Number(p.entryPrice)},orders,fills)));
     const openPosition=JSON.parse(JSON.stringify(p)),risk=Math.abs(Number(p.entryPrice)-Number(p.stopPrice));
-    const partialPrice=Number(p.entryPrice)+risk*policy.strategyPolicies.TREND_PULLBACK.partialAtR+.0001;
+    const sign=side==='LONG'?1:-1,partialPrice=Number(p.entryPrice)+sign*(risk*policy.strategyPolicies[strategy].partialAtR+.0001);
     exits.marks.set(symbol,{price:partialPrice,eventTime:Date.now(),receivedAt:Date.now()});
     await exits.onPrice(symbol,partialPrice,Date.now());
     if(exits.breakEvenJobs?.size)await Promise.all([...exits.breakEvenJobs]);await settle();
-    assert.equal(p.partialTaken,true);assert.ok(Number(p.currentStop)>Number(p.entryPrice));
+    assert.equal(p.partialTaken,true);assert.ok(sign*(Number(p.currentStop)-Number(p.entryPrice))>0);
     assert.equal(orders.filter(o=>o.kind==='SL'&&o.status==='ACTIVE').length,1);
-    const targetPrice=Number(p.targetPrice)+.0001;
+    const targetPrice=Number(p.targetPrice)+sign*.0001;
     exits.contractPrice=()=>targetPrice;
     await exits.onPrice(symbol,targetPrice,Date.now());
     await exits.onMarkPrice(symbol,{price:targetPrice,eventTime:Date.now(),receivedAt:Date.now()});await settle();

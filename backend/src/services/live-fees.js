@@ -6,6 +6,7 @@ const n = value => Number(value);
 const REVISION='SEPTEMBER_MANAGEMENT_075_125_180';
 const netMinimums=require('./algorithm-contract').netOutcomeMinimums;
 function criterion(policy,strategy){
+  if(policy?.strategyModel===require('./scalping').MODEL)return {kind:'NET_GAIN_LOSS',minimum:Number(policy.minRiskReward??1.5)};
   if(policy?.strategyRevision===REVISION)return {kind:'WEIGHTED_EXIT_PLAN_POSITIVE_NET',minimum:0};
   if(policy?.strategyRevision==='SEPTEMBER_RULES_C54C5D7')return {kind:'SEPTEMBER_GEOMETRIC_COST_AWARE',minimum:Number(policy.minRiskReward??1.5)};
   // Compatibility for persisted exposure, never alternate new entries.

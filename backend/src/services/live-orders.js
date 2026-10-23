@@ -33,6 +33,13 @@ function protectiveOrders(row,orders,position){
 
 // Resolve the agreed R target once at the initial fill; never after a partial.
 function initialTarget(entry,stop,direction,policy,strategy,exchange={},fallback,constraint){
+  if(policy?.strategyModel===require('./scalping').MODEL){
+    const q=direction==='LONG'?1:-1,tick=Number(exchange.tick||exchange.filters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize),target=Number(fallback);
+    if(!Number.isFinite(target)||(entry-stop)*q<=0||(target-entry)*q<=0||!constraint||!(constraint.knownAt<=constraint.observedAt)||(target-constraint.price)*q>1e-10)return NaN;
+    if(!tick)return target;
+    const floor=Number(require('./binance').quantize(target,tick,'floor'));
+    return q>0||floor>=target?floor:Number(require('./binance').quantize(floor+tick,tick,'round'));
+  }
   if(policy?.strategyRevision!==require('./live-fees').REVISION)return Number(fallback);
   const sign=direction==='LONG'?1:-1,risk=(Number(entry)-Number(stop))*sign;
   if(!(risk>0))return NaN;
@@ -78,14 +85,16 @@ function lotQuantity(value, stepSize) {
 }
 // Contract metadata is public and shared by both execution adapters.
 function entryProtection(op, exchange) {
-  const filter=exchange.filters?.find(f=>f.filterType==='PRICE_FILTER');
-  const tick=filter?.tickSize||exchange.tick;
+  const filter=exchange.filters?.find(f=>f.filterType==='PRICE_FILTER'),tick=filter?.tickSize||exchange.tick;
   if(!(Number(tick)>0))throw Object.assign(Error('Falta PRICE_FILTER del contrato.'),{code:'EXCHANGE_FILTER',postNotSent:true});
-  const {quantize}=require('./binance');
+  const {quantize}=require('./binance'),sign=op.direction==='LONG'?1:-1;
   const prices=[op.stopPrice,op.targetCandidates?.[0]].map(value=>Number(quantize(value,tick,'round')));
+  if(op.localSetup?.model===require('./scalping').MODEL){
+    const target=Number(op.targetCandidates[0]),floor=Number(quantize(target,tick,'floor'));
+    prices[1]=sign>0||floor>=target?floor:Number(quantize(floor+Number(tick),tick,'round'));
+  }
   if(prices.some(value=>!Number.isFinite(value)||value<=0||Number(filter?.minPrice)>0&&value<Number(filter.minPrice)||Number(filter?.maxPrice)>0&&value>Number(filter.maxPrice)))
     throw Object.assign(Error('Protección fuera de PRICE_FILTER.'),{code:'EXCHANGE_FILTER',postNotSent:true});
-  const sign=op.direction==='LONG'?1:-1;
   if((Number(op.entryReference)-prices[0])*sign<=0||(prices[1]-Number(op.entryReference))*sign<=0)
     throw Object.assign(Error('Protección cuantizada inválida.'),{code:'EXCHANGE_FILTER',postNotSent:true});
   return {stopPrice:prices[0],targetPrice:prices[1],tickSize:tick};

@@ -1672,7 +1672,7 @@ class AutonomousEngine {
               },
             );
           this.opportunities.set(op.id, op);
-          await this.persistOpportunity(op, "WATCHING");
+          await this.persistOpportunity(op, "WATCHING", bot);
           if (op.lifecycleTerminal) { this.opportunities.delete(op.id); continue; }
           await this.journal(
             symbol,
@@ -1681,6 +1681,9 @@ class AutonomousEngine {
             op.reasons,
             features,
             regime,
+            null,
+            null,
+            bot,
           );
         }
         if (result.opportunities.length && !this.decidePromise)
@@ -2352,8 +2355,8 @@ class AutonomousEngine {
     }
     return this.decisionPersistence;
   }
-  async persistOpportunity(op, status) {
-    const bot = await this.config(), key = opportunityLifecycle.identity(bot, op);
+  async persistOpportunity(op, status, observedBot = null) {
+    const bot = observedBot || await this.config(), key = opportunityLifecycle.identity(bot, op);
     this.opportunityPersistence ||= new Map();
     const previous = this.opportunityPersistence.get(key) || Promise.resolve();
     const context = { mode: bot.mode, settlementAsset: op.settlementAsset || bot.settlementAsset, symbol: op.symbol, strategy: op.strategy, operation: 'PERSIST_EPISODE' };
@@ -2487,6 +2490,10 @@ class AutonomousEngine {
         const crossed = (Number(op.score) >= minimum) !== (Number(current.score) >= minimum);
         const refreshScore = instanceChanged || scoreChanged && (crossed || Math.abs(Number(op.score) - Number(current.score)) >= 1 ||
           Date.now() - Date.parse(current.decisionHistory?.lastMarketScoreAt || current.detectedAt) >= 30000);
+        // Routine observations with no new lifecycle/score information require
+        // neither JSON cloning nor SQL. Financial transitions still persist.
+        if(!instanceChanged&&!refreshScore&&!op.admissionBlockers?.length&&!op.microEntry?.events?.length&&current.status===persistedStatus&&
+          (!op.confirmation?.confirmationAt||current.decisionHistory?.lifecycle?.some(e=>e.key==='confirmed:'+op.confirmation.conditionValidSince)))return null;
         const initial = decisionObservation.initialEvents(op, at).filter(event => event.type !== 'OPPORTUNITY_CREATED').map(event => {
           return event.type === 'SCORE_CALCULATED' ? { ...event, type: 'SCORE_RECALCULATED' } : event;
         }).filter(event => refreshScore || event.type !== 'SCORE_RECALCULATED');
@@ -2775,10 +2782,11 @@ class AutonomousEngine {
     regime = null,
     portfolio = null,
     positionId = null,
+    observedBot = null,
   ) {
     const hasSignal = !!op;
     const routine = status === 'NO_SETUP' || status === 'WATCHING';
-    const bot = await this.measurementContext(await this.config());
+    const bot = await this.measurementContext(routine && observedBot ? observedBot : await this.config());
     let routineKey = null, routineSlot = null;
     if (routine && !hasSignal) {
       const slot = Math.floor(Date.now() / 300000);

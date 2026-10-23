@@ -25,7 +25,7 @@ class TechnicalObservability {
     // financial state calculation or persistence is performed by this read.
     const positionMarks=[...(engine.exits?.observedPositions?.values()||[])].filter(point=>point.position?.status!=='CLOSED').map(point=>{
       const p=point.position,mark=engine.exits.marks?.get(p.symbol),fresh=engine.exits.markObservation?.(p.symbol,now),transport=engine.exits.markStreams?.get(p.symbol)?.diagnostics?.();
-      return {positionId:p.id,symbol:p.symbol,mode:p.mode,status:p.status,
+      return {positionId:p.id,symbol:p.symbol,mode:p.mode,status:p.status,coverage:point.markCoverage?{...point.markCoverage,currentGapMs:point.markCoverage.lastReceivedAt==null?null:Math.max(0,now-point.markCoverage.lastReceivedAt),awaitingFirstMs:point.markCoverage.firstValidAt==null?Math.max(0,now-point.markCoverage.requestedAt):null}:null,
         mark:{state:!mark?'MISSING':!fresh?'STALE':transport?.subscribed===true?'FRESH':'UNCONFIRMED',price:mark?.price??null,
           eventAt:mark?.eventTime??null,receivedAt:mark?.receivedAt??null,eventAgeMs:mark?now-mark.eventTime:null,receivedAgeMs:mark?now-mark.receivedAt:null},
         transport:transport?{state:transport.state,groupId:transport.groupId,subscribed:transport.subscribed}:null,
@@ -42,7 +42,7 @@ class TechnicalObservability {
       queues:{market:engine.tickScheduler?.snapshot()||null,publicRest:engine.binance.publicBudget?.snapshot()||null,
         observationJobs:engine.observationJobs?.size||0,opportunityWrites:engine.opportunityWrites?.size||0,pendingDecisions:engine.opportunities?.size||0,
         breakEven:engine.exits?.pendingBreakEven?.size||0,telemetry:engine.telemetry?.queue.length||0},
-      lastScan:engine.lastScan||null,lastError:engine.lastError?{present:true}:null,processingIncident:engine.marketProcessingIncident||null};
+      indicatorCache:engine.market?.featureCache?{hits:engine.market.featureCache.hits,misses:engine.market.featureCache.misses}:null,lastScan:engine.lastScan||null,lastError:engine.lastError?{present:true}:null,processingIncident:engine.marketProcessingIncident||null};
   }
 }
 module.exports=TechnicalObservability;

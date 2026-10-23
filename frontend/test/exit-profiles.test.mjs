@@ -12,11 +12,11 @@ const filename=fileURLToPath(new URL('../src/components/settings.jsx',import.met
 const {outputFiles}=require('esbuild').buildSync({entryPoints:[filename],bundle:true,platform:'node',format:'cjs',packages:'external',write:false,logLevel:'silent'});
 const compiled=new Module(filename);compiled.filename=filename;compiled.paths=Module._nodeModulePaths(dirname(filename));compiled._compile(outputFiles[0].text,filename);
 const Settings=compiled.exports.StrategyParameters;
-const expected={TREND_PULLBACK:[.75,35,1.25,180],MEAN_REVERSION:[.6,50,1.1,60],BREAKOUT:[1,30,1.75,120]};
+const expected={TREND_PULLBACK:[.75,25,2.5,180],MEAN_REVERSION:[.6,25,2.5,60],BREAKOUT:[1,25,3,120]};
 for(const [name,values]of Object.entries(expected))test(`${name}: editable real form uses backend defaults and correct R, percent and minute units`,()=>{
  const p=currentPolicy(),rules=p.strategyPolicies[name],html=render(React.createElement(Settings,{name,policy:rules,defaults:rules,limits:service('policy-validation').strategyLimits,onChange:()=>{}}));
  for(const [key,value]of [['partialAtR',values[0]],['partialFraction',values[1]],['targetR',values[2]],['maxHoldingMinutes',values[3]],['breakEvenStopR',0]]){
-  assert.match(html,new RegExp(`name="strategyPolicies\\.${name}\\.${key}"[^>]*value="${value}"`));
+  assert.match(html,new RegExp(`name="strategyPolicies\\.${name}\\.${key}"[^>]*value="${String(value).replace('.',',')}"`));
   assert.equal(schema.strategyField(key,rules[key],name).readOnly,false);
  }
  assert.equal(schema.strategyField('partialFraction',rules.partialFraction,name).scale,100);

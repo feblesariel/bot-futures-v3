@@ -1,6 +1,6 @@
-// Historical detector defaults; the active detectors live in strategies.js.
-const MODEL='HISTORICAL_C54C5D7';
-const SOURCE_COMMIT='c54c5d7b0117cb97e7cda32bd8d743147acf516b';
+// Versioned entry contract. Open positions retain their own management snapshots.
+const MODEL='CAUSAL_STRATEGIES_V1';
+const SOURCE_COMMIT=null; // Uncommitted model: runtime version supplies the deployed Git identity.
 const weights={"regime":14,"setup":12,"structure":12,"momentum":10,"volume":8,"liquidity":9,"volatility":8,"rewardRisk":12,"spread":7,"funding":4,"correlation":4};
 const historical={
   "MEAN_REVERSION": {

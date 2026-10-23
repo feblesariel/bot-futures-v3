@@ -41,7 +41,7 @@ class ExitManager {
     // Legacy rows have no precise fill boundary: begin new collection at recovery,
     // retaining only already persisted evidence, never candle extrema/downtime.
     const fillAt=Date.parse(position.thesis?.entryFilledAt||position.thesis?.initialExecution?.filledAt||'');
-    const point={position,entryAt:Number.isFinite(fillAt)?fillAt:new Date(position.openedAt).getTime(),filledAt:Number.isFinite(fillAt)?Math.max(fillAt,now):now,lastAt:0,excursion:structuredClone(this.checkpoints.get(position.id)?.excursion||position.exitState?.excursion||null)};
+    const point={position,entryAt:Number.isFinite(fillAt)?fillAt:new Date(position.openedAt).getTime(),filledAt:Number.isFinite(fillAt)?Math.max(fillAt,now):now,lastAt:0,markCoverage:{scope:'SINCE_TRACK_POSITION',entryFilledAt:Number.isFinite(fillAt)?fillAt:null,requestedAt:now,firstValidAt:null,firstEventAt:null,firstDelayMs:null,lastEventAt:null,lastReceivedAt:null,maxEventGapMs:0,maxReceivedGapMs:0},excursion:structuredClone(this.checkpoints.get(position.id)?.excursion||position.exitState?.excursion||null)};
     this.observedPositions.set(position.id,point);this.ensureMarkStream(position.symbol);return point;
   }
   ensureMarkStream(symbol) {
@@ -126,6 +126,15 @@ class ExitManager {
     if(![price,eventTime,receivedAt].every(Number.isFinite)||price<=0||now-receivedAt>require('../config').staleMs||
       receivedAt-eventTime>require('../config').staleMs||eventTime>receivedAt+1000||receivedAt>now+1000||eventTime<=(this.marks.get(symbol)?.eventTime||0))return Promise.resolve(false);
     const mark={price,eventTime,receivedAt,source:observation.source||'PUBLIC_MARK_PRICE_WS'};this.marks.set(symbol,mark);this.markFailures.delete(symbol);
+    for(const point of this.observedPositions.values()){
+      if(point.position.symbol!==symbol||point.position.status==='CLOSED'||eventTime<=point.filledAt||receivedAt<=point.filledAt)continue;
+      const c=point.markCoverage;
+      if(!c)continue;
+      if(c.firstValidAt==null){c.firstValidAt=receivedAt;c.firstEventAt=eventTime;c.firstDelayMs=Math.max(0,receivedAt-c.requestedAt);require('./technical-metrics').metrics.observe('protectionFirstMark',c.firstDelayMs);}
+      if(c.lastEventAt!=null)c.maxEventGapMs=Math.max(c.maxEventGapMs,eventTime-c.lastEventAt);
+      if(c.lastReceivedAt!=null)c.maxReceivedGapMs=Math.max(c.maxReceivedGapMs,receivedAt-c.lastReceivedAt);
+      c.lastEventAt=eventTime;c.lastReceivedAt=receivedAt;
+    }
     if (db.sequelize.persistenceHealth?.blocked && !db.sequelize.persistenceHealth.writeReady) return Promise.resolve(false);
     // Capture the protection actually installed when this mark arrived. A stop
     // installed later cannot be triggered retrospectively by an earlier mark.
@@ -136,7 +145,9 @@ class ExitManager {
       return {id:p.id,reason:(long?price<=stop:price>=stop)?stopCloseReason(p):(long?price>=target:price<=target)?'TAKE_PROFIT':null,stop,target};
     }).filter(p=>p.reason);
     // Queue every accepted mark observation; coalescing could lose a fleeting SL/TP touch.
+    const queuedAt=performance.now();
     const process=async()=>{
+      require('./technical-metrics').metrics.observe('protectionMarkQueue',performance.now()-queuedAt);
       for(const touch of touched){
         const current=await require('../models').Position.findByPk(touch.id);
         if(!current?.managedByBot||current.mode!=='PAPER'||current.status!=='OPEN_PROTECTED'||current.exitState?.recovery?.status==='MANUAL_REVIEW_REQUIRED'||this.recovered.has(current.id))continue;

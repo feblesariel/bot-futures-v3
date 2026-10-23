@@ -36,11 +36,34 @@ class MarketService {
     const tokens=requested.map(interval=>{const key=symbol+':'+interval,token={};this.hydrations.set(key,token);return token;});
     const groups=await Promise.all(requested.map(interval=>{
       const key=symbol+':'+interval;let job=this.hydrationReads.get(key);
-      if(!job){job=Promise.resolve(this.binance.candles({symbol,interval,limit:120})).finally(()=>{if(this.hydrationReads.get(key)===job)this.hydrationReads.delete(key);});this.hydrationReads.set(key,job);}
+      if(!job){
+        const now=this.now?.()??Date.now(),duration={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[interval],old=this.books.get(symbol)?.[interval],last=old?.at(-1);
+        const limit=old?.length>=60&&last&&now>=last.openTime&&now-last.openTime<=2*duration?3:120;
+        require('./technical-metrics').metrics.count(limit===3?'hydrationIncrementalReads':'hydrationFullReads');
+        job=Promise.resolve(this.binance.candles({symbol,interval,limit})).finally(()=>{if(this.hydrationReads.get(key)===job)this.hydrationReads.delete(key);});this.hydrationReads.set(key,job);}
       return job;
     }));
     if(generation!==this.generation||stopToken!==this.stopToken||!requested.some((f,i)=>this.hydrations.get(symbol+':'+f)===tokens[i]))return null;
-    const now=Date.now(),validated=groups.map((rows,index)=>closedContextCandles(normalize(rows),requested[index],now));
+    const now=this.now?.()??Date.now(),validated=groups.map((rows,index)=>{
+      const interval=requested[index],fresh=normalize(rows),old=this.books.get(symbol)?.[interval]||[];
+      if(!fresh.length)return [];
+      // Merge only overlapping windows, never hide a missing interval with old data.
+      const overlap=old.some(c=>fresh.some(r=>r.openTime===c.openTime));
+      const merged=fresh.length>=60||!overlap?fresh:[...new Map([...old,...fresh].map(c=>[c.openTime,c])).values()].sort((a,b)=>a.openTime-b.openTime).slice(-120);
+      const duration={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[interval];
+      if(merged.some((c,i)=>i&&c.openTime-merged[i-1].openTime!==duration))return [];
+      return closedContextCandles(merged,interval,now);
+    });
+    // A truncated/gapped incremental response must not strand the symbol.
+    // Recover once with the existing full-window request, within the same budget.
+    await Promise.all(validated.map(async(rows,index)=>{
+      if(rows.length>=60||groups[index].length>=60)return;
+      require('./technical-metrics').metrics.count('hydrationFullFallbacks');
+      const interval=requested[index],duration={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[interval];
+      const full=normalize(await this.binance.candles({symbol,interval,limit:120}));
+      validated[index]=full.some((c,i)=>i&&c.openTime-full[i-1].openTime!==duration)?[]:closedContextCandles(full,interval,this.now?.()??Date.now());
+    }));
+    if(generation!==this.generation||stopToken!==this.stopToken)return null;
     if(validated.some(rows=>rows.length<60))throw Object.assign(Error('Contexto REST incompleto.'),{code:'MARKET_CONTEXT_INVALID'});
     const frames={...(this.books.get(symbol)||{})},meta={...(this.frameUpdated.get(symbol)||{})};
     requested.forEach((interval,index)=>{
@@ -60,7 +83,7 @@ class MarketService {
     return intervals.filter(interval=>!Number.isFinite(meta[interval])||now-meta[interval]<0||now-meta[interval]>thresholds[interval]);
   }
   timeframeFresh(symbol){return this.frameUpdated.has(symbol)&&!this.expiredFrames(symbol).length;}
-  features(symbol,observation){let frames=this.books.get(symbol);if(observation&&frames){const candles=frames['5m'].filter(c=>c.openTime<observation.openTime);candles.push({openTime:observation.openTime,open:observation.open,high:observation.high,low:observation.low,close:observation.close,volume:observation.volume});frames={...frames,'5m':candles};}if(!frames||!this.timeframeFresh(symbol)){this.featureErrors.set(symbol,{code:'MARKET_CONTEXT_UNAVAILABLE_OR_STALE',message:'Context unavailable or stale'});return null;}try{this.featureErrors.delete(symbol);const meta=this.frameUpdated.get(symbol)||{},now=Number(observation?.observedAt)||Date.now(),durations={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000};const result=Object.fromEntries(intervals.map(interval=>[interval,{...this.featureCache.get(symbol+':'+interval,['1h','4h'].includes(interval)&&frames[interval].at(-1)?.openTime+durations[interval]>now?closedContextCandles(frames[interval],interval,now):frames[interval],durations[interval],now),lastUpdated:interval==='5m'&&observation?observation.observedAt:meta[interval]}]));const closed=frames['5m'].filter(c=>c.openTime+300000<=now);if(closed.length>=60){const key=symbol+':5mClosed',previous=this.closedFrames?.get(symbol);this.closedFrames ||= new Map();const stable=previous&&previous.length===closed.length&&previous[0]===closed[0]&&previous.at(-1)===closed.at(-1)?previous:closed;this.closedFrames.set(symbol,stable);result['5mClosed']=this.featureCache.get(key,stable,300000,now);}return {...result,...this.micro.snapshot(symbol,now)};}catch(error){this.featureErrors.set(symbol,{code:error.code||'FEATURE_CALCULATION_ERROR',message:error.message});return null;}}
+  features(symbol,observation){let frames=this.books.get(symbol);if(observation&&frames&&!['openTime','open','high','low','close','volume'].every(k=>frames['5m'].at(-1)?.[k]===observation[k])){const candles=frames['5m'].filter(c=>c.openTime<observation.openTime);candles.push({openTime:observation.openTime,open:observation.open,high:observation.high,low:observation.low,close:observation.close,volume:observation.volume});frames={...frames,'5m':candles};}if(!frames||!this.timeframeFresh(symbol)){this.featureErrors.set(symbol,{code:'MARKET_CONTEXT_UNAVAILABLE_OR_STALE',message:'Context unavailable or stale'});return null;}try{this.featureErrors.delete(symbol);const meta=this.frameUpdated.get(symbol)||{},now=Number(observation?.observedAt)||Date.now(),durations={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000};const result=Object.fromEntries(intervals.map(interval=>[interval,{...this.featureCache.get(symbol+':'+interval,['1h','4h'].includes(interval)&&frames[interval].at(-1)?.openTime+durations[interval]>now?closedContextCandles(frames[interval],interval,now):frames[interval],durations[interval],now),lastUpdated:interval==='5m'&&observation?observation.observedAt:meta[interval]}]));const closed=frames['5m'].filter(c=>c.openTime+300000<=now);if(closed.length>=60){const key=symbol+':5mClosed',previous=this.closedFrames?.get(symbol);this.closedFrames ||= new Map();const stable=previous&&previous.length===closed.length&&previous[0]===closed[0]&&previous.at(-1)===closed.at(-1)?previous:closed;this.closedFrames.set(symbol,stable);result['5mClosed']=this.featureCache.get(key,stable,300000,now);}return {...result,...this.micro.snapshot(symbol,now)};}catch(error){this.featureErrors.set(symbol,{code:error.code||'FEATURE_CALCULATION_ERROR',message:error.message});return null;}}
   transport(symbol) {
     return this.streams.get(symbol)?.diagnostics?.()||{state:this.streams.has(symbol)?'OPEN':'MISSING',lastMessageAt:null,lastHeartbeatAt:null};
   }
