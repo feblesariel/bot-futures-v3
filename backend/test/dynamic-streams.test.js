@@ -1,5 +1,5 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {service,currentPolicy}=require('./helpers');
+const {service,currentPolicy,resetModels}=require('./helpers');
 const {EventEmitter}=require('node:events');
 const raw=service('candle-stream'),ContractStreams=service('contract-streams');
 const settle=async()=>{for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));};
@@ -9,8 +9,9 @@ class FakeSocket extends EventEmitter{
   terminate(){this.readyState=3;this.emit('close',1006);}
   ping(){this.emit('pong');}
   event(symbol,interval='5m',at=Date.now()){
+    const duration=interval==='1m'?60000:300000,start=Math.floor(at/duration)*duration;
     this.emit('message',Buffer.from(JSON.stringify({stream:symbol.toLowerCase()+'@kline_'+interval,
-      data:{e:'kline',s:symbol,E:at,k:{i:interval,t:Math.floor(at/300000)*300000,T:Math.floor(at/300000)*300000+299999,o:'100',h:'101',l:'99',c:'100',v:'10',x:false}}})));
+      data:{e:'kline',s:symbol,E:at,k:{i:interval,t:start,T:start+duration-1,o:'100',h:'101',l:'99',c:'100',v:'10',x:false}}})));
   }
 }
 function fixture(t){
@@ -78,4 +79,69 @@ test('technical mark diagnostics inspect four individual observations without DB
   const before=JSON.stringify([...marks]),view=new(service('technical-observability'))(engine,{snapshot:()=>({})},null).snapshot();
   assert.deepEqual(view.positionMarks.map(p=>p.mark.state),['FRESH','STALE','UNCONFIRMED','MISSING']);
   assert.equal(JSON.stringify([...marks]),before);assert.ok(view.positionMarks.every(p=>p.status==='OPEN_PROTECTED'));
+});
+
+for(const count of [30,50])test(`${count} Watch contracts: repeated rotations close market/depth sockets, retain financial owners and count physical opens`,async t=>{
+  resetModels({sequelize:{}});
+  const manager=fixture(t);manager.shadow=true;
+  const transport={contractStreams:manager,shadowPublicStreams:true,
+    candlesWs:(s,tf,c,e)=>manager.subscribe(s,'kline_'+tf,c,e),
+    shadowWs:(s,c,e,o)=>manager.subscribe(s,'aggTrade',c,e,o),
+    shadowLiquidationsWs:(s,c,e)=>manager.subscribe(s,'forceOrder',c,e),
+    shadowDepthWs:(s,c,e,o)=>raw(s,null,c,e,{WebSocketClass:FakeSocket,onOpen:o,
+      url:service('shadow-flow').shadowUrl(s,'depth'),parseMessage:m=>m.data})};
+  const market=new(service('market'))(transport,()=>{},()=>{});t.after(()=>market.stop());
+  market.hydrate=async symbol=>{market.books.set(symbol,{'5m':[]});market.frameUpdated.set(symbol,Object.fromEntries(['5m','15m','1h','4h'].map(tf=>[tf,Date.now()])));};
+  market.shadow.read=async()=>({openInterest:'1',time:Date.now()});
+  const exits=new(service('exit'))({},{add:async()=>{}},()=>{},{watchMark:(s,c,e)=>raw.markStream(s,c,e,{WebSocketClass:FakeSocket})});
+  t.after(()=>exits.stopMarkStreams());
+  const positions=['S0USDT','OUTSIDEUSDT'].map((symbol,i)=>({id:i+1,symbol,mode:'LIVE',managedByBot:true,status:'OPEN_PROTECTED',openedAt:new Date(),thesis:{}}));
+  for(const position of positions){exits.trackPosition(position);exits.trackPosition(position);}
+  await settle();
+  const markSockets=FakeSocket.sockets.filter(s=>s.url.includes('@markPrice'));
+  assert.equal(markSockets.length,2,'multiple observations of the same positions do not duplicate marks');
+  const open=()=>FakeSocket.sockets.filter(s=>s.readyState===1);
+  let retained;
+  for(let cycle=0;cycle<12;cycle++){
+    const watch=['S0USDT',...Array.from({length:count-1},(_,i)=>'S'+(i+1+cycle*5)+'USDT')];
+    const wanted=service('opportunity-lifecycle').subscriptionSymbols(watch,positions),before=open();
+    await market.watch(wanted);await settle();
+    for(const [symbol,entry]of manager.contracts){
+      const streams=new URL(open().find(s=>s.url.includes('/market/stream?')&&new URL(s.url).searchParams.get('streams').startsWith(symbol.toLowerCase()+'@')).url).searchParams.get('streams').split('/');
+      assert.deepEqual(streams.map(s=>s.split('@')[1]),['kline_5m','kline_1m','aggTrade','forceOrder']);
+      assert.ok(streams.every(s=>s.startsWith(symbol.toLowerCase()+'@')),'no connection groups different contracts');
+      assert.equal(entry.listeners.size,4);
+    }
+    const expected=new Set(wanted);
+    for(const socket of before.filter(s=>!s.url.includes('@markPrice'))){
+      const symbol=new URL(socket.url).searchParams.get('streams').split('@')[0].toUpperCase();
+      assert.equal(socket.readyState,expected.has(symbol)?1:3,'retired sockets close in this rotation');
+    }
+    const strategic=open().filter(s=>s.url.includes('/market/stream?'));
+    if(!retained)retained=strategic.find(s=>s.url.includes('streams=s0usdt@'));
+    assert.equal(retained.readyState,1,'an unchanged contract is never redistributed');
+    for(const socket of strategic){const symbol=new URL(socket.url).searchParams.get('streams').split('@')[0].toUpperCase();socket.event(symbol);socket.event(symbol,'1m');}
+    await settle();
+    for(const symbol of wanted){
+      const depth=open().find(s=>s.url.includes('/public/stream?streams='+symbol.toLowerCase()+'@'));
+      const now=Date.now();depth.emit('message',Buffer.from(JSON.stringify({stream:symbol.toLowerCase()+'@depth20@500ms',data:{e:'depthUpdate',s:symbol,E:now,T:now,u:cycle+1,b:[['99','1']],a:[['101','1']]}})));
+    }
+    for(const [i,socket]of markSockets.entries())socket.emit('message',Buffer.from(JSON.stringify({e:'markPriceUpdate',s:positions[i].symbol,E:Date.now(),p:'100'})));
+    await settle();
+    assert.ok(exits.markObservation('OUTSIDEUSDT'),'protection outside Watch remains fresh');
+    assert.ok(market.shadow.snapshot('OUTSIDEUSDT').book,'outside owner retains auxiliary depth');
+    const snapshot=raw.snapshot();
+    assert.deepEqual([snapshot.strategic,snapshot.auxiliary,snapshot.protection,snapshot.connections],
+      [count+1,count+1,2,2*(count+1)+2]);
+    assert.equal(snapshot.connections,open().length,'counter equals independently observed physical OPEN sockets');
+    const engine={market,watchRows:watch.map(symbol=>({symbol})),analysisBot:{policy:currentPolicy({watchN:count})},universe:{total:524,rows:watch.map(symbol=>({symbol,eligible:true}))}};
+    assert.equal(service('market-counters').marketCounters(engine).websocketConnections,open().length,'Markets receives the physical total including outside protection');
+    const constructed=FakeSocket.sockets.length;
+    await market.watch(wanted);await market.shadow.poll();await settle();
+    assert.equal(FakeSocket.sockets.length,constructed,'unchanged scan/poll cycles allocate no new sockets');
+  }
+  exits.releasePosition(positions[1]);await market.watch(market.symbols().filter(s=>s!=='OUTSIDEUSDT'));await settle();
+  assert.equal(markSockets[1].readyState,3);assert.equal(raw.snapshot().connections,count*2+1);
+  exits.releasePosition(positions[0]);assert.equal(raw.snapshot().protection,0);
+  await market.watch([]);await settle();assert.equal(open().length,0);assert.equal(raw.snapshot().connections,0);
 });
