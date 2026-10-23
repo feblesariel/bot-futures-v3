@@ -2445,6 +2445,12 @@ class AutonomousEngine {
       await record.reload();
     }
     if (record && opportunityLifecycle.isActiveOpportunity(record) && !opportunityLifecycle.sameEpisodeStructure(record, op)) {
+      if (record.strategy === 'TREND_PULLBACK' && !opportunityLifecycle.permitsNewEpisode(record, op)) {
+        // A delayed/relabelled candidate must not terminate the current owner.
+        op.dbId = record.id;
+        op.lifecycleTerminal = true;
+        return record;
+      }
       await this.finalizeOpportunity({ dbId: record.id, id: record.decisionHistory?.activeInstance }, 'INVALIDATED', {}, null, 'La estrategia inició una estructura nueva.', { origin: 'STRATEGY_EPISODE_RESET' });
       await record.reload();
     }

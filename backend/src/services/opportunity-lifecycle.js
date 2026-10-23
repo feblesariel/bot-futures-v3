@@ -39,6 +39,12 @@ function episodeTick(op) {
 }
 function canonicalStructure(op, tick = episodeTick(op)) {
   const structure = { ...episodeStructure(op), ...(op.decisionHistory?.episode?.structure || {}) };
+  if (op.strategy === 'TREND_PULLBACK') {
+    // Regime labels, candidate UUIDs and release times are not new corrections.
+    // JSON preserves the observation timestamps, including their milliseconds.
+    delete structure.regime;
+    for (const key of ['peakAt', 'extremeAt']) if (structure[key] != null) structure[key] = Number(structure[key]);
+  }
   if (op.strategy !== 'BREAKOUT') return structure;
   // A process-start timestamp is not evidence of a new market regime. Preserve
   // it in detector evidence, but exclude it from the structural identity.
@@ -55,16 +61,35 @@ function sameEpisodeStructure(record, op) {
   return Object.keys(stored).filter(key => stored[key] !== undefined).every(key => stored[key] === current[key]);
 }
 function permitsNewEpisode(record, op) {
+  if (record.strategy === 'TREND_PULLBACK') {
+    if (sameEpisodeStructure(record, op)) return false;
+    const before = canonicalStructure(record), next = canonicalStructure(op);
+    if (before.peakAt != null || next.peakAt != null) {
+      const created = record.decisionHistory?.lifecycle?.find(event => event.type === 'OPPORTUNITY_CREATED');
+      const original = Date.parse(created?.at);
+      // A renewed confirmation certificate is not a renewed episode birth.
+      const detected = Number.isFinite(original) ? original : require('./opportunity-time').detectedTime(record);
+      // A newly observed correction must follow the preceding opportunity.
+      // Reject stale A -> B -> A callbacks and relabelled historical anchors.
+      return [before.peakAt, before.extremeAt, next.peakAt, next.extremeAt, detected, op.timestamp].every(Number.isFinite) &&
+        next.peakAt < next.extremeAt &&
+        next.extremeAt > Math.max(before.extremeAt, detected) && next.extremeAt <= op.timestamp && op.timestamp <= Date.now();
+    }
+    // Historical formats retain their explicit structural identity, never a
+    // generic resetComplete flag as permission to repeat the same structure.
+    return true;
+  }
   if (!sameEpisodeStructure(record, op)) return true;
   const episode = record.decisionHistory?.episode;
-  if(record.strategy==='TREND_PULLBACK'&&episode?.resetCode==='PULLBACK_RECOVERY_EXPIRED')return false;
   // Old intrabar resets are evidence, not permission to duplicate the thesis.
   return episode?.resetComplete === true && (record.strategy !== 'BREAKOUT' ||
     episode.resetCode !== 'BREAKOUT_RETURNED_INSIDE_RANGE' &&
     (episode.resetCode !== 'BREAKOUT_CLOSED_INSIDE_RANGE' || Number.isFinite(episode.resetEvidence?.closedAt)));
 }
 function episodeKey(context, op, predecessor = null) {
-  const fingerprint = require('./score-snapshot').fingerprint({ structure: canonicalStructure(op), predecessor: predecessor?.id || null, resetAt: predecessor?.decisionHistory?.episode?.resetAt || null });
+  const structure = canonicalStructure(op);
+  const fingerprint = require('./score-snapshot').fingerprint(op.strategy === 'TREND_PULLBACK' ? { structure } :
+    { structure, predecessor: predecessor?.id || null, resetAt: predecessor?.decisionHistory?.episode?.resetAt || null });
   return `${identity(context, op)}:episode:${fingerprint}`;
 }
 const transientCodes = new Set(['MOMENTUM_LOST', 'VOLUME_CONDITION_LOST', 'PRICE_RECOVERY_LOST', 'RSI_RECOVERY_LOST', 'CONDITION_VALID_SINCE_RESET', 'FEATURES_INCOMPLETE', 'FEATURES_INVALID', 'VOLUME_INVALID', 'BREAKOUT_FEATURES_INCOMPLETE', 'BREAKOUT_RETURNED_INSIDE_RANGE', 'BREAKOUT_EXTENSION_INVALID']);
@@ -102,6 +127,14 @@ function episodeResetReason(record, strategies, result, features, now = Date.now
   if (outcome?.reason?.includes('Invalidación atravesada')) return 'STRUCTURE_INVALIDATED';
   if(record.features?.localSetup?.strategyRevision===require('./live-fees').REVISION){
     const pending=strategies.alphaPending?.get(record.symbol+':'+record.strategy)?.raw;
+    if (record.strategy === 'TREND_PULLBACK') {
+      // Losing an in-memory owner is not evidence of structural invalidation.
+      // Actual invalidations, context changes and TTL retain their own paths.
+      const failures = String(outcome?.reason || '').split(';').map(code => code.trim());
+      if (failures.some(code => ['PULLBACK_EXTREME_BREACHED', 'PULLBACK_LOCAL_STRUCTURE_BREACHED', 'TREND_STRUCTURE_LOST',
+        'STRATEGIC_PLAN_INVALID', 'PULLBACK_EVIDENCE_INVALID', 'ENTRY_OVEREXTENDED'].includes(code))) return 'STRUCTURE_INVALIDATED';
+      return pending && permitsNewEpisode(record, pending) ? 'STRATEGY_EPISODE_RESET' : null;
+    }
     return pending?.id===record.decisionHistory?.activeInstance&&pending.validUntil>now?null:'SEPTEMBER_SETUP_RELEASED';
   }
   if (record.strategy === 'TREND_PULLBACK') {
