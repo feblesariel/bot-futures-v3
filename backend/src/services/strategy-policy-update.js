@@ -19,8 +19,8 @@ function assertCurrent(policy) {
   const state = readiness(policy);
   if (!state.ready) throw fault(state.message, state.code);
 }
-function configuration(policy={}) {
- const factory=require('./policy').factoryPolicy();
+function configuration(policy={},mode) {
+ const factory=require('./policy').factoryPolicy(mode);
  const current=policy.strategyModel===MODEL&&policy.algorithmContract?.entryPlanConstruction===require('./algorithm-contract').entryPlanConstruction;
  const strategyPolicies=Object.fromEntries(Object.entries(factory.strategyPolicies).map(([name,defaults])=>{
   const saved=policy.strategyPolicies?.[name]||{},rules={...defaults};
@@ -43,7 +43,7 @@ function configuration(policy={}) {
  }));
  return {strategyPolicies,...Object.fromEntries(strategicFields.filter(k=>k!=='strategyPolicies').map(k=>[k,policy[k]??factory[k]]))};
 }
-function updatedPolicy(previous, patch = {}) {
+function updatedPolicy(previous, patch = {}, mode) {
   patch=Object.fromEntries(Object.entries(patch).filter(([key])=>!require('./policy').retiredMarginFields.includes(key)));
   for (const key of Object.keys(patch)) if (!strategicFields.includes(key))
     throw fault('La actualización estratégica debe guardarse separada de Risk, capital y otros cambios.', 'STRATEGY_UPDATE_ONLY');
@@ -53,10 +53,10 @@ function updatedPolicy(previous, patch = {}) {
         Object.keys(rules).some(key => !Object.hasOwn(strategyDefaults[name], key)))
       throw fault('La configuración contiene parámetros estratégicos obsoletos o desconocidos.', 'INVALID_STRATEGY_FIELDS');
   }
-  const preview=configuration(previous);
+  const preview=configuration(previous,mode);
   const strategyPolicies=Object.fromEntries(Object.entries(preview.strategyPolicies).map(([name,rules])=>[name,{...rules,...patch.strategyPolicies?.[name]}]));
   const policy = mergePolicy({ ...previous, ...preview, ...patch, strategyPolicies, strategyModel: MODEL,strategyRevision:require('./live-fees').REVISION });
-  require('./policy-validation').validateRiskPolicy(policy, { allowUnallocatedCapital: true });
+  require('./policy-validation').validateRiskPolicy(policy, { allowUnallocatedCapital: true, mode });
   assertCurrent(policy);
   return policy;
 }
@@ -81,7 +81,7 @@ async function updateStrategies(engine, request = {}) {
       if (engine.databaseBlocked || cfg.databaseLeaseReady === false)
         throw fault('No se confirmó el ownership de MySQL.', 'DATABASE_LEASE_LOST');
       if(transitioning(engine))throw fault('Comenzó una operación concurrente; vuelva a confirmar.', 'CONTEXT_BUSY');
-      const policy = updatedPolicy(bot.policy, request.policy);
+      const policy = updatedPolicy(bot.policy, request.policy, bot.mode);
       const before = require('./policy').policyFingerprint(bot.policy), previousRevision = Number(bot.revision);
       await bot.update({ policy, revision: previousRevision + 1 }, { transaction });
       await db.Event.create({ mode: bot.mode, type: 'STRATEGY_CONFIGURATION_UPDATED', level: 'INFO',

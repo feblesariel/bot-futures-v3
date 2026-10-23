@@ -50,7 +50,7 @@ async function initialize(db) {
         await qi.addIndex(table, index.fields, index);
   }
   const policy = require('./policy').mergePolicy({
-    ...require("./policy").factoryPolicy(),
+    ...require("./policy").factoryPolicy('PAPER'),
     allocatedCapital: 0,
   });
   await db.Configuration.findOrCreate({

@@ -245,9 +245,9 @@ class AutonomousEngine {
     return bot;
   }
   policy(bot) {
-    if(this.policyCache?.source===bot.policy&&this.policyCache.asset===bot.settlementAsset&&this.policyCache.revision===bot.revision)return this.policyCache.value;
+    if(this.policyCache?.source===bot.policy&&this.policyCache.mode===bot.mode&&this.policyCache.asset===bot.settlementAsset&&this.policyCache.revision===bot.revision)return this.policyCache.value;
     const value=mergePolicy({...bot.policy,settlementAsset:bot.settlementAsset||'USDT'});
-    this.policyCache={source:bot.policy,asset:bot.settlementAsset,revision:bot.revision,value};
+    this.policyCache={source:bot.policy,mode:bot.mode,asset:bot.settlementAsset,revision:bot.revision,value};
     if(this.strategies)this.strategies.normalizedPolicy=value;
     return value;
   }
@@ -1010,7 +1010,7 @@ class AutonomousEngine {
     }
   }
   validatePolicy(policy, options) {
-    validateRiskPolicy(policy, options);
+    validateRiskPolicy(policy, {mode:this.policyCache?.value===policy?this.policyCache.mode:undefined,...options});
     if (!['OFF', 'AUTOMATIC'].includes(require('./reinvestment').reinvestmentMode(policy))) throw Object.assign(Error('Seleccione Reinvertir ganancias ON u OFF. Actualice la opción desde Configuración.'), { status: 400, code: 'INVALID_POLICY' });
     const mean = policy.strategyPolicies?.MEAN_REVERSION || {}, rsiBounds=require("./policy-validation").rsiBounds;
     if (
@@ -1349,7 +1349,7 @@ class AutonomousEngine {
     try {
       // A zero budget is an editable LIVE configuration. Capital readiness is
       // checked separately; every entry still uses the strict validator.
-      this.validatePolicy(policy, { allowUnallocatedCapital: true });
+      this.validatePolicy(policy, { allowUnallocatedCapital: true, mode:'LIVE' });
       add('RISK_POLICY', true, 'Política de riesgo válida.');
     } catch (error) {
       add('RISK_POLICY', false, `Política de riesgo inválida: ${error.message}`, { code: error.code, validationErrors: error.validationErrors || [] });

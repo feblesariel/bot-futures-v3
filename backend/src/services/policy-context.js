@@ -26,7 +26,7 @@ function validatePolicyPayload(body,current,targetMode) {
   for(const key of LIVE_API_DERIVED)if(Object.prototype.hasOwnProperty.call(body||{},key))throw Object.assign(Error(`${key} es un dato Binance de sólo lectura.`),{status:400,code:'POLICY_FIELD_READ_ONLY'});
 }
 function contextPolicy(bot,targetMode,patch={}){
-  const base=targetMode===bot.mode?bot.policy:bot.environmentPolicies?.[targetMode]?.policy||{...factoryPolicy(),allocatedCapital:targetMode==='PAPER'?Number(bot.paperBalance):0};
+  const base=targetMode===bot.mode?bot.policy:bot.environmentPolicies?.[targetMode]?.policy||{...factoryPolicy(targetMode),allocatedCapital:targetMode==='PAPER'?Number(bot.paperBalance):0};
   return mergePolicy({...base,...patch});
 }
 module.exports={fields,category,PAPER_ONLY,LIVE_ONLY,SHARED,LIVE_API_DERIVED,READ_ONLY_RUNTIME,validatePolicyPayload,contextPolicy};

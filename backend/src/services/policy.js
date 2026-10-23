@@ -65,5 +65,15 @@ function mergePolicy(policy={}){
   delete merged.strategyPolicies.MEAN_REVERSION.weakTrendAllowed;delete merged.correlationScorePenalty;
   merged.exitRules=merged.strategyPolicies;merged.algorithmContract=require('./algorithm-contract');merged.policyFingerprint=policyFingerprint(merged);return merged;
 }
-function factoryPolicy(){return mergePolicy({...structuredClone(defaults),...require('./risk-profiles').presets[defaults.riskProfile],reinvestmentMode:defaults.autoCompound?'AUTOMATIC':'OFF'});}
+function factoryPolicy(mode){
+  const policy=mergePolicy({...structuredClone(defaults),...require('./risk-profiles').presets[defaults.riskProfile],reinvestmentMode:defaults.autoCompound?'AUTOMATIC':'OFF'});
+  // PAPER defaults only. Existing saved environments are never upgraded by a read.
+  if(mode==='PAPER'){
+    policy.minRiskReward=1.2;policy.maxRiskPerTradePct=.5;
+    policy.strategyPolicies.MEAN_REVERSION.partialFraction=.1;
+    policy.strategyPolicies.MEAN_REVERSION.remainingFraction=.9;
+    policy.policyFingerprint=policyFingerprint(policy);
+  }
+  return policy;
+}
 module.exports={defaults,strategyDefaults,mergePolicy,factoryPolicy,SCORE_WEIGHTS,strategyMinScore,policyFingerprint,retiredMarginFields};

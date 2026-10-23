@@ -334,14 +334,14 @@ async function main() {
         configured: Number(bot.policy.allocatedCapital)>0 && (bot.mode==='LIVE'||Number(bot.paperInitialEquity)>0),
         ...(bot.mode === "PAPER" ? { paperBalance: bot.paperBalance, paperInitialEquity: bot.paperInitialEquity } : {}),
         policy: mergePolicy(bot.policy),
-        strategyConfiguration: {...require('./services/strategy-policy-update').readiness(bot.policy), values:require('./services/strategy-policy-update').configuration(bot.policy)},
+        strategyConfiguration: {...require('./services/strategy-policy-update').readiness(bot.policy), values:require('./services/strategy-policy-update').configuration(bot.policy,bot.mode)},
         riskProfiles: require('./services/risk-profiles').presets,
         riskProfileLabels: require('./services/risk-profiles').labels,
-        factoryPolicy: require('./services/policy').factoryPolicy(),
+        factoryPolicy: require('./services/policy').factoryPolicy(bot.mode),
         policyFields: require('./services/policy-context').fields,
         strategyRsiLimits: require("./services/policy-validation").rsiBounds,
         strategyLimits: require("./services/policy-validation").strategyLimits,
-        policyLimits: { ...require('./services/policy-validation').policyLimits, ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0,...(capitalAvailability ? {max:capitalAvailability.maxAssignableCapital} : {}) } } : {}) },
+        policyLimits: { ...require('./services/policy-validation').policyLimitsForMode(bot.mode), ...(bot.mode === 'LIVE' ? { allocatedCapital: { min: 0,...(capitalAvailability ? {max:capitalAvailability.maxAssignableCapital} : {}) } } : {}) },
         binance: require('./services/credential-status').credentialView(credential,'binance'),
         telegram: {...require('./services/credential-status').credentialView(tg,'telegram'),chatIdMasked:tg?.chatIdCiphertext?(() => {try {return '••••'+require('./utils/crypto').decrypt({ciphertext:tg.chatIdCiphertext,iv:tg.chatIdIv,tag:tg.chatIdTag}).slice(-4);}catch{return null;}})():null},
         liveAvailable: cfg.liveEnabled,
@@ -404,8 +404,8 @@ async function main() {
       // Validate financial fields using a pure current strategic preview; persist
       // the original obsolete policy below, still blocked for new entries.
       const obsoleteSelection=modeChanged&&saved?.policy&&!require('./services/strategy-policy-update').readiness(saved.policy).ready;
-      const validationPolicy=obsoleteSelection?{...policy,...require('./services/strategy-policy-update').configuration(saved.policy),strategyModel:require('./services/scalping').MODEL,strategyRevision:require('./services/live-fees').REVISION}:policy;
-      engine.validatePolicy(validationPolicy, { allowUnallocatedCapital: true });
+      const validationPolicy=obsoleteSelection?{...policy,...require('./services/strategy-policy-update').configuration(saved.policy,nextMode),strategyModel:require('./services/scalping').MODEL,strategyRevision:require('./services/live-fees').REVISION}:policy;
+      engine.validatePolicy(validationPolicy, { allowUnallocatedCapital: true, mode:nextMode });
       const nextSettlement = requestedSettlement;
       if (!["USDT", "USDC"].includes(nextSettlement))
         throw fault(

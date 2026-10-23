@@ -45,7 +45,8 @@ Object.assign(strategyLimits,{
   breakEvenAtR:{exclusiveMinimum:0,minField:'partialAtR',maxField:'targetR',maxFieldExclusive:true},
   breakEvenStopR:{min:0,maxField:'breakEvenAtR',maxFieldExclusive:true},
 });
-function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
+const policyLimitsForMode=mode=>mode==='PAPER'?{...policyLimits,minRiskReward:{min:1.2},maxRiskPerTradePct:{...policyLimits.maxRiskPerTradePct,max:.5}}:policyLimits;
+function policyIssues(policy, { allowUnallocatedCapital = false, mode } = {}) {
   const issues = [], issue=(field,message)=>issues.push({field,message,rule:'STRATEGIC_POLICY'});
   const scanner = require('./scanner-scope').settings(policy);
   if (!['ALL_ELIGIBLE','TOP_N'].includes(scanner.activeScope)) issue('activeScope','Seleccione TODOS LOS ELEGIBLES o TOP N.');
@@ -66,7 +67,7 @@ function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
       c.longMediumThreshold<c.oversold&&c.oversold<c.overbought&&c.overbought<c.shortMediumThreshold&&
       c.shortMediumThreshold<c.shortExtremeThreshold&&c.shortExtremeThreshold<=100))issue(name+'.rsi','Umbrales RSI desordenados o fuera de 0–100.');
   }
-  for (const [field, limit] of Object.entries(policyLimits)) {
+  for (const [field, limit] of Object.entries(policyLimitsForMode(mode))) {
     const raw = policy[field], value = Number(raw ?? 0);
     const add = (rule, message) => issues.push({ field, value: raw ?? null, rule, allowed: { ...limit, ...(limit.maxField ? { maxFieldValue: policy[limit.maxField] } : {}) }, message: `${field}=${String(raw)}: ${message}` });
     if (field === 'allocatedCapital' && allowUnallocatedCapital && raw != null && value === 0) continue;
@@ -88,4 +89,4 @@ function validateRiskPolicy(policy, options) {
   });
 }
 
-module.exports = { rsiBounds, strategyLimits, strategyExitLimits, policyLimits, policyIssues, validateRiskPolicy };
+module.exports = { rsiBounds, strategyLimits, strategyExitLimits, policyLimits, policyLimitsForMode, policyIssues, validateRiskPolicy };

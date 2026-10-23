@@ -2,6 +2,8 @@
 const clamp=(x,a=0,b=100)=>Math.max(a,Math.min(b,x));
 const sign=d=>d==='LONG'?1:-1;
 const constants=Object.freeze({minimumCorrectionAtr5:.5,minimumCorrectionAtr15:.2,minimumCorrectionTicks:8,recoveryAtr5:.25,recoveryDepthFraction:.2,maximumCorrectionAtr5:3,maximumExtensionAtr5:1.8,breakoutExpansion:1.2,minimumVolumeExposure:.2});
+// Missing or unknown execution mode retains the LIVE threshold.
+const breakoutExpansion=mode=>mode==='PAPER'?1.05:constants.breakoutExpansion;
 function participation(m){
  const elapsed=Number.isFinite(m.elapsedFraction)?clamp(m.elapsedFraction,0,1):clamp((m.observedAt-m.openTime)/(m.candleDurationMs||300000),0,1);
  return Number.isFinite(elapsed)&&Number.isFinite(m.volumeRatio)?m.volumeRatio/Math.max(constants.minimumVolumeExposure,elapsed):NaN;
@@ -66,7 +68,7 @@ function checks(op,f,p,now){
   const extension=q*(m.close-e.level)/m.atr;
   if(extension<=0)reasons.push('BREAKOUT_LEVEL_LOST');
   if(extension>c.maxExtensionAtr)reasons.push('ENTRY_OVEREXTENDED');
-  if(!(m.atrExpansionRatio>=constants.breakoutExpansion&&m.candleRange>=m.referenceAtr))reasons.push('BREAKOUT_EXPANSION_LOST');
+  if(!(m.atrExpansionRatio>=breakoutExpansion(op.mode)&&m.candleRange>=m.referenceAtr))reasons.push('BREAKOUT_EXPANSION_LOST');
   if(q*(m.close-m.open)<.2*m.atr||q*m.roc5<=0||q*(m.close-m.ema20)<=0||(q>0?m.closeLocation<.65:m.closeLocation>.35))reasons.push('CONTINUATION_MOMENTUM_LOST');
   if(!(participation(m)>=c.minVolumeRatio))reasons.push('PARTICIPATION_INSUFFICIENT');
  }
@@ -95,4 +97,4 @@ function objective(f,direction,entry,stop,price,targetR,now){
 }
 const transientCodes=new Set(['FROZEN_STOP_NOISE_INSUFFICIENT','STRUCTURAL_TARGET_OBSTRUCTED','PULLBACK_RECOVERY_LOST','EMA_PROXIMITY_LOST','CONTINUATION_MOMENTUM_LOST','PARTICIPATION_INSUFFICIENT','BREAKOUT_EXPANSION_LOST','RSI_RECOVERY_LOST']);
 transientCodes.add('PULLBACK_OBJECTIVE_CONTEXT_UNAVAILABLE');
-module.exports={constants,participation,tickOf,context,rangeOf,rangeValid,stopNoise,checks,qualities,objective,transientCodes};
+module.exports={constants,breakoutExpansion,participation,tickOf,context,rangeOf,rangeValid,stopNoise,checks,qualities,objective,transientCodes};
