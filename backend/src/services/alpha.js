@@ -59,7 +59,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   if(!valid.valid){
     breakout?.stage('DETECTION_INVALIDATED',now);
     if(valid.transient){op={...op,signalStage:'DETECTED',confirmation:{...op.confirmation,conditionValidSince:opportunityTime.confirmationStart(op),confirmationAt:null}};engine.alphaPending.set(key,{since:op.timestamp,raw:op});}
-    else engine.alphaPending.delete(key);
+    else {engine.alphaPending.delete(key);if(selected.strategy==='TREND_PULLBACK'&&valid.reasons.includes('PULLBACK_LOCAL_STRUCTURE_BREACHED'))engine.pullbackTrace.states.delete(symbol);}
     outcomes.push({...selected,status:'NO_SETUP',reason:valid.reasons.join('; '),viabilityEvidence:valid.viabilityEvidence,...evidence});continue;
   }
   const raw=observed(op,f,market,p,now);raw.featuresSnapshot.signalConfirmation=raw.confirmation;
@@ -77,7 +77,10 @@ function revalidate(op,regime,f,rawPolicy,now=Date.now()){
 function restore(record,now=Date.now()){
  const f=record.features||{},setup=f.localSetup,until=opportunityTime.millis(record.validUntil),timestamp=opportunityTime.detectedTime(record);
  if((record.status&&!require('./opportunity-lifecycle').isActiveOpportunity(record))||record.decisionHistory?.terminal||setup?.model!==MODEL||setup.strategyRevision!==require('./live-fees').REVISION||setup.entryContract!==require('./algorithm-contract').entryPlanConstruction||!record.decisionHistory?.activeInstance||!Number.isFinite(timestamp)||timestamp>now||!Number.isFinite(until)||until<=now)return null;
- return {id:record.decisionHistory.activeInstance,dbId:record.id,symbol:record.symbol,settlementAsset:record.settlementAsset,strategy:record.strategy,direction:record.direction,regime:record.regime,regimeConfidence:record.regimeConfidence,timestamp,validUntil:until,entryReference:Number(record.entryReference),stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),referenceTarget:Number(record.targetPrice),targetCandidates:[Number(record.targetPrice)],localSetup:setup,featuresSnapshot:f,setupEvidence:f.setupEvidence,setupTrace:f.setupTrace,meanReversionEvidence:f.meanReversionEvidence,exitTargetConstraint:f.exitTargetConstraint,exitPolicy:f.exitPolicy,confirmation:{...f.signalConfirmation,confirmationAt:null},signalStage:'DETECTED',holdingHorizonHours:f.originalQualities?.holdingHorizonHours,reasons:record.reasons?.items||[],risks:record.risks?.items||[],warnings:record.warnings?.items||[],...f.originalQualities};
+ return {id:record.decisionHistory.activeInstance,dbId:record.id,symbol:record.symbol,settlementAsset:record.settlementAsset,strategy:record.strategy,direction:record.direction,regime:record.regime,regimeConfidence:record.regimeConfidence,timestamp,validUntil:until,entryReference:Number(record.entryReference),stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),referenceTarget:Number(record.targetPrice),targetCandidates:[Number(record.targetPrice)],localSetup:setup,featuresSnapshot:f,setupEvidence:f.setupEvidence,setupTrace:f.setupTrace,meanReversionEvidence:f.meanReversionEvidence,exitTargetConstraint:f.exitTargetConstraint,exitPolicy:f.exitPolicy,confirmation:{...f.signalConfirmation,confirmationAt:null},signalStage:'DETECTED',holdingHorizonHours:f.originalQualities?.holdingHorizonHours,reasons:record.reasons?.items||[],risks:record.risks?.items||[],warnings:record.warnings?.items||[],...f.originalQualities,
+  // No local continuity is inferred across process downtime. A restored early
+  // thesis keeps its identity/geometry/TTL but needs the classic ROC condition.
+  ...(f.setupEvidence?.confirmationPath==='LOCAL_RETEST_RECLAIM'?{localRecoveryRestored:true}:{})};
 }
 const preview=(engine,symbol,regime,f,p)=>engine.historicalPreview(symbol,regime,f,null,p);
 const volumeEvidence=m=>({raw:Number(m.volumeRatio),pace:conditions.participation(m),source:'CURRENT_5M_MIN_20_PERCENT_EXPOSURE',reliable:Number.isFinite(conditions.participation(m))});

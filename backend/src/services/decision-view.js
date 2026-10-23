@@ -40,6 +40,7 @@ Object.assign(resultNames, {
   ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL: 'El objetivo final no supera el parcial requerido',
   ECONOMIC_EXIT_PLAN_INVALID: 'Plan de salidas inválido',
   ECONOMIC_GEOMETRY_INVALID: 'Geometría económica inválida',
+  PULLBACK_LOCAL_STRUCTURE_BREACHED: 'La recuperación perdió el mínimo o máximo correctivo intermedio',
   ECONOMIC_PARTIAL_QUANTITY_INVALID: 'Cantidad parcial o remanente fuera de los límites del contrato',
   REJECTED_ENTRY_GUARD: 'Entrada no autorizada',
   REJECTED_ENTRY_NO_FILL: 'Orden sin ejecución',

@@ -52,8 +52,9 @@ class StrategyEngine{
   trendPullback(symbol,selected,regime,f,market,policy,now){
     const c=policy.strategyPolicies.TREND_PULLBACK,direction=selected.direction,long=direction==='LONG',m=f['5m'];
     if(!conditions.context(direction,f)){this.pullbackTrace.states.delete(symbol);return {reason:'TREND_STRUCTURE_LOST'};}
-    const evidence=this.pullbackTrace.observe(symbol,direction,f,now,market);
+    let evidence=this.pullbackTrace.observe(symbol,direction,f,now,market);
     if(evidence.stage!=='RECOVERY_CONFIRMED')return {reason:'SIGNIFICANT_PULLBACK_AND_RECOVERY_REQUIRED',setupTrace:evidence};
+    if((long?1:-1)*m.roc5<=0&&evidence.recoveryProof)evidence={...evidence,confirmationPath:'LOCAL_RETEST_RECLAIM'};
     const entry=m.close,stop=evidence.extreme+(long?-1:1)*Math.max(c.stopAtrBuffer*evidence.atr5m,2*conditions.tickOf(market));
     const target=conditions.objective(f,direction,entry,stop,evidence.peak,c.targetR,now);
     const op=this.proposal({symbol,strategy:'TREND_PULLBACK',direction,regime,features:f,market,entry,stop,target,policy,now,reasons:['Tendencia alineada, retroceso significativo observado y recuperación vigente.']},evidence,{setupTrace:{...evidence,pullbackExtreme:evidence.extreme}});

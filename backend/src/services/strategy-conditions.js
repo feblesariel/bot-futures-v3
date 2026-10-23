@@ -41,7 +41,16 @@ function checks(op,f,p,now){
   if(q*(m.close-e.extreme)<=0)reasons.push('PULLBACK_EXTREME_BREACHED');
   else if(q*(m.close-e.extreme)<e.minimumRecovery)reasons.push('PULLBACK_RECOVERY_LOST');
   if(Math.abs(s.close-s.ema20)/s.atr>c.pullbackAtr)reasons.push('EMA_PROXIMITY_LOST');
-  if(q*(m.close-m.ema20)<=0||q*m.roc5<=0||(q>0?m.rsi<c.recoveryRsiLong:m.rsi>c.recoveryRsiShort))reasons.push('CONTINUATION_MOMENTUM_LOST');
+  let localRecovery=null;
+  if(e.confirmationPath==='LOCAL_RETEST_RECLAIM'){
+   const tick=tickOf({filters:op.featuresSnapshot?.exchangeFilters}),noise=Math.max(2*tick,m.close*(Number(op.spreadPct)||0)/100);
+   localRecovery=require('./pullback-recovery').check(e,m,now,noise);
+   if(op.localRecoveryRestored)localRecovery={...localRecovery,valid:false};
+   // A broken observed higher low/lower high is terminal even if ROC later
+   // turns positive. Frozen evidence cannot resurrect that microstructure.
+   if(['SETUP_EVIDENCE_MISSING','PULLBACK_LOCAL_STRUCTURE_BREACHED','PULLBACK_RECOVERY_LOST'].includes(localRecovery.reason))reasons.push(localRecovery.reason);
+  }
+  if(q*(m.close-m.ema20)<=0||(q*m.roc5<=0&&!localRecovery?.valid)||(q>0?m.rsi<c.recoveryRsiLong:m.rsi>c.recoveryRsiShort))reasons.push('CONTINUATION_MOMENTUM_LOST');
   if(q*(m.close-m.ema20)>constants.maximumExtensionAtr5*m.atr||q*(m.close-e.peak)>=0)reasons.push('ENTRY_OVEREXTENDED');
   if(!(participation(m)>=c.minVolumeRatio))reasons.push('PARTICIPATION_INSUFFICIENT');
  }else if(op.strategy==='MEAN_REVERSION'){

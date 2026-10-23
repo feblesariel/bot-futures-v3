@@ -1771,6 +1771,7 @@ class AutonomousEngine {
       if(!checked.valid){
         op.featuresSnapshot={...op.featuresSnapshot,viabilityEvidence:checked.viabilityEvidence};
         if(checked.reason?.includes('RSI_RECOVERY_')&&current.id===op.id)this.strategies.alphaPending.delete(`${op.symbol}:${op.strategy}`);
+        if(checked.reason?.includes('PULLBACK_LOCAL_STRUCTURE_BREACHED')&&current.id===op.id){this.strategies.alphaPending.delete(`${op.symbol}:${op.strategy}`);this.strategies.pullbackTrace.states.delete(op.symbol);}
         return checked;
       }
       Object.assign(op,checked.opportunity);
