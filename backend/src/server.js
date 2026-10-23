@@ -906,7 +906,7 @@ async function main() {
   });
   const server = app.listen(cfg.port, () =>
     console.log(
-      `Trading Bot V3\nWeb: http://localhost:${server.address().port}\nModo: ${engine.analysisBot?.mode||'UNKNOWN'} | Motor: ${engine.analysisBot?.state||'UNKNOWN'}\nActive Watch: ${engine.watchRows?.length||0} | Candidatos: ${engine.analysisBot?.policy?.topN??250}\nWebSockets: ${engine.market.snapshot().state} | Conexiones: ${require('./services/candle-stream').snapshot().connections}`,
+      `Trading Bot V3\nWeb: http://localhost:${server.address().port}`,
     ),
   );
   const shutdown = (reason) => {

@@ -10,8 +10,12 @@ const messages={DATABASE_UNAVAILABLE:'MySQL no disponible; entradas bloqueadas.'
   MARKET_COVERAGE_LOST:'Cobertura de mercado insuficiente; recuperando.',
   MARKET_PROCESSING_INCOMPLETE:'El procesamiento de mercado está incompleto.'};
 class OperationalConsole {
-  constructor(engine,{now=Date.now}={}){this.engine=engine;this.now=now;this.episodes=new Map();this.recurrence=new Map();}
+  constructor(engine,{now=Date.now}={}){this.engine=engine;this.now=now;this.episodes=new Map();this.recurrence=new Map();this.coverageEstablished=false;}
   event(event){
+    if(event.type==='ENGINE_STATE_CHANGED'){
+      if(event.metadata?.to==='RUNNING')this.coverageEstablished=true;
+      if(event.metadata?.to==='STARTING'&&['STOPPED','PAUSED'].includes(event.metadata.from)&&!this.episodes.get('MARKET_COVERAGE_LOST')?.reported)this.coverageEstablished=false;
+    }
     if(criticalEvents.has(event.type)||['ERROR','CRITICAL'].includes(event.level))this.engine.logger?.error?.({type:event.type,symbol:event.metadata?.symbol,operational:true},event.message||event.type);
     else if(event.type==='ENGINE_STATE_CHANGED')this.engine.logger?.info?.({type:event.type,operational:true},`Motor: ${event.metadata?.to||event.message}`);
   }
@@ -23,6 +27,15 @@ class OperationalConsole {
     this.recurrence.set(symbol,{since,times});if(this.recurrence.size>256)this.recurrence.delete(this.recurrence.keys().next().value);
     if(times.length===3)this.engine.logger?.warn?.({type:'RECURRENT_WS_COVERAGE_LOSS',symbol,operational:true},`Pérdida recurrente de cobertura de ${symbol}.`);
   }
+  startupCoveragePending(now){
+    if(this.coverageEstablished||!(this.engine.starting||this.engine.analysisBot?.state==='STARTING'))return false;
+    const attempt=this.engine.startAttempt;
+    if(['FAILED','RETRY_REQUIRED'].includes(attempt?.state)||attempt?.lastError)return false;
+    const deadline=Date.parse(attempt?.marketDeadlineAt);
+    // Observe the engine's existing budget; never grant a console-specific
+    // recovery extension or change admission, health or protection controls.
+    return !Number.isFinite(deadline)||now<deadline;
+  }
   check(){
     const engine=this.engine,now=this.now(),summary=require('./health-summary').healthSummary(engine,{leaseReady:!engine.databaseBlocked});
     // Storage owns its alerts; a stalled monitor still needs supervision here.
@@ -30,6 +43,9 @@ class OperationalConsole {
     const active=new Map(summary.incidents.filter(i=>i.code!=='WATCH_COVERAGE_INCOMPLETE'&&i.code!=='RISK_UNCONFIRMED'&&(!i.code.startsWith('STORAGE_')||storageStale))
       .map(i=>[i.code,{...i,message:messages[i.code]||`Incidente operativo activo: ${i.code}.`}]));
     const globalLoss=active.has('MARKET_COVERAGE_LOST');
+    const usableStartupCoverage=summary.engineState==='STARTING'&&summary.scanner.activeWatch>0&&summary.websocket.freshContracts>0&&!globalLoss;
+    if(summary.engineState==='RUNNING'||engine.runningSince||usableStartupCoverage)this.coverageEstablished=true;
+    const expectedStartup=this.startupCoveragePending(now);
     for(const [symbol,incident] of globalLoss?[]:engine.market.incidents||[])active.set('symbol:'+symbol,{code:'SYMBOL_STALE',severity:'WARNING',symbol,
       since:Date.parse(incident.startedAt),message:`WebSocket ${symbol} sin datos; recuperando.`});
     for(const [key,incident] of active){
@@ -37,6 +53,13 @@ class OperationalConsole {
       if(!episode){episode={since:incident.since||now,reported:false,...incident};this.episodes.set(key,episode);}
       if(episode.severity!==incident.severity){episode.reported=false;episode.severity=incident.severity;}
       const delay=incident.severity==='CRITICAL'?(incident.code==='POSITION_MARK_PRICE_UNAVAILABLE'?5000:0):30000;
+      if(expectedStartup&&['MARKET_COVERAGE_LOST','SYMBOL_STALE'].includes(incident.code)){
+        if(!episode.startupDiagnosticReported&&now-episode.since>=delay){
+          this.engine.logger?.debug?.({type:incident.code,symbol:incident.symbol,expectedStartup:true},incident.message);
+          episode.startupDiagnosticReported=true;
+        }
+        continue;
+      }
       if(!episode.reported&&now-episode.since>=delay){
         this.engine.logger?.[incident.severity==='CRITICAL'?'error':'warn']?.({type:incident.code,symbol:incident.symbol,operational:true},incident.message);
         episode.reported=true;

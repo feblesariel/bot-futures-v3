@@ -1,5 +1,5 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {service,currentPolicy}=require('./helpers');
+const {service,currentPolicy,resetModels}=require('./helpers');
 const {healthSummary}=service('health-summary');
 function fixture(){
   const bot={state:'RUNNING',mode:'PAPER',settlementAsset:'USDT',policy:currentPolicy()};
@@ -87,4 +87,142 @@ test('important mark coverage loss uses the existing incident outbox once; a bri
   e.exits.markObservation=()=>null;await notices.observeMarkCoverage(e.analysisBot);now+=10001;
   await notices.observeMarkCoverage(e.analysisBot);await notices.observeMarkCoverage(e.analysisBot);assert.equal(messages.length,1);assert.equal(messages[0][2].type,'CRITICAL');
   e.exits.markObservation=()=>({price:100});await notices.observeMarkCoverage(e.analysisBot);assert.equal(messages.length,2);assert.equal(messages[1][2].recovered,true);
+});
+
+// Use the real multistream formatter: silence applies only to the terminal,
+// never to persisted transitions or the independent notification observer.
+function consoleFixture({debug=false,state='STOPPED'}={}){
+  const e=fixture(),Console=service('operational-console');let now=100000,output='',durable='';
+  const stream=service('operational-logging').compactConsoleStream({write:text=>{output+=text;}},{debug,now:()=>now});
+  e.logger=require('pino')({level:debug?'debug':'info',timestamp:false},require('pino').multistream([
+    {level:20,stream},{level:20,stream:{write:text=>{durable+=text;}}},
+  ]));
+  e.analysisBot.state=state;const monitor=new Console(e,{now:()=>now});
+  return {e,monitor,get output(){return output;},get durable(){return durable;},get now(){return now;},
+    advance(ms){now+=ms;},
+    state(to){const from=e.analysisBot.state;e.analysisBot.state=to;e.starting=to==='STARTING';
+      if(['STOPPED','STARTING','PAUSED'].includes(to))e.runningSince=null;
+      if(to==='RUNNING')e.runningSince=new Date(now);
+      monitor.event({type:'ENGINE_STATE_CHANGED',level:'INFO',metadata:{from,to}});},
+    coverage(fresh){e.market.fresh=()=>fresh;e.market.timeframeFresh=()=>fresh;e.market.aggregate=()=>({globalFresh:fresh});},
+    close(){stream.end();},
+  };
+}
+
+test('actual server listen callback prints only the product and bound web address, without reading internal engine statistics',()=>{
+  const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'../src/server.js'),'utf8');
+  const start=source.indexOf('  const server = app.listen('),end=source.indexOf('  const shutdown = ',start);
+  assert.ok(start>=0&&end>start);const lines=[];let listening;
+  require('node:vm').runInNewContext(source.slice(start,end),{
+    cfg:{port:0},app:{listen(port,callback){assert.equal(port,0);listening=callback;return {address:()=>({port:3003})};}},
+    console:{log:message=>lines.push(message)},engine:new Proxy({},{get(){assert.fail('banner must not query engine or WebSocket state');}}),
+  });
+  listening();assert.deepEqual(lines,['Trading Bot V3\nWeb: http://localhost:3003']);
+});
+
+test('normal STOPPED -> STARTING -> RUNNING keeps terminal silent, durable transitions intact, and health honest during warmup',t=>{
+  const x=consoleFixture();t.after(()=>x.close());x.coverage(false);x.e.watchRows=[];x.monitor.check();
+  x.state('STARTING');x.e.startAttempt={id:'normal',state:'STARTING',phase:'EXCHANGE_METADATA'};
+  const before=JSON.stringify(x.e.analysisBot);x.monitor.check();
+  x.advance(60001);x.monitor.check();x.monitor.check();
+  assert.ok(healthSummary(x.e).incidents.some(i=>i.code==='MARKET_COVERAGE_LOST'));
+  assert.equal(x.output,'');assert.equal(JSON.stringify(x.e.analysisBot),before);
+  x.e.watchRows=[{symbol:'ETHUSDT'}];x.e.startAttempt.marketDeadlineAt=new Date(x.now+30000).toISOString();
+  x.advance(5000);x.monitor.check();assert.equal(x.output,'');
+  x.coverage(true);x.state('RUNNING');x.monitor.check();x.monitor.check();
+  assert.equal(x.output,'','initial coverage does not produce WARNING or a synthetic RECOVERY');
+  const audit=x.durable.trim().split('\n').map(JSON.parse);
+  assert.deepEqual(audit.filter(r=>r.type==='ENGINE_STATE_CHANGED').map(r=>r.msg),['Motor: STARTING','Motor: RUNNING']);
+  assert.equal(x.monitor.episodes.has('MARKET_COVERAGE_LOST'),false);
+});
+
+test('startup missing individual data is quiet before coverage exists; successful first coverage has no recovery message',t=>{
+  const x=consoleFixture();t.after(()=>x.close());x.e.watchRows=[{symbol:'ETHUSDT'}];
+  x.state('STARTING');x.e.startAttempt={state:'STARTING',marketDeadlineAt:new Date(x.now+60000).toISOString()};
+  // A stale minority can be reported while the aggregate is already usable.
+  // No fresh contract yet establishes a healthy baseline in this fixture.
+  x.e.market.fresh=()=>false;x.e.market.timeframeFresh=()=>false;
+  x.e.market.incidents.set('ETHUSDT',{startedAt:new Date(x.now).toISOString()});
+  x.monitor.check();x.advance(30001);x.monitor.check();assert.equal(x.output,'');
+  x.e.market.incidents.clear();x.coverage(true);x.state('RUNNING');x.monitor.check();assert.equal(x.output,'');
+});
+
+test('cached data while STOPPED is not a running baseline when the new STARTING event is still awaiting audit persistence',t=>{
+  const x=consoleFixture();t.after(()=>x.close());x.monitor.check();assert.equal(x.monitor.coverageEstablished,false);
+  x.e.analysisBot.state='STARTING';x.e.starting=true;x.coverage(false);x.monitor.check();x.advance(60001);x.monitor.check();
+  assert.equal(x.output,'');assert.ok(healthSummary(x.e).incidents.some(i=>i.code==='MARKET_COVERAGE_LOST'));
+});
+
+test('startup coverage deadline remains exact: one warning at the existing boundary and one recovery for a real overrun',t=>{
+  const x=consoleFixture();t.after(()=>x.close());x.state('STARTING');x.coverage(false);
+  x.e.startAttempt={state:'STARTING',marketDeadlineAt:new Date(x.now+30000).toISOString()};
+  const deadline=x.e.startAttempt.marketDeadlineAt;x.monitor.check();x.advance(29999);x.monitor.check();assert.equal(x.output,'');
+  x.advance(1);x.monitor.check();x.monitor.check();assert.equal(x.output.trim().split('\n').length,1);assert.ok(x.output.includes('[WARN]'));
+  x.advance(120000);x.monitor.check();assert.equal(x.output.trim().split('\n').length,1,'no warning per poll or per minute');
+  assert.equal(x.e.startAttempt.marketDeadlineAt,deadline);assert.equal(x.e.analysisBot.state,'STARTING');assert.equal(x.e.starting,true);
+  x.coverage(true);x.state('RUNNING');x.monitor.check();x.monitor.check();
+  assert.equal(x.output.trim().split('\n').length,2);assert.ok(x.output.includes('[OK]'));
+});
+
+test('sustained runtime coverage loss remains visible and deduplicated after a quiet successful start',t=>{
+  const x=consoleFixture();t.after(()=>x.close());x.state('STARTING');x.coverage(false);x.monitor.check();
+  x.coverage(true);x.state('RUNNING');x.monitor.check();assert.equal(x.output,'');
+  x.coverage(false);x.monitor.check();x.advance(29999);x.monitor.check();assert.equal(x.output,'');
+  x.advance(1);x.monitor.check();assert.ok(x.output.includes('Cobertura de mercado insuficiente'));
+  for(let i=0;i<10;i++){x.advance(60000);x.monitor.check();}
+  assert.equal(x.output.trim().split('\n').length,1);
+  x.coverage(true);x.monitor.check();x.monitor.check();assert.equal(x.output.trim().split('\n').length,2);
+});
+
+test('an observer attached after RUNNING, or a runtime recovery entering STARTING, never masks a genuine coverage episode',t=>{
+  const x=consoleFixture({state:'RUNNING'});t.after(()=>x.close());x.coverage(false);x.monitor.check();x.advance(30000);x.monitor.check();
+  assert.ok(x.output.includes('[WARN]'));const warnings=x.output.trim().split('\n').length;
+  x.state('STARTING');x.e.startAttempt={state:'STARTING',marketDeadlineAt:new Date(x.now+30000).toISOString()};x.monitor.check();
+  assert.equal(x.monitor.coverageEstablished,true);assert.equal(x.output.trim().split('\n').length,warnings);
+  x.coverage(true);x.state('RUNNING');x.monitor.check();assert.ok(x.output.includes('[OK]'));
+});
+
+test('failed startup and critical protection/persistence remain visible while ordinary initial coverage is suppressed',t=>{
+  const x=consoleFixture();t.after(()=>x.close());x.state('STARTING');x.coverage(false);x.monitor.check();
+  x.e.exits.observedPositions.set(1,{position:{id:1,symbol:'OUTSIDE',status:'OPEN_PROTECTED',managedByBot:true,mode:'PAPER',settlementAsset:'USDT'}});
+  x.e.exits.markObservation=()=>null;x.monitor.check();x.advance(4999);x.monitor.check();assert.equal(x.output,'');
+  x.advance(1);x.monitor.check();assert.ok(x.output.includes('sin precio válido'));assert.ok(x.output.includes('[CRITICAL]'));
+  x.e.databaseBlocked=true;x.e.decisionPersistence={snapshot:()=>({state:'DEGRADED'})};x.monitor.check();
+  assert.ok(x.output.includes('MySQL no disponible'));assert.ok(x.output.includes('Persistencia de decisiones'));
+  x.e.startAttempt={state:'FAILED',lastError:{code:'START_FAILED'}};
+  x.e.degradation={reason:'START_FAILED',autoRecoverable:false};x.monitor.check();assert.ok(x.output.includes('START_FAILED'));
+  const lines=x.output.trim().split('\n').length;x.monitor.check();assert.equal(x.output.trim().split('\n').length,lines);
+});
+
+test('critical events, execution/protection errors, storage and error-level state events bypass routine suppression',t=>{
+  const x=consoleFixture();t.after(()=>x.close());
+  for(const type of ['PROTECTION_FAILED','SL_REPLACE_FAILED','BREAK_EVEN_FAILED','LIVE_ORDER_ERROR','UNPROTECTED_CLOSE_FAILED','LEASE_LOST']){
+    x.monitor.event({type,level:'ERROR',message:type});x.monitor.event({type,level:'ERROR',message:type});
+    assert.equal(x.output.split(type).length-1,1);
+  }
+  x.e.logger.error({type:'STORAGE_CRITICAL',operational:true},'Espacio libre crítico.');
+  x.monitor.event({type:'ENGINE_STATE_CHANGED',level:'CRITICAL',message:'Motor no recuperable.',metadata:{to:'ERROR'}});
+  assert.ok(x.output.includes('Espacio libre crítico'));assert.ok(x.output.includes('Motor no recuperable'));
+  assert.ok(x.output.trim().split('\n').every(line=>line.startsWith('[CRITICAL]')));
+});
+
+test('DEBUG reveals original state records and suppressed startup coverage diagnostics without enabling DEBUG by default',t=>{
+  const x=consoleFixture({debug:true});t.after(()=>x.close());x.state('STARTING');x.coverage(false);x.monitor.check();
+  x.advance(30000);x.monitor.check();x.monitor.check();x.coverage(true);x.state('RUNNING');x.monitor.check();
+  const records=x.output.trim().split('\n').map(JSON.parse);
+  assert.equal(records.filter(r=>r.type==='ENGINE_STATE_CHANGED').length,2);
+  assert.equal(records.filter(r=>r.type==='MARKET_COVERAGE_LOST'&&r.expectedStartup===true).length,1);
+  assert.equal(records.some(r=>r.recovered),false);
+});
+
+test('quiet console leaves durable Event audit and the independent Telegram observer delivery path unchanged',async t=>{
+  const x=consoleFixture();t.after(()=>x.close());t.after(()=>resetModels());const saved=[],notified=[];
+  resetModels({Event:{create:async values=>{saved.push(values);return values;}}});
+  const events=new(service('events'))();events.onConsoleEvent=event=>x.monitor.event(event);
+  events.onOperationalEvent=event=>notified.push(event.type);
+  await events.add('ENGINE_STATE_CHANGED','STOPPED -> STARTING','INFO',{mode:'PAPER',from:'STOPPED',to:'STARTING'});
+  await events.add('ENGINE_STATE_CHANGED','STARTING -> RUNNING','INFO',{mode:'PAPER',from:'STARTING',to:'RUNNING'});
+  await events.add('POSITION_OPENED','Apertura PAPER confirmada.','INFO',{mode:'PAPER',positionId:1});await events.shutdown();
+  assert.equal(x.output,'');assert.deepEqual(notified,['ENGINE_STATE_CHANGED','ENGINE_STATE_CHANGED','POSITION_OPENED']);
+  assert.deepEqual(saved.map(e=>e.type),notified);assert.ok(saved.every(e=>e.level==='INFO'));
 });

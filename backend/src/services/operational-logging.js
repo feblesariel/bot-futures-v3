@@ -29,6 +29,9 @@ function compactConsoleStream(output=process.stdout,{debug=Boolean(process.env.D
       for(const line of chunk.toString().trim().split('\n')){
         const record=JSON.parse(line);
         if(debug){output.write(line+'\n');continue;}
+        // State transitions remain in the durable log and DEBUG. Ordinary
+        // progress is not an operational console alert, even when annotated.
+        if(record.type==='ENGINE_STATE_CHANGED'&&record.level<40)continue;
         if(record.level<40&&!record.operational)continue;
         const key=[record.level,record.type||record.msg,record.symbol,record.code].join(':');
         if(seen.has(key)&&now()-seen.get(key)<60000)continue;
