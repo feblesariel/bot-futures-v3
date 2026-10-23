@@ -61,7 +61,15 @@ test('losing one contract keeps the healthy quorum and its 29 peers operating',a
   const manager=fixture(t),statuses=[],Market=service('market');
   const binance={contractStreams:manager,candlesWs:(s,tf,c,e)=>manager.subscribe(s,'kline_'+tf,c,e)};
   const market=new Market(binance,()=>{},(...args)=>statuses.push(args));t.after(()=>market.stop());
-  market.hydrate=async symbol=>{market.books.set(symbol,{'5m':[]});market.frameUpdated.set(symbol,Object.fromEntries(['5m','15m','1h','4h'].map(tf=>[tf,Date.now()])));};
+  // Quorum requires real usable content, not just fresh receipt timestamps.
+  market.hydrate=async symbol=>{
+    const now=Date.now(),durations=service('rest-candles').durations;
+    const frames=Object.fromEntries(Object.entries(durations).map(([tf,d])=>{
+      const last=Math.floor(now/d)*d-(['1h','4h'].includes(tf)?d:0);
+      return [tf,Array.from({length:120},(_,i)=>({openTime:last-(119-i)*d,open:100,high:101,low:99,close:100,volume:10}))];
+    }));
+    market.books.set(symbol,frames);market.frameUpdated.set(symbol,Object.fromEntries(Object.keys(durations).map(tf=>[tf,now])));
+  };
   const symbols=Array.from({length:30},(_,i)=>'S'+i+'USDT');await market.watch(symbols);await settle();
   FakeSocket.sockets.forEach((s,i)=>s.event(symbols[i]));await settle();assert.equal(market.aggregate().freshCount,30);
   statuses.length=0;FakeSocket.sockets[0].terminate();await settle();

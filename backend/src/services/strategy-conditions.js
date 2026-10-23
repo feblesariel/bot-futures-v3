@@ -14,6 +14,20 @@ function context(direction,f){
 }
 function rangeOf(f,now){const r=f['15m']?.closedRange;return r&&r.knownAt<=now&&r.high>r.low?r:null;}
 function rangeValid(f,r){const m=f['5m'],s=f['15m'];return Boolean(r&&m.close>r.low&&m.close<r.high&&r.high-r.low>=2*s.atr&&m.atrExpansionRatio<=1.5);}
+function stopNoise(op,f,p){
+ const m=f?.['5m'],s=f?.['15m'],c=p.strategyPolicies?.[op.strategy],e=op.setupEvidence||op.featuresSnapshot?.setupEvidence,q=sign(op.direction);
+ const tick=tickOf({filters:op.featuresSnapshot?.exchangeFilters}),spreadPct=Number(op.spreadPct);
+ const atr=op.strategy==='TREND_PULLBACK'?m?.atr:s?.atr;
+ if(!c||!m||!Number.isFinite(atr)||atr<=0||!Number.isFinite(m.atr)||m.atr<=0||!Number.isFinite(c.stopAtrBuffer)||c.stopAtrBuffer<0||!Number.isFinite(spreadPct)||spreadPct<0)return {valid:false,reason:'FEATURES_INCOMPLETE'};
+ const spread=m.close*spreadPct/100,buffer=Math.max(c.stopAtrBuffer*atr,2*tick,spread);
+ // Reapply the existing construction's minimum distance with CURRENT noise.
+ // Neither the frozen structural anchor nor its SL/TP is moved.
+ const recovery=op.strategy==='TREND_PULLBACK'?Math.max(constants.recoveryAtr5*m.atr,constants.recoveryDepthFraction*Number(e?.depth),3*tick,spread):
+   op.strategy==='BREAKOUT'?Math.max(.1*m.atr,2*tick):0;
+ const distance=q*(m.close-op.stopPrice),minimum=buffer+recovery;
+ const valid=Number.isFinite(distance)&&Number.isFinite(minimum)&&distance>0&&distance+Number.EPSILON*Math.max(1,Math.abs(m.close),Math.abs(op.stopPrice))*8>=minimum;
+ return {valid,reason:valid?null:'FROZEN_STOP_NOISE_INSUFFICIENT',distance,minimum,buffer,recovery,atr,atrTimeframe:op.strategy==='TREND_PULLBACK'?'5m':'15m',tick,spread,stop:op.stopPrice,price:m.close};
+}
 function checks(op,f,p,now){
  const m=f?.['5m'],s=f?.['15m'],q=sign(op.direction),c=p.strategyPolicies[op.strategy],e=op.setupEvidence||op.featuresSnapshot?.setupEvidence,reasons=[];
  if(!m||!s||![m.close,m.atr,m.rsi,m.roc5,m.ema20,s.atr].every(Number.isFinite)||!(m.atr>0&&s.atr>0&&m.rsi>=0&&m.rsi<=100))return ['FEATURES_INCOMPLETE'];
@@ -45,6 +59,7 @@ function checks(op,f,p,now){
   if(q*(m.close-m.open)<.2*m.atr||q*m.roc5<=0||q*(m.close-m.ema20)<=0||(q>0?m.closeLocation<.65:m.closeLocation>.35))reasons.push('CONTINUATION_MOMENTUM_LOST');
   if(!(participation(m)>=c.minVolumeRatio))reasons.push('PARTICIPATION_INSUFFICIENT');
  }
+ const noise=stopNoise(op,f,p);if(!noise.valid)reasons.push(noise.reason);
  return reasons;
 }
 function qualities(op,f){
@@ -67,5 +82,5 @@ function objective(f,direction,entry,stop,price,targetR,now){
  const q=sign(direction),ceiling=entry+q*Math.abs(entry-stop)*targetR;
  return require('./structural-references').cap(f,direction,entry,q>0?Math.min(price,ceiling):Math.max(price,ceiling),now).price;
 }
-const transientCodes=new Set(['STRUCTURAL_TARGET_OBSTRUCTED','PULLBACK_RECOVERY_LOST','EMA_PROXIMITY_LOST','CONTINUATION_MOMENTUM_LOST','PARTICIPATION_INSUFFICIENT','BREAKOUT_EXPANSION_LOST','RSI_RECOVERY_LOST']);
-module.exports={constants,participation,tickOf,context,rangeOf,rangeValid,checks,qualities,objective,transientCodes};
+const transientCodes=new Set(['FROZEN_STOP_NOISE_INSUFFICIENT','STRUCTURAL_TARGET_OBSTRUCTED','PULLBACK_RECOVERY_LOST','EMA_PROXIMITY_LOST','CONTINUATION_MOMENTUM_LOST','PARTICIPATION_INSUFFICIENT','BREAKOUT_EXPANSION_LOST','RSI_RECOVERY_LOST']);
+module.exports={constants,participation,tickOf,context,rangeOf,rangeValid,stopNoise,checks,qualities,objective,transientCodes};

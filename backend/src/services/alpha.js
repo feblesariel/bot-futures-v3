@@ -28,7 +28,7 @@ function checks(op,regime,f,p,now){
    else if(!require('./rsi-state').recoveryReached(m.rsi,e.extremeRsi,e.requiredTrail,op.direction))reasons.push('RSI_RECOVERY_LOST');
  }
  if(!reasons.includes('FEATURES_INCOMPLETE'))reasons.push(...conditions.checks(op,f,p,now));
- return {valid:reasons.length===0,reasons,transient:reasons.length>0&&reasons.every(r=>conditions.transientCodes.has(r)),viabilityEvidence:{at:now,sourceCommit:SOURCE_COMMIT}};
+ return {valid:reasons.length===0,reasons,transient:reasons.length>0&&reasons.every(r=>conditions.transientCodes.has(r)),viabilityEvidence:{at:now,sourceCommit:SOURCE_COMMIT,stopNoise:conditions.stopNoise(op,f,p)}};
 }
 function detect(engine,symbol,regime,f,market,rawPolicy,now){
  const p=rawPolicy===engine.normalizedPolicy?rawPolicy:mergePolicy(rawPolicy),selections=engine.selectorResult(regime,f,p),outcomes=[],opportunities=[];
@@ -54,12 +54,12 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
    op={...op,referenceTarget:op.targetCandidates[0],volatilityRegime:regime.volatility,
     localSetup:{model:MODEL,strategyRevision:p.strategyRevision,sourceCommit:SOURCE_COMMIT,entryTimeframe:'5m',structureSource:'CAUSAL_CORRECTION_OR_CLOSED_15M_RANGE',entryContract:require('./algorithm-contract').entryPlanConstruction},exitPolicy:exitPolicy(p.strategyPolicies[selected.strategy])};
   }
-  const valid=checks(op,regime,f,p,now);
+  const valid=checks({...op,spreadPct:market.spreadPct},regime,f,p,now);
   if(!valid.valid){
     breakout?.stage('DETECTION_INVALIDATED',now);
     if(valid.transient){op={...op,signalStage:'DETECTED',confirmation:{...op.confirmation,conditionValidSince:op.timestamp,confirmationAt:null}};engine.alphaPending.set(key,{since:op.timestamp,raw:op});}
     else engine.alphaPending.delete(key);
-    outcomes.push({...selected,status:'NO_SETUP',reason:valid.reasons.join('; '),...evidence});continue;
+    outcomes.push({...selected,status:'NO_SETUP',reason:valid.reasons.join('; '),viabilityEvidence:valid.viabilityEvidence,...evidence});continue;
   }
   const raw=observed(op,f,market,p,now);raw.featuresSnapshot.signalConfirmation=raw.confirmation;
   if(!previous)breakout?.stage('CONFIRMED',now);

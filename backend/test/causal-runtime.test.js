@@ -2,7 +2,8 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const {service,currentPolicy,resetModels}=require('./helpers'),fx=require('../test-support/causal-fixture');
 const Scanner=service('scanner'),Market=service('market');
 const duration={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000};
-function bars(tf,now,count=120){const d=duration[tf],start=Math.floor(now/d)*d;return Array.from({length:count},(_,i)=>({openTime:start-(count-1-i)*d,open:100+i*.01,high:101+i*.01,low:99+i*.01,close:100.5+i*.01,volume:100+i}));}
+// Raw REST fixtures include Binance's inclusive close timestamp; books retain OHLCV.
+function bars(tf,now,count=120){const d=duration[tf],start=Math.floor(now/d)*d;return Array.from({length:count},(_,i)=>({openTime:start-(count-1-i)*d,closeTime:start-(count-1-i)*d+d-1,open:100+i*.01,high:101+i*.01,low:99+i*.01,close:100.5+i*.01,volume:100+i}));}
 for(const count of [30,40,50])test('Active Watch '+count+' / 250: minimum residence, rotation, unavailable contracts and hard maximum',()=>{
  const scanner=new Scanner(),rows=Array.from({length:250},(_,i)=>({symbol:'S'+String(i).padStart(3,'0'),eligible:true,watchPriorityScore:250-i})),initial=scanner.choose(rows,new Map(),count,600000,fx.at),current=new Map(initial.map(r=>[r.symbol,fx.at]));
  assert.equal(initial.length,count);const reversed=rows.map(r=>({...r,watchPriorityScore:251-r.watchPriorityScore,eventPromotion:true}));
@@ -50,7 +51,7 @@ test('technical view exposes bounded mark coverage and cache counters without SQ
 
 test('a broken incremental window recovers with one budgeted full read; a long gap uses full hydration directly',async()=>{
  const now=Date.now(),calls=[],full=bars('15m',now),market=new Market({candles:async args=>{calls.push(args.limit);return args.limit===3?[full.at(-1)]:full;}});market.now=()=>now;market.fresh=()=>false;
- market.books.set('TESTUSDT',{'15m':full.slice(0,-1)});await market.hydrateFrames('TESTUSDT',['15m']);assert.deepEqual(calls,[3,120]);assert.deepEqual(market.books.get('TESTUSDT')['15m'],full);
+ market.books.set('TESTUSDT',{'15m':full.slice(0,-1)});await market.hydrateFrames('TESTUSDT',['15m']);assert.deepEqual(calls,[3,120]);assert.deepEqual(market.books.get('TESTUSDT')['15m'],full.map(({closeTime,...c})=>c));
  calls.length=0;market.books.set('TESTUSDT',{'15m':full.map(c=>({...c,openTime:c.openTime-10*duration['15m']}))});await market.hydrateFrames('TESTUSDT',['15m']);assert.deepEqual(calls,[120]);
 });
 test('routine discovery reuses confirmed configuration; financial persistence reads durable configuration',async()=>{

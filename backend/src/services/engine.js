@@ -1767,7 +1767,7 @@ class AutonomousEngine {
       const current=this.strategies.alphaPending?.get(`${op.symbol}:${op.strategy}`)?.raw;
       if(!current||current.id!==op.id||current.signalStage!=='CONFIRMED'||current.confirmation?.conditionValidSince!==op.confirmation?.conditionValidSince)
         return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'La confirmación vigente desapareció o se reinició.'};
-      const checked=this.strategies.revalidateOpportunity(op,regime,features,policy);
+      const checked=this.strategies.revalidateOpportunity({...op,spreadPct:n(market.spreadPct)},regime,features,policy);
       if(!checked.valid){
         op.featuresSnapshot={...op.featuresSnapshot,viabilityEvidence:checked.viabilityEvidence};
         if(checked.reason?.includes('RSI_RECOVERY_')&&current.id===op.id)this.strategies.alphaPending.delete(`${op.symbol}:${op.strategy}`);
@@ -1921,7 +1921,7 @@ class AutonomousEngine {
       const valid = this.validateOpportunity(op, policy, mode);
       if (!valid.valid) {
         position.thesis={...position.thesis,entryAdmissionEvidence:op.featuresSnapshot?.viabilityEvidence,economicViability:op.featuresSnapshot?.economicViability};
-        reject(valid.reason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'?valid.reason:['RSI_RECOVERY_LOST','RSI_RECOVERY_EVIDENCE_MISSING','PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED','PULLBACK_STRUCTURE_AMBIGUOUS'].find(code=>valid.reason?.includes(code))||valid.status);
+        reject(valid.reason==='BREAKOUT_OVEREXPANDED_RETEST_REQUIRED'?valid.reason:['FROZEN_STOP_NOISE_INSUFFICIENT','RSI_RECOVERY_LOST','RSI_RECOVERY_EVIDENCE_MISSING','PULLBACK_LOCAL_MOMENTUM_NOT_ALIGNED','PULLBACK_STRUCTURE_AMBIGUOUS'].find(code=>valid.reason?.includes(code))||valid.status);
       }
       if (mode==='LIVE'&&(this.liveReconciliationPromise || this.lastReconciliation !== reconciliation || this.liveAccount !== account ||
           Date.now() - proofAt > cfg.staleMs || Date.now() < proofAt || this.liveRecoveryBlocker(positions, true) ||
@@ -1934,6 +1934,16 @@ class AutonomousEngine {
         op.stopPrice=protection.stopPrice;op.targetCandidates[0]=protection.targetPrice;op.referenceTarget=protection.targetPrice;
       }
       if(['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'].includes(op.strategy)){
+        // Validate the actual exchange-rounded stop too, at the final admission.
+        const noise=require('./strategy-conditions').stopNoise({...op,
+          spreadPct:n(this.universe.get(op.symbol)?.spreadPct),
+          featuresSnapshot:{...op.featuresSnapshot,exchangeFilters:exchange.filters}},this.market.features(op.symbol),policy);
+        if(!noise.valid){
+          const evidence={...op.featuresSnapshot?.viabilityEvidence,stopNoise:noise};
+          op.featuresSnapshot={...op.featuresSnapshot,viabilityEvidence:evidence};
+          position.thesis={...position.thesis,entryAdmissionEvidence:evidence};
+          reject(noise.reason);
+        }
         const historical=this.learning.adjustment(this.cachedLearning?.stats||[],op);
         Object.assign(op,scoring.score({...op,historicalMultiplier:historical.multiplier,learning:historical},{weights:{},policy,mode,economicContext:{quantity:Number(params.quantity),exchange,feeEstimate:exchange.accountCapabilities?.feeEstimate},
           correlation:this.portfolio.exposure(op,policy,portfolio,positions,this.features).maxCorrelation,historicalAdjustment:historical.points}));

@@ -1,15 +1,16 @@
-const {calculate,normalize}=require('./features');
 const cfg=require('../config');
 const {taskBoundary}=require('./runtime-safety');
 const {performance}=require('node:perf_hooks');
 const fatalTask=error=>{setImmediate(()=>{throw error;});};
 const intervals=['5m','15m','1h','4h'];
+const restCandles=require('./rest-candles');
 const limits=()=>({'5m':cfg.staleMs,'15m':35*60000,'1h':130*60000,'4h':9*3600000});
 class MarketService {
   constructor(binance,onTick,onStatus) {
     Object.assign(this,{binance,onTick,onStatus});
     this.shadow=new (require('./shadow-flow').ShadowFlow)({enabled:binance.shadowPublicStreams===true,...(binance.shadowWs?{connect:(symbol,callback,onError,onOpen)=>{const a=binance.shadowWs(symbol,callback,onError,onOpen),b=binance.shadowLiquidationsWs(symbol,callback,onError);const close=()=>{a();b();};close.probe=a.probe;return close;},connectDepth:binance.shadowDepthWs.bind(binance)}:{})});
     this.featureCache=new (require('./feature-cache'))();this.hydrationReads=new Map();
+    this.invalidFrames=new Set();
     this.micro=new (require('./micro-market'))(binance,(state,symbol,details)=>this.onStatus?.(state,symbol,null,details));
     for(const name of ['books','frameUpdated','streams','subscriptions','last','accepted','eventTimes','started','transportErrors','dataErrors','incidents','lastIncidents','symbolRevision','retries','jobs','hydrations','featureErrors'])this[name]=new Map();
     this.recoverySymbols=new Set();this.desiredSymbols=new Set();
@@ -22,7 +23,7 @@ class MarketService {
   async hydrate(symbol,requested=intervals,{reuse=false}={}) {
     const now=this.now?.()??Date.now(),frames=this.books.get(symbol),meta=this.frameUpdated.get(symbol)||{};
     if(reuse)requested=requested.filter(tf=>{
-      if(!frames?.[tf]?.length)return true;
+      if(!frames?.[tf]?.length||this.invalidFrames.has(symbol+':'+tf))return true;
       if(tf==='5m')return !this.fresh(symbol);
       const duration={'1h':3600000,'4h':14400000}[tf];
       if(duration)return frames[tf].at(-1).openTime!==Math.floor(now/duration)*duration-duration;
@@ -40,47 +41,60 @@ class MarketService {
         const now=this.now?.()??Date.now(),duration={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[interval],old=this.books.get(symbol)?.[interval],last=old?.at(-1);
         const limit=old?.length>=60&&last&&now>=last.openTime&&now-last.openTime<=2*duration?3:120;
         require('./technical-metrics').metrics.count(limit===3?'hydrationIncrementalReads':'hydrationFullReads');
-        job=Promise.resolve(this.binance.candles({symbol,interval,limit})).finally(()=>{if(this.hydrationReads.get(key)===job)this.hydrationReads.delete(key);});this.hydrationReads.set(key,job);}
+        job=Promise.resolve(this.binance.candles({symbol,interval,limit})).then(rows=>({rows,limit})).finally(()=>{if(this.hydrationReads.get(key)===job)this.hydrationReads.delete(key);});this.hydrationReads.set(key,job);}
       return job;
     }));
     if(generation!==this.generation||stopToken!==this.stopToken||!requested.some((f,i)=>this.hydrations.get(symbol+':'+f)===tokens[i]))return null;
-    const now=this.now?.()??Date.now(),validated=groups.map((rows,index)=>{
-      const interval=requested[index],fresh=normalize(rows),old=this.books.get(symbol)?.[interval]||[];
-      if(!fresh.length)return [];
-      // Merge only overlapping windows, never hide a missing interval with old data.
-      const overlap=old.some(c=>fresh.some(r=>r.openTime===c.openTime));
-      const merged=fresh.length>=60||!overlap?fresh:[...new Map([...old,...fresh].map(c=>[c.openTime,c])).values()].sort((a,b)=>a.openTime-b.openTime).slice(-120);
-      const duration={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[interval];
-      if(merged.some((c,i)=>i&&c.openTime-merged[i-1].openTime!==duration))return [];
-      return closedContextCandles(merged,interval,now);
-    });
-    // A truncated/gapped incremental response must not strand the symbol.
-    // Recover once with the existing full-window request, within the same budget.
-    await Promise.all(validated.map(async(rows,index)=>{
-      if(rows.length>=60||groups[index].length>=60)return;
-      require('./technical-metrics').metrics.count('hydrationFullFallbacks');
-      const interval=requested[index],duration={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[interval];
-      const full=normalize(await this.binance.candles({symbol,interval,limit:120}));
-      validated[index]=full.some((c,i)=>i&&c.openTime-full[i-1].openTime!==duration)?[]:closedContextCandles(full,interval,this.now?.()??Date.now());
+    const outcomes=await Promise.all(requested.map(async(interval,index)=>{
+      const key=symbol+':'+interval,old=this.books.get(symbol)?.[interval]||[],response=groups[index];
+      // A late REST response never invalidates newer healthy WS observations.
+      if(interval==='5m'&&this.fresh(symbol)&&old.length>=60)return {streaming:true};
+      const validate=(rows,minimum)=>{
+        const at=this.now?.()??Date.now(),usable=restCandles.validate(rows,interval,at,minimum);
+        const capacity=['1h','4h'].includes(interval)&&Number(rows.at(-1).openTime)+restCandles.durations[interval]>at?119:120;
+        return {rows:restCandles.merge(old,usable,interval,capacity),raw:rows,minimum};
+      };
+      try{return validate(response.rows,response.limit===3?3:60);}
+      catch(error){
+        if(this.hydrations.get(key)!==tokens[index])return {superseded:true};
+        this.invalidFrames.add(key);
+        // Exactly one recovery of an insufficient incremental response.
+        if(response.limit!==3)return {error};
+        require('./technical-metrics').metrics.count('hydrationFullFallbacks');
+        try{return validate(await this.binance.candles({symbol,interval,limit:120}),60);}
+        catch(failure){return {error:failure};}
+      }
     }));
     if(generation!==this.generation||stopToken!==this.stopToken)return null;
-    if(validated.some(rows=>rows.length<60))throw Object.assign(Error('Contexto REST incompleto.'),{code:'MARKET_CONTEXT_INVALID'});
+    // Do not partially publish a response that failed an indispensable frame.
+    const failure=outcomes.find((outcome,index)=>outcome.error&&this.hydrations.get(symbol+':'+requested[index])===tokens[index]);
+    if(failure)throw failure.error;
+    const now=this.now?.()??Date.now();
+    for(const [index,outcome]of outcomes.entries()){
+      const key=symbol+':'+requested[index];
+      if(!outcome.raw||this.hydrations.get(key)!==tokens[index]||requested[index]==='5m'&&this.fresh(symbol))continue;
+      try{restCandles.validate(outcome.raw,requested[index],now,outcome.minimum);}
+      catch(error){this.invalidFrames.add(key);throw error;}
+    }
     const frames={...(this.books.get(symbol)||{})},meta={...(this.frameUpdated.get(symbol)||{})};
     requested.forEach((interval,index)=>{
-      if(this.hydrations.get(symbol+':'+interval)!==tokens[index])return;
+      const key=symbol+':'+interval;
+      if(this.hydrations.get(key)!==tokens[index]||outcomes[index].superseded)return;
       if(interval==='5m'&&this.fresh(symbol)&&frames['5m']?.length>=60){
         // A delayed scanner REST response cannot overwrite accepted WS data
         // or renew its timestamp. Healthy streaming data stays authoritative.
-        this.hydrations.delete(symbol+':'+interval);return;
+        this.invalidFrames.delete(key);this.hydrations.delete(key);return;
       }
-      frames[interval]=validated[index];meta[interval]=now;
-      this.hydrations.delete(symbol+':'+interval);
+      if(!outcomes[index].rows)return;
+      frames[interval]=outcomes[index].rows;meta[interval]=now;
+      this.invalidFrames.delete(key);this.hydrations.delete(key);
     });
     this.books.set(symbol,frames);this.frameUpdated.set(symbol,meta);return frames;
   }
   expiredFrames(symbol,now=Date.now()) {
     const meta=this.frameUpdated.get(symbol)||{},thresholds=limits();
-    return intervals.filter(interval=>!Number.isFinite(meta[interval])||now-meta[interval]<0||now-meta[interval]>thresholds[interval]);
+    const frames=this.books.get(symbol)||{};
+    return intervals.filter(interval=>this.invalidFrames.has(symbol+':'+interval)||!Number.isFinite(meta[interval])||now-meta[interval]<0||now-meta[interval]>thresholds[interval]||!restCandles.contentFresh(frames[interval]||[],interval,now,thresholds[interval]));
   }
   timeframeFresh(symbol){return this.frameUpdated.has(symbol)&&!this.expiredFrames(symbol).length;}
   features(symbol,observation){let frames=this.books.get(symbol);if(observation&&frames&&!['openTime','open','high','low','close','volume'].every(k=>frames['5m'].at(-1)?.[k]===observation[k])){const candles=frames['5m'].filter(c=>c.openTime<observation.openTime);candles.push({openTime:observation.openTime,open:observation.open,high:observation.high,low:observation.low,close:observation.close,volume:observation.volume});frames={...frames,'5m':candles};}if(!frames||!this.timeframeFresh(symbol)){this.featureErrors.set(symbol,{code:'MARKET_CONTEXT_UNAVAILABLE_OR_STALE',message:'Context unavailable or stale'});return null;}try{this.featureErrors.delete(symbol);const meta=this.frameUpdated.get(symbol)||{},now=Number(observation?.observedAt)||Date.now(),durations={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000};const result=Object.fromEntries(intervals.map(interval=>[interval,{...this.featureCache.get(symbol+':'+interval,['1h','4h'].includes(interval)&&frames[interval].at(-1)?.openTime+durations[interval]>now?closedContextCandles(frames[interval],interval,now):frames[interval],durations[interval],now),lastUpdated:interval==='5m'&&observation?observation.observedAt:meta[interval]}]));const closed=frames['5m'].filter(c=>c.openTime+300000<=now);if(closed.length>=60){const key=symbol+':5mClosed',previous=this.closedFrames?.get(symbol);this.closedFrames ||= new Map();const stable=previous&&previous.length===closed.length&&previous[0]===closed[0]&&previous.at(-1)===closed.at(-1)?previous:closed;this.closedFrames.set(symbol,stable);result['5mClosed']=this.featureCache.get(key,stable,300000,now);}return {...result,...this.micro.snapshot(symbol,now)};}catch(error){this.featureErrors.set(symbol,{code:error.code||'FEATURE_CALCULATION_ERROR',message:error.message});return null;}}
@@ -156,6 +170,7 @@ class MarketService {
     this.shadow.closeSocket?.(symbol);this.shadow.closeDepth?.(symbol);this.shadow.symbols?.delete(symbol);
     this.subscriptions.delete(symbol);this.streams.get(symbol)?.();this.streams.delete(symbol);
     for(const name of ['last','accepted','started','books','frameUpdated','eventTimes','transportErrors','dataErrors','incidents','lastIncidents','retries','featureErrors'])this[name].delete(symbol);
+    for(const interval of intervals)this.invalidFrames.delete(symbol+':'+interval);
     for(const f of intervals)this.hydrations.delete(symbol+':'+f);
     this.recoverySymbols.delete(symbol);this.bump(symbol);
   }
@@ -275,7 +290,7 @@ class MarketService {
     this.active=false;this.connected=false;this.generation++;this.stopToken++;this.subscriptions.clear();
     for(const close of this.streams.values())close();
     for(const name of ['streams','last','accepted','started','books','frameUpdated','eventTimes','transportErrors','dataErrors','incidents','lastIncidents','retries','hydrations','featureErrors'])this[name].clear();
-    this.featureCache.rows.clear();this.closedFrames?.clear();this.recoverySymbols.clear();this.desiredSymbols.clear();this.jobs.clear();this.checkedWall=null;this.clockHealthy=true;
+    this.featureCache.rows.clear();this.closedFrames?.clear();this.invalidFrames.clear();this.recoverySymbols.clear();this.desiredSymbols.clear();this.jobs.clear();this.checkedWall=null;this.clockHealthy=true;
     clearInterval(this.watchdog);clearInterval(this.recycle);this.watchdog=null;this.recycle=null;this.nextRetryAt=0;this.failureCount=0;this.globalIncident=false;this.globalIncidentAt=null;this.onStatus?.('DISCONNECTED');
   }
   snapshot() {

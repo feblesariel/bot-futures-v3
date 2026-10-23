@@ -7,6 +7,7 @@ function capture(strategies, symbol) {
   };
 }
 const reasonCodes = {
+ FROZEN_STOP_NOISE_INSUFFICIENT:'FROZEN_STOP_NOISE_INSUFFICIENT',
  ...Object.fromEntries(['TREND_STRUCTURE_LOST','PULLBACK_EXTREME_BREACHED','PULLBACK_RECOVERY_LOST','EMA_PROXIMITY_LOST','CONTINUATION_MOMENTUM_LOST','PARTICIPATION_INSUFFICIENT','BREAKOUT_EXPANSION_LOST','BREAKOUT_LEVEL_LOST','ENTRY_OVEREXTENDED','RANGE_INVALIDATED','RANGE_RECOVERY_EXHAUSTED'].map(c=>[c,c])),
   RSI_RECOVERY_LOST:'RSI_RECOVERY_LOST',RSI_RECOVERY_EVIDENCE_MISSING:'RSI_RECOVERY_EVIDENCE_MISSING',
   INTRADAY_ENTRY_PRICE_OUTSIDE_WINDOW:'INTRADAY_ENTRY_PRICE_OUTSIDE_WINDOW',
@@ -65,6 +66,7 @@ function netEconomicsRejection(op, evidence, reason, stage = 'ENTRY_ADMISSION') 
 function failureEvidence(reason, previous, features, policy, now, viabilityEvidence) {
   const m = features?.['5m'], old = previous.featuresSnapshot?.['5m'], c = policy.strategyPolicies?.[previous.strategy] || {};
   const result = { code: reasonCodes[reason] || 'SETUP_CONDITION_LOST', reason };
+  if(result.code==='FROZEN_STOP_NOISE_INSUFFICIENT')result.stopNoise=viabilityEvidence?.stopNoise;
   if (['REWARD_RISK_LOST','SCALP_GEOMETRY_INVALID','ENTRY_WINDOW_NET_INSUFFICIENT'].includes(result.code) && viabilityEvidence?.rejectionEvidence) result.rejectionEvidence = viabilityEvidence.rejectionEvidence;
   if(result.code==='SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_HORIZON')Object.assign(result,{currentValue:viabilityEvidence?.setup?.stopAtr5m,requiredValue:{minimum:c.minLocalStopAtr,maximum:c.maxLocalStopAtr},unit:'ATR5m'});
   if(result.code.startsWith('PULLBACK_LOCAL_')||['PULLBACK_STRUCTURE_AMBIGUOUS','PULLBACK_STRUCTURE_CONTRARY'].includes(result.code))Object.assign(result,{currentValue:{ema20Slope15m:features?.['15m']?.ema20Slope,lowerHigh:features?.['15m']?.lowerHigh,higherLow:features?.['15m']?.higherLow},contextObservedAt:features?.['15m']?.observedAt??now});
