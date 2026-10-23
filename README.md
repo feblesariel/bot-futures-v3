@@ -66,7 +66,10 @@ El contexto usa 1h/4h, la estructura 15m y la señal 5m:
 
 - **Trend Pullback:** tendencia EMA20/50 alineada, retroceso significativo observado
   y recuperación vigente de precio, momentum, RSI y participación en 5m,
-  con estructura 15m coherente.
+  con estructura 15m coherente. Evalúa primero el retorno al extremo previo;
+  sólo si no ofrece economía suficiente considera la referencia corroborada
+  independiente más cercana de 15m/1h/4h, sin saltar obstáculos de 5m/15m/1h/4h.
+  Es una única estrategia y configuración, sin selector de modelos.
 - **Mean Reversion:** régimen RANGE, cruce nuevo de RSI14 de 5m hacia un extremo
   y recuperación posterior, con vencimiento y cooldown del candidato.
 - **Breakout:** ruptura del rango de las 20 velas anteriores de 15m a favor de
@@ -94,9 +97,12 @@ su configuración de entrada. El SL nace de la invalidación de la señal.
 | Mean Reversion | +0,60 R / 25% | hasta +2,50 R / 75% | 60 minutos |
 | Breakout | +1 R / 25% | hasta +3 R / 75% | 120 minutos |
 
-Los objetivos son techos configurables: el máximo previo al retroceso, el borde
-opuesto del rango o la proyección de su amplitud limitan el target, sin extenderlo
-al fill. El mínimo R:R de fábrica, 1,5, compara ganancia neta del recorrido favorable
+Los techos de R no fabrican objetivos. Trend Pullback congela el extremo previo
+o una referencia de continuación conocida antes del retroceso; en continuación,
+parcial y protección deben ser posibles antes de cruzar el extremo previo.
+El borde opuesto del rango o la proyección de su amplitud limitan los otros
+targets. Ninguno se extiende al fill ni renueva el TTL por buscar otra referencia.
+El mínimo R:R de fábrica, 1,5, compara ganancia neta del recorrido favorable
 (parcial más remanente) con pérdida neta al SL, incluyendo costos. Es admisión, no
 una estimación de expectativa: BE, TIME_STOP y gaps pueden producir otros resultados.
 Los perfiles y umbrales causales nuevos requieren validación PAPER prospectiva.

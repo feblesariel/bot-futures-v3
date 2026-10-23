@@ -53,6 +53,8 @@ function checks(op,f,p,now){
   if(q*(m.close-m.ema20)<=0||(q*m.roc5<=0&&!localRecovery?.valid)||(q>0?m.rsi<c.recoveryRsiLong:m.rsi>c.recoveryRsiShort))reasons.push('CONTINUATION_MOMENTUM_LOST');
   if(q*(m.close-m.ema20)>constants.maximumExtensionAtr5*m.atr||q*(m.close-e.peak)>=0)reasons.push('ENTRY_OVEREXTENDED');
   if(!(participation(m)>=c.minVolumeRatio))reasons.push('PARTICIPATION_INSUFFICIENT');
+  const objective=require('./pullback-objective').revalidate(op,f,p,now);
+  if(!objective.valid)reasons.push(objective.reason);
  }else if(op.strategy==='MEAN_REVERSION'){
   if(!e.range||!['high','low','knownAt'].every(k=>Number.isFinite(e.range[k]))||e.range.knownAt>e.knownAt)return ['SETUP_EVIDENCE_MISSING'];
   if(!rangeValid(f,e.range))reasons.push('RANGE_INVALIDATED');
@@ -92,4 +94,5 @@ function objective(f,direction,entry,stop,price,targetR,now){
  return require('./structural-references').cap(f,direction,entry,q>0?Math.min(price,ceiling):Math.max(price,ceiling),now).price;
 }
 const transientCodes=new Set(['FROZEN_STOP_NOISE_INSUFFICIENT','STRUCTURAL_TARGET_OBSTRUCTED','PULLBACK_RECOVERY_LOST','EMA_PROXIMITY_LOST','CONTINUATION_MOMENTUM_LOST','PARTICIPATION_INSUFFICIENT','BREAKOUT_EXPANSION_LOST','RSI_RECOVERY_LOST']);
+transientCodes.add('PULLBACK_OBJECTIVE_CONTEXT_UNAVAILABLE');
 module.exports={constants,participation,tickOf,context,rangeOf,rangeValid,stopNoise,checks,qualities,objective,transientCodes};

@@ -60,7 +60,7 @@ class StrategyEngine{
     const op=this.proposal({symbol,strategy:'TREND_PULLBACK',direction,regime,features:f,market,entry,stop,target,policy,now,reasons:['Tendencia alineada, retroceso significativo observado y recuperación vigente.']},evidence,{setupTrace:{...evidence,pullbackExtreme:evidence.extreme}});
     if(!op)return {reason:'STRATEGIC_PLAN_INVALID',setupTrace:evidence};
     const missing=conditions.checks(op,f,policy,now);
-    return missing.length?{reason:missing.join('; '),setupTrace:evidence}:{opportunity:op,setupTrace:evidence};
+    return missing.length?{reason:missing.join('; '),setupTrace:evidence}:{opportunity:require('./pullback-objective').choose(op,f,market,policy,now),setupTrace:evidence};
   }
   breakout(symbol,selected,regime,f,market,policy,now){
     const c=policy.strategyPolicies.BREAKOUT,direction=selected.direction,long=direction==='LONG',m=f['5m'],s=f['15m'],range=conditions.rangeOf(f,now);

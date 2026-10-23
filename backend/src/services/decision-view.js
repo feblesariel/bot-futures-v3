@@ -29,6 +29,12 @@ titles.EVALUATION_STARTED = 'Evaluación final iniciada';
 Object.assign(titles, { SCORE_RECALCULATED: 'Score recalculado', SCORE_BELOW_THRESHOLD: 'Score insuficiente: continúa en evaluación', POST_TERMINAL_EVIDENCE: 'Evidencia posterior al resultado' });
 Object.assign(resultNames, { REJECTED_INSUFFICIENT_CAPITAL: 'Capital insuficiente', REJECTED_RISK: 'Riesgo bloqueado', REJECTED_RISK_BUDGET: 'Presupuesto de riesgo insuficiente', REJECTED_DIRECTIONAL_RISK: 'Límite de riesgo por dirección', REJECTED_STRATEGY_RISK: 'Límite de riesgo por estrategia', REJECTED_SYMBOL_CONCENTRATION: 'Concentración por contrato', REJECTED_INSUFFICIENT_MEANINGFUL_RISK: 'Riesgo autorizado insuficiente', REJECTED_LOW_RR: 'R:R insuficiente', REJECTED_LIQUIDATION_SAFETY: 'Margen de seguridad de liquidación insuficiente', REJECTED_EXTERNAL_POSITION_CONFLICT: 'Conflicto con posición externa', REJECTED_EXCHANGE_FILTER: 'Restricción del contrato', REJECTED_POST_FILL_RISK: 'Incidencia de riesgo después del fill' });
 Object.assign(resultNames, {
+  PULLBACK_OBJECTIVE_CONTEXT_UNAVAILABLE:'Falta contexto estructural actualizado para validar el objetivo',
+  PULLBACK_OBJECTIVE_REFERENCE_INVALID:'La referencia estructural del objetivo no es válida',
+  PULLBACK_OBJECTIVE_REFERENCE_LOST:'La referencia estructural del objetivo dejó de estar vigente',
+  PULLBACK_PRIOR_EXTREME_CORROBORATED:'El extremo previo constituye una zona estructural que impide el recorrido',
+  PULLBACK_CONTINUATION_OBSTRUCTED:'Una zona estructural intermedia impide el recorrido hacia el objetivo',
+  PULLBACK_PROTECTION_BEFORE_EXTREME_REQUIRED:'El parcial y su protección no pueden completarse antes del extremo previo',
   PULLBACK_STRUCTURE_FEATURES_INCOMPLETE:'Features estructurales 15m incompletas',
   PRIMARY_DIRECTION_INVALID:'Dirección principal 1h insuficiente',HTF_STRONGLY_OPPOSED:'Oposición fuerte de 4h',CONTEXT_FEATURES_INCOMPLETE:'Contexto direccional incompleto',
   PULLBACK_LOCAL_MOMENTUM_CONTRARY:'Pendiente 15m claramente contraria',PULLBACK_STRUCTURE_CONTRARY:'Estructura 15m exclusivamente contraria',

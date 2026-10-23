@@ -9,6 +9,8 @@ function capture(strategies, symbol) {
 const reasonCodes = {
  FROZEN_STOP_NOISE_INSUFFICIENT:'FROZEN_STOP_NOISE_INSUFFICIENT',
  PULLBACK_LOCAL_STRUCTURE_BREACHED:'PULLBACK_LOCAL_STRUCTURE_BREACHED',
+ ...Object.fromEntries(['PULLBACK_OBJECTIVE_CONTEXT_UNAVAILABLE','PULLBACK_OBJECTIVE_REFERENCE_INVALID','PULLBACK_OBJECTIVE_REFERENCE_LOST',
+  'PULLBACK_PRIOR_EXTREME_CORROBORATED','PULLBACK_CONTINUATION_OBSTRUCTED','PULLBACK_PROTECTION_BEFORE_EXTREME_REQUIRED'].map(c=>[c,c])),
  ...Object.fromEntries(['TREND_STRUCTURE_LOST','PULLBACK_EXTREME_BREACHED','PULLBACK_RECOVERY_LOST','EMA_PROXIMITY_LOST','CONTINUATION_MOMENTUM_LOST','PARTICIPATION_INSUFFICIENT','BREAKOUT_EXPANSION_LOST','BREAKOUT_LEVEL_LOST','ENTRY_OVEREXTENDED','RANGE_INVALIDATED','RANGE_RECOVERY_EXHAUSTED'].map(c=>[c,c])),
   RSI_RECOVERY_LOST:'RSI_RECOVERY_LOST',RSI_RECOVERY_EVIDENCE_MISSING:'RSI_RECOVERY_EVIDENCE_MISSING',
   INTRADAY_ENTRY_PRICE_OUTSIDE_WINDOW:'INTRADAY_ENTRY_PRICE_OUTSIDE_WINDOW',
@@ -110,6 +112,7 @@ function initialEvents(op, at) {
   // A later revalidation must not be labelled as the original detection.
   const detectionRisk = rewardRisk?.observedAt === op.timestamp ? rewardRisk : null;
   const events = [{ key: `created:${instance}`, type: 'OPPORTUNITY_CREATED', at: new Date(op.timestamp || at).toISOString(), evidence: { strategy: op.strategy, regime: op.regime, regimeConfidence: op.regimeConfidence, depthAtr: op.setupTrace?.depthAtr, durationMs: op.setupTrace?.pullbackDurationMs, meanReversion: op.meanReversionEvidence, ...(detectionRisk ? { rewardRisk: { ...detectionRisk, stage: 'DETECTION' } } : {}) } }];
+  if(op.strategy==='TREND_PULLBACK'&&op.targetSelection)events[0].evidence.targetSelection=op.targetSelection;
   if(op.admissionBlockers?.length)events.push({key:`blocked:${instance}:${[...op.admissionBlockers].sort().join(',')}`,type:'ADMISSION_DEFERRED',at:new Date(at).toISOString(),evidence:{codes:op.admissionBlockers,earlyEconomics:op.featuresSnapshot?.viabilityEvidence?.earlyEconomics}});
   for(const item of op.microEntry?.events||[])events.push({key:'micro:'+item.stage+':'+item.at,type:item.stage,at:new Date(item.at).toISOString(),evidence:{...op.microEntry},instance});
   if (op.confirmation) {

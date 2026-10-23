@@ -1637,7 +1637,7 @@ class AutonomousEngine {
             symbol,
             regime,
             features,
-            market,
+            { ...market, mode: bot.mode },
             policy,
             Number(current.observedAt)||Date.now(),
           );
@@ -2463,6 +2463,23 @@ class AutonomousEngine {
         return record;
       }
       record = null;
+    }
+    if(record?.strategy==='TREND_PULLBACK'&&record.features?.setupEvidence){
+      // A recreated candidate is an observation of the same durable episode,
+      // never permission to replace its objective, reference or causal proof.
+      const frozen={stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),
+        referenceTarget:Number(record.targetPrice),targetCandidates:[Number(record.targetPrice)],
+        setupEvidence:record.features.setupEvidence,targetSelection:record.features.targetSelection,
+        exitTargetConstraint:record.features.exitTargetConstraint};
+      Object.assign(op,frozen);op.featuresSnapshot={...op.featuresSnapshot,setupEvidence:frozen.setupEvidence,
+        targetSelection:frozen.targetSelection,exitTargetConstraint:frozen.exitTargetConstraint};
+      op.expectedRR=(op.referenceTarget-op.entryReference)/(op.entryReference-op.stopPrice);
+      const pending=this.strategies?.alphaPending?.get(op.symbol+':'+op.strategy)?.raw;
+      if(pending?.id===op.id){Object.assign(pending,frozen);pending.featuresSnapshot={...pending.featuresSnapshot,
+        setupEvidence:frozen.setupEvidence,targetSelection:frozen.targetSelection,exitTargetConstraint:frozen.exitTargetConstraint};}
+      if(op.scoreSnapshot&&record.decisionHistory?.activeInstance!==op.id)Object.assign(op,scoring.score(op,{
+        policy:this.policy(bot),mode,historicalAdjustment:op.scoreSnapshot.options?.historicalAdjustment??0,
+        correlation:op.scoreSnapshot.options?.correlation??0,weights:op.scoreSnapshot.options?.weights||{}}));
     }
     const persistedStatus = !opportunityLifecycle.isActiveOpportunity({ status }) ? 'DETECTED' : status;
     const values = {

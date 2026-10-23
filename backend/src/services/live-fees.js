@@ -172,6 +172,9 @@ function economicViability(op, policy, {mode='LIVE',quantity=1,liquidity,feeEsti
     if(grossRiskReward<minimum)return {accepted:false,reason:'REJECTED_LOW_RR',evidence};
     if(!(expectedNetTargetProfitUsd>0)||expectedNetTargetR<minimum)return {accepted:false,reason:'NET_RISK_REWARD_INSUFFICIENT',evidence};
   }
+  const protection=require('./pullback-objective').protection(op,evidence,policy,contract);
+  if(!protection.valid)return reject(protection.reason,protection.reason,{...evidence,continuationProtection:protection});
+  if(require('./pullback-objective').isContinuation(op))evidence.continuationProtection=protection;
   return {accepted:true,evidence};
 }
 module.exports={REVISION,netMinimums,criterion,outcomeCoefficients,liveFeeEstimate,breakEvenBuffer,economicViability,exitPlanCoefficients,netOutcomeComparison};
