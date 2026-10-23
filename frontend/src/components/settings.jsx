@@ -28,6 +28,8 @@ const strategyNames = {
   TREND_PULLBACK: "Retroceso en tendencia",
   BREAKOUT: "Ruptura de rango",
 };
+const scannerWatchMax = 50;
+const validWatchCount = value => Number.isInteger(value) && value >= 1 && value <= scannerWatchMax;
 const scannerGroups = [
   ['Alcance y WebSockets', ['activeScope', 'watchN', 'topN']],
   ['Filtros de mercado', ['minQuoteVolume', 'maxSpreadPct', 'maxFundingAbs']],
@@ -59,6 +61,7 @@ export function PolicyField({
   defaults,
   meta,
   disabled = false,
+  readOnly = false,
   options,
   limits,
   values,
@@ -120,6 +123,7 @@ export function PolicyField({
             aria-label={meta.label}
             value={current ?? ""}
             disabled={disabled}
+            readOnly={readOnly}
             min={bounds.min}
             max={bounds.max}
             minExclusive={bounds.minExclusive}
@@ -196,6 +200,7 @@ export function FuturesSettings({ connections }) {
   const { refresh, lastUpdatedAt } = useTrading(),
     r = useApiResource("/config", lastUpdatedAt),
     loadedContext = useRef(null),
+    topNWatch = useRef({context:null,value:null}),
     [draft, setDraft] = useState(null),
     [asset, setAsset] = useState("USDT"),
     [busy, setBusy] = useState(false),
@@ -214,7 +219,13 @@ export function FuturesSettings({ connections }) {
     if (['allocatedCapital','riskProfile','maxRiskPerTradePct'].every(key => r.data?.policy?.[key]!=null)) {
       const context=JSON.stringify([r.data.mode,r.data.revision,r.data.settlementAsset,r.data.policy]);
       if (loadedContext.current!==context) {
-        setDraft(structuredClone({...r.data.policy,...(r.data.strategyConfiguration?.values || {})}));
+        const next=structuredClone({...r.data.policy,...(r.data.strategyConfiguration?.values || {})});
+        const watchContext=JSON.stringify([r.data.mode,r.data.settlementAsset]);
+        if(topNWatch.current.context!==watchContext)topNWatch.current={context:watchContext,value:null};
+        if(validWatchCount(next.watchN)&&(next.activeScope!=='ALL_ELIGIBLE'||next.watchN<scannerWatchMax))
+          topNWatch.current.value=next.watchN;
+        if(next.activeScope==='ALL_ELIGIBLE')next.watchN=scannerWatchMax;
+        setDraft(next);
         setAsset(r.data.settlementAsset);
         loadedContext.current=context;
       }
@@ -246,22 +257,36 @@ export function FuturesSettings({ connections }) {
     strategicDefaults = c.factoryPolicy,
     disabled = c.configurationAccess?.editable === false,
     set = (key, value) => {
-      setDraft((p) => ({ ...p, [key]: value }));
+      if(key==='watchN'){
+        if(draft.activeScope==='ALL_ELIGIBLE')return;
+        if(validWatchCount(value))topNWatch.current.value=value;
+      }
+      if(key==='activeScope'){
+        const previous=topNWatch.current.value;
+        const fallback=validWatchCount(strategicDefaults.watchN)?strategicDefaults.watchN:30;
+        setDraft(p=>({...p,activeScope:value,watchN:value==='ALL_ELIGIBLE'?scannerWatchMax:previous??fallback}));
+      }else setDraft((p) => ({ ...p, [key]: value }));
       setSaved(false);
     },
     field = (key) => (
       <PolicyField
-        key={key}
+        key={key==='watchN'?key+':'+draft.activeScope:key}
         name={key}
         value={draft[key]}
         set={(v) => set(key, v)}
         defaults={strategicDefaults[key]}
-        meta={scannerFieldCopy[key] ? {...futuresFields[key], ...scannerFieldCopy[key]} : futuresFields[key]}
+        meta={key==='watchN'&&draft.activeScope==='ALL_ELIGIBLE'
+          ? {...futuresFields[key],...scannerFieldCopy[key],description:'Automático: hasta 50 elegibles disponibles.'}
+          : scannerFieldCopy[key] ? {...futuresFields[key], ...scannerFieldCopy[key]} : futuresFields[key]}
         options={futuresFields[key]?.options}
-        limits={key==='allocatedCapital' && c.mode==='LIVE' && capitalAvailable?.settlementAsset===asset
+        limits={key==='watchN'&&draft.activeScope==='ALL_ELIGIBLE'
+          ? {...c.policyLimits?.[key],max:scannerWatchMax,maxField:undefined}
+          : key==='topN'?{...c.policyLimits?.[key],min:1,exclusiveMinimum:undefined,minField:'watchN'}
+          : key==='allocatedCapital' && c.mode==='LIVE' && capitalAvailable?.settlementAsset===asset
           ? {...c.policyLimits?.[key],max:capitalAvailable.maxAssignableCapital} : c.policyLimits?.[key]}
         values={draft}
-        disabled={disabled}
+        disabled={disabled||key==='watchN'&&draft.activeScope==='ALL_ELIGIBLE'}
+        readOnly={key==='watchN'&&draft.activeScope==='ALL_ELIGIBLE'}
       />
     );
   async function loadMaximumCapital() {
@@ -279,6 +304,8 @@ export function FuturesSettings({ connections }) {
     setBusy(true);
     setError(null);
     try {
+      if(Number(draft.topN)<Number(draft.watchN))
+        throw Object.assign(Error('Candidatos analizados debe ser igual o mayor que Contratos en seguimiento.'),{code:'INVALID_POLICY'});
       const patch = policyPatch(draft, c.policy);
       await api.put("/config", {
         revision: c.revision,

@@ -51,6 +51,10 @@ test('Scanner groups align responsively and retain every field, validation and s
     socket.on('message',b=>{const m=JSON.parse(b);if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);});await call('Runtime.enable');
     const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true});assert.equal(r.exceptionDetails,undefined);return r.result.value;};
     const until=async expression=>{for(let i=0;i<100;i++){if(await evaluate(expression))return;await pause(50);}assert.fail(expression);};
+    const reload=async()=>{
+      const loaded=new Promise(resolve=>{const listener=b=>{const m=JSON.parse(b);if(m.method==='Page.loadEventFired'){socket.off('message',listener);resolve();}};socket.on('message',listener);});
+      await call('Page.reload');await loaded;await until('!!document.querySelector("[name=activeScope]")');
+    };
     const select=async(name,value)=>{await evaluate(`(()=>{const e=document.querySelector('[name="${name}"]');e.value='${value}';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);};
     const number=async(name,value)=>{await evaluate(`(()=>{const e=document.querySelector('[name="${name}"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'${value}');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
     const text=async(name,value)=>{await evaluate(`(()=>{const e=document.querySelector('[name="${name}"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
@@ -77,10 +81,26 @@ test('Scanner groups align responsively and retain every field, validation and s
     await evaluate(`[...document.querySelectorAll('details')].find(e=>e.querySelector('summary')?.textContent.includes('Scanner')).open=true`);
     assert.equal(await evaluate('document.querySelector("[name=activeScope]").value'),'TOP_N');
     assert.equal(await evaluate('!!document.querySelector("[name=watchN]")'),true);
+    assert.deepEqual(await evaluate('(()=>{const e=document.querySelector("[name=watchN]");return [e.value,e.readOnly,e.disabled,e.min,e.max];})()'),['30',false,false,'1','50']);
+    await select('activeScope','ALL_ELIGIBLE');
+    await until('document.querySelector("[name=watchN]").value==="50"');
+    assert.deepEqual(await evaluate('(()=>{const e=document.querySelector("[name=watchN]");return [e.readOnly,e.disabled,getComputedStyle(e.closest(".input-unit")).opacity];})()'),[true,true,'0.6']);
+    assert.equal(writes.length,0,'mode changes are local and immediate');
+    await select('activeScope','TOP_N');
+    await until('document.querySelector("[name=watchN]").value==="30"');
+    assert.equal(await evaluate('document.querySelector("[name=watchN]").disabled'),false);
     assert.equal(await evaluate('document.querySelector("[name=minQuoteVolume]").value'),'9000000');
     assert.equal(await evaluate('document.querySelector("[name=maxFundingAbs]").value'),'0,1');
     await responsive('all');
     await select('activeScope','TOP_N');await until('!!document.querySelector("[name=watchN]")');
+    for(const value of [0,51,1.5]){
+      await number('watchN',value);assert.equal(await evaluate('document.querySelector("[name=watchN]").checkValidity()'),false);
+    }
+    for(const value of [1,50]){
+      await number('watchN',value);assert.equal(await evaluate('document.querySelector("[name=watchN]").checkValidity()'),true);
+    }
+    await select('activeScope','ALL_ELIGIBLE');await select('activeScope','TOP_N');
+    await until('document.querySelector("[name=watchN]").value==="50"');
     await number('watchN',40);assert.equal(await evaluate('!!document.querySelector("[name=wsDistribution],[name=wsConnections]")'),false);
     assert.deepEqual((await evaluate(`[...document.querySelectorAll('.scanner-settings input,.scanner-settings select')].map(e=>e.name)`)).sort(),[...rootSections.scanner,'whitelist','blacklist'].sort());
     for(const [name,bad,good]of [['watchN',51,40],['topN',2001,250],['minQuoteVolume',4999999,12000000],['maxSpreadPct',0,.08],['scanMinutes',0,3.5]]){
@@ -96,15 +116,44 @@ test('Scanner groups align responsively and retain every field, validation and s
     for(const key of [...rootSections.scanner,'whitelist','blacklist'])assert.deepEqual(saved[key],expected[key],key+' saved');
     assert.deepEqual(saved.strategyPolicies,factory.strategyPolicies);
     await call('Page.enable');
-    const loaded=new Promise(resolve=>{const listener=b=>{const m=JSON.parse(b);if(m.method==='Page.loadEventFired'){socket.off('message',listener);resolve();}};socket.on('message',listener);});
-    await call('Page.reload');await loaded;await until('document.querySelector("[name=watchN]")?.value==="40"');
+    await reload();await until('document.querySelector("[name=watchN]")?.value==="40"');
     assert.equal(await evaluate('document.querySelector("[name=activeScope]").value'),'TOP_N');
     assert.equal(await evaluate('document.querySelector("[name=watchN]").value'),'40');
     for(const [name,value]of Object.entries({topN:'250',minQuoteVolume:'12000000',maxSpreadPct:'0,08',maxFundingAbs:'0,15',scanMinutes:'3,5',watchMinResidenceMinutes:'15',symbolCooldownMinutes:'25',opportunityTtlMinutes:'7',whitelist:'BTCUSDT, ETHUSDT',blacklist:'DOGEUSDT'}))assert.equal(await evaluate(`document.querySelector('[name="${name}"]').value`),value,name+' reloaded');
     await select('activeScope','ALL_ELIGIBLE');
+    await until('document.querySelector("[name=watchN]").value==="50"');
+    await responsive('all');
     await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent==='Guardar cambios').click()`);await until('document.body.textContent.includes("guardada")');
     assert.equal(writes.length,2);assert.equal(saved.activeScope,'ALL_ELIGIBLE');
-    assert.equal(saved.watchN,40);assert.equal(saved.topN,250);
+    assert.equal(saved.watchN,50);assert.equal(saved.topN,250);
+    assert.equal(writes.at(-1).policy.watchN,50,'payload funds the actual ALL_ELIGIBLE capacity');
+    await select('activeScope','TOP_N');await until('document.querySelector("[name=watchN]").value==="40"');
+    assert.equal(await evaluate('document.querySelector("[name=watchN]").readOnly'),false,'Top N survives saving ALL in this form session');
+    await select('activeScope','ALL_ELIGIBLE');
+    await reload();await until('document.querySelector("[name=activeScope]")?.value==="ALL_ELIGIBLE"&&document.querySelector("[name=watchN]").value==="50"');
+    assert.deepEqual(await evaluate('(()=>{const e=document.querySelector("[name=watchN]");return [e.readOnly,e.disabled];})()'),[true,true]);
+    await select('activeScope','TOP_N');await until('document.querySelector("[name=watchN]").value==="30"');
+    await number('watchN',10);await number('topN',20);await select('activeScope','ALL_ELIGIBLE');
+    await until('document.querySelector("[name=watchN]").value==="50"');
+    assert.equal(await evaluate('document.querySelector("[name=topN]").value'),'20','candidate configuration is not silently changed');
+    assert.equal(await evaluate('document.querySelector("[name=topN]").min'),'50');
+    await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent==='Guardar cambios').click()`);
+    await until('!!document.querySelector(".error-state")');assert.equal(writes.length,2,'existing backend relation is enforced before PUT');
+    await number('topN',250);await select('activeScope','TOP_N');
+    await until('document.querySelector("[name=watchN]").value==="10"');
+    await number('watchN',40);
+    await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent==='Guardar cambios').click()`);await until('document.body.textContent.includes("guardada")');
+    assert.equal(writes.length,3);assert.equal(saved.activeScope,'TOP_N');assert.equal(saved.watchN,40);
+    await reload();await until('document.querySelector("[name=watchN]")?.value==="40"');
+    assert.equal(await evaluate('document.querySelector("[name=activeScope]").value'),'TOP_N');
+    assert.equal(await evaluate('document.querySelector("[name=watchN]").disabled'),false);
+    saved={...saved,activeScope:'ALL_ELIGIBLE',watchN:17};revision++;
+    await reload();await until('document.querySelector("[name=activeScope]")?.value==="ALL_ELIGIBLE"&&document.querySelector("[name=watchN]").value==="50"');
+    assert.equal(writes.length,3,'loading legacy ALL does not persist implicitly');
+    await select('activeScope','TOP_N');await until('document.querySelector("[name=watchN]").value==="17"');
+    await select('activeScope','ALL_ELIGIBLE');
+    await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent==='Guardar cambios').click()`);await until('document.body.textContent.includes("guardada")');
+    assert.equal(writes.length,4);assert.equal(saved.watchN,50);assert.equal(saved.activeScope,'ALL_ELIGIBLE');
     assert.deepEqual(saved.strategyPolicies,factory.strategyPolicies);assert.deepEqual(errors,[]);
   }finally{
     if(call)await call('Browser.close').catch(()=>{});socket?.close();await server.close();
