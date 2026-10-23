@@ -25,7 +25,9 @@ class OperationalConsole {
   }
   check(){
     const engine=this.engine,now=this.now(),summary=require('./health-summary').healthSummary(engine,{leaseReady:!engine.databaseBlocked});
-    const active=new Map(summary.incidents.filter(i=>i.code!=='WATCH_COVERAGE_INCOMPLETE'&&i.code!=='RISK_UNCONFIRMED')
+    // Storage owns its alerts; a stalled monitor still needs supervision here.
+    const storageStale=engine.storageHealth?.snapshot?.().reason==='STORAGE_CHECK_STALE';
+    const active=new Map(summary.incidents.filter(i=>i.code!=='WATCH_COVERAGE_INCOMPLETE'&&i.code!=='RISK_UNCONFIRMED'&&(!i.code.startsWith('STORAGE_')||storageStale))
       .map(i=>[i.code,{...i,message:messages[i.code]||`Incidente operativo activo: ${i.code}.`}]));
     const globalLoss=active.has('MARKET_COVERAGE_LOST');
     for(const [symbol,incident] of globalLoss?[]:engine.market.incidents||[])active.set('symbol:'+symbol,{code:'SYMBOL_STALE',severity:'WARNING',symbol,

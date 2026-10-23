@@ -1,7 +1,5 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { QueryTypes } = require('sequelize');
-const GiB = 1024 ** 3;
 async function windowsVolume(directory) {
   if (process.platform !== 'win32') throw Error('STORAGE_VOLUME_UNAVAILABLE');
   const { promisify } = require('node:util'), { execFile } = require('node:child_process');
@@ -16,41 +14,55 @@ async function windowsVolume(directory) {
   return volume;
 }
 class StorageHealth {
-  constructor({ statfs = fs.statfs, now = Date.now, logger, intervalMs = 30000,
-    warningBytes = 20 * GiB, criticalBytes = 5 * GiB, resolveVolume = windowsVolume } = {}) {
-    Object.assign(this, { statfs, now, logger, intervalMs, warningBytes, criticalBytes, resolveVolume });
+  constructor({ statfs = fs.statfs, now = Date.now, logger, intervalMs = 300000,
+    resolveVolume = windowsVolume } = {}) {
+    Object.assign(this, { statfs, now, logger, intervalMs, resolveVolume });
     this.state = { state: 'UNKNOWN', blockNewEntries: true, reason: 'STORAGE_NOT_CHECKED' };
-    this.history = []; this.notified = new Map();
+    this.capacityAlert = null; this.recoveryReported = false; this.readFailure = false;
   }
-  async initialize(sequelize, config) {
-    try {
-      if (config.storagePath) this.path = path.resolve(config.storagePath);
-      else {
-        if (!['localhost', '127.0.0.1', '::1'].includes(config.host)) throw Error('REMOTE_DB_STORAGE_PATH_REQUIRED');
-        const rows = await sequelize.query('SELECT @@datadir AS datadir', { type: QueryTypes.SELECT });
-        this.path = path.resolve(rows[0].datadir);
-      }
-      await this.check(true);
-    } catch (error) { this.publish({ state: 'UNKNOWN', blockNewEntries: true, reason: error.code || error.message }); }
-    this.timer = setInterval(() => { void this.check(true); }, this.intervalMs);
+  async initialize(config = {}) {
+    this.path = path.resolve(config.storagePath || path.join(__dirname, '../..'));
+    this.stopped = false;
+    await this.check();
+    this.schedule();
+  }
+  schedule() {
+    if (this.stopped) return;
+    const elapsed = this.now() - Date.parse(this.state.checkedAt);
+    this.timer = setTimeout(() => { void this.check().finally(() => this.schedule()); }, Math.max(1, this.intervalMs - elapsed));
     this.timer.unref?.();
   }
   publish(next) {
     this.state = { ...next, path: this.path || null, volumePath: this.volumePath || null, checkedAt: new Date(this.now()).toISOString(),
       protectionRequiresBackendAndDatabase: true };
-    // No DB events. Bound each alert class even if free space fluctuates.
-    if (next.state !== 'OK' && this.now() - (this.notified.get(next.state) ?? -Infinity) >= 600000) {
-      this.notified.set(next.state, this.now());
-      const drive = /^[a-z]:/i.exec(this.path || '')?.[0];
-      const volume = drive ? `volumen ${drive} completo` : 'volumen completo que aloja MySQL';
-      this.logger?.warn?.({ type: 'MYSQL_STORAGE_HEALTH', ...this.state }, next.reason === 'VOLUME_GROWTH_HIGH'
-        ? `Crecimiento elevado de ocupación del ${volume}. No atribuye el crecimiento a MySQL.`
-        : 'El volumen que aloja MySQL requiere atención; la medición incluye todos los procesos del volumen.');
+    // Only transitions are logged: no database events or per-measurement writes.
+    if (next.state === 'UNKNOWN') {
+      if (!this.readFailure) this.logger?.warn?.({ type: 'STORAGE_MONITOR_ERROR', code: next.reason, operational: true },
+        'No se pudo consultar el espacio libre; almacenamiento sin verificar.');
+      this.readFailure = true;
+      return;
+    }
+    if (this.readFailure) this.logger?.info?.({ type: 'STORAGE_MONITOR_RECOVERED', operational: true, recovered: true },
+      'Consulta de espacio libre recuperada.');
+    this.readFailure = false;
+    if (next.state === 'OK') {
+      if (this.capacityAlert && !this.recoveryReported) {
+        this.logger?.info?.({ type: 'STORAGE_RECOVERED', operational: true, recovered: true }, 'Espacio libre recuperado.');
+        this.recoveryReported = true;
+      }
+      // Notification hysteresis only; health and admission use the exact 10%/5% thresholds.
+      if (next.freeBytes > next.totalBytes * 0.11) { this.capacityAlert = null; this.recoveryReported = false; }
+    } else if (!this.capacityAlert || next.state === 'CRITICAL' && this.capacityAlert !== 'CRITICAL') {
+      this.capacityAlert = next.state; this.recoveryReported = false;
+      const level = next.state === 'CRITICAL' ? 'error' : 'warn';
+      this.logger?.[level]?.({ type: 'STORAGE_' + next.state, operational: true },
+        `Espacio libre ${next.state === 'CRITICAL' ? 'crítico' : 'bajo'}: ${(100 * next.freeBytes / next.totalBytes).toFixed(1)}%.`);
     }
   }
-  async check(force = false) {
+  async check() {
     if (this.job) return this.job;
-    if (!force && this.state.checkedAt && this.now() - Date.parse(this.state.checkedAt) < this.intervalMs) return this.snapshot();
+    // Legacy callers may pass true; they must still share the five-minute cache.
+    if (this.state.checkedAt && this.now() - Date.parse(this.state.checkedAt) < this.intervalMs) return this.snapshot();
     this.job = (async () => {
       try {
         if (!this.path) throw Error('MYSQL_STORAGE_PATH_UNKNOWN');
@@ -63,17 +75,12 @@ class StorageHealth {
           stat = await this.statfs(this.volumePath);
         }
         const total = Number(stat.blocks) * Number(stat.bsize), free = Number(stat.bavail) * Number(stat.bsize);
-        if (!(total > 0) || !Number.isFinite(free) || free < 0) throw Error('STORAGE_MEASUREMENT_INVALID');
-        const now = this.now(), warning = Math.max(this.warningBytes, total * 0.1), critical = Math.max(this.criticalBytes, total * 0.05);
-        this.history.push({ at: now, free });
-        this.history = this.history.filter(point => now - point.at <= 600000);
-        const first = this.history[0], elapsed = now - first.at;
-        const growthBytesPerHour = elapsed >= 60000 ? Math.max(0, (first.free - free) * 3600000 / elapsed) : 0;
-        const fastGrowth = growthBytesPerHour >= GiB;
-        const state = free <= critical ? 'CRITICAL' : free <= warning || fastGrowth ? 'WARNING' : 'OK';
+        if (!(total > 0) || !Number.isFinite(total) || !Number.isFinite(free) || free < 0 || free > total) throw Error('STORAGE_MEASUREMENT_INVALID');
+        const warning = total * 0.1, critical = total * 0.05;
+        const state = free <= critical ? 'CRITICAL' : free <= warning ? 'WARNING' : 'OK';
         this.publish({ state, freeBytes: free, totalBytes: total, warningBytes: warning, criticalBytes: critical,
-          growthBytesPerHour, fastGrowth, growthScope: 'WHOLE_VOLUME', blockNewEntries: state === 'CRITICAL',
-          reason: state === 'CRITICAL' ? 'MYSQL_STORAGE_CRITICAL' : fastGrowth ? 'VOLUME_GROWTH_HIGH' : state === 'WARNING' ? 'MYSQL_STORAGE_LOW' : null });
+          blockNewEntries: state === 'CRITICAL',
+          reason: state === 'CRITICAL' ? 'MYSQL_STORAGE_CRITICAL' : state === 'WARNING' ? 'MYSQL_STORAGE_LOW' : null });
       } catch (error) { this.publish({ state: 'UNKNOWN', blockNewEntries: true, reason: error.code || error.message }); }
       return this.snapshot();
     })();
@@ -83,6 +90,6 @@ class StorageHealth {
     const stale = !this.state.checkedAt || this.now() - Date.parse(this.state.checkedAt) > this.intervalMs * 2;
     return stale ? { ...this.state, state: 'UNKNOWN', blockNewEntries: true, reason: 'STORAGE_CHECK_STALE' } : { ...this.state };
   }
-  stop() { clearInterval(this.timer); }
+  stop() { this.stopped = true; clearTimeout(this.timer); }
 }
 module.exports = { StorageHealth, windowsVolume };

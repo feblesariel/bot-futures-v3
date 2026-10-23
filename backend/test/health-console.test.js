@@ -26,6 +26,23 @@ test('summary is bounded, read only and separates current protection, Risk and d
   assert.equal(healthSummary(e,{leaseReady:false}).db,'ERROR');assert.equal(healthSummary(e,{leaseReady:false}).engine,'DEGRADED');
   p.status='CLOSED';assert.equal(healthSummary(e).positions.open,0);
 });
+test('storage stays a compact active incident in health and does not duplicate monitor console alerts',()=>{
+  const e=fixture(),Console=service('operational-console');let now=100000,state='OK';const logs=[];
+  e.storageHealth.snapshot=()=>({state,freeBytes:123,totalBytes:456});
+  e.logger=Object.fromEntries(['info','warn','error'].map(level=>[level,(...args)=>logs.push(args)]));
+  const monitor=new Console(e,{now:()=>now});
+  for(const expected of ['OK','WARNING','CRITICAL','WARNING','UNKNOWN','OK']){
+    state=expected;const health=healthSummary(e);monitor.check();now+=300001;monitor.check();
+    const incidents=health.incidents.filter(i=>i.code.startsWith('STORAGE_'));
+    assert.deepEqual(incidents,state==='OK'?[]:[{code:'STORAGE_'+state,severity:state==='CRITICAL'?'CRITICAL':'WARNING'}]);
+    assert.equal(health.storage,undefined);
+  }
+  assert.equal(logs.length,0);
+  e.storageHealth.snapshot=()=>({state:'UNKNOWN',reason:'STORAGE_CHECK_STALE'});
+  monitor.check();now+=30001;monitor.check();monitor.check();assert.equal(logs.length,1);
+  e.storageHealth.snapshot=()=>({state:'OK'});monitor.check();assert.equal(logs.length,2);
+});
+
 test('console prints no Telegram successes or large metadata and deduplicates warnings; DEBUG retains detail',async()=>{
   const {compactConsoleStream}=service('operational-logging');let output='',now=0;
   const stream=compactConsoleStream({write:text=>{output+=text;}},{now:()=>now,debug:false});

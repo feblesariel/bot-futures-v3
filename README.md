@@ -170,6 +170,15 @@ y outbox. El esquema está en `backend/src/models` y
 El lease evita dos motores simultáneos; fallas de persistencia u ownership
 bloquean entradas hasta confirmar la recuperación.
 
+El almacenamiento se comprueba al arrancar y cada cinco minutos, sin consultar
+MySQL ni guardar muestras: WARNING con espacio libre ≤10% y CRITICAL con ≤5%.
+Se mide el volumen del backend o el de `MYSQL_STORAGE_PATH`, si está definido
+(configurarlo si los datos viven en otro volumen local). No calcula tendencias.
+Los estados se recuperan al superar su umbral; los avisos se rearman por encima
+del 11% para evitar mensajes repetidos cerca del límite. Un fallo de lectura se
+informa como almacenamiento sin verificar. El resumen `/health` conserva sólo el
+incidente activo; el detalle existente muestra la última medición.
+
 ## 9. Comandos de mantenimiento y verificación
 
 Telegram notifica inicio, detención, aperturas, parciales, BE confirmado, cierres

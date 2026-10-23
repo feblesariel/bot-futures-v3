@@ -85,7 +85,7 @@ async function main() {
     telegram = new Telegram(events);
   engine = new Engine(binance, events, telegram, logger);
   engine.storageHealth = new (require('./services/storage-health').StorageHealth)({ logger });
-  await engine.storageHealth.initialize(db.sequelize, { ...cfg.db, storagePath: process.env.MYSQL_STORAGE_PATH });
+  await engine.storageHealth.initialize({ storagePath: process.env.MYSQL_STORAGE_PATH });
   try {
     await engine.initialize();
   } catch (error) { engine.storageHealth.stop(); await lock.stop(); throw error; }
