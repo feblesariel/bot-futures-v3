@@ -33,7 +33,8 @@ for(const side of ['LONG','SHORT'])test(`${side}: an obstacle before the partial
   const o=op(side),before=structuredClone(o),sign=side==='LONG'?1:-1;
   o.exitTargetConstraint={price:100+sign*1.19,knownAt:at-1,observedAt:at};
   const result=fees.economicViability(o,legacyPolicy(),{quantity:10,fillPrice:100,exchange,now:at});
-  assert.equal(result.accepted,false);assert.equal(result.reason,'ECONOMIC_EXIT_PLAN_INVALID');
+  assert.equal(result.accepted,false);assert.equal(result.reason,'ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL');
+  assert.equal(result.evidence.rejectionCause,'TARGET_AT_OR_BEFORE_REQUIRED_PARTIAL');assert.ok(result.evidence.targetMinusPartial<0);
   assert.equal(o.stopPrice,before.stopPrice);assert.equal(o.referenceTarget,before.referenceTarget);
   assert.ok(Number.isNaN(orders.initialTarget(100,o.stopPrice,side,policy(),'MEAN_REVERSION',exchange,o.referenceTarget,{price:101,knownAt:at+1,observedAt:at})));
 });

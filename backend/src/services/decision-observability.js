@@ -50,7 +50,7 @@ function grossRrRejection(op, input, stage) {
   }));
 }
 function netEconomicsRejection(op, evidence, reason, stage = 'ENTRY_ADMISSION') {
-  if (!evidence || !['NET_RISK_REWARD_INSUFFICIENT', 'REJECTED_LOW_RR'].includes(reason)) return null;
+  if (!evidence || !(/^ECONOMIC_/.test(reason) || ['NET_RISK_REWARD_INSUFFICIENT', 'REJECTED_LOW_RR'].includes(reason))) return null;
   return JSON.parse(JSON.stringify({
     stage, reason, observedAt: new Date(evidence.at).toISOString(), opportunityId: op.dbId ?? null,
     signalId: op.id, strategy: op.strategy, symbol: op.symbol, direction: op.direction,
@@ -58,6 +58,8 @@ function netEconomicsRejection(op, evidence, reason, stage = 'ENTRY_ADMISSION') 
     entryReferenceAtRejection: evidence.entryReference, projectedFillAtRejection: evidence.projectedFill,
     stopPriceAtRejection: op.stopPrice ?? op.invalidationPrice, targetPriceAtRejection: evidence.targetPrice,
     quantity: evidence.quantity, initialRiskUsd: evidence.initialRiskUsd,
+    rejectionCause: evidence.rejectionCause, plannedTarget: evidence.plannedTarget,
+    partialPriceAtRejection: evidence.partialPrice??evidence.exitPlan?.partialPrice, targetMinusPartial: evidence.targetMinusPartial,
     expectedEntryFeeUsd: evidence.expectedEntryFeeUsd, expectedExitFeeUsd: evidence.expectedExitFeeUsd,
     expectedEntrySlippageUsd: evidence.expectedEntrySlippageUsd, exitSlippageReserve: evidence.exitSlippageReserve,
     economics: evidence,

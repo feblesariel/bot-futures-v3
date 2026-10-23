@@ -34,11 +34,11 @@ function protectiveOrders(row,orders,position){
 // Resolve the agreed R target once at the initial fill; never after a partial.
 function initialTarget(entry,stop,direction,policy,strategy,exchange={},fallback,constraint){
   if(policy?.strategyModel===require('./scalping').MODEL){
-    const q=direction==='LONG'?1:-1,tick=Number(exchange.tick||exchange.filters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize),target=Number(fallback);
+    const q=direction==='LONG'?1:-1,tick=exchange.tick||exchange.filters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize,target=Number(fallback);
     if(!Number.isFinite(target)||(entry-stop)*q<=0||(target-entry)*q<=0||!constraint||!(constraint.knownAt<=constraint.observedAt)||(target-constraint.price)*q>1e-10)return NaN;
-    if(!tick)return target;
+    if(!Number(tick))return target;
     const floor=Number(require('./binance').quantize(target,tick,'floor'));
-    return q>0||floor>=target?floor:Number(require('./binance').quantize(floor+tick,tick,'round'));
+    return q>0||floor>=target?floor:Number(require('./binance').quantize(floor+Number(tick),tick,'round'));
   }
   if(policy?.strategyRevision!==require('./live-fees').REVISION)return Number(fallback);
   const sign=direction==='LONG'?1:-1,risk=(Number(entry)-Number(stop))*sign;

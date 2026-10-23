@@ -36,6 +36,11 @@ Object.assign(resultNames, {
   PULLBACK_STRUCTURE_AMBIGUOUS: 'La estructura de 15m es contradictoria',
   NET_RISK_REWARD_INSUFFICIENT: 'Beneficio neto insuficiente después de costos',
   ECONOMIC_COST_EVIDENCE_INVALID: 'No se pudieron validar los costos de entrada',
+  ECONOMIC_TARGET_ALREADY_REACHED: 'El precio de entrada alcanzó o atravesó el objetivo',
+  ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL: 'El objetivo final no supera el parcial requerido',
+  ECONOMIC_EXIT_PLAN_INVALID: 'Plan de salidas inválido',
+  ECONOMIC_GEOMETRY_INVALID: 'Geometría económica inválida',
+  ECONOMIC_PARTIAL_QUANTITY_INVALID: 'Cantidad parcial o remanente fuera de los límites del contrato',
   REJECTED_ENTRY_GUARD: 'Entrada no autorizada',
   REJECTED_ENTRY_NO_FILL: 'Orden sin ejecución',
   REJECTED_PRE_ORDER_RISK: 'Plan de riesgo invalidado',
@@ -122,8 +127,10 @@ function checklist(op, timeline) {
   }
   const terminalKey = { REJECTED_LOW_SCORE: 'score', REJECTED_SETUP_NO_LONGER_VALID: 'revalidation', REJECTED_SPREAD: 'spread', REJECTED_FUNDING: 'funding', REJECTED_STALE: 'freshness', COOLDOWN: 'cooldown' }[op.status];
   if (terminalKey) failed.set(terminalKey, terminalReason(op) || resultNames[op.status]);
+  const economicFailure=/^(?:ECONOMIC_|NET_RISK_REWARD_INSUFFICIENT$|REJECTED_LOW_RR$)/.test(op.status);
+  if(!isActiveOpportunity(op)&&economicFailure)failed.set('economics',terminalReason(op)||resultNames[op.status]);
   if (isActiveOpportunity(op) && op.decisionHistory?.lastEvaluation?.code === 'SCORE_BELOW_THRESHOLD' && observedScore(op) < number(evaluationPolicy(op)?.minScore)) failed.set('score', 'Score insuficiente; la oportunidad continúa en evaluación.');
-  if (!isActiveOpportunity(op) && op.portfolio?.plan?.accepted === false) failed.set('risk', op.portfolio.plan.detail || op.portfolio.plan.reason);
+  if (!isActiveOpportunity(op) && !economicFailure && op.portfolio?.plan?.accepted === false) failed.set('risk', op.portfolio.plan.detail || op.portfolio.plan.reason);
   const riskKey = { REJECTED_INSUFFICIENT_CAPITAL: 'capital', REJECTED_CORRELATION: 'correlation', REJECTED_MAX_POSITIONS: 'maxPositions' }[op.status];
   if (riskKey) failed.set(riskKey, terminalReason(op) || resultNames[op.status]);
   if (op.status === 'INVALIDATED' && op.decisionHistory?.terminal?.code === 'INVALIDATED') failed.set('revalidation', terminalReason(op));

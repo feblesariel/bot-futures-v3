@@ -424,7 +424,28 @@ class BinanceService{
   async validate(symbol,qty,price){const f=await this.exchange(symbol),q=Number(qty),p=Number(price),step=Number(f.step);if(!Number.isFinite(q)||!Number.isFinite(p)||q<=0||p<=0||q<f.minQty||q>f.maxQty||q*p<f.minNotional||Math.abs(q/step-Math.round(q/step))>1e-7)throw fail('Tamaño fuera de los filtros Binance de cantidad o nocional.','EXCHANGE_FILTER',400);}
   async test(){const [account,mode]=await Promise.all([this.account(),this.positionMode()]);return {ok:true,positionMode:truth(mode.dualSidePosition)?'HEDGE':'ONE_WAY',assets:(account.assets||[]).filter(x=>Number(x.walletBalance)!==0)};}
 }
-function quantize(value,step,direction){if(!Number.isFinite(Number(value))||Number(value)<=0||!Number.isFinite(Number(step))||Number(step)<=0||!['floor','round'].includes(direction))throw fail('Precio o cantidad inválido para cuantización.','EXCHANGE_FILTER',400);const decimals=(String(step).split('.')[1]||'').replace(/0+$/,'').length;const units=Math[direction](Number(value)/Number(step)+(direction==='floor'?1e-9:0));return (units*Number(step)).toFixed(decimals);}
+function quantize(value,step,direction){
+  const invalid=()=>fail('Precio o cantidad inválido para cuantización.','EXCHANGE_FILTER',400);
+  if(!Number.isFinite(Number(value))||Number(value)<=0||!Number.isFinite(Number(step))||Number(step)<=0||!['floor','round'].includes(direction))throw invalid();
+  // Binance supplies decimal strings. Keep their digits; Number inputs may
+  // arrive as scientific notation. Integer lot arithmetic avoids binary
+  // rounding and never rounds a floor upwards to compensate for a tolerance.
+  const decimal=input=>{
+    const text=String(input).trim(),match=text.match(/^\+?(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?$/i);
+    if(!match)throw invalid();
+    const fraction=match[2]||match[3]||'';
+    let digits=BigInt((match[1]||'0')+fraction),scale=fraction.length-Number(match[4]||0);
+    if(scale<0){digits*=10n**BigInt(-scale);scale=0;}
+    while(scale>0&&digits%10n===0n){digits/=10n;scale--;}
+    return {digits,scale};
+  };
+  const price=decimal(value),lot=decimal(step),scale=Math.max(price.scale,lot.scale);
+  const numerator=price.digits*10n**BigInt(scale-price.scale),denominator=lot.digits*10n**BigInt(scale-lot.scale);
+  let units=numerator/denominator;
+  if(direction==='round'&&2n*(numerator%denominator)>=denominator)units++;
+  const digits=String(units*lot.digits).padStart(lot.scale+1,'0');
+  return lot.scale?digits.slice(0,-lot.scale)+'.'+digits.slice(-lot.scale):digits;
+}
 function assessDepth(book,{direction,quantity,referencePrice,maxSpreadPct,staleMs,now=Date.now(),allowResize=false}){
   let capacity={requestedQuantity:Number(quantity)};
   const reject=detail=>({accepted:false,reason:'REJECTED_EXECUTION_LIQUIDITY',detail,...capacity});
