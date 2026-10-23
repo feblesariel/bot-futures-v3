@@ -154,7 +154,7 @@ function appendStatus(history = {}, status, at, extra = {}) {
   return { ...history, items };
 }
 function policyEvidence(policy, strategy) {
-  const keys = ['strategyModel','strategyRevision','marginReservePct','positionMarginTargetPct','minScore','minRiskReward','liveFeeEstimatePct','paperFeePct', 'opportunityTtlMinutes', 'maxSpreadPct', 'maxFundingAbs', 'symbolCooldownMinutes', 'maxOpenPositions', 'maxRiskPerTradePct', 'maxTotalOpenRiskPct', 'maxDirectionalRiskPct', 'maxStrategyRiskPct', 'maxCorrelatedRiskPct', 'correlationThreshold', 'minimumEffectiveRiskFraction', 'maxLeverage'];
+  const keys = ['strategyModel','strategyRevision','minScore','minRiskReward','liveFeeEstimatePct','paperFeePct', 'opportunityTtlMinutes', 'maxSpreadPct', 'maxFundingAbs', 'symbolCooldownMinutes', 'maxOpenPositions', 'maxRiskPerTradePct', 'maxTotalOpenRiskPct', 'maxDirectionalRiskPct', 'maxStrategyRiskPct', 'maxCorrelatedRiskPct', 'correlationThreshold', 'minimumEffectiveRiskFraction', 'maxLeverage'];
   return { ...Object.fromEntries(keys.filter(key => policy[key] !== undefined).map(key => [key, policy[key]])), minScore:require('./policy').strategyMinScore(policy,strategy), globalMinScore:policy.minScore,policyFingerprint:policy.policyFingerprint,scoreWeights:policy.scoreWeights,strategy: { ...(policy.strategyPolicies?.[strategy] || {}) } };
 }
 module.exports = { ACTIVE_OPPORTUNITY_STATUSES, isActiveOpportunity, subscriptionSymbols, activeOpportunityWhere, appendLifecycle, appendStatus, policyEvidence, identity, isTerminal, episodeStructure, canonicalStructure, episodeKey, permitsNewEpisode, sameEpisodeStructure, transientReset, transientRejection, episodeResetReason,localTransient };

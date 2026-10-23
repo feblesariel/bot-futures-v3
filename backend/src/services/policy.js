@@ -46,7 +46,8 @@ const defaults={
   "useRelativeAtr": true,
   "learningConfidenceAware": true
 };
-defaults.strategyModel=scalp.MODEL;defaults.marginReservePct=20;defaults.positionMarginTargetPct=30;
+defaults.strategyModel=scalp.MODEL;
+const retiredMarginFields=['marginReservePct','positionMarginTargetPct'];
 defaults.strategyRevision=require('./live-fees').REVISION;
 defaults.strategyPolicies=strategyDefaults;defaults.exitRules=strategyDefaults;defaults.scoreWeights=SCORE_WEIGHTS;
 const strategyMinScore=(policy,strategy)=>Number(policy.strategyPolicies?.[strategy]?.minScore??policy.minScore);
@@ -55,6 +56,7 @@ function mergePolicy(policy={}){
   // A read never upgrades persisted policy. Missing/unknown audit markers
   // remain obsolete; only factoryPolicy or an explicit stopped update stamps it.
   const merged={...defaults,...policy,strategyModel:policy.strategyModel,strategyRevision:policy.strategyRevision,scoreWeights:SCORE_WEIGHTS,strategyPolicies:{}};
+  for(const key of retiredMarginFields)delete merged[key];
   for(const [name,value] of Object.entries(strategyDefaults)){
     const saved=policy.strategyPolicies?.[name]||policy.exitRules?.[name]||{};
     merged.strategyPolicies[name]=Object.fromEntries(Object.entries(value).map(([key,defaultValue])=>[key,key==='setupTimeframe'?saved[key]:Object.hasOwn(saved,key)?saved[key]:defaultValue]));
@@ -66,4 +68,4 @@ function mergePolicy(policy={}){
   merged.exitRules=merged.strategyPolicies;merged.algorithmContract=require('./algorithm-contract');merged.policyFingerprint=policyFingerprint(merged);return merged;
 }
 function factoryPolicy(){return mergePolicy({...structuredClone(defaults),...require('./risk-profiles').presets[defaults.riskProfile],reinvestmentMode:defaults.autoCompound?'AUTOMATIC':'OFF'});}
-module.exports={defaults,strategyDefaults,mergePolicy,factoryPolicy,SCORE_WEIGHTS,strategyMinScore,policyFingerprint};
+module.exports={defaults,strategyDefaults,mergePolicy,factoryPolicy,SCORE_WEIGHTS,strategyMinScore,policyFingerprint,retiredMarginFields};

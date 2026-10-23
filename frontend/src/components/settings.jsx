@@ -511,14 +511,6 @@ export function FuturesSettings({ connections }) {
         description="Activá las estrategias y revisá sus parámetros."
         className="strategy-settings-card"
       >
-        <section className="strategy-margin" aria-labelledby="strategy-margin-title">
-          <h3 id="strategy-margin-title">Gestión del margen</h3>
-          <p className="strategy-margin-intro">Estos porcentajes distribuyen el margen; no fijan el riesgo de pérdida ni obligan a consumir capital.</p>
-          <div className="form-grid">{[
-            ['marginReservePct','Reserva libre prudencial',15,30,'Margen que se preserva para próximas oportunidades. En el último slot se libera la reserva futura, manteniendo un colchón operativo para costos.'],
-            ['positionMarginTargetPct','Objetivo de margen por posición',20,35,'Asignación normal de margen. El último slot puede superarla si Risk, profundidad y capacidad real de la cuenta lo permiten. No obliga a consumir margen.'],
-          ].map(([key,label,min,max,description])=><PolicyField key={key} name={key} value={draft[key]} set={v=>set(key,v)} defaults={c.factoryPolicy[key]} meta={{label,description,unit:'%'}} limits={{min,max}} disabled={disabled}/>)}</div>
-        </section>
         <div className="strategy-list">
           {Object.entries(draft.strategyPolicies).map(([name, policy]) => (
             <AdvancedSection

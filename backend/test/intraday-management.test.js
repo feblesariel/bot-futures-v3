@@ -50,12 +50,12 @@ for(const side of ['LONG','SHORT'])test(`${side}: target uses actual fill and ec
   const old={...p,strategyRevision:'SEPTEMBER_RULES_C54C5D7'};
   assert.equal(orders.initialTarget(fill,op.stopPrice,side,old,op.strategy,exchange,op.referenceTarget),op.referenceTarget);
 });
-for(const count of [0,1,2,3])test(`dynamic margin slot ${count+1}: reserves only future capacity`,()=>{
-  const a=scalp.marginAllocation(policy(),port(count));
-  assert.equal(a.lastSlot,count===3);assert.equal(a.slotsAfterEntry,3-count);
-  if(count<3){assert.equal(a.reserveFraction,.2);assert.equal(a.targetFraction,.3);assert.ok(a.budget<=90);}
-  else{assert.ok(a.reserveFraction>0&&a.reserveFraction<.2);assert.equal(a.targetFraction,1);assert.ok(a.budget>90);assert.ok(a.budget<port(3).freeCapital);}
-  assert.equal(scalp.marginBudget(policy(),{...port(count),freeCapital:0}),0);
+for(const count of [0,1,2,3])test(`automatic margin with ${count} prior positions: uses available capacity without a slot quota`,()=>{
+  const a=service('automatic-margin').allocate(opportunity(),policy(),port(count),[],exchange,{quantity:1.4});
+  assert.equal(a.accepted,true);assert.equal(a.quantity,1.4);
+  assert.equal(a.budget,port(count).freeCapital);
+  assert.ok(a.projectedMargin+a.technicalBuffer<=a.budget);
+  assert.equal(service('automatic-margin').allocate(opportunity(),policy(),{...port(count),freeCapital:0},[],exchange,{quantity:1.4}).accepted,false);
 });
 test('last slot still rejects concentration, max positions and insufficient depth',()=>{
   const p=policy(),op=opportunity(),r=new PortfolioRiskEngine();
@@ -68,7 +68,7 @@ for(const mode of ['PAPER','LIVE'])test(`${mode}: last-slot allocation is consis
   const p=policy(),op=opportunity(),r=new PortfolioRiskEngine();
   const positions=Array.from({length:3},(_,i)=>({id:i+1,symbol:'X'+i,managedByBot:true,status:'OPEN_PROTECTED',side:i%2?'SHORT':'LONG',strategy:i?'BREAKOUT':'MEAN_REVERSION',plannedRiskUsd:.05,margin:60}));
   const before=r.plan(op,p,port(3),positions,new Map(),{...exchange,mode});assert.equal(before.accepted,true,before.reason);
-  assert.equal(before.sizing.marginAllocation.lastSlot,true);
+  assert.equal(before.sizing.marginAllocation.model,service('automatic-margin').MODEL);
   const after=r.prepareAdmissionPlan(op,before,p,port(3),positions,new Map(),{...exchange,mode});
   assert.equal(after.accepted,true,JSON.stringify(after));assert.ok(after.quantity<=before.quantity);assert.ok(after.margin<port(3).freeCapital);
 });
@@ -83,7 +83,7 @@ test('explicit adoption restores entry defaults and preserves custom goals and a
  const old=policy();old.strategyModel='DYNAMIC_INTRADAY_V1';old.algorithmContract={entryPlanConstruction:'LOCAL_5M_EXPERIMENT'};old.strategyRevision='SEPTEMBER_RULES_C54C5D7';old.strategyPolicies.TREND_PULLBACK.pullbackAtr=.95;
  Object.assign(old.strategyPolicies.TREND_PULLBACK,{targetR:2.2,partialAtR:1.5,breakEvenAtR:1.5});const saved=structuredClone(old),next=service('strategy-policy-update').updatedPolicy(old);
  assert.deepEqual(old,saved);assert.equal(next.strategyPolicies.TREND_PULLBACK.pullbackAtr,1.1);assert.equal(next.strategyPolicies.TREND_PULLBACK.targetR,2.2);assert.equal(next.maxRiskPerTradePct,old.maxRiskPerTradePct);
- assert.equal(fees.criterion(old,'TREND_PULLBACK').kind,'SEPTEMBER_GEOMETRIC_COST_AWARE');assert.equal(scalp.marginAllocation(old,port(3)).targetFraction,.3);
+ assert.equal(fees.criterion(old,'TREND_PULLBACK').kind,'SEPTEMBER_GEOMETRIC_COST_AWARE');assert.equal(next.marginReservePct,undefined);assert.equal(next.positionMarginTargetPct,undefined);
 });
 for(const side of ['LONG','SHORT'])test(`${side}: clock survives restart/partial and BE requires confirmed fill`,()=>{
   const manager=new Exit({},{}),p=policy(),rules=p.strategyPolicies.BREAKOUT,now=Date.now(),sign=side==='LONG'?1:-1;

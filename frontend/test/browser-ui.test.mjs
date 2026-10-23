@@ -1131,7 +1131,6 @@ test(
       await evaluate('document.querySelectorAll("details").forEach(e=>e.open=true)');
       const expectedSettings=[...['allocatedCapital',...Object.entries(settingsSchema.rootSections).filter(([key])=>key!=='live').flatMap(([,keys])=>keys)].filter(key=>!['regimeMinSeparationAtr','regimeMinEfficiency','regimeMinTimeframeEfficiency'].includes(key)).map(key=>({path:key,value:p[key],meta:settingsSchema.futuresFields[key]}))];
       for(const key of ['regimeMinSeparationAtr','regimeMinEfficiency','regimeMinTimeframeEfficiency'])assert.equal(await evaluate('document.querySelector("[name='+key+']")===null'),true,key+' is legacy-only, never an ineffective local control');
-      for(const key of ['marginReservePct','positionMarginTargetPct'])expectedSettings.push({path:key,value:p[key],meta:{scale:1}});
       for(const [name,policy] of Object.entries(p.strategyPolicies))expectedSettings.push(...settingsSchema.strategyEntries(name,policy).map(([key,value])=>({path:`strategyPolicies.${name}.${key}`,value,meta:settingsSchema.strategyField(key,value,name)})));
       const actualSettings=await evaluate('[...document.querySelectorAll("input[name],select[name]")].map(e=>({name:e.name,value:e.type==="checkbox"?e.checked:e.value,disabled:e.disabled}))');
       for(const {path,value,meta} of expectedSettings){

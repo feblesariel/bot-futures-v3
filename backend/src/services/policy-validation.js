@@ -51,7 +51,6 @@ function policyIssues(policy, { allowUnallocatedCapital = false } = {}) {
   if (!['ALL_ELIGIBLE','TOP_N'].includes(scanner.activeScope)) issue('activeScope','Seleccione TODOS LOS ELEGIBLES o TOP N.');
   if(typeof policy.learningConfidenceAware!=='boolean')issue('learningConfidenceAware','Debe ser booleano.');
   if(!require('./strategy-policy-update').readiness(policy).ready)issue('strategyModel','La configuración estratégica requiere actualización explícita con STOP.');
-  for(const [field,min,max]of [['marginReservePct',15,30],['positionMarginTargetPct',20,35]])if(typeof policy[field]!=='number'||!Number.isFinite(policy[field])||policy[field]<min||policy[field]>max)issue(field,'Reserva/concentración prudencial inválida.');
   for(const [name,defaults]of Object.entries(require('./policy').strategyDefaults)){
     const c=policy.strategyPolicies?.[name];if(!c){issue(name,'Falta configuración estratégica.');continue;}
     for(const [key,value]of Object.entries(defaults))if(typeof c[key]!==typeof value||typeof value==='number'&&!Number.isFinite(c[key]))issue(name+'.'+key,'Tipo o valor estratégico inválido.');

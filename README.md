@@ -170,9 +170,16 @@ El capital autorizado limita la operativa. Los perfiles Conservador, Moderado y
 Agresivo establecen presupuestos por operación, exposición total, dirección,
 estrategia, correlación y símbolo, además de límites diarios, semanales y drawdown.
 
-El sizing considera distancia al stop, costos, liquidez ejecutable, filtros Binance,
-apalancamiento permitido y margen disponible. La reserva y concentración se ajustan
-al número de posiciones; el último cupo conserva un colchón de costos operativos.
+El sizing calcula la cantidad desde el riesgo autorizado y la distancia al stop,
+conservando score, ajustes de riesgo, liquidez ejecutable y filtros Binance.
+No aplica reserva porcentual ni objetivo de margen por posición. Descuenta del
+capital realmente disponible los costos de salida de las posiciones abiertas y
+financia cada entrada con el menor apalancamiento entero permitido que cubra su
+margen, comisión de entrada, pérdida adversa al fill y costos estimados de salida
+y funding conocido a débito. Si no alcanza, reduce la cantidad o rechaza la entrada
+respetando el riesgo efectivo mínimo y la seguridad de liquidación existentes.
+Los campos antiguos se descartan al normalizar la política en memoria y al guardar
+normalmente; esta compatibilidad no requiere migraciones ni modifica snapshots.
 El beneficio flotante no aumenta por sí solo el capital autorizado ni el presupuesto.
 Los límites efectivos y el máximo de posiciones se consultan en Configuración.
 

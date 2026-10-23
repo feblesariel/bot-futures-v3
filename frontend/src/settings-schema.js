@@ -345,6 +345,6 @@ export const generalFields = {
   settlementAsset: {label: "Moneda de liquidación", description: "Moneda del capital y resultados de Futuros. Cambiarla requiere no tener posiciones propias abiertas.", type: "enum", unit: "moneda", explicit: true},
 };
 export function policyPatch(draft, current) {
-  const paths = ["allocatedCapital", "reinvestmentMode", "riskProfile", "whitelist", "blacklist", ...Object.values(rootSections).flat(), "strategyPolicies","marginReservePct","positionMarginTargetPct"];
+  const paths = ["allocatedCapital", "reinvestmentMode", "riskProfile", "whitelist", "blacklist", ...Object.values(rootSections).flat(), "strategyPolicies"];
   return Object.fromEntries(paths.filter(key => JSON.stringify(draft[key]) !== JSON.stringify(current[key])).map(key => [key, draft[key]]));
 }

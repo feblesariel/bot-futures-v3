@@ -69,22 +69,23 @@ test('tiny nominal targets fail costs; PAPER/LIVE both evaluate the complete exi
  const p=x.policy(),op={strategy:'BREAKOUT',direction:'LONG',entryReference:100,stopPrice:99.9,targetCandidates:[100.2],spreadPct:.02,quoteVolume:1e8,volatility:1};
  for(const mode of ['PAPER','LIVE'])assert.equal(economic(op,p,{mode,quantity:10}).accepted,false);
 });
-test('legacy BCH notional uses 3x unchanged; a new 60-score MR requests its own risk at 5x',()=>{
- const p=x.policy(),portfolio=x.portfolio(),risk=new PortfolioRiskEngine(),op={symbol:'AUSDT',strategy:'MEAN_REVERSION',direction:'SHORT',entryReference:276.33,invalidationPrice:277.49,stopPrice:277.49,expectedRR:2,scoreExpectedRR:2,score:60,spreadPct:.01,funding:0,volatility:.5,validUntil:x.now+60000};
- const r=risk.plan(op,p,portfolio,[],new Map(),x.exchange,x.now);assert.equal(r.accepted,true,r.reason);assert.equal(r.leverage,5);assert.ok(r.margin<=90);assert.ok(r.riskUsd<=3);
- const desired=253.11828,lev=Math.ceil(desired/scalp.marginBudget(p,portfolio));assert.equal(lev,3);assert.equal(desired/lev,84.37276);
+test('BCH risk quantity uses automatic leverage without the former margin quota',()=>{
+ const p=x.policy(),portfolio=x.portfolio(),risk=new PortfolioRiskEngine(),op={symbol:'AUSDT',strategy:'MEAN_REVERSION',direction:'SHORT',entryReference:276.33,invalidationPrice:277.49,stopPrice:277.49,referenceTarget:275.054,targetCandidates:[275.054],expectedRR:1.1,score:80,spreadPct:.01,funding:0,volatility:.5,validUntil:x.now+60000};
+ const r=risk.plan(op,p,portfolio,[],new Map(),x.exchange,x.now);assert.equal(r.accepted,true,r.reason);
+ assert.equal(r.leverage,2);assert.ok(r.margin>90);assert.ok(r.margin<=portfolio.freeCapital);assert.ok(r.riskUsd<=3);
+ assert.ok(r.sizing.marginAllocation.projectedMargin+r.sizing.marginAllocation.technicalBuffer<=portfolio.freeCapital);
 });
 for(const score of [60,62,75,85,95])test(`quality score ${score}: bounded risk and no artificially required margin`,()=>{
  const p=x.policy(),portfolio=x.portfolio(),op={symbol:'AUSDT',strategy:'TREND_PULLBACK',direction:'LONG',entryReference:100,stopPrice:99,invalidationPrice:99,expectedRR:2,score,spreadPct:.01,funding:0,volatility:.5,validUntil:x.now+60000};
  const r=new PortfolioRiskEngine().plan(op,p,portfolio,[],new Map(),x.exchange,x.now);
- if(score<p.strategyPolicies.TREND_PULLBACK.minScore)assert.equal(r.accepted,false);else{assert.equal(r.accepted,true,r.reason);assert.ok(r.riskUsd<=3);assert.ok(r.margin<=90);assert.ok(r.leverage<=5);}
+ if(score<p.strategyPolicies.TREND_PULLBACK.minScore)assert.equal(r.accepted,false);else{assert.equal(r.accepted,true,r.reason);assert.ok(r.riskUsd<=3);assert.ok(r.margin<=portfolio.freeCapital);assert.ok(r.leverage<=5);}
 });
 for(const count of [1,2,3,4])test(`portfolio ${count} prior positions preserves position, direction and correlation budgets`,()=>{
  const p=x.policy(),port=x.portfolio(),positions=Array.from({length:count},(_,i)=>({id:i,symbol:'P'+i,managedByBot:true,strategy:'BREAKOUT',side:i%2?'SHORT':'LONG',entryPrice:100,stopPrice:99,remainingQuantity:.5,initialRiskUsd:.5}));
  Object.assign(port,{usedMargin:count*40,freeCapital:300-count*40,openRisk:count*.5,longRisk:Math.ceil(count/2)*.5,shortRisk:Math.floor(count/2)*.5,strategyRisk:{BREAKOUT:count*.5}});
  const op={symbol:'AUSDT',strategy:'TREND_PULLBACK',direction:'LONG',entryReference:100,invalidationPrice:99,stopPrice:99,expectedRR:2,score:75,spreadPct:.01,funding:0,volatility:.5,validUntil:x.now+60000};
  const r=new PortfolioRiskEngine().plan(op,p,port,positions,new Map(),x.exchange,x.now);
- if(count===4)assert.equal(r.reason,'REJECTED_MAX_POSITIONS');else if(r.accepted){assert.ok(r.margin<=scalp.marginBudget(p,port));assert.ok(r.riskUsd+port.openRisk<=9);}
+ if(count===4)assert.equal(r.reason,'REJECTED_MAX_POSITIONS');else if(r.accepted){assert.ok(r.margin<=service('automatic-margin').availableCapital(port));assert.ok(r.riskUsd+port.openRisk<=9);}
 });
 test('minute exits use entry snapshot and confirmed fill clock; old policies keep hour semantics',()=>{
  const exit=new Exit({},{}),p={openedAt:new Date(x.now),thesis:{entryFilledAt:new Date(x.now+5000).toISOString()}},rules=x.policy().strategyPolicies.TREND_PULLBACK;
@@ -99,7 +100,7 @@ test('early invalidation needs two new closed candles; stale/absent data leaves 
  f['5m'].lastUpdated=x.now-60001;assert.equal(exit.localExitReason(p,rules,-.1,{maxMfeR:.1},f,x.now),null);
 });
 test('minute parameters validate units, coherent ranges and all guarded controls',()=>{
- for(const edit of [p=>p.marginReservePct=0,p=>p.strategyPolicies.BREAKOUT.timeStopMinutes=99,p=>p.strategyPolicies.TREND_PULLBACK.microMaxAgeSeconds=1000,p=>p.strategyPolicies.BREAKOUT.maxCompression=NaN,p=>p.strategyPolicies.BREAKOUT.maxExtensionAtr=Infinity,p=>p.strategyPolicies.MEAN_REVERSION.extremeValidityMinutes='8']){
+ for(const edit of [p=>p.strategyPolicies.BREAKOUT.timeStopMinutes=99,p=>p.strategyPolicies.TREND_PULLBACK.microMaxAgeSeconds=1000,p=>p.strategyPolicies.BREAKOUT.maxCompression=NaN,p=>p.strategyPolicies.BREAKOUT.maxExtensionAtr=Infinity,p=>p.strategyPolicies.MEAN_REVERSION.extremeValidityMinutes='8']){
   const p=x.policy();edit(p);assert.ok(service('policy-validation').policyIssues(p).length>0);
  }
 });

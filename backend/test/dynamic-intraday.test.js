@@ -5,7 +5,7 @@ test('current contract is unique; an old scalping policy needs explicit adoption
  const p=x.policy(),old=structuredClone(p);old.strategyModel='LOCAL_SCALP_V1';
  const before=JSON.stringify(old),u=service('strategy-policy-update');assert.equal(u.readiness(old).ready,false);
  assert.equal(u.configuration(old).strategyPolicies.TREND_PULLBACK.minScore,52);assert.equal(JSON.stringify(old),before);
- assert.equal(u.updatedPolicy(old).strategyModel,s.MODEL);assert.equal(p.marginReservePct,20);assert.equal(p.positionMarginTargetPct,30);
+ assert.equal(u.updatedPolicy(old).strategyModel,s.MODEL);assert.equal(p.marginReservePct,undefined);assert.equal(p.positionMarginTargetPct,undefined);
 });
 for(const side of ['LONG','SHORT'])test(`${side}: macro bias supports a moderate closed local trend, never a lateral market or strong opposition`,()=>{
  const {f,p}=x.opportunity('TREND_PULLBACK',side);f['5mClosed'].local.efficiency=.24;

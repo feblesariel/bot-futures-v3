@@ -176,6 +176,7 @@ class PortfolioRiskEngine {
   }
 
   plan(opportunity, policy, portfolio, positions, featureMap, exchange = {}, now = Date.now()) {
+    const originalOpportunity=opportunity;
     if((exchange.mode??portfolio.mode)==='PAPER'){
       const entry=require('./paper-costs').projectedPaperFill(opportunity,policy).entry;
       const stop=n(opportunity.stopPrice||opportunity.invalidationPrice),target=n(opportunity.referenceTarget??opportunity.targetCandidates?.[0]);
@@ -264,45 +265,23 @@ class PortfolioRiskEngine {
         authorizedDepthQuantity:depth.quantity,maxParticipation:depth.maxParticipation,maxSlippagePct:depth.maxSlippagePct};
       if(notional<riskUsd/stopPct){sizing.bindingConstraint='EXECUTABLE_DEPTH';sizing.bindingConstraints.push('EXECUTABLE_DEPTH');}
     }
-    const allocation=scalp.marginAllocation(policy,portfolio,positions.filter(p=>!isExternal(p)).length);
+    const automatic=require('./automatic-margin');
+    const projected=Number(opportunity.executionLiquidity?.expectedPrice);
+    const fillPrice=(exchange.mode??portfolio.mode)==='PAPER'?opportunity.entryReference:projected>0?projected:opportunity.entryReference;
+    const allocation=automatic.allocate(originalOpportunity,policy,portfolio,positions.filter(p=>!isExternal(p)),exchange,
+      {quantity:Math.min(notional/opportunity.entryReference,sizing.depthSizing?depth.quantity:Infinity),price:opportunity.entryReference,fillPrice,now});
     sizing.marginAllocation=allocation;
-    const free = allocation.budget;
-    let leverage = 1;
-    while (notional / leverage > free && leverage < n(policy.maxLeverage)) leverage += 1;
-    if (notional / leverage > free) {
-      notional = free * n(policy.maxLeverage);
-      leverage = n(policy.maxLeverage);
-      sizing.bindingConstraint = 'AVAILABLE_CAPITAL';
-      sizing.bindingConstraints.push('AVAILABLE_CAPITAL');
-    }
-    let limits = exchangeLimits(exchange, notional);
-    if (exchange.brackets?.length && !limits.bracket) return reject('REJECTED_RISK', 'Nocional fuera de los brackets confirmados.', { exposure, sizing });
-    if (limits.bracket && leverage > n(limits.bracket.initialLeverage)) {
-      leverage = n(limits.bracket.initialLeverage);
-      if (notional / leverage > free) {
-        notional = free * leverage;
-        sizing.bindingConstraint = 'LEVERAGE_BRACKET';
-        sizing.bindingConstraints.push('LEVERAGE_BRACKET');
-        limits = exchangeLimits(exchange, notional);
-      }
-    }
-    sizing.budgets.AVAILABLE_CAPITAL = free * leverage * stopPct;
-    Object.assign(sizing, { authorizedRiskUsd: notional * stopPct, effectiveRiskPct: notional * stopPct / portfolio.riskBasis * 100, effectiveRiskFraction: notional * stopPct / requestedRiskUsd, authorizedNotional: notional, leverage, margin: notional / leverage });
-    if (notional / leverage > free || leverage > n(policy.maxLeverage) || notional <= 0) return reject('REJECTED_INSUFFICIENT_CAPITAL', 'Capital o leverage disponible insuficiente.', { exposure, sizing });
-    const maintenance = n(limits.bracket?.maintMarginRatio || limits.bracket?.maintMarginRate || 0.005);
-    const step = n(limits.lot?.stepSize || 0.001);
-    const minQty = n(limits.lot?.minQty);
-    const maxQty = n(limits.lot?.maxQty || Number.MAX_VALUE);
-    let quantity = exchangeQuantity(notional / opportunity.entryReference, limits.lot?.stepSize || '0.001');
-    // Decimal-step tolerance must never round above a public quantity proof.
-    if(sizing.depthSizing&&quantity>depth.quantity)quantity=exchangeQuantity(Math.max(0,quantity-step),limits.lot?.stepSize||'0.001');
-    const actualNotional = quantity * opportunity.entryReference;
-    const actualRisk = actualNotional * stopPct;
-    // Quantization can make a lower leverage sufficient. Never keep a larger
-    // integer merely because the unrounded proposal required it.
-    leverage = Math.max(1, Math.ceil(actualNotional / Math.max(free, 1e-12) - 1e-10));
-    const margin = actualNotional / leverage;
-    Object.assign(sizing, { authorizedRiskUsd: actualRisk, effectiveRiskPct: actualRisk / portfolio.riskBasis * 100, effectiveRiskFraction: actualRisk / requestedRiskUsd, authorizedNotional: actualNotional, quantity, leverage, margin, quantizationRiskReductionUsd: notional * stopPct - actualRisk });
+    if(!allocation.accepted)return reject(allocation.reason,'Capacidad real o distancia de liquidacion insuficiente.',{exposure,sizing});
+    const free=allocation.budget,leverage=allocation.leverage,quantity=allocation.quantity;
+    if(allocation.bindingConstraint){sizing.bindingConstraint=allocation.bindingConstraint;sizing.bindingConstraints.push(allocation.bindingConstraint);}
+    const limits=exchangeLimits(exchange,quantity*fillPrice);
+    const maintenance=n(limits.bracket?.maintMarginRatio??limits.bracket?.maintMarginRate??0.005);
+    const minQty=n(limits.lot?.minQty),maxQty=n(limits.lot?.maxQty||Number.MAX_VALUE);
+    const actualNotional=quantity*opportunity.entryReference,actualRisk=actualNotional*stopPct,margin=actualNotional/leverage;
+    sizing.budgets.AVAILABLE_CAPITAL=free/(fillPrice/leverage+allocation.technicalCostPerQty)*Math.abs(opportunity.entryReference-opportunity.invalidationPrice);
+    Object.assign(sizing,{authorizedRiskUsd:actualRisk,effectiveRiskPct:actualRisk/portfolio.riskBasis*100,
+      effectiveRiskFraction:actualRisk/requestedRiskUsd,authorizedNotional:actualNotional,quantity,leverage,margin,
+      quantizationRiskReductionUsd:Math.max(0,notional*stopPct-actualRisk)});
     if(sizing.depthSizing)Object.assign(sizing.depthSizing,{finalQuantity:quantity,reductionQuantity:Math.max(0,sizing.depthSizing.requestedQuantity-quantity),
       reduced:quantity<sizing.depthSizing.requestedQuantity,finalReason:'RISK_SIZING_APPROVED'});
     if (sizing.bindingConstraint === 'REQUESTED_RISK' && sizing.quantizationRiskReductionUsd > 1e-8) sizing.bindingConstraint = 'EXCHANGE_STEP_SIZE';
@@ -336,19 +315,14 @@ class PortfolioRiskEngine {
     // the cap. Both adapters reserve the same public VWAP and conservative admission fee.
     const bounds = caps.map(([key,pct,used]) => [key, Math.max(0,budgetBase*pct/100-used)/(unit+debitPerQty*pct/100)]);
     if(mode==='PAPER')bounds.push(['AUTHORIZED_RISK',plan.riskUsd/unit]);
-    const limits = exchangeLimits(exchange, plan.notional);
-    const step = n(limits.lot?.stepSize || 0.001);
     let qty = plan.quantity, constraint = plan.sizing.bindingConstraint;
     for (const [key,maximum] of bounds) if(maximum<qty){qty=maximum;constraint=key;}
-    const capitalQty = Math.max(0,Math.min(n(portfolio.freeCapital),n(portfolio.capital)-n(portfolio.usedMargin))) / (fill/plan.leverage+debitPerQty);
-    if(capitalQty<qty){qty=capitalQty;constraint='AVAILABLE_CAPITAL';}
-    {
-      const allocation=require('./scalping').marginAllocation(policy,portfolio,positions.filter(p=>!isExternal(p)).length);
-      const reserve=allocation.reserveFraction,target=allocation.targetFraction;
-      const prudent=Math.min(Math.max(0,n(portfolio.freeCapital)-budgetBase*reserve)/(fill/plan.leverage+debitPerQty*(1-reserve)),budgetBase*target/(fill/plan.leverage+debitPerQty*target));
-      if(prudent<qty){qty=prudent;constraint='PRUDENT_MARGIN_RESERVE';}
-    }
-    qty = exchangeQuantity(qty,limits.lot?.stepSize||exchange.step);
+    const sizingPrice=mode==='PAPER'?fill:op.entryReference;
+    const allocation=require('./automatic-margin').allocate({...op,referenceTarget:economic.evidence.targetPrice},policy,portfolio,
+      positions.filter(p=>!isExternal(p)),exchange,{quantity:qty,price:sizingPrice,fillPrice:fill,entryDebitPerQty:debitPerQty,feeRatePct:cost.feeRatePct});
+    if(!allocation.accepted)return {...plan,accepted:false,reason:allocation.reason,exposure,sizing:{...plan.sizing,marginAllocation:allocation}};
+    if(allocation.quantity<qty)constraint=allocation.bindingConstraint||'AVAILABLE_CAPITAL';
+    qty=allocation.quantity;
     const authorizedRiskUsd = (mode==='PAPER'?unit:Math.abs(op.entryReference-stop))*qty;
     const sizing = {...plan.sizing,bindingConstraint:constraint,authorizedRiskUsd,effectiveRiskPct:authorizedRiskUsd/portfolio.riskBasis*100,effectiveRiskFraction:authorizedRiskUsd/plan.sizing.requestedRiskUsd,
       quantity:qty,authorizedNotional:qty*(mode==='PAPER'?fill:op.entryReference),estimatedEntryCost:cost,estimatedPostFillRiskUsd:qty*unit,estimatedEquityDebit:qty*debitPerQty,estimatedPostFillBudgetByConstraint:Object.fromEntries(bounds.map(([key,value])=>[key,value*unit])),
@@ -358,8 +332,8 @@ class PortfolioRiskEngine {
       reductionQuantity:Math.max(0,sizing.depthSizing.requestedQuantity-qty),
       finalReason:sizing.effectiveRiskFraction+1e-10<sizing.minimumEffectiveRiskFraction?'REJECTED_INSUFFICIENT_MEANINGFUL_RISK':'COST_RESERVED_SIZING_APPROVED'};
     if(sizing.effectiveRiskFraction+1e-10<sizing.minimumEffectiveRiskFraction) return {accepted:false,reason:'REJECTED_INSUFFICIENT_MEANINGFUL_RISK',riskLockReason:'INSUFFICIENT_MEANINGFUL_RISK',detail:'El riesgo restante después de reservar costos de admisión no conserva la fracción mínima solicitada.',exposure,sizing};
-    const leverage=plan.leverage;
-    const sizingPrice=mode==='PAPER'?fill:op.entryReference;
+    const leverage=allocation.leverage;
+    sizing.marginAllocation=allocation;
     Object.assign(sizing,{leverage,margin:qty*sizingPrice/leverage});
     const result={...plan,quantity:qty,notional:qty*sizingPrice,margin:sizing.margin,leverage,riskUsd:authorizedRiskUsd,riskPct:sizing.effectiveRiskPct,sizing};
     const checked=this.validatePostFill({op:{...op,referenceTarget:economic.evidence.targetPrice,targetCandidates:[economic.evidence.targetPrice]},plan:result,fillPrice:fill,quantity:qty,leverage,entryCommission:fill*qty*cost.feeRatePct/100,policy,portfolio,positions,featureMap,exchange});
@@ -424,7 +398,11 @@ class PortfolioRiskEngine {
     if (exposure.strategyRisk + actualRisk > strategyCap + 1e-8) violations.push('MAX_STRATEGY_RISK');
     if (exposure.correlatedRisk + actualRisk > correlatedCap + 1e-8) violations.push('MAX_CORRELATED_RISK');
     if (margin > freeAfterFill + 1e-8 || margin > capitalAfterFill + 1e-8 || actualNotional > capitalAfterFill * n(policy.maxLeverage) + 1e-8) violations.push('OPERATING_CAPITAL');
-    if(require('./historical-policy').hasPrudentMargin(policy)&&margin>require('./scalping').marginBudget(policy,{...portfolio,capital:capitalAfterFill,freeCapital:freeAfterFill},positions.filter(p=>!isExternal(p)).length)+1e-8)violations.push('PRUDENT_MARGIN_RESERVE');
+    const allocation=require('./automatic-margin').costContext(candidate,policy,{...portfolio,capital:capitalAfterFill,freeCapital:freeAfterFill,
+      ...(portfolio.accountAvailable!=null?{accountAvailable:Math.max(0,n(portfolio.accountAvailable)-equityDebit)}:{})},positions.filter(p=>!isExternal(p)),exchange,
+      {fillPrice:n(fillPrice),entryDebitPerQty:0,feeRatePct:Math.max(require('./automatic-margin').feeRate(policy,exchange),
+        n(plan?.sizing?.estimatedEntryCost?.feeRatePct),actualNotional>0?n(entryCommission)/actualNotional*100:0)});
+    if(!Number.isFinite(allocation.budget)||!Number.isFinite(allocation.exitCostPerQty)||margin+n(quantity)*allocation.exitCostPerQty>allocation.budget+1e-8)violations.push('OPERATING_CAPITAL_COSTS');
     if (n(leverage) > n(policy.maxLeverage) || limits.bracket && n(leverage) > n(limits.bracket.initialLeverage)) violations.push('MAX_LEVERAGE');
     if (limits.bracket && actualNotional >= n(limits.bracket.notionalCap)) violations.push('LEVERAGE_BRACKET_NOTIONAL');
     if (exchange.brackets?.length && !limits.bracket) violations.push('LEVERAGE_BRACKET_NOTIONAL');

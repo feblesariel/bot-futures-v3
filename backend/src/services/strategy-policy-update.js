@@ -1,7 +1,7 @@
 // One editable strategy configuration. Version markers are audit metadata.
 // Reads only prepare a preview; persistence requires an explicit STOPPED update.
 const { MODEL, overrides } = require('./scalping');
-const strategicFields = ['strategyPolicies', 'marginReservePct', 'positionMarginTargetPct', 'minScore', 'opportunityTtlMinutes', 'symbolCooldownMinutes'];
+const strategicFields = ['strategyPolicies', 'minScore', 'opportunityTtlMinutes', 'symbolCooldownMinutes'];
 const fault = (message, code) => Object.assign(Error(message), { code, status: 409, postNotSent: true });
 const transitioning = engine => Boolean(engine.starting || engine.startPromise || engine.stopping || engine.closeAll?.busy ||
   engine.execution?.lock || engine.execution?.closing?.size || engine.manualPositionActions || engine.decisionBusy ||
@@ -44,6 +44,7 @@ function configuration(policy={}) {
  return {strategyPolicies,...Object.fromEntries(strategicFields.filter(k=>k!=='strategyPolicies').map(k=>[k,policy[k]??factory[k]]))};
 }
 function updatedPolicy(previous, patch = {}) {
+  patch=Object.fromEntries(Object.entries(patch).filter(([key])=>!require('./policy').retiredMarginFields.includes(key)));
   for (const key of Object.keys(patch)) if (!strategicFields.includes(key))
     throw fault('La actualización estratégica debe guardarse separada de Risk, capital y otros cambios.', 'STRATEGY_UPDATE_ONLY');
   const { mergePolicy, strategyDefaults } = require('./policy');

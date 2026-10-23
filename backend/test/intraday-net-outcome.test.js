@@ -8,7 +8,7 @@ test('one current revision requires explicit adoption; merge cannot upgrade V7 a
   const updated=u.updatedPolicy(saved);assert.equal(updated.strategyRevision,fees.REVISION);assert.equal(u.readiness(updated).ready,true);
   assert.equal(JSON.stringify(saved),original);
   for(const key of service('risk-profiles').controlledFields)assert.equal(updated[key],saved[key]);
-  assert.equal(updated.allocatedCapital,300);assert.equal(updated.marginReservePct,20);assert.equal(updated.positionMarginTargetPct,30);
+  assert.equal(updated.allocatedCapital,300);assert.equal(updated.marginReservePct,undefined);assert.equal(updated.positionMarginTargetPct,undefined);
   assert.equal(service('policy-context').fields.strategyRevision.editable,false);
   assert.notEqual(updated.policyFingerprint,service('policy').mergePolicy(saved).policyFingerprint);
   const contract=service('algorithm-contract'),fingerprint=service('policy').policyFingerprint;
