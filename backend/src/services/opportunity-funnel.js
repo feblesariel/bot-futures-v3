@@ -1,4 +1,5 @@
 const { isActiveOpportunity } = require('./opportunity-lifecycle');
+const {lifecycleEvents}=require('./opportunity-time');
 const stageTypes = {
   microCertificate:['ACCEPTANCE_CONFIRMED','RECLAIM_CONFIRMED','MICRO_CONTINUATION_SELECTED','PRICE_REJECTION_CONFIRMED'],
   microTrigger:['BREAKOUT_TRIGGER_CONFIRMED','MICRO_CONTINUATION_CONFIRMED','REVERSAL_CONFIRMED'],
@@ -47,9 +48,9 @@ function aggregate(rows) {
   let active = 0, terminal = 0;
   for (const row of rows) {
     const history = row.decisionHistory || {};
-    const events = (parse(row.compactLifecycle) || history.lifecycle || []).filter(e => e.authoritative !== 0 && e.authoritative !== false && e.evidence?.authoritative !== false && e.type !== 'POST_TERMINAL_EVIDENCE' &&
-      (!row.finalizedAt || new Date(e.at) <= new Date(row.finalizedAt)));
-    const types = new Set(parse(row.milestoneTypes) || events.map(e => e.type));
+    const source=parse(row.compactLifecycle)||history.lifecycle;
+    const events=lifecycleEvents(row,source||[]);
+    const types = new Set(source?events.map(e=>e.type):parse(row.milestoneTypes)||[]);
     const executed = row.status === 'EXECUTED';
     for (const [key, accepted] of Object.entries(stageTypes)) if (executed || accepted.some(type => types.has(type))) stages[key]++;
     if (executed) stages.executed++;
@@ -66,7 +67,7 @@ function aggregate(rows) {
       const key = cause(code, code === 'PULLBACK_RECOVERY_EXPIRED' ? '' : end.reason);
       terminalCauses[key] = (terminalCauses[key] || 0) + 1; affected.add(key);
     }
-    const resetCodes = parse(row.resetCodes) || events.filter(e => e.type === 'CONFIRMATION_RESET').flatMap(e => e.failureCodes || e.evidence?.failures?.map(f => f.code) || [e.code]);
+    const resetCodes = source?events.filter(e => e.type === 'CONFIRMATION_RESET').flatMap(e => e.failureCodes || e.evidence?.failures?.map(f => f.code) || [e.code]):parse(row.resetCodes)||[];
     for (const code of resetCodes.filter(Boolean)) affected.add(cause(code));
     if (types.has('SCORE_BELOW_THRESHOLD')) affected.add('score');
     for (const key of affected) affectedByCause[key] = (affectedByCause[key] || 0) + 1;
@@ -81,14 +82,17 @@ function projection(literal) {
   // observations appended after a terminal outcome as causes of that outcome.
   const lifecycle = `(SELECT JSON_ARRAYAGG(JSON_OBJECT(
     'type', e.eventType, 'at', e.eventAt, 'code', e.eventCode, 'authoritative', e.authoritative,
+    'instance',e.eventInstance,'key',e.eventKey,'ordinal',e.ordinal,
     'failureCodes', JSON_EXTRACT(decisionHistory, CONCAT('$.lifecycle[', e.ordinal - 1, '].evidence.failures[*].code'))))
     FROM JSON_TABLE(decisionHistory, '$.lifecycle[*]' COLUMNS (
       ordinal FOR ORDINALITY, eventType VARCHAR(100) PATH '$.type', eventAt VARCHAR(40) PATH '$.at',
-      eventCode VARCHAR(100) PATH '$.code', authoritative TINYINT PATH '$.evidence.authoritative'
+      eventCode VARCHAR(100) PATH '$.code', authoritative TINYINT PATH '$.evidence.authoritative',
+      eventInstance VARCHAR(100) PATH '$.instance',eventKey VARCHAR(255) PATH '$.key'
     )) AS e)`;
   return ['id', 'status', 'finalizedAt'].concat([
     [literal(lifecycle), 'compactLifecycle'],
     [literal("JSON_EXTRACT(decisionHistory, '$.terminal')"), 'terminalEvidence'],
+    [literal("JSON_UNQUOTE(JSON_EXTRACT(decisionHistory, '$.activeInstance'))"), 'activeInstance'],
     [literal("JSON_EXTRACT(decisionHistory, '$.lastEvaluation')"), 'lastEvaluation'],
     [literal("JSON_UNQUOTE(JSON_EXTRACT(decisionHistory, '$.episode.resetCode'))"), 'episodeResetCode'],
   ]);

@@ -1,6 +1,7 @@
 const db = require('../models');
 const { Op, where: sqlWhere, json } = require('sequelize');
 const { activeOpportunityWhere, isActiveOpportunity, ACTIVE_OPPORTUNITY_STATUSES } = require('./opportunity-lifecycle');
+const {lifecycleEvents}=require('./opportunity-time');
 const number = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 const strategyNames = { MEAN_REVERSION: 'Reversión a la media', TREND_PULLBACK: 'Pullback de tendencia', BREAKOUT: 'Ruptura', PAPER_TEST: 'Prueba PAPER' };
 const titles = { OPPORTUNITY_CREATED: 'Oportunidad creada', CONFIRMATION_STARTED: 'Confirmación iniciada', CONFIRMATION_CONFIRMED: 'Confirmación conseguida', CONFIRMATION_RESET: 'Confirmación perdida', SCORE_CALCULATED: 'Score calculado', SCORE_APPROVED: 'Score aprobado', RISK_APPROVED: 'Riesgo de cartera aprobado', REVALIDATION_APPROVED: 'Revalidación aprobada', OPPORTUNITY_EXPIRED: 'Oportunidad expirada', OPPORTUNITY_INVALIDATED: 'Oportunidad invalidada', OPPORTUNITY_REJECTED: 'Oportunidad descartada', OPPORTUNITY_EXECUTED: 'Entrada ejecutada', RSI_EXTREME_ARMED: 'Candidato RSI detectado', RSI_TRAIL_CHANGED: 'Trail RSI actualizado', RSI_SIGNAL_TRIGGERED: 'Recuperación RSI completada', RSI_EXTREME_EXPIRED: 'Candidato RSI expirado' };
@@ -105,9 +106,7 @@ function summary(op, decisions = []) {
   };
 }
 function checklist(op, timeline) {
-  const instance = op.decisionHistory?.activeInstance;
-  const end = isActiveOpportunity(op) || !op.finalizedAt ? NaN : new Date(op.finalizedAt).getTime();
-  const relevant = timeline.filter(event => (!instance || event.instance === instance) && event.evidence?.authoritative !== false && (!Number.isFinite(end) || new Date(event.at).getTime() <= end));
+  const relevant = lifecycleEvents(op,timeline);
   const passed = new Set(relevant.flatMap(event => event.checks || [])), failed = new Map();
   for (const event of relevant) {
     if (event.type === 'CONFIRMATION_RESET') {
@@ -143,8 +142,7 @@ function detail(op, decisions = [], candidateEvents = []) {
   }
   timeline.sort((a, b) => new Date(a.at) - new Date(b.at));
   const reason = terminalReason(op, decisions);
-  const terminalAt=history.terminal?.at?new Date(history.terminal.at).getTime():Infinity;
-  const observedEvent=stored.filter(event=>(!history.activeInstance||event.instance===history.activeInstance)&&event.evidence?.viabilityEvidence&&new Date(event.at).getTime()<=terminalAt)
+  const observedEvent=lifecycleEvents(op,stored).filter(event=>event.evidence?.viabilityEvidence)
     .reduce((latest,event)=>!latest||Number(event.evidence.viabilityEvidence.at)>Number(latest.evidence.viabilityEvidence.at)?event:latest,null);
   const failedObservation=observedEvent?.evidence.viabilityEvidence;
   const rejectionObserved=observedEvent?.type==='CONFIRMATION_RESET'||observedEvent?.evidence.viabilityEvidenceSource==='REJECTION_OBSERVATION'||Boolean(failedObservation?.rejectionEvidence);

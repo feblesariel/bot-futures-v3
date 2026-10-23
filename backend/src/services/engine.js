@@ -2519,9 +2519,9 @@ class AutonomousEngine {
     if(this.opportunityRecordCache.size>4096)this.opportunityRecordCache.delete(this.opportunityRecordCache.keys().next().value);
     if(this.activeEpisodeCache&&!this.activeEpisodeCache.rows.some(r=>r.id===record.id))this.activeEpisodeCache.rows.push(record);
     op.dbId = record.id;
-    op.validUntil = new Date(record.validUntil).getTime();
-    op.createdAt = new Date(record.detectedAt).toISOString();
-    op.timestamp = new Date(record.detectedAt).getTime();
+    op.validUntil = Math.min(op.validUntil,new Date(record.validUntil).getTime());
+    op.timestamp = require('./opportunity-time').detectedTime(record);
+    op.createdAt = new Date(op.timestamp).toISOString();
     if(op.localSetup?.model===require('./scalping').MODEL&&[record.stopPrice,record.invalidationPrice,record.targetPrice].every(value=>value!=null&&Number.isFinite(Number(value))))Object.assign(op,{stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),referenceTarget:Number(record.targetPrice),targetCandidates:[Number(record.targetPrice)]});
     op.lifecycleTerminal = opportunityLifecycle.isTerminal(record);
     this.opportunityEpisodeRecords.set(thesisKey, record);
@@ -2676,7 +2676,9 @@ class AutonomousEngine {
     const job = async () => {
       if (!op.dbId) return;
       const record = this.opportunityRecordCache?.get(op.dbId) || await db.Opportunity.findByPk(op.dbId);
-      if (record) await this.updateOpportunityRecord(record, current => (!opportunityLifecycle.isActiveOpportunity(current) && current.finalizedAt && new Date(event.at) > new Date(current.finalizedAt)) || current.decisionHistory?.lifecycle?.some(item => item.key === event.key) ? null : ({ decisionHistory: opportunityLifecycle.appendLifecycle(current.decisionHistory, [event]) }),{optional:true});
+      if (record) await this.updateOpportunityRecord(record, current => current.decisionHistory?.lifecycle?.some(item => item.key === event.key) ||
+        !require('./opportunity-time').lifecycleEvents(current,[...(current.decisionHistory?.lifecycle||[]),event],{includeDiagnostics:true}).includes(event) ? null :
+        ({ decisionHistory: opportunityLifecycle.appendLifecycle(current.decisionHistory, [event]) }),{optional:true});
     };
     this.observationJobs ||= new Set();
     const context = { symbol: op.symbol, strategy: op.strategy, opportunityId: op.dbId, operation: 'APPEND_LIFECYCLE' };

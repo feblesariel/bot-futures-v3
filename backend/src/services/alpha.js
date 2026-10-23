@@ -2,12 +2,13 @@
 const {mergePolicy}=require('./policy');
 const {MODEL,SOURCE_COMMIT,qualities}=require('./scalping');
 const conditions=require('./strategy-conditions');
+const opportunityTime=require('./opportunity-time');
 const methods={MEAN_REVERSION:'meanReversion',TREND_PULLBACK:'trendPullback',BREAKOUT:'breakout'};
 const exitPolicy=c=>({mode:'HARD_TARGET',targetR:c.targetR,hardStopRequired:true,hardTargetRole:'FINAL',partialRequired:c.partialAtR>0});
 function observed(op,f,market,p,now){
- const price=Number(f['5m'].close),sign=op.direction==='LONG'?1:-1;
+ const price=Number(f['5m'].close),sign=op.direction==='LONG'?1:-1,since=opportunityTime.confirmationStart(op);
  return {...op,...conditions.qualities(op,f),volatility:Number(f['5m'].atrPct),entryReference:price,referenceTarget:op.referenceTarget??op.targetCandidates[0],
-  confirmation:{mode:'CURRENT_CONDITIONS',conditionValidSince:op.timestamp,confirmationAt:op.timestamp,requiredMs:0,observedAt:f['5m'].lastUpdated},signalStage:'CONFIRMED',
+  confirmation:{mode:'CURRENT_CONDITIONS',conditionValidSince:since,confirmationAt:since,requiredMs:0,observedAt:f['5m'].lastUpdated},signalStage:'CONFIRMED',
   spreadPct:market.spreadPct,quoteVolume:market.quoteVolume,liquidity:market.liquidityProxy??market.quoteVolume,
   expectedRR:((op.referenceTarget??op.targetCandidates[0])-price)*sign/((price-op.stopPrice)*sign),
   featuresSnapshot:{...op.featuresSnapshot,...f,policyFingerprint:p.policyFingerprint,localSetup:op.localSetup,exitPolicy:op.exitPolicy}};
@@ -15,7 +16,7 @@ function observed(op,f,market,p,now){
 function checks(op,regime,f,p,now){
  const reasons=[],m=f?.['5m'],sign=op.direction==='LONG'?1:-1;
  if(!m||!Number.isFinite(m.close)||!Number.isFinite(m.lastUpdated)||now<m.lastUpdated||now-m.lastUpdated>60000)reasons.push('FEATURES_INCOMPLETE');
- if(!Number.isFinite(op.timestamp)||op.timestamp>now||!Number.isFinite(op.validUntil)||now>=op.validUntil)reasons.push('OPPORTUNITY_TTL_REACHED');
+ if(!Number.isFinite(op.timestamp)||op.timestamp>now||!Number.isFinite(opportunityTime.confirmationStart(op))||opportunityTime.confirmationStart(op)>now||!Number.isFinite(op.validUntil)||now>=op.validUntil)reasons.push('OPPORTUNITY_TTL_REACHED');
  if(op.localSetup?.model!==MODEL||op.localSetup?.strategyRevision!==p.strategyRevision||op.localSetup?.entryContract!==require('./algorithm-contract').entryPlanConstruction)reasons.push('STRATEGY_POLICY_UPDATE_REQUIRED');
  const selected=new (require('./selector'))().select({regime,features:f,policy:p}).find(x=>x.strategy===op.strategy);
  if(regime?.name!==op.regime||!selected?.eligible||selected.direction&&selected.direction!==op.direction)reasons.push('REGIME_NO_LONGER_ELIGIBLE');
@@ -57,7 +58,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   const valid=checks({...op,spreadPct:market.spreadPct},regime,f,p,now);
   if(!valid.valid){
     breakout?.stage('DETECTION_INVALIDATED',now);
-    if(valid.transient){op={...op,signalStage:'DETECTED',confirmation:{...op.confirmation,conditionValidSince:op.timestamp,confirmationAt:null}};engine.alphaPending.set(key,{since:op.timestamp,raw:op});}
+    if(valid.transient){op={...op,signalStage:'DETECTED',confirmation:{...op.confirmation,conditionValidSince:opportunityTime.confirmationStart(op),confirmationAt:null}};engine.alphaPending.set(key,{since:op.timestamp,raw:op});}
     else engine.alphaPending.delete(key);
     outcomes.push({...selected,status:'NO_SETUP',reason:valid.reasons.join('; '),viabilityEvidence:valid.viabilityEvidence,...evidence});continue;
   }
@@ -74,8 +75,8 @@ function revalidate(op,regime,f,rawPolicy,now=Date.now()){
  return result.valid?{valid:true,opportunity:{...observed(op,f,{spreadPct:op.spreadPct,quoteVolume:op.quoteVolume,liquidityProxy:op.liquidity},mergePolicy(rawPolicy),now),signalStage:'EXECUTABLE'}}:{valid:false,status:result.reasons.some(r=>r.startsWith('RSI_RECOVERY_'))?'INVALIDATED':'REJECTED_SETUP_NO_LONGER_VALID',reason:result.reasons.join('; '),viabilityEvidence:result.viabilityEvidence};
 }
 function restore(record,now=Date.now()){
- const f=record.features||{},setup=f.localSetup,until=Date.parse(record.validUntil),timestamp=Date.parse(record.detectedAt);
- if(setup?.model!==MODEL||setup.strategyRevision!==require('./live-fees').REVISION||setup.entryContract!==require('./algorithm-contract').entryPlanConstruction||!record.decisionHistory?.activeInstance||!Number.isFinite(timestamp)||timestamp>now||!Number.isFinite(until)||until<=now)return null;
+ const f=record.features||{},setup=f.localSetup,until=opportunityTime.millis(record.validUntil),timestamp=opportunityTime.detectedTime(record);
+ if((record.status&&!require('./opportunity-lifecycle').isActiveOpportunity(record))||record.decisionHistory?.terminal||setup?.model!==MODEL||setup.strategyRevision!==require('./live-fees').REVISION||setup.entryContract!==require('./algorithm-contract').entryPlanConstruction||!record.decisionHistory?.activeInstance||!Number.isFinite(timestamp)||timestamp>now||!Number.isFinite(until)||until<=now)return null;
  return {id:record.decisionHistory.activeInstance,dbId:record.id,symbol:record.symbol,settlementAsset:record.settlementAsset,strategy:record.strategy,direction:record.direction,regime:record.regime,regimeConfidence:record.regimeConfidence,timestamp,validUntil:until,entryReference:Number(record.entryReference),stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),referenceTarget:Number(record.targetPrice),targetCandidates:[Number(record.targetPrice)],localSetup:setup,featuresSnapshot:f,setupEvidence:f.setupEvidence,setupTrace:f.setupTrace,meanReversionEvidence:f.meanReversionEvidence,exitTargetConstraint:f.exitTargetConstraint,exitPolicy:f.exitPolicy,confirmation:{...f.signalConfirmation,confirmationAt:null},signalStage:'DETECTED',holdingHorizonHours:f.originalQualities?.holdingHorizonHours,reasons:record.reasons?.items||[],risks:record.risks?.items||[],warnings:record.warnings?.items||[],...f.originalQualities};
 }
 const preview=(engine,symbol,regime,f,p)=>engine.historicalPreview(symbol,regime,f,null,p);

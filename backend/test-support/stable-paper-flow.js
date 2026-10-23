@@ -11,9 +11,9 @@ function matches(value,where){
     k===Op.or?where[k].some(w=>matches(value,w)):k===Op.in?where[k].includes(value):k===Op.ne?value!==where[k]:
     k===Op.gt?value>where[k]:k===Op.gte?value>=where[k]:k===Op.lte?value<=where[k]:matches(value?.[k],where[k]));
 }
-async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG'}={}){
+async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG',datetimeRoundTrip=false,decisionFlow=false}={}){
   const policy=currentPolicy(),symbol='TESTUSDT',now=Date.now(),base=now-150000;
-  const positions=[],orders=[],fills=[],records=[],sent=[];
+  const positions=[],orders=[],fills=[],records=[],sent=[],decisions=[],opportunities=require('./datetime-opportunities').datetimeOpportunities();
   const bot=row({mode:'PAPER',state:'RUNNING',revision:1,settlementAsset:'USDT',paperGeneration:1,paperAccountStartedAt:new Date(base),paperInitialEquity:10000,paperBalance:10000,policy});
   const select=(list,{where,order,limit}={})=>list.filter(r=>!where||matches(r,where)).sort((a,b)=>(a.id-b.id)*(order?.[0]?.[1]==='DESC'?-1:1)).slice(0,limit??list.length);
   const table=list=>({findOne:async q=>select(list,q)[0]||null,findAll:async q=>select(list,q),findByPk:async id=>list.find(r=>r.id===Number(id)),
@@ -23,7 +23,8 @@ async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG'}={}){
     update:async(values,q)=>{for(const r of select(list,q))await r.update(values);}});
   resetModels({sequelize:{transaction:async(options,work)=>(work||options)({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>bot},
     Position:{...table(positions),create:async values=>table(positions).create({managedByBot:true,partialTaken:false,grossPnl:0,...values})},Order:table(orders),Fill:table(fills),Event:table(records),FinancialAccount:{findOne:async()=>row({id:1})},
-    TelegramConfiguration:{findOne:async()=>({enabled:true,notificationPreferences:{}})}});
+    TelegramConfiguration:{findOne:async()=>({enabled:true,notificationPreferences:{}})},
+    ...(datetimeRoundTrip?{Opportunity:opportunities.model,Decision:table(decisions)}:{})});
   const events=new(service('events'))(),telegram={send:async text=>{sent.push(text);return {ok:true,httpStatus:200,messageId:sent.length};}};
   const strategies=new(service('strategies').StrategyEngine)(),fixture=require('./causal-fixture'),f=fixture.frames(side,base);
   const marketRow={symbol,eligible:true,settlementAsset:'USDT',quoteVolume:1e9,liquidityProxy:1e9,spreadPct:.01,funding:0};
@@ -53,7 +54,24 @@ async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG'}={}){
   Object.assign(engine,{events,execution,portfolio,strategies,binance:{filters:new Map()},features:new Map([[symbol,f]]),universe:new Map([[symbol,marketRow]]),config:async()=>bot,financial:async()=>financial,
     market:{books:new Map(),symbolRevision:new Map(),fresh:()=>true,timeframeFresh:()=>true,diagnose:()=>({fresh:true}),features:()=>f,snapshot:()=>({globalFresh:true,watched:[symbol]})},
     learning:new(service('learning'))(),cachedLearning:{stats:[]},liveAccount:{},lastReconciliation:new Date(),liveRecoveryBlocker:()=>null,entryAdmissionEpoch:0,stateEpoch:0,
-    opportunityHandoffs:new Set([op.id]),entryAdmissions:new Map(),persistenceHealth:()=>({snapshot:()=>({state:'HEALTHY'})})});
+    opportunityHandoffs:new Set(decisionFlow?[]:[op.id]),entryAdmissions:new Map(),persistenceHealth:()=>({snapshot:()=>({state:'HEALTHY'})})});
+  if(datetimeRoundTrip){
+    delete engine.persistenceHealth;
+    const at=op.timestamp,until=op.validUntil;
+    await engine.persistOpportunity(op,'WATCHING',bot);
+    assert.equal(op.timestamp,at);assert.equal(op.confirmation.conditionValidSince,at);assert.ok(op.validUntil<=until);
+    assert.equal(opportunities.rows[0].detectedAt.getMilliseconds(),0);
+    await engine.persistOpportunity(op,'WATCHING',bot);assert.equal(opportunities.rows.length,1);
+  }
+  let preflights=0;
+  if(decisionFlow){
+    assert.ok(datetimeRoundTrip);engine.learningStatistics=async()=>[];engine.opportunities=new Map([[op.id,op]]);
+    engine.binance.exchange=async()=>exchange;
+    engine.binance.executionLiquidity=async(_symbol,direction,quantity,p,referencePrice)=>{
+      preflights++;const book={T:Date.now(),bids:[[referencePrice*(1-.00001),100000]],asks:[[referencePrice*(1+.00001),100000]]};
+      return service('binance').assessDepth(book,{direction,quantity,referencePrice,maxSpreadPct:p.maxSpreadPct,staleMs:60000,allowResize:true});
+    };
+  }
   engine.entryAdmissions.set(op.id,{op,policy,exchange,plan,riskContext:{},epoch:0,stateEpoch:0,revision:1,symbolRevision:0});
   execution.entryAdmission=engine.prepareEntryAdmission.bind(engine);
   const validation=engine.validateOpportunity(op,policy,'PAPER');assert.equal(validation.valid,true,JSON.stringify(validation));
@@ -62,7 +80,15 @@ async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG'}={}){
   const exits=new(service('exit'))(execution,events);engine.exits=exits;
   const settle=async()=>{if(events.pending?.size)await Promise.all([...events.pending]);await notices.queue;};
   try{
-    const p=await execution.open(op,plan,policy,'PAPER',exchange);await settle();
+    let p;
+    if(decisionFlow){
+      await engine.decide();if(engine.observationJobs?.size)await Promise.all([...engine.observationJobs]);
+      p=positions[0];assert.ok(p,JSON.stringify(opportunities.rows.map(o=>({status:o.status,terminal:o.decisionHistory?.terminal,last:o.decisionHistory?.lastEvaluation,events:o.decisionHistory?.lifecycle?.map(e=>({type:e.type,code:e.code,reason:e.reason}))}))));
+      assert.equal(preflights,1);assert.equal(opportunities.rows[0].status,'EXECUTED',JSON.stringify({terminal:opportunities.rows[0].decisionHistory?.terminal,admission:p.thesis?.finalAdmission}));
+      const reached=new Set(service('opportunity-time').lifecycleEvents(opportunities.rows[0],opportunities.rows[0].decisionHistory.lifecycle).map(e=>e.type));
+      for(const milestone of ['CONFIRMATION_CONFIRMED','SCORE_APPROVED','RISK_APPROVED','EXECUTION_APPROVED','ECONOMICS_APPROVED','OPPORTUNITY_EXECUTED'])assert.ok(reached.has(milestone),milestone);
+    }else p=await execution.open(op,plan,policy,'PAPER',exchange);
+    await settle();
     assert.equal(p.status,'OPEN_PROTECTED');assert.equal(orders.filter(o=>o.status==='ACTIVE').length,2);
     const open=JSON.parse(JSON.stringify(service('position-history').projectPositionHistory({...p,currentPrice:Number(p.entryPrice)},orders,fills)));
     const openPosition=JSON.parse(JSON.stringify(p)),risk=Math.abs(Number(p.entryPrice)-Number(p.stopPrice));
