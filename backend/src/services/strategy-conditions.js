@@ -1,9 +1,8 @@
 // One causal contract shared by detectors and final admission.
 const clamp=(x,a=0,b=100)=>Math.max(a,Math.min(b,x));
 const sign=d=>d==='LONG'?1:-1;
-const constants=Object.freeze({minimumCorrectionAtr5:.5,minimumCorrectionAtr15:.2,minimumCorrectionTicks:8,recoveryAtr5:.25,recoveryDepthFraction:.2,maximumCorrectionAtr5:3,maximumExtensionAtr5:1.8,breakoutExpansion:1.2,minimumVolumeExposure:.2});
-// Missing or unknown execution mode retains the LIVE threshold.
-const breakoutExpansion=mode=>mode==='PAPER'?1.05:constants.breakoutExpansion;
+const constants=Object.freeze({minimumCorrectionAtr5:.5,minimumCorrectionAtr15:.2,minimumCorrectionTicks:8,recoveryAtr5:.25,recoveryDepthFraction:.2,maximumCorrectionAtr5:3,maximumExtensionAtr5:1.8,breakoutExpansion:require('./shared-strategy-parameters').breakoutExpansion,minimumVolumeExposure:.2});
+const breakoutExpansion=()=>constants.breakoutExpansion;
 function participation(m){
  const elapsed=Number.isFinite(m.elapsedFraction)?clamp(m.elapsedFraction,0,1):clamp((m.observedAt-m.openTime)/(m.candleDurationMs||300000),0,1);
  return Number.isFinite(elapsed)&&Number.isFinite(m.volumeRatio)?m.volumeRatio/Math.max(constants.minimumVolumeExposure,elapsed):NaN;
@@ -24,7 +23,7 @@ function stopNoise(op,f,p){
  const spread=m.close*spreadPct/100,buffer=Math.max(c.stopAtrBuffer*atr,2*tick,spread);
  // Reapply the existing construction's minimum distance with CURRENT noise.
  // Neither the frozen structural anchor nor its SL/TP is moved.
- const recovery=op.strategy==='TREND_PULLBACK'?Math.max(constants.recoveryAtr5*m.atr,constants.recoveryDepthFraction*Number(e?.depth),3*tick,spread):
+ const recovery=op.strategy==='TREND_PULLBACK'?Math.max(constants.recoveryAtr5*m.atr,e?.stopReference?.basis==='CONFIRMED_RETEST'?0:constants.recoveryDepthFraction*Number(e?.depth),3*tick,spread):
    op.strategy==='BREAKOUT'?Math.max(.1*m.atr,2*tick):0;
  const distance=q*(m.close-op.stopPrice),minimum=buffer+recovery;
  const valid=Number.isFinite(distance)&&Number.isFinite(minimum)&&distance>0&&distance+Number.EPSILON*Math.max(1,Math.abs(m.close),Math.abs(op.stopPrice))*8>=minimum;
@@ -37,6 +36,7 @@ function checks(op,f,p,now){
  const obstruction=require('./structural-references').nearest(f,op.direction,m.close,now);
  if(obstruction&&(op.referenceTarget-obstruction.price)*q>0)reasons.push('STRUCTURAL_TARGET_OBSTRUCTED');
  if(op.strategy==='TREND_PULLBACK'){
+  if(!require('./pullback-stop').valid(op,c))reasons.push('SETUP_EVIDENCE_MISSING');
   if(!['peak','extreme','depth','minimumDepth','minimumRecovery','atr5m','peakAt','extremeAt','recoveryAt'].every(k=>Number.isFinite(e[k]))||!(e.minimumDepth>0&&e.minimumRecovery>0&&e.atr5m>0)||e.recoveryAt>e.knownAt||Math.abs(e.depth-q*(e.peak-e.extreme))>1e-8)return ['SETUP_EVIDENCE_MISSING'];
   if(!context(op.direction,f))reasons.push('TREND_STRUCTURE_LOST');
   if(!(e.depth>=e.minimumDepth&&e.extremeAt>e.peakAt&&e.recoveryAt>e.extremeAt))reasons.push('PULLBACK_EVIDENCE_INVALID');
@@ -52,8 +52,8 @@ function checks(op,f,p,now){
    // turns positive. Frozen evidence cannot resurrect that microstructure.
    if(['SETUP_EVIDENCE_MISSING','PULLBACK_LOCAL_STRUCTURE_BREACHED','PULLBACK_RECOVERY_LOST'].includes(localRecovery.reason))reasons.push(localRecovery.reason);
   }
-  const paperLocal=op.mode==='PAPER'&&e.confirmationPath==='LOCAL_RETEST_RECLAIM'&&!op.localRecoveryRestored;
-  const momentum=paperLocal?localRecovery?.valid:
+  const local= e.confirmationPath==='LOCAL_RETEST_RECLAIM'&&!op.localRecoveryRestored;
+  const momentum=local?localRecovery?.valid:
     q*(m.close-m.ema20)>0&&(q*m.roc5>0||localRecovery?.valid)&&(q>0?m.rsi>=c.recoveryRsiLong:m.rsi<=c.recoveryRsiShort);
   if(!momentum)reasons.push('CONTINUATION_MOMENTUM_LOST');
   if(q*(m.close-m.ema20)>constants.maximumExtensionAtr5*m.atr||q*(m.close-e.peak)>=0)reasons.push('ENTRY_OVEREXTENDED');

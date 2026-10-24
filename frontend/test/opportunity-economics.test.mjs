@@ -25,6 +25,7 @@ function example(strategy,scenario){
  if(['net','executed','active'].includes(scenario)){economic.netOutcomes={estimatedNetTargetGainUsd:scenario==='net'?10.8:18.2,estimatedNetStopLossUsd:10,netGainLossRatio:scenario==='net'?1.08:1.82};economic.finalTargetGrossR=scenario==='net'?1.9:3.26;}
  if(scenario==='net')economic.rejectionCause='NET_GAIN_LOSS_BELOW_MINIMUM';
  const expectedRR=economic.finalTargetGrossR??.84;
+ Object.assign(economic,{entryReference:100,expectedEntryPrice:100,stopPrice:101,targetPrice:100-expectedRR});
  const op={id:1,symbol:'EXAMPLEUSDT',strategy,direction:'SHORT',mode:'PAPER',settlementAsset:'USDT',status,entryReference:100,stopPrice:101,targetPrice:100-expectedRR,expectedRR,score:74.75,detectedAt:at,regime:strategy==='MEAN_REVERSION'?'RANGE':'TREND_DOWN',regimeConfidence:86,
   scoreBreakdown:{economics:{netGainLossRatio:0}},decisionHistory:scenario==='missing'?{}:{policySnapshot:{strategyModel:'CAUSAL_STRATEGIES_V1',minScore:70,minRiskReward:1.2,strategy:{partialAtR:1}},terminal:scenario==='active'?undefined:{rejectionEvidence:{reason:status,stage:'ENTRY_ADMISSION',observedAt:at,economics:economic}}}};
  let detail=service('decision-view').detail(op);
@@ -87,7 +88,7 @@ for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const s
 });
 
 test('selected historical values remain independent of reference geometry and later policies; critical execution remains distinct',async()=>{
- const detail=example('BREAKOUT','partial');detail.economics.targetGrossR=.73;detail.economics.partialAtR=.91;detail.economics.minimum=1.37;
+ const detail=example('BREAKOUT','partial');detail.economics.targetGrossR=.73;detail.economics.pricing.target=99.27;detail.economics.partialAtR=.91;detail.economics.minimum=1.37;
  detail.policyValues={strategy:{partialAtR:9},minRiskReward:99};detail.tradePlan.rewardRisk=1.05;
  const html=htmlFor(detail);for(const value of ['0,73 R','0,91 R','1,05 R','1,37'])assert.ok(html.includes(value),value);assert.ok(!html.includes('99,00'));assert.ok(!html.includes('9,00 R'));
  const critical=htmlFor({...detail,status:'PROTECTION_FAILED'});assert.ok(critical.includes('opportunity-decision-critical'));assert.ok(critical.includes('Hay un problema de ejecución o protección'));
@@ -163,11 +164,11 @@ test('three strategies and eight outcomes: plan first, compact details and six r
  const dir=await mkdtemp(path.join(os.tmpdir(),'v3-opportunity-economics-'));
  const css=await readFile(new URL('../src/style.css',import.meta.url),'utf8');
  const pages=new Map();
- for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const scenario of ['partial','reached','net','executed','expired','missing','active']){
+ for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const scenario of ['partial','reached','net','executed','expired','missing','active','risk']){
   const key=strategy+'-'+scenario,detail=example(strategy,scenario);
   pages.set(key,'<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><body data-example="'+key+'">'+htmlFor(detail)+'</body></html>');
  }
- for(const row of realExamples){const key='REAL-'+row.symbol,detail=service('decision-view').detail(row);pages.set(key,'<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><body data-example="'+key+'">'+htmlFor(detail)+'</body></html>');}
+ for(const row of [...realExamples,require('../../backend/test-support/audited-admission-examples.json').near]){const key='REAL-'+row.symbol,detail=service('decision-view').detail(row);pages.set(key,'<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><body data-example="'+key+'">'+htmlFor(detail)+'</body></html>');}
  const first=pages.keys().next().value;
  const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(pages.get(new URL(req.url,'http://localhost').searchParams.get('case'))||pages.get(first));});
  let browser,socket,call;
@@ -187,9 +188,12 @@ test('three strategies and eight outcomes: plan first, compact details and six r
     assert.equal(result.exceptionDetails,undefined);const v=result.result.value,context=key+' '+width;
     assert.equal(v.fits,true,'modal overflow '+context);assert.equal(v.bodyFits,true,'page overflow '+context);assert.equal(v.planFirst,true,'visual plan order '+context);
     assert.equal(v.noRed,true,'ordinary opportunity without critical red '+context);assert.equal(v.scrollable,true,context+' keeps content accessible');assert.equal(v.columns,width<=600?1:2);
+    const lines=await call('Runtime.evaluate',{expression:`[...document.querySelectorAll('.opportunity-levels dd')].map(el=>{const range=document.createRange();range.selectNodeContents(el);return range.getClientRects().length;})`,returnByValue:true});
+    assert.ok(lines.result.value.every(count=>count===1),'price digits stay on one line '+context);
     for(const label of ['R:R geométrico','Ratio neto de admisión','Mínimo neto requerido'])assert.ok(v.labels.includes(label));
     if(key.endsWith('-partial'))for(const value of ['0,84 R','1,00 R','No calculable','1,20'])assert.ok(v.text.includes(value),value+' '+context);
-    if(process.env.V3_VISUAL_REVIEW_DIR&&['BREAKOUT-partial','BREAKOUT-risk','BREAKOUT-executed','BREAKOUT-expired','BREAKOUT-missing','REAL-USUSDT'].includes(key)&&[320,375,1366].includes(width)){
+    if(key==='REAL-NEARUSDT'){assert.ok(v.text.includes('0,69 R'));assert.ok(v.text.includes('4,61057788'));assert.ok(!v.text.includes('1,24 R'),'detection is collapsed');}
+    if(process.env.V3_VISUAL_REVIEW_DIR&&['BREAKOUT-partial','BREAKOUT-risk','BREAKOUT-executed','BREAKOUT-expired','BREAKOUT-missing','REAL-USUSDT','REAL-NEARUSDT'].includes(key)&&[320,375,1366].includes(width)){
      const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(path.join(process.env.V3_VISUAL_REVIEW_DIR,'opportunity-'+key+'-'+width+'.png'),Buffer.from(shot.data,'base64'));
     }
    }

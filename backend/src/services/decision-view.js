@@ -114,6 +114,12 @@ function summary(op, decisions = []) {
     accountingGeneration: Number(op.decisionHistory?.accountingPeriod?.generation || 1),
     status: op.status, statusLabel: below ? 'En evaluación' : resultNames[op.status] || (isActiveOpportunity(op) ? 'En evaluación' : 'Descartada'), stage: stage(op), active: isActiveOpportunity(op), detectedAt: op.detectedAt, finalizedAt: isActiveOpportunity(op) ? null : op.finalizedAt, validUntil: op.validUntil, positionId: op.positionId,
     score: observedScore(op), scoreMin: number(evaluationPolicy(op)?.minScore),
+    // Same immutable terminal evidence for the row and the detail. Text is
+    // translated by the shared frontend presenter, never by a stale status alias.
+    economics:require('./opportunity-economics').project(op),
+    allocation:op.portfolio?.plan?{plan:op.portfolio.plan}:null,
+    technical:{code:op.decisionHistory?.terminal?.code||op.status,reasons:reason,
+      effectiveCode:op.decisionHistory?.terminal?.rejectionEvidence?.reason||null},
     humanReason: isActiveOpportunity(op) ? below ? 'Score insuficiente · continúa en evaluación' : 'En evaluación' : resultNames[localCode] || (confirmationLost ? 'Confirmación perdida' : op.status === 'EXPIRED' && reason?.includes('no consiguió confirmación') ? 'No confirmó a tiempo' : resultNames[op.status] || reason || 'No disponible'),
   };
 }
@@ -182,7 +188,7 @@ function detail(op, decisions = [], candidateEvents = []) {
     regime: { name: op.regime || null, confidence: number(op.features?.regimeEvidence?.quality ?? op.regimeConfidence), heuristic: true }, allocation: evaluatedAllocation ? op.portfolio : null,
     tickSize: op.features?.exchangeFilters?.find(f=>f.filterType==='PRICE_FILTER')?.tickSize || null,
     participation: number(op.features?.['5m']?.volumePaceNormalized),
-    technical: { code: history.terminal?.code || op.status, opportunityKey: op.opportunityKey, decisionIds: decisions.map(item => item.id), reasons: reason, candidateId: op.features?.meanReversionEvidence?.candidateId || null,viabilityEvidence:failedObservation||op.features?.viabilityEvidence||null,viabilityEvidenceSource:rejectionObserved?'REJECTION_OBSERVATION':'LAST_AVAILABLE_SNAPSHOT',economicViability:op.features?.economicViability||null },
+    technical: { ...data.technical, code: history.terminal?.code || op.status, opportunityKey: op.opportunityKey, decisionIds: decisions.map(item => item.id), reasons: reason, candidateId: op.features?.meanReversionEvidence?.candidateId || null,viabilityEvidence:failedObservation||op.features?.viabilityEvidence||null,viabilityEvidenceSource:rejectionObserved?'REJECTION_OBSERVATION':'LAST_AVAILABLE_SNAPSHOT',economicViability:op.features?.economicViability||null },
     missingEvidence: [...(stored.length ? [] : ['El historial anterior no registra todos los motivos de reset ni cada transición. No disponible la evidencia que no se persistió.']),...(!data.active&&/SCALP_/.test(reason||'')&&!rejectionObserved?['No se persistieron los valores exactos del descarte. La evidencia disponible corresponde a la última observación guardada.']:[])] };
 }
 function queryWhere(bot, query = {}) {

@@ -2,10 +2,10 @@ import React from 'react';
 import {Modal,MetricCard,Button,EventTimestamp} from './ui';
 import ContractLink from './contract-link';
 import {price,num,money,percent,status,opportunityScore} from '../format';
-import {opportunityPresentation,opportunityOutcome,opportunityRatio} from '../opportunity-presentation.mjs';
+import {opportunityPresentation,opportunityOutcome,opportunityRatio,opportunityTradePlan} from '../opportunity-presentation.mjs';
 
 export default function OpportunityDetail({detail,close,viewPosition}){
- const view=opportunityPresentation(detail),outcome=opportunityOutcome(detail),plan=detail.tradePlan||{},economics=detail.economics||{};
+ const view=opportunityPresentation(detail),outcome=opportunityOutcome(detail),plan=opportunityTradePlan(detail),economics=detail.economics||{};
  const level=value=>price(value,detail.tickSize),asset=detail.settlementAsset;
  const levels=[['Entrada',level(plan.entry)],['Stop',level(plan.stop)],['Objetivo (TP)',level(plan.target)]];
  const sizing=detail.allocation?.plan?.sizing||detail.allocation?.sizing||{};
@@ -41,12 +41,19 @@ export default function OpportunityDetail({detail,close,viewPosition}){
   <div className="opportunity-columns">
    <section className="position-section opportunity-plan">
     <h3>Plan de operación</h3>
+    {plan.basis==='REJECTION_EVALUATION'&&<p className="opportunity-plan-basis">Entrada estimada al descartar · <EventTimestamp timestamp={plan.at}/></p>}
     <dl className="position-fields opportunity-levels">{levels.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     <dl className="opportunity-ratios">{ratios.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     {(['APPROVED','REJECTED'].includes(economics.state)||economics.at)&&<div className="opportunity-economic-record">
-     {economics.at&&<p className="opportunity-economic-source">{economics.source==='POSITION_FINAL_ADMISSION'?'Evaluación antes de entrar':economics.source==='TERMINAL_REJECTION'?'Evaluación del descarte':'Última evaluación guardada'} · <EventTimestamp timestamp={economics.at}/></p>}
+     {economics.at&&plan.basis!=='REJECTION_EVALUATION'&&<p className="opportunity-economic-source">{economics.source==='POSITION_FINAL_ADMISSION'?'Evaluación antes de entrar':'Última evaluación guardada'} · <EventTimestamp timestamp={economics.at}/></p>}
     </div>}
-    {outcome.basisNote&&<details className="opportunity-basis"><summary>Precios de referencia y evaluación</summary><p>{outcome.basisNote}</p></details>}
+    {(plan.historical||outcome.basisNote)&&<details className="opportunity-basis"><summary>Precios de referencia y evaluación</summary>
+     {plan.historical?<>
+      <p>Detección original · <EventTimestamp timestamp={plan.historical.at}/></p>
+      <dl className="position-fields">{[['Entrada original',level(plan.historical.entry)],['Stop original',level(plan.historical.stop)],['Objetivo original',level(plan.historical.target)],['R:R de detección',plan.historical.rewardRisk==null?'No disponible':opportunityRatio(plan.historical.rewardRisk)+' R']].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      {plan.evaluationReference!=null&&<p>Referencia antes de costos: {level(plan.evaluationReference)} · <EventTimestamp timestamp={plan.at}/></p>}
+     </>:<p>{outcome.basisNote}</p>}
+    </details>}
     {allocation.length>0&&<div className="opportunity-allocation">
      <p className="opportunity-allocation-label">{outcome.executed?'Tamaño de entrada':'Dimensionamiento evaluado'}</p>
      <dl className="position-fields">{allocation.map(([label,value,format])=><div key={label}><dt>{label}</dt><dd>{format(value)}</dd></div>)}</dl>

@@ -17,7 +17,7 @@ for(const side of ['LONG','SHORT']){
   assert.equal(o.strategy,'TREND_PULLBACK');assert.equal(o.targetSelection.basis,objectives.CONTINUATION);
   assert.equal(r.price,x.q>0?112.4:87.6);assert.equal(r.timeframe,'1h');assert.equal(r.source,refs.CONTINUATION_VERSION);
   assert.ok(r.knownAt<e.peakAt&&e.peakAt<e.extremeAt&&e.extremeAt<o.timestamp);
-  assert.ok(r.prominenceAtr>=1.5||r.tests>=2);assert.equal(o.stopPrice,e.extreme-x.q*.45*e.atr5m);
+  assert.ok(r.prominenceAtr>=1.5||r.tests>=2);assert.equal(o.stopPrice,(local?e.recoveryProof.retest.price:e.extreme)-x.q*.45*e.atr5m);
   assert.equal(o.targetSelection.returnAssessment.accepted,false);assert.equal(o.targetSelection.continuationAssessment.accepted,true);
   assert.equal(alpha.revalidate(o,x.regime,x.f,x.policy,x.now).valid,true);
   const net=economic(o,x.policy,x.now);assert.equal(net.accepted,true,JSON.stringify(net.evidence));assert.ok(net.evidence.netOutcomes.netGainLossRatio>=1.5);
@@ -50,10 +50,10 @@ for(const side of ['LONG','SHORT']){
   const blocked=economic(shifted,x.policy,x.now);assert.equal(blocked.reason,'PULLBACK_PROTECTION_BEFORE_EXTREME_REQUIRED');
  });
  test(side+': first reference with insufficient net R cannot be replaced by a farther attractive reference',()=>{
-  const x=fixture.setup(side,{change(f,now){f['1h']=fixture.frame('1h',side,now,{resistance:110.5});f['4h']=fixture.frame('4h',side,now,{resistance:112.4});}});
+  const x=fixture.setup(side,{change(f,now){f['1h']=fixture.frame('1h',side,now,{resistance:109.5});f['4h']=fixture.frame('4h',side,now,{resistance:112.4});}});
   assert.ok(x.op);assert.equal(x.op.targetSelection.basis,objectives.RETURN);
   assert.equal(x.op.targetSelection.continuationAssessment.reason,'NET_RISK_REWARD_INSUFFICIENT');
-  assert.equal(x.op.targetSelection.continuationAssessment.reference.price,x.q>0?110.5:89.5);
+  assert.equal(x.op.targetSelection.continuationAssessment.reference.price,x.q>0?109.5:90.5);
  });
  test(side+': missing/future/unconfirmed references never provide an unobstructed path',()=>{
   for(const change of [
@@ -263,7 +263,7 @@ test('config, three strategy identities and all financial rules are unchanged by
  const p=currentPolicy(),before=structuredClone(p),x=fixture.setup();
  assert.equal(x.op.strategy,'TREND_PULLBACK');assert.deepEqual(currentPolicy(),before);
  assert.deepEqual(Object.keys(p.strategyPolicies).sort(),['BREAKOUT','MEAN_REVERSION','TREND_PULLBACK']);
- assert.equal(p.minScore,70);assert.equal(p.minRiskReward,1.5);
+ assert.equal(p.minScore,70);assert.equal(p.minRiskReward,1.2);
  assert.deepEqual(Object.fromEntries(['partialAtR','partialFraction','targetR','breakEvenAfterPartial','maxHoldingMinutes'].map(k=>[k,p.strategyPolicies.TREND_PULLBACK[k]])),
   {partialAtR:.75,partialFraction:.25,targetR:2.5,breakEvenAfterPartial:true,maxHoldingMinutes:180});
 });

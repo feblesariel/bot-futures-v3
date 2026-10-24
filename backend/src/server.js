@@ -349,9 +349,11 @@ async function main() {
       });
     }),
   );
+  app.get('/api/config/shared-strategies-preview',wrap(async(req,res)=>res.json(require('./services/shared-strategy-policy').preview(await engine.config()))));
   app.put(
     "/api/config",
     wrap(async (req, res) => {
+      if(req.body.syncSharedStrategies===true)return res.json(await require('./services/shared-strategy-policy').synchronize(engine,req.body));
       if(req.body.updateStrategies===true)return res.json(await require('./services/strategy-policy-update').updateStrategies(engine,req.body));
       if (engine.contextBusy || engine.starting || engine.stopping || engine.closeAll.busy) throw fault('Espere a que termine la operación del motor.', 'CONTEXT_BUSY', 409);
       engine.contextBusy = true;

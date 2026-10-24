@@ -27,13 +27,12 @@ function validatePolicyPayload(body,current,targetMode) {
 }
 function contextPolicy(bot,targetMode,patch={}){
   const base=targetMode===bot.mode?bot.policy:bot.environmentPolicies?.[targetMode]?.policy||{...factoryPolicy(targetMode),allocatedCapital:targetMode==='PAPER'?Number(bot.paperBalance):0};
-  return mergePolicy({...base,...patch});
+  const common=require('./shared-strategy-policy');
+  return mergePolicy({...base,...(common.installed(bot)?bot.environmentPolicies.sharedStrategies.values:{}),...patch});
 }
 // Only explicit configuration transactions call this. Reads never repair DB
 // copies, upgrade snapshots, authorize capital or change the selected preset.
 function savedEnvironments(bot,policy=bot.policy,mode=bot.mode,settlementAsset=bot.settlementAsset){
-  return {...structuredClone(bot.environmentPolicies||{}),
-    [bot.mode]:{policy:structuredClone(bot.policy),settlementAsset:bot.settlementAsset},
-    [mode]:{policy:structuredClone(policy),settlementAsset}};
+  return require('./shared-strategy-policy').environments(bot,policy,mode,settlementAsset);
 }
 module.exports={fields,category,PAPER_ONLY,LIVE_ONLY,SHARED,LIVE_API_DERIVED,READ_ONLY_RUNTIME,validatePolicyPayload,contextPolicy,savedEnvironments};

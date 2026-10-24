@@ -4,7 +4,7 @@
   "type": "commonjs",
   "scripts": {
     "test": "node --test --test-concurrency=1",
-    "test:paper-intervention": "node --test --test-concurrency=1 test/paper-intervention.test.js test/historical-admission.test.js test/opportunity-rearm.test.js test/pullback-recovery.test.js test/pullback-objective.test.js test/causal-runtime.test.js test/causal-strategies.test.js test/entry-stop-noise.test.js test/single-strategy-configuration.test.js test/strategy-profit-plan.test.js test/position-management.test.js test/exit-profiles.test.js test/stable-paper-flow.test.js test/economic-rejections.test.js test/opportunity-funnel.test.js test/opportunity-time-projection.test.js test/quantization.test.js test/time-stop.test.js test/confirmation-time.test.js test/depth-sizing.test.js",
+    "test:paper-intervention": "node --test --test-concurrency=1 test/paper-intervention.test.js test/historical-admission.test.js test/opportunity-rearm.test.js test/pullback-recovery.test.js test/pullback-objective.test.js test/causal-runtime.test.js test/causal-strategies.test.js test/entry-stop-noise.test.js test/single-strategy-configuration.test.js test/strategy-profit-plan.test.js test/position-management.test.js test/exit-profiles.test.js test/stable-paper-flow.test.js test/economic-rejections.test.js test/opportunity-funnel.test.js test/opportunity-time-projection.test.js test/quantization.test.js test/time-stop.test.js test/confirmation-time.test.js test/depth-sizing.test.js test/mean-reversion-rsi.test.js test/unified-admission.test.js",
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "db:init": "node scripts/db-init.js"

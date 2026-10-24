@@ -177,8 +177,8 @@ class PortfolioRiskEngine {
 
   plan(opportunity, policy, portfolio, positions, featureMap, exchange = {}, now = Date.now()) {
     const originalOpportunity=opportunity;
-    if((exchange.mode??portfolio.mode)==='PAPER'){
-      const entry=require('./paper-costs').projectedPaperFill(opportunity,policy).entry;
+    {
+      const entry=require('./entry-pricing').projected(opportunity,policy,exchange.mode??portfolio.mode??'LIVE');
       const stop=n(opportunity.stopPrice||opportunity.invalidationPrice),target=n(opportunity.referenceTarget??opportunity.targetCandidates?.[0]);
       const rr=(target-entry)*(opportunity.direction==='LONG'?1:-1)/Math.abs(entry-stop);
       opportunity={...opportunity,entryReference:entry,invalidationPrice:stop,expectedRR:rr,scoreExpectedRR:rr};
@@ -233,7 +233,7 @@ class PortfolioRiskEngine {
       requestedNotional: requestedRiskUsd / stopPct,
       multipliers: { quality: qualityMultiplier, volatility: volatilityMultiplier, correlation: correlationMultiplier, drawdown: portfolio.multiplier, historical: historicalMultiplier, liquidity: liquidityMultiplier },
       budgets, freeCapital: portfolio.freeCapital, authorizedRiskUsd: 0, effectiveRiskPct: 0,
-      effectiveRiskFraction: 0, minimumEffectiveRiskFraction: n(policy.minimumEffectiveRiskFraction ?? 0.5),
+      effectiveRiskFraction: 0, minimumEffectiveRiskFraction: n(policy.minimumEffectiveRiskFraction ?? require('./shared-strategy-parameters').minimumEffectiveRiskFraction),
       bindingConstraint: 'REQUESTED_RISK', bindingConstraints: [],
     };
     const capped = Math.min(requestedRiskUsd, ...Object.values(budgets));
@@ -266,8 +266,7 @@ class PortfolioRiskEngine {
       if(notional<riskUsd/stopPct){sizing.bindingConstraint='EXECUTABLE_DEPTH';sizing.bindingConstraints.push('EXECUTABLE_DEPTH');}
     }
     const automatic=require('./automatic-margin');
-    const projected=Number(opportunity.executionLiquidity?.expectedPrice);
-    const fillPrice=(exchange.mode??portfolio.mode)==='PAPER'?opportunity.entryReference:projected>0?projected:opportunity.entryReference;
+    const fillPrice=opportunity.entryReference;
     const allocation=automatic.allocate(originalOpportunity,policy,portfolio,positions.filter(p=>!isExternal(p)),exchange,
       {quantity:Math.min(notional/opportunity.entryReference,sizing.depthSizing?depth.quantity:Infinity),price:opportunity.entryReference,fillPrice,now});
     sizing.marginAllocation=allocation;
@@ -314,18 +313,18 @@ class PortfolioRiskEngine {
     // Solving for q reserves entry commission + adverse mark without relaxing
     // the cap. Both adapters reserve the same public VWAP and conservative admission fee.
     const bounds = caps.map(([key,pct,used]) => [key, Math.max(0,budgetBase*pct/100-used)/(unit+debitPerQty*pct/100)]);
-    if(mode==='PAPER')bounds.push(['AUTHORIZED_RISK',plan.riskUsd/unit]);
+    bounds.push(['AUTHORIZED_RISK',plan.riskUsd/unit]);
     let qty = plan.quantity, constraint = plan.sizing.bindingConstraint;
     for (const [key,maximum] of bounds) if(maximum<qty){qty=maximum;constraint=key;}
-    const sizingPrice=mode==='PAPER'?fill:op.entryReference;
+    const sizingPrice=fill;
     const allocation=require('./automatic-margin').allocate({...op,referenceTarget:economic.evidence.targetPrice},policy,portfolio,
       positions.filter(p=>!isExternal(p)),exchange,{quantity:qty,price:sizingPrice,fillPrice:fill,entryDebitPerQty:debitPerQty,feeRatePct:cost.feeRatePct});
     if(!allocation.accepted)return {...plan,accepted:false,reason:allocation.reason,exposure,sizing:{...plan.sizing,marginAllocation:allocation}};
     if(allocation.quantity<qty)constraint=allocation.bindingConstraint||'AVAILABLE_CAPITAL';
     qty=allocation.quantity;
-    const authorizedRiskUsd = (mode==='PAPER'?unit:Math.abs(op.entryReference-stop))*qty;
+    const authorizedRiskUsd = unit*qty;
     const sizing = {...plan.sizing,bindingConstraint:constraint,authorizedRiskUsd,effectiveRiskPct:authorizedRiskUsd/portfolio.riskBasis*100,effectiveRiskFraction:authorizedRiskUsd/plan.sizing.requestedRiskUsd,
-      quantity:qty,authorizedNotional:qty*(mode==='PAPER'?fill:op.entryReference),estimatedEntryCost:cost,estimatedPostFillRiskUsd:qty*unit,estimatedEquityDebit:qty*debitPerQty,estimatedPostFillBudgetByConstraint:Object.fromEntries(bounds.map(([key,value])=>[key,value*unit])),
+      quantity:qty,authorizedNotional:qty*fill,estimatedEntryCost:cost,estimatedPostFillRiskUsd:qty*unit,estimatedEquityDebit:qty*debitPerQty,estimatedPostFillBudgetByConstraint:Object.fromEntries(bounds.map(([key,value])=>[key,value*unit])),
       executionCostRiskReductionUsd:plan.riskUsd-authorizedRiskUsd};
     sizing.bindingConstraints = [...new Set([...sizing.bindingConstraints,constraint])];
     if(sizing.depthSizing)sizing.depthSizing={...sizing.depthSizing,finalQuantity:qty,
@@ -369,7 +368,7 @@ class PortfolioRiskEngine {
     if (actualStopPct < 0.001 || actualStopPct > 0.15) violations.push('INVALID_STOP_DISTANCE');
     if (portfolio.state === 'RISK_LOCKED') violations.push('RISK_LOCKED');
     const requestedRiskUsd = plan?.sizing?.requestedRiskUsd;
-    if (requestedRiskUsd > 0 && actualRisk / requestedRiskUsd + 1e-10 < n(policy.minimumEffectiveRiskFraction ?? 0.5)) violations.push('INSUFFICIENT_MEANINGFUL_RISK');
+    if (requestedRiskUsd > 0 && actualRisk / requestedRiskUsd + 1e-10 < n(policy.minimumEffectiveRiskFraction ?? require('./shared-strategy-parameters').minimumEffectiveRiskFraction)) violations.push('INSUFFICIENT_MEANINGFUL_RISK');
     if (![fillPrice, quantity, leverage, candidate.stopPrice || candidate.invalidationPrice].every(v => Number.isFinite(Number(v)) && Number(v) > 0) || !Number.isInteger(Number(leverage))) violations.push('INVALID_FILL_VALUES');
     if (candidate.direction === 'LONG' ? n(fillPrice) <= n(candidate.stopPrice || candidate.invalidationPrice) : n(fillPrice) >= n(candidate.stopPrice || candidate.invalidationPrice)) violations.push('INVALID_STOP_SIDE');
     const perTrade = riskBasisAfterFill * n(policy.maxRiskPerTradePct) / 100;

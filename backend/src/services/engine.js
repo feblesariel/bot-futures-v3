@@ -1960,7 +1960,7 @@ class AutonomousEngine {
       position.thesis={...position.thesis,finalQuantity:{...position.thesis.finalQuantity,
         finalCandidateQuantity:final.quantity,finalCandidateQuantitySteps:final.steps.toString(),quantityDifference:final.quantity-prepared.quantity}};
       if(final.steps>prepared.steps)reject('RISK_ADMISSION_CHANGED');
-      const sizingPrice=mode==='PAPER'?require('./paper-costs').projectedPaperFill(op,policy).entry:Number(op.entryReference);
+      const sizingPrice=require('./entry-pricing').projected(op,policy,mode);
       const finalPlan={...plan,quantity:final.quantity,notional:final.quantity*sizingPrice,
         margin:final.quantity*sizingPrice/Number(plan.leverage),riskUsd:final.quantity*Math.abs(sizingPrice-Number(op.stopPrice))};
       finalPlan.riskPct=finalPlan.riskUsd/Number(portfolio.riskBasis)*100;
@@ -1968,7 +1968,7 @@ class AutonomousEngine {
         authorizedRiskUsd:finalPlan.riskUsd,effectiveRiskPct:finalPlan.riskPct,effectiveRiskFraction:finalPlan.riskUsd/plan.sizing.requestedRiskUsd};
       // Recheck the capped quantity too: keeping a smaller previous authorization
       // must still satisfy meaningful sizing, filters, budgets and available margin.
-      const knownEntryFee=mode==='PAPER'?sizingPrice*final.quantity*Number(require('./live-fees').economicViability(op,policy,{mode,quantity:final.quantity,exchange,feeEstimate:exchange.accountCapabilities?.feeEstimate}).evidence.feeRatePct)/100:0;
+      const knownEntryFee=sizingPrice*final.quantity*Number(require('./live-fees').economicViability(op,policy,{mode,quantity:final.quantity,exchange,feeEstimate:exchange.accountCapabilities?.feeEstimate}).evidence.feeRatePct)/100;
       const risk=this.portfolio.validatePostFill({op,fillPrice:sizingPrice,entryCommission:knownEntryFee,quantity:final.quantity,leverage:plan.leverage,
         policy,portfolio,positions,featureMap:this.features,exchange,plan:finalPlan});
       if(!risk.accepted)reject(risk.violations?.[0]||risk.reason);

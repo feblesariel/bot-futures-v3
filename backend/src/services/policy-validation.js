@@ -23,7 +23,7 @@ const policyLimits = {
   paperSlippagePct: { min: 0 },
   paperAdaptiveSlippageMaxPct: { min: 0 },
   liveFeeEstimatePct: {exclusiveMinimum:0,max:1},
-  minRiskReward: {min:1.5},
+  minRiskReward: {min:require('./shared-strategy-parameters').minRiskReward},
   opportunityTtlMinutes: {exclusiveMinimum:0},
   symbolCooldownMinutes: {min:0},
   minimumEffectiveRiskFraction: { exclusiveMinimum: 0, max: 1 },
@@ -45,7 +45,7 @@ Object.assign(strategyLimits,{
   breakEvenAtR:{exclusiveMinimum:0,minField:'partialAtR',maxField:'targetR',maxFieldExclusive:true},
   breakEvenStopR:{min:0,maxField:'breakEvenAtR',maxFieldExclusive:true},
 });
-const policyLimitsForMode=mode=>mode==='PAPER'?{...policyLimits,minRiskReward:{min:1.2}}:policyLimits;
+const policyLimitsForMode=()=>policyLimits;
 function policyIssues(policy, { allowUnallocatedCapital = false, mode } = {}) {
   const issues = [], issue=(field,message)=>issues.push({field,message,rule:'STRATEGIC_POLICY'});
   const scanner = require('./scanner-scope').settings(policy);

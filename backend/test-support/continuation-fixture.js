@@ -20,7 +20,9 @@ function frames(side,now,{target=112.4,targetTimeframe='1h'}={}){
 function setup(side='LONG',{now=base.at+120000,local=false,prices,change=()=>{}}={}){
  const {currentPolicy}=require('../test/helpers'),policy=currentPolicy(),engine=new(service('strategies').StrategyEngine)();
  const f=frames(side,now),q=side==='LONG'?1:-1,regime={name:q>0?'TREND_UP':'TREND_DOWN',confidence:95,volatility:'NORMAL'};
- const sequence=prices|| (local?[108,102.4,103.55,102.95,104.8]:[108,102.4,104.8]);
+ // This continuation scenario retains ample initial-stop room even with a
+ // confirmed retest pivot; the nearest independent objective remains inside cap.
+ const sequence=prices|| (local?[108,102.4,103.55,102.5,104.8]:[108,102.4,104.8]);
  let result,op;
  for(const [i,price]of sequence.entries()){
   const at=now-(sequence.length-1-i)*1000;base.update(f,q>0?price:200-price,at);

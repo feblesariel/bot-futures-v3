@@ -44,9 +44,15 @@ for(const capital of [300,10000])for(const side of ['LONG','SHORT'])for(const mo
  assert.equal(final.accepted,true,JSON.stringify(final));assert.ok(final.quantity<=after.quantity);
  assert.equal(op.stopPrice,stop);assert.equal(op.referenceTarget,target);assert.equal(final.sizing.depthSizing.maximumExecutableQuantity,proof.maximumExecutableQuantity);
 });
-test('depth reduction cannot bypass the existing 50% residual risk floor',()=>{
- const {after}=scenario(10000,'LONG',.3);assert.equal(after.accepted,false);
+test('depth reduction cannot bypass the experimental 15% residual risk floor',()=>{
+ const {after}=scenario(10000,'LONG',.1);assert.equal(after.accepted,false);
  assert.equal(after.reason,'REJECTED_INSUFFICIENT_MEANINGFUL_RISK');assert.equal(after.sizing.depthSizing.finalReason,after.reason);
+});
+for(const mode of ['PAPER','LIVE'])test(mode+': a depth-capped 20% size survives both planning and final cost/post-fill checks',()=>{
+ const s=scenario(10000,'LONG',.2,mode);assert.equal(s.after.accepted,true,s.after.reason);
+ assert.ok(s.after.sizing.effectiveRiskFraction<.5);assert.ok(s.after.sizing.effectiveRiskFraction>=.15);
+ const final=risk.prepareAdmissionPlan(s.op,s.after,s.policy,s.port,[],new Map(),s.exchange);
+ assert.equal(final.accepted,true,final.reason);assert.ok(final.quantity<=s.after.quantity);assert.ok(final.sizing.effectiveRiskFraction>=.15);
 });
 test('an expired capacity proof fails closed and a new plan cannot grow past its proof',()=>{
  const s=scenario(300);assert.equal(risk.plan(s.op,s.policy,s.port,[],new Map(),s.exchange,x.now+60001).accepted,false);

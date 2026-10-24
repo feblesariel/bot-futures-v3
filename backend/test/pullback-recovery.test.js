@@ -67,7 +67,7 @@ for(const side of ['LONG','SHORT']){
   const r=economic(next,x.now);assert.equal(r.accepted,false);assert.equal(r.reason,'ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL');
  });
  test(side+': frozen certificate and all essential current gates are revalidated',()=>{
-  for(const change of [m=>{m.roc5=side==='LONG'?-10:10;},m=>{m.rsi=side==='LONG'?40:60;},m=>{m.ema20=m.close+xsign(side);},m=>{m.volumeRatio=.001;},m=>{m.ema20Slope=-xsign(side);}]){
+  for(const change of [m=>{m.roc5=side==='LONG'?-10:10;},m=>{m.rsi=side==='LONG'?0:100;},m=>{m.ema20=m.ema50-xsign(side);},m=>{m.volumeRatio=.001;},m=>{m.ema20Slope=-xsign(side);}]){
    const x=fixture(side),before=structuredClone(x.op.setupEvidence);change(x.f['5m']);
    assert.equal(alpha.revalidate(x.op,x.regime,x.f,p,x.now).valid,false);assert.deepEqual(x.op.setupEvidence,before);
   }
@@ -90,7 +90,7 @@ for(const side of ['LONG','SHORT']){
  });
  test(side+': insufficient Score stays insufficient despite a valid local recovery',()=>{
   const x=fixture(side),weak={...x.op,regimeConfidence:10,liquidityQuality:0},score=service('scoring').score(weak,{policy:p,mode:'PAPER',economicContext:{quantity:10,exchange,now:x.now}});
-  assert.ok(score.score<70);assert.equal(p.minScore,70);assert.equal(p.minRiskReward,1.5);
+  assert.ok(score.score<70);assert.equal(p.minScore,70);assert.equal(p.minRiskReward,1.2);
   const portfolio={mode:'PAPER',state:'NORMAL',capital:10000,botEquity:10000,accountEquity:10000,riskBasis:10000,freeCapital:10000,usedMargin:0,
    availableRisk:300,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},multiplier:1,externalExposure:{count:0}};
   const plan=new(service('portfolio').PortfolioRiskEngine)().plan(score,p,portfolio,[],new Map(),exchange);

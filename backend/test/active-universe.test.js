@@ -87,8 +87,11 @@ test('public REST respects weight/concurrency and serves protection reads before
   now=60001;budget.drain();await next;assert.equal(ran,true);
 });
 
-test('a corrected final closed candle invalidates the cached closed-5m indicators',()=>{
-  const now=Date.now(),market=new(service('market'))({},()=>{}),frames={};
+test('a corrected final closed candle invalidates the cached closed-5m indicators',t=>{
+  // Closed-only 5m input is fresh just after the boundary; wall-clock minutes
+  // later it legitimately fails freshness before reaching the cache assertion.
+  const now=Date.UTC(2026,9,24,12,0,10);t.mock.method(Date,'now',()=>now);
+  const market=new(service('market'))({},()=>{}),frames={};
   for(const [tf,duration]of Object.entries({'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}))frames[tf]=Array.from({length:120},(_,i)=>({openTime:Math.floor(now/duration)*duration-(120-i)*duration,open:100+i*.1,high:101+i*.1,low:99+i*.1,close:100+i*.1,volume:1000+i}));
   market.books.set('TESTUSDT',frames);market.frameUpdated.set('TESTUSDT',Object.fromEntries(Object.keys(frames).map(tf=>[tf,now])));
   const before=market.features('TESTUSDT')['5mClosed'].rsi;

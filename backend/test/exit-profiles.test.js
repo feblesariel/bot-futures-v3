@@ -1,7 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const {service,currentPolicy,resetModels,row,noNetwork}=require('./helpers');
 const plan=service('strategy-profit-plan'),update=service('strategy-policy-update'),Exit=service('exit');
-const at=Date.UTC(2026,9,22,12),expected={TREND_PULLBACK:[.75,.25,.75,2.5,180],MEAN_REVERSION:[.6,.25,.75,2.5,60],BREAKOUT:[1,.25,.75,3,120]};
+const at=Date.UTC(2026,9,22,12),expected={TREND_PULLBACK:[.75,.25,.75,2.5,180],MEAN_REVERSION:[.6,.1,.9,2.5,60],BREAKOUT:[1,.25,.75,3,120]};
 const names=Object.keys(expected),keys=['partialAtR','partialFraction','remainingFraction','targetR','maxHoldingMinutes'];
 const exchange={tick:'0.01',step:'0.1',filters:[{filterType:'PRICE_FILTER',tickSize:'0.01'},{filterType:'LOT_SIZE',stepSize:'0.1',minQty:'0.1',maxQty:'100000'}]};
 function oldPolicy(){const p=currentPolicy({allocatedCapital:10000});for(const c of Object.values(p.strategyPolicies))Object.assign(c,{partialAtR:.75,partialFraction:.35,remainingFraction:.65,targetR:1.25,breakEvenAtR:.75,maxHoldingMinutes:180});return p;}
@@ -17,7 +17,7 @@ test('factory, fallback, new installation preview and validation agree on the th
   assert.deepEqual(service('policy-validation').policyIssues(p),[]);assert.equal(update.readiness(p).ready,true);
   for(const name of names){const c=p.strategyPolicies[name];assert.deepEqual(keys.map(k=>c[k]),expected[name]);
    assert.equal(c.breakEvenEnabled,true);assert.equal(c.breakEvenAfterPartial,true);assert.equal(c.breakEvenStopR,0);assert.equal(c.breakEvenAtR,c.partialAtR);
-   assert.equal(c.timeStopEnabled,true);assert.equal(c.trailingAtR,0);assert.equal(c.strictHoldingLimit,true);assert.equal(c.minScore,70);}
+   assert.equal(c.timeStopEnabled,true);assert.equal(c.trailingAtR,0);assert.equal(c.strictHoldingLimit,true);assert.equal(c.minScore,name==='MEAN_REVERSION'?68:70);}
  }
 });
 for(const legacy of [false,true])test(`saved uniform profile survives merge and preview, obsolete marker=${legacy}`,()=>{

@@ -75,7 +75,7 @@ const finite=value=>(typeof value==='number'||typeof value==='string')&&String(v
  export function opportunityOutcome(detail){
   const e=detail.economics||{},statusCode=detail.status||detail.technical?.code||'',active=detail.active===true||['DETECTED','WATCHING','READY','CONFIRMING','SCORE_BELOW_THRESHOLD'].includes(statusCode);
   const executed=statusCode==='EXECUTED',expired=statusCode==='EXPIRED';
-  let causeCode=statusCode;
+  let causeCode=detail.technical?.code===statusCode&&detail.technical?.effectiveCode?detail.technical.effectiveCode:statusCode;
   const generic=['INVALIDATED','REJECTED_SETUP_NO_LONGER_VALID','REJECTED_ENTRY_GUARD','REJECTED_ENTRY_ADMISSION'];
   if(generic.includes(statusCode)){
    const terminal=typeof detail.technical?.reasons==='string'?detail.technical.reasons:'';
@@ -83,10 +83,10 @@ const finite=value=>(typeof value==='number'||typeof value==='string')&&String(v
    if(known)causeCode=aliases[known]||known;
   }
   const economicCause=aliases[e.reason]||e.reason;
-  const economicStage=active||!statusCode||statusCode.startsWith('ECONOMIC_')||['NET_RISK_REWARD_INSUFFICIENT','REJECTED_LOW_RR','REJECTED_ENTRY_ADMISSION'].includes(statusCode);
+  const economicStage=active||!statusCode||statusCode.startsWith('ECONOMIC_')||['NET_RISK_REWARD_INSUFFICIENT','REJECTED_LOW_RR'].includes(statusCode);
   if(economicStage&&rejectionCopy[economicCause])causeCode=economicCause;
   const partial=causeCode==='ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL',reached=causeCode==='ECONOMIC_TARGET_ALREADY_REACHED',insufficient=['NET_RISK_REWARD_INSUFFICIENT','REJECTED_LOW_RR'].includes(causeCode),belowScore=['REJECTED_LOW_SCORE','SCORE_BELOW_THRESHOLD'].includes(causeCode);
-  const critical=criticalCodes.has(causeCode)||criticalCodes.has(detail.technical?.code);
+  const critical=criticalCodes.has(statusCode)||criticalCodes.has(causeCode)||criticalCodes.has(detail.technical?.code);
   const ratio=finite(e.ratio),minimum=finite(e.minimum),targetR=finite(e.targetGrossR),partialR=finite(e.partialAtR);
   const raw=detail.reasonItems?.[0]||detail.humanReason;
   const fallback=raw&&!/[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+/.test(raw)?humanSentence(raw):'No hay suficiente información guardada para explicar el resultado de esta oportunidad.';
@@ -137,8 +137,36 @@ const finite=value=>(typeof value==='number'||typeof value==='string')&&String(v
    notCalculable?'Los datos guardados no permitieron comprobar la ganancia y la pérdida previstas de este plan.':
    active?'El bot todavía no guardó una evaluación completa de la ganancia y la pérdida previstas.':'Este registro no conserva una evaluación completa de la ganancia y la pérdida previstas.';
   const economicLabel=({APPROVED:'El plan de ganancias cumplía el mínimo',REJECTED:'El plan de ganancias no cumplía el mínimo',NOT_CALCULABLE:'No se pudo evaluar el plan de ganancias',NOT_AVAILABLE:'Evaluación de ganancias no disponible'})[e.state]||'Evaluación de ganancias no disponible';
-  return {active,executed,expired,critical,title,message,comparison,decisionComparison,basisNote,category,causeCode,
+  const shortReason=executed?'Ejecutada':expired?'Señal vencida':active?'En evaluación':critical?'Incidencia de ejecución':
+   causeCode==='REJECTED_INSUFFICIENT_MEANINGFUL_RISK'&&matchingPlan?.sizing?.bindingConstraint==='EXECUTABLE_DEPTH'?'Profundidad insuficiente':
+   ({ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL:'Objetivo demasiado cercano',ECONOMIC_TARGET_ALREADY_REACHED:'Objetivo ya alcanzado',
+     NET_RISK_REWARD_INSUFFICIENT:'Ganancia potencial insuficiente',REJECTED_LOW_RR:'Ganancia potencial insuficiente',
+     REJECTED_LOW_SCORE:'Puntuación insuficiente',SCORE_BELOW_THRESHOLD:'Puntuación insuficiente',
+     REJECTED_EXECUTION_LIQUIDITY:'Profundidad insuficiente',REJECTED_INSUFFICIENT_MEANINGFUL_RISK:'Tamaño efectivo insuficiente',
+     REJECTED_RISK_BUDGET:'Presupuesto de riesgo insuficiente',REJECTED_RISK:'Límite de riesgo',RISK_LOCKED:'Riesgo bloqueado',
+     REJECTED_EXCHANGE_FILTER:'Cantidad fuera de filtros',REJECTED_CORRELATION:'Límite de correlación',
+     REJECTED_CAPITAL:'Capital insuficiente',REJECTED_INSUFFICIENT_CAPITAL:'Capital insuficiente',
+     REJECTED_MAX_POSITIONS:'Máximo de posiciones',REJECTED_DIRECTIONAL_RISK:'Límite por dirección',REJECTED_STRATEGY_RISK:'Límite por estrategia',
+     REJECTED_SPREAD:'Spread excesivo',REJECTED_FUNDING:'Funding excesivo',REJECTED_STALE:'Datos desactualizados',
+     INVALIDATED:'Señal invalidada',REJECTED_SETUP_NO_LONGER_VALID:'Señal invalidada',COOLDOWN:'Contrato en espera',
+     FROZEN_STOP_NOISE_INSUFFICIENT:'Stop sin margen suficiente',CONTINUATION_MOMENTUM_LOST:'Recuperación perdida',
+     PARTICIPATION_INSUFFICIENT:'Volumen insuficiente',PULLBACK_LOCAL_STRUCTURE_BREACHED:'Estructura local perdida',
+     REJECTED_EXECUTION:'Incidencia de ejecución',REJECTED_ENTRY_ADMISSION:'Entrada no completada'})[causeCode]||title;
+  return {active,executed,expired,critical,title,message,comparison,decisionComparison,basisNote,category,causeCode,shortReason,
    statusLabel:executed?'Ejecutada':expired?'Expirada':active?'En evaluación':critical?'Incidencia de ejecución':'Descartada',
    tone:critical?'critical':executed?'approved':active||expired?'neutral':'caution',
    netValue:hasNet?opportunityRatio(ratio):notCalculable?'No calculable':'No disponible',netExplanation,economicLabel,partialR};
  }
+
+// Prices and geometric R must share the evaluation's own timestamp and basis.
+// Never complete a rejected historical plan with today's policy or market.
+export function opportunityTradePlan(detail){
+ const original=detail.tradePlan||{},e=detail.economics||{},p=e.pricing;
+ const selected=detail.status!=='EXECUTED'&&!detail.active&&e.source==='TERMINAL_REJECTION';
+ if(!selected)return {...original,basis:detail.status==='EXECUTED'?'EXECUTION':'REFERENCE',at:detail.detectedAt,historical:null};
+ const entry=finite(p?.evaluatedEntry),stop=finite(p?.stop),target=finite(p?.target),q=detail.direction==='LONG'?1:detail.direction==='SHORT'?-1:0;
+ const risk=entry!==null&&stop!==null?q*(entry-stop):null;
+ const rewardRisk=risk>0&&target!==null?(target-entry)*q/risk:null;
+ return {...original,entry,stop,target,rewardRisk,basis:'REJECTION_EVALUATION',at:e.at,
+  evaluationReference:finite(p?.entryReference),historical:{...original,at:detail.detectedAt}};
+}

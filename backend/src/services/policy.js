@@ -33,7 +33,7 @@ const defaults={
   "paperSlippagePct": 0.02,
   "paperAdaptiveSlippageMaxPct": 0.12,
   "liveFeeEstimatePct": 0.06,
-  "minRiskReward": 1.5,
+  "minRiskReward": require('./shared-strategy-parameters').minRiskReward,
   "scanMinutes": 3,
   "minimumSampleSize": 50,
   "learningWindowTrades": 500,
@@ -41,7 +41,7 @@ const defaults={
   "opportunityTtlMinutes": 5,
   "correlationThreshold": 0.7,
   "liquidationSafetyMultiple": 1.5,
-  "minimumEffectiveRiskFraction": 0.5,
+  "minimumEffectiveRiskFraction": require('./shared-strategy-parameters').minimumEffectiveRiskFraction,
   "dynamicScoreEnabled": true,
   "useRelativeAtr": true,
   "learningConfidenceAware": true
@@ -65,15 +65,9 @@ function mergePolicy(policy={}){
   delete merged.strategyPolicies.MEAN_REVERSION.weakTrendAllowed;delete merged.correlationScorePenalty;
   merged.exitRules=merged.strategyPolicies;merged.algorithmContract=require('./algorithm-contract');merged.policyFingerprint=policyFingerprint(merged);return merged;
 }
-function factoryPolicy(mode){
+function factoryPolicy(){
   const policy=mergePolicy({...structuredClone(defaults),...require('./risk-profiles').presets[defaults.riskProfile],reinvestmentMode:defaults.autoCompound?'AUTOMATIC':'OFF'});
-  // PAPER defaults only. Existing saved environments are never upgraded by a read.
-  if(mode==='PAPER'){
-    policy.minRiskReward=1.2;
-    policy.strategyPolicies.MEAN_REVERSION.partialFraction=.1;
-    policy.strategyPolicies.MEAN_REVERSION.remainingFraction=.9;
-    policy.policyFingerprint=policyFingerprint(policy);
-  }
+  // Both modes start from the same rules; saved policies require explicit adoption.
   return policy;
 }
 module.exports={defaults,strategyDefaults,mergePolicy,factoryPolicy,SCORE_WEIGHTS,strategyMinScore,policyFingerprint,retiredMarginFields};

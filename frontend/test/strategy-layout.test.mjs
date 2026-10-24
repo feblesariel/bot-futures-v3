@@ -107,7 +107,7 @@ test('automatic margin, accordions, empty Opportunities, keyboard and isolated s
       assert.deepEqual(await evaluate('[...document.querySelectorAll(".opportunity-tab-count")].map(e=>e.textContent)'),['(0)','(0)','(33)']);
       if(!baseline){assert.ok(await evaluate('document.querySelector(".empty-state").textContent.includes("NO SETUP")'));assert.ok(await evaluate('document.querySelector(".empty-state").getBoundingClientRect().height<300'));}
     }
-    if(!baseline){await evaluate('document.querySelector(".opportunity-empty-action").click()');await until('document.querySelectorAll("tbody tr").length===1');assert.equal(opportunityFilter,'notExecuted');assert.equal(await evaluate('document.querySelector(".opportunity-reason").textContent'),'R:R bruto insuficiente');}
+    if(!baseline){await evaluate('document.querySelector(".opportunity-empty-action").click()');await until('document.querySelectorAll("tbody tr").length===1');assert.equal(opportunityFilter,'notExecuted');assert.equal(await evaluate('document.querySelector(".opportunity-reason").textContent'),'Señal invalidada','a legacy humanReason cannot invent a cause missing from terminal evidence');}
     editable=false;await call('Page.navigate',{url:origin+'/__layout-test.html'});await until('!!document.querySelector(".strategy-list input")');assert.equal(await evaluate('document.querySelector(".strategy-list input").disabled'),true);assert.equal(await evaluate('document.querySelector(".save-bar button").disabled'),true);assert.equal(writes.length,baseline?0:2);
     // Obsolete saved policies display only today's editable configuration.
     // Preparing the read-only preview makes no request; saving needs confirmation.
@@ -139,6 +139,7 @@ test('automatic margin, accordions, empty Opportunities, keyboard and isolated s
     assert.deepEqual(Object.keys(writes.at(-1).policy).sort(),['strategyPolicies']);
     const expectedStrategies=structuredClone(factory.strategyPolicies);
     expectedStrategies.TREND_PULLBACK.minScore=54; // Explicit saved preference survives adoption.
+    expectedStrategies.MEAN_REVERSION.minScore=legacy.minScore; // Ordinary legacy save preserves the root threshold; common adoption is separate.
     assert.equal(saved.strategyModel,factory.strategyModel);assert.deepEqual(saved.strategyPolicies,expectedStrategies);
     assert.equal(saved.allocatedCapital,300);assert.equal(saved.riskProfile,'AGGRESSIVE');
     for(const key of require('../../backend/src/services/risk-profiles').controlledFields)assert.equal(saved[key],beforeLoad[key],'update preserves Risk '+key);

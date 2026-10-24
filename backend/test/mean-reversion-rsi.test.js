@@ -2,7 +2,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const {service,currentPolicy}=require('./helpers');
 const Rsi=service('rsi-state'),{StrategyEngine}=service('strategies');
-const policy=()=>currentPolicy({...service('risk-profiles').presets.AGGRESSIVE,allocatedCapital:300,
+const policy=()=>currentPolicy({...service('policy').factoryPolicy('PAPER'),...service('risk-profiles').presets.AGGRESSIVE,allocatedCapital:300,
   strategyPolicies:{TREND_PULLBACK:{enabled:false},BREAKOUT:{enabled:false}}});
 const config=()=>({...policy().strategyPolicies.MEAN_REVERSION,maxExtremeTimeMs:15*60000,allowLong:true,allowShort:true});
 const start=Date.UTC(2026,9,19,12);
@@ -11,7 +11,7 @@ test('effective MR fields match the requested RSI75/25 and trails5/8/10',()=>{
   assert.deepEqual([c.overbought,c.oversold,c.trailMin,c.trailMed,c.trailMax],[75,25,5,8,10]);
   assert.deepEqual([c.longMediumThreshold,c.longExtremeThreshold,c.shortMediumThreshold,c.shortExtremeThreshold],[20,15,80,85]);
   assert.equal(c.dynamicEnabled,true);
-  assert.deepEqual([c.partialAtR,c.partialFraction,c.targetR,c.maxHoldingMinutes,c.breakEvenAfterPartial,c.trailingAtR],[.60,.5,1.10,60,true,0]);
+  assert.deepEqual([c.partialAtR,c.partialFraction,c.targetR,c.maxHoldingMinutes,c.breakEvenAfterPartial,c.trailingAtR],[.60,.1,2.5,60,true,0]);
 });
 for(const side of ['LONG','SHORT'])for(const [longExtreme,trail] of [[24,5],[20.01,5],[20,8],[15.01,8],[15,10],[6.08,10]]){
   test(`${side}: actual extreme ${side==='LONG'?longExtreme:100-longExtreme} selects trail ${trail} once`,()=>{
@@ -87,7 +87,12 @@ test('5m price in formation participates once; future bars do not enter RSI',()=
 });
 const exchange={tick:'0.0001',step:'0.001',filters:[{filterType:'PRICE_FILTER',tickSize:'0.0001'},{filterType:'LOT_SIZE',stepSize:'0.001',minQty:'0.001',maxQty:'100000'},{filterType:'MIN_NOTIONAL',notional:'5'}],brackets:[{notionalFloor:0,notionalCap:1e7,initialLeverage:5,maintMarginRatio:.005}]};
 function fixture(side='LONG',high=false){
-  const p=policy(),engine=new StrategyEngine(),f=require('./fixtures/intraday-5m').features(start,'MEAN_REVERSION',side,high),market={eligible:true,settlementAsset:'USDT',spreadPct:.01,quoteVolume:1e9,liquidityProxy:1e9,filters:exchange.filters};
+  const p=policy(),engine=new StrategyEngine(),f=require('../test-support/causal-fixture').frames(side,start),market={mode:'PAPER',eligible:true,settlementAsset:'USDT',spreadPct:.01,quoteVolume:1e9,liquidityProxy:1e9,filters:exchange.filters};
+  const sign=side==='LONG'?1:-1;
+  for(const tf of ['1h','4h'])Object.assign(f[tf],{ema20:100,ema50:100,ema20Slope:0,directionalEfficiency:.1});
+  for(const frame of Object.values(f))Object.assign(frame,{atrPercentile:high?99:50,closedRange:{low:96,high:104,knownAt:start-60000,compression:.5}});
+  Object.assign(f['15m'],{atr:1,ema20:100,ema50:100,ema20Slope:0,directionalEfficiency:.1});
+  Object.assign(f['5m'],{close:100-sign*3.5,ema20:100,ema50:100,ema20Slope:0,atr:1,atrPct:1,atrExpansionRatio:1,directionalEfficiency:.1});
   const tick=(rsi,at)=>{f['5m'].rsi=rsi;for(const frame of Object.values(f))frame.lastUpdated=at;return engine.detectDetailed('TESTUSDT',service('regime').classify(f,p),f,market,p,at);};
   tick(50,start);const armed=tick(side==='LONG'?25:75,start+1);assert.equal(armed.opportunities.length,0);
   tick(side==='LONG'?20:80,start+2);assert.equal(tick(side==='LONG'?27:73,start+3).opportunities.length,0);
@@ -97,11 +102,11 @@ for(const side of ['LONG','SHORT'])for(const high of [false,true])test(`MR ${sid
   const x=fixture(side,high),op=x.signal();assert.ok(op);assert.equal(op.strategy,'MEAN_REVERSION');assert.equal(op.direction,side);
   assert.equal(op.confirmation.mode,'CURRENT_CONDITIONS');assert.equal(op.meanReversionEvidence.requiredTrail,8);assert.equal(op.meanReversionEvidence.actualPullback,8);
   assert.equal(op.validUntil-op.timestamp,5*60000);assert.equal(x.f.microCandles,undefined);
-  assert.equal(op.featuresSnapshot.volatilityRegime,high?'HIGH_VOLATILITY':'NORMAL');
+  assert.equal(op.volatilityRegime,high?'HIGH_VOLATILITY':'NORMAL');
   const same=x.tick(side==='LONG'?28:72,start+5).opportunities[0];assert.equal(same.id,op.id);assert.equal(same.timestamp,op.timestamp);assert.equal(same.stopPrice,op.stopPrice);
   const r=service('regime').classify(x.f,x.p),validated=x.engine.revalidateOpportunity(same,r,x.f,x.p,start+5);assert.equal(validated.valid,true);
-  const scored=service('scoring').score(validated.opportunity);assert.ok(scored.score>=70,scored.score);
-  const expectedStop=side==='LONG'?98.95:101.05;assert.equal(op.stopPrice,expectedStop);
+  const scored=service('scoring').score(validated.opportunity,{policy:x.p,mode:'PAPER'});assert.ok(scored.score>=68,scored.score);
+  const expectedStop=side==='LONG'?95.65:104.35;assert.equal(op.stopPrice,expectedStop);
   const risk=new (service('portfolio').PortfolioRiskEngine)(),portfolio={capital:300,botEquity:300,accountEquity:300,riskBasis:300,freeCapital:300,usedMargin:0,ownPositionCount:0,availableRisk:9,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},state:'NORMAL',multiplier:1,externalExposure:{count:0}};
   for(const mode of ['PAPER','LIVE']){const plan=risk.plan(scored,x.p,portfolio,[],new Map(),{...exchange,mode},start+5);assert.equal(plan.accepted,true,plan.reason);
     const e=service('live-fees').economicViability(scored,x.p,{mode,quantity:plan.quantity,exchange,now:start+5});assert.equal(e.accepted,true,e.reason);assert.ok(e.evidence.grossRiskReward>0);}
@@ -117,5 +122,5 @@ test('MR context is mandatory; current admission blocks stale, stop breaches and
 test('MR does not add hard ROC, volume, swing or 1m gates; low participation still reduces Score',()=>{
   const x=fixture();x.f['5m'].volumeRatio=0;x.f['5m'].roc5=-10;x.f['15m'].higherLow=false;
   const op=x.signal();assert.ok(op);assert.ok(service('scoring').score(op).score<70);
-  assert.equal(x.p.strategyPolicies.MEAN_REVERSION.minScore,70);
+  assert.equal(x.p.strategyPolicies.MEAN_REVERSION.minScore,68);
 });

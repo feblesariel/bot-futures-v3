@@ -54,10 +54,9 @@ class StrategyEngine{
     if(!conditions.context(direction,f)){this.pullbackTrace.states.delete(symbol);return {reason:'TREND_STRUCTURE_LOST'};}
     let evidence=this.pullbackTrace.observe(symbol,direction,f,now,market);
     if(evidence.stage!=='RECOVERY_CONFIRMED')return {reason:'SIGNIFICANT_PULLBACK_AND_RECOVERY_REQUIRED',setupTrace:evidence};
-    // PAPER may use the existing observed retest as its complete local proof.
-    // LIVE keeps the original ROC exception plus classic EMA/RSI requirements.
-    if(evidence.recoveryProof&&(market.mode==='PAPER'||(long?1:-1)*m.roc5<=0))evidence={...evidence,confirmationPath:'LOCAL_RETEST_RECLAIM'};
-    const entry=m.close,stop=evidence.extreme+(long?-1:1)*Math.max(c.stopAtrBuffer*evidence.atr5m,2*conditions.tickOf(market));
+    if(evidence.recoveryProof)evidence={...evidence,confirmationPath:'LOCAL_RETEST_RECLAIM'};
+    const entry=m.close,choice=require('./pullback-stop').choose(evidence,f,market,c,now);
+    const stop=choice.stop;evidence={...evidence,stopReference:choice.reference};
     const target=conditions.objective(f,direction,entry,stop,evidence.peak,c.targetR,now);
     const op=this.proposal({symbol,strategy:'TREND_PULLBACK',direction,regime,features:f,market,entry,stop,target,policy,now,reasons:['Tendencia alineada, retroceso significativo observado y recuperación vigente.']},evidence,{setupTrace:{...evidence,pullbackExtreme:evidence.extreme}});
     if(!op)return {reason:'STRATEGIC_PLAN_INVALID',setupTrace:evidence};

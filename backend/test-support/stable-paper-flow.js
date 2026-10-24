@@ -43,7 +43,7 @@ async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG',datetimeRound
     for(const x of Object.values(f))x.closedRange={low:side==='LONG'?96:88,high:side==='LONG'?112:104,knownAt:base-60000,compression:.5};
   }
   if(earlyLocal){f['5m'].ema20=side==='LONG'?104:96;f['5m'].ema50=100;}
-  const observations=earlyLocal?[[108,0,60,1],[102.4,30000,40,-1],[103.6,60000,45,-.6],[103,90000,43,-.8],[103.65,150000,46,-.4]]:localRecovery?[[108,0,60,-.1],[102.4,30000,45,-2],[103.55,60000,49,-.8],[102.95,90000,47,-1.1],[continuation?104.8:103.57,150000,49,-.7]]:strategy==='TREND_PULLBACK'?[[108,0],[102.4,30000],[102.6,60000],[continuation?104.8:103.6,150000]]:
+  const observations=earlyLocal?[[108,0,60,1],[102.4,30000,40,-1],[103.6,60000,45,-.6],[103,90000,43,-.8],[103.65,150000,46,-.4]]:localRecovery?[[108,0,60,-.1],[102.4,30000,45,-2],[103.55,60000,49,-.8],[continuation?102.5:102.95,90000,47,-1.1],[continuation?104.8:103.57,150000,49,-.7]]:strategy==='TREND_PULLBACK'?[[108,0],[102.4,30000],[102.6,60000],[continuation?104.8:103.6,150000]]:
     strategy==='MEAN_REVERSION'?[[97,0,35],[97,30000,24],[97,60000,20],[97,150000,30]]:[[104.5,150000]];
   for(const [index,[rawPrice,ms,rsi,roc]]of observations.entries()){
     const observedAt=localRecovery?localStart+Math.floor((now-localStart)*index/(observations.length-1)):base+ms;

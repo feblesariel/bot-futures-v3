@@ -1,5 +1,6 @@
 import ContractLink from './contract-link';
 import OpportunityDetail from './opportunity-detail';
+import OpportunityState from './opportunity-state';
 import React, { useState, useRef } from "react";
 import { useTrading, useApiResource } from "../trading-context";
 import { api } from "../api";
@@ -537,7 +538,7 @@ export function FuturesOpportunities() {
               <td>
                 {opportunityScore(o)}
               </td>
-              <td>{o.statusLabel || status(o.status)}{o.humanReason && o.humanReason !== o.statusLabel && <small className="opportunity-reason">{o.humanReason}</small>}</td>
+              <td><OpportunityState opportunity={o}/></td>
               <td><EventTimestamp timestamp={o.detectedAt} /></td>
               <td className="opportunity-actions-cell">
                 <Button variant="ghost small" onClick={() => open(o.id)}>

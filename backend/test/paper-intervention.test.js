@@ -13,17 +13,17 @@ test(`${mode} ${name}: complete limits round-trip without a PAPER risk ceiling`,
  assert.equal(profiles.profileName(saved),name);
  const preview=service('strategy-policy-update').updatedPolicy(saved,{},mode);
  for(const key of profiles.controlledFields)assert.equal(preview[key],policy[key],key);
- assert.equal(factory.minRiskReward,mode==='PAPER'?1.2:1.5);
- assert.equal(factory.strategyPolicies.MEAN_REVERSION.partialFraction,mode==='PAPER'?.1:.25);
+ assert.equal(factory.minRiskReward,1.2);
+ assert.equal(factory.strategyPolicies.MEAN_REVERSION.partialFraction,.1);
 });
 test('mode limits and costs fail closed, independently of the preset',()=>{
  for(const mode of ['PAPER','LIVE']){
   const p=service('policy').factoryPolicy(mode);
   assert.ok(service('policy-validation').policyIssues({...p,maxSymbolRiskPct:p.maxRiskPerTradePct+.1},{mode}).length);
-  assert.ok(service('policy-validation').policyIssues({...p,minRiskReward:(mode==='PAPER'?1.2:1.5)-.01},{mode}).length);
+  assert.ok(service('policy-validation').policyIssues({...p,minRiskReward:1.19},{mode}).length);
  }
  assert.equal(service('strategy-conditions').breakoutExpansion('PAPER'),1.05);
- for(const mode of ['LIVE',undefined,'unknown'])assert.equal(service('strategy-conditions').breakoutExpansion(mode),1.2);
+ for(const mode of ['LIVE',undefined,'unknown'])assert.equal(service('strategy-conditions').breakoutExpansion(mode),1.05);
 });
 for(const mode of ['PAPER','LIVE'])for(const name of ['CONSERVATIVE','BALANCED','AGGRESSIVE','CUSTOM'])
 test(`${mode} ${name}: explicit restore keeps risk authorization and synchronizes only the selected environment`,async()=>{
@@ -45,7 +45,7 @@ test('explicit saves synchronize the selected environment and capital, preservin
  const saved=service('policy-context').savedEnvironments(bot,next);
  assert.equal(saved.PAPER.policy.allocatedCapital,10000);assert.equal(saved.PAPER.policy.riskProfile,'CUSTOM');
  assert.deepEqual(saved.LIVE,bot.environmentPolicies.LIVE);assert.equal(JSON.stringify(bot),old);
- const selected=service('policy-context').contextPolicy({...bot,environmentPolicies:saved},'LIVE');assert.equal(selected.minRiskReward,1.5);
+ const selected=service('policy-context').contextPolicy({...bot,environmentPolicies:saved},'LIVE');assert.equal(selected.minRiskReward,1.2);
  assert.equal(service('policy-context').contextPolicy(bot,'PAPER').allocatedCapital,10000,'main policy is authoritative on reads');
 });
 
@@ -91,17 +91,17 @@ function local(side,mode){
  }
  return {e,p,f,regime,result,op:result.opportunities.find(o=>o.strategy==='TREND_PULLBACK'),q};
 }
-for(const side of ['LONG','SHORT'])test(`${side}: PAPER observed local pattern admits before EMA/absolute RSI; LIVE and unknown mode keep classic confirmation`,()=>{
+for(const side of ['LONG','SHORT'])test(`${side}: the same observed local pattern admits before classic EMA/absolute RSI in both modes`,()=>{
  const x=local(side,'PAPER');assert.ok(x.op,JSON.stringify(x.result.outcomes));assert.equal(x.op.setupEvidence.confirmationPath,'LOCAL_RETEST_RECLAIM');
  assert.ok(x.q*(x.f['5m'].close-x.f['5m'].ema20)<0);assert.ok(x.q*(x.f['5m'].rsi-50)<0);
  assert.equal(service('alpha').revalidate(x.op,x.regime,x.f,x.p,at).valid,true);
  const ec=service('live-fees').economicViability(x.op,x.p,{mode:'PAPER',now:at});assert.equal(ec.accepted,true,ec.reason);
  assert.ok(service('scoring').score(x.op,{policy:x.p,mode:'PAPER',economicResult:ec}).score>=70);
- assert.equal(local(side,'LIVE').op,undefined);assert.equal(local(side,undefined).op,undefined);
+ assert.ok(local(side,'LIVE').op);assert.ok(local(side,undefined).op);
  for(const change of [m=>{m.rsi=side==='LONG'?42:58;},m=>{m.roc5=x.q*-.9;},m=>{m.close=x.op.setupEvidence.recoveryProof.retest.price;},m=>{m.volumeRatio=.001;},m=>{m.ema20Slope=-x.q;}]){
   const y=local(side,'PAPER');change(y.f['5m']);assert.equal(service('alpha').revalidate(y.op,y.regime,y.f,y.p,at).valid,false);
  }
- const old=structuredClone(x.op);old.mode='LIVE';assert.equal(service('alpha').revalidate(old,x.regime,x.f,x.p,at).valid,false);
+ const old=structuredClone(x.op);old.mode='LIVE';assert.equal(service('alpha').revalidate(old,x.regime,x.f,x.p,at).valid,true);
  for(const reclaimedAt of [at+1,x.op.setupEvidence.recoveryProof.retest.at]){
   const bad=structuredClone(x.op);bad.setupEvidence.recoveryProof.reclaimedAt=reclaimedAt;
   assert.equal(service('alpha').revalidate(bad,x.regime,x.f,x.p,at).valid,false);

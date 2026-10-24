@@ -2168,6 +2168,9 @@ td:first-child {
 .opportunity-basis{margin-top:10px;color:var(--muted);font-size:11px;line-height:1.6}
 .opportunity-basis summary,.opportunity-evolution summary{cursor:pointer}
 .opportunity-basis p{margin:6px 0 0}
+.opportunity-basis dl{margin-top:8px}.opportunity-plan-basis{margin:0 0 10px;font-size:11px;color:var(--muted)}
+.opportunity-plan-basis .event-timestamp{font-size:inherit;color:inherit}
+@media(max-width:400px){.opportunity-levels{grid-template-columns:1fr;gap:8px}.opportunity-levels>div{display:flex;flex-direction:row;align-items:baseline;justify-content:space-between;gap:12px}.opportunity-levels dd{text-align:right;white-space:nowrap}}
 .opportunity-evolution>summary{font-size:12px;color:var(--muted)}.opportunity-evolution>summary>span{margin-left:8px;font-size:11px}
 .opportunity-evolution .position-timeline{margin-top:12px}.opportunity-evolution .position-timeline>li{padding-bottom:8px}
 .opportunity-evolution .timeline-event h4{font-size:12px;font-weight:400}

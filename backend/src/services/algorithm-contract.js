@@ -2,11 +2,12 @@
 // are excluded: they do not change strategy, sizing or execution decisions.
 module.exports = Object.freeze({
   operatingStrategyContract: 'CAUSAL_STRATEGIES_V1',
-  entryPlanConstruction: 'CAUSAL_FROZEN_STRUCTURAL_TARGET_NET_RATIO_V1',
+  entryPlanConstruction: 'UNIFIED_CAUSAL_FROZEN_STRUCTURAL_TARGET_NET_RATIO_V2',
   structuralObjectiveModel: 'OBSERVED_CORRECTION_CLOSED_RANGE_MEASURED_BREAK',
   entryRecoveryCoherence: 'FROZEN_EVIDENCE_CURRENT_CONDITIONS_TTL',
-  paperPullbackConfirmation: 'OBSERVED_LOCAL_RETEST_RECLAIM_RSI_ROC_V2',
-  livePullbackConfirmation: 'CLASSIC_EMA_RSI_WITH_EXISTING_LOCAL_ROC_EXCEPTION',
+  strategyParity: require('./shared-strategy-parameters').version,
+  pullbackConfirmation: 'OBSERVED_LOCAL_RETEST_RECLAIM_RSI_ROC_V3',
+  pullbackStop: 'CONFIRMED_RETEST_OR_CORRECTION_EXTREME_V1',
   breakoutEpisodeIdentity: 'FROZEN_RANGE_PRICE_ANCHORS_CAUSAL_NEW_CLOSED_RANGE_V3',
   targetCapBasis: 'DETECTION_REFERENCE_AND_ORIGINAL_STRUCTURAL_STOP',
   netOutcomeAnalysis: 'DIAGNOSTIC_WL_NOMINAL_GROSS_COST_AWARE_ADMISSION',

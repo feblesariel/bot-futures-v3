@@ -46,7 +46,7 @@ const historical={
   }
 };
 const plans=require('./strategy-profit-plan').plans;
-const overrides=Object.fromEntries(Object.entries(historical).map(([name,rules])=>[name,{...rules,setupTimeframe:'5m',minScore:70,confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',...plans[name]}]));
+const overrides=Object.fromEntries(Object.entries(historical).map(([name,rules])=>[name,{...rules,setupTimeframe:'5m',minScore:require('./shared-strategy-parameters').minScores[name],confirmationMode:'CURRENT_CONDITIONS',exitMode:'HARD_TARGET',...plans[name]}]));
 function qualityMultiplier(score,minimum){return Math.max(.4,Math.min(1,.4+.6*(score-minimum)/Math.max(1,85-minimum)));}
 
 const meanReversionEligible=r=>r?.name==='RANGE';

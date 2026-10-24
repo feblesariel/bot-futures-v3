@@ -12,7 +12,7 @@ function evaluate(o,mode='LIVE',patch={},context={}){return fees.economicViabili
 function rejected(o,result,reason){
  assert.equal(result.accepted,false);assert.equal(result.reason,reason);
  const e=result.evidence;assert.equal(e.entryReference,100);assert.equal(e.stopPrice,o.stopPrice);assert.equal(e.plannedTarget,o.referenceTarget);
- assert.equal(e.quantity,10);assert.equal(e.minRiskReward,1.5);assert.ok(e.rejectionCause);
+ assert.equal(e.quantity,10);assert.equal(e.minRiskReward,1.2);assert.ok(e.rejectionCause);
  const detail=observation.netEconomicsRejection(o,e,reason);
  assert.equal(detail.reason,reason);assert.equal(detail.opportunityId,42);assert.equal(detail.economics.rejectionCause,e.rejectionCause);
  assert.equal(service('opportunity-funnel').cause(reason),'economics');
@@ -39,8 +39,8 @@ for(const side of ['LONG','SHORT'])for(const mode of ['PAPER','LIVE']){
  });
  test(`${mode} ${side}: valid geometry but insufficient net RR retains full costs and outcome ratio`,()=>{
   const o=op(side,3),result=evaluate(o,mode),d=rejected(o,result,'NET_RISK_REWARD_INSUFFICIENT');
-  assert.ok(d.economics.netOutcomes.netGainLossRatio>0&&d.economics.netOutcomes.netGainLossRatio<1.5);
-  assert.ok(d.economics.expectedRoundTripCostsUsd>0);assert.equal(d.economics.admissionCriterion.minimum,1.5);
+  assert.ok(d.economics.netOutcomes.netGainLossRatio>0&&d.economics.netOutcomes.netGainLossRatio<1.2);
+  assert.ok(d.economics.expectedRoundTripCostsUsd>0);assert.equal(d.economics.admissionCriterion.minimum,1.2);
  });
  test(`${mode} ${side}: an admissible plan keeps the original economics and all frozen levels`,()=>{
   const o=op(side),before=structuredClone(o),result=evaluate(o,mode),e=result.evidence;

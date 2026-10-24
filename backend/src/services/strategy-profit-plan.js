@@ -3,7 +3,7 @@
 const common={partialAtR:.75,partialFraction:.25,remainingFraction:.75,targetR:2.5,breakEvenEnabled:true,breakEvenAtR:.75,breakEvenStopR:0,breakEvenAfterPartial:true,trailingAtR:0,strictHoldingLimit:true,timeStopEnabled:true,maxHoldingMinutes:180};
 const plans=Object.freeze({
  TREND_PULLBACK:Object.freeze({...common}),
- MEAN_REVERSION:Object.freeze({...common,partialAtR:.60,partialFraction:.25,remainingFraction:.75,targetR:2.5,breakEvenAtR:.60,maxHoldingMinutes:60}),
+ MEAN_REVERSION:Object.freeze({...common,partialAtR:.60,partialFraction:.10,remainingFraction:.90,targetR:2.5,breakEvenAtR:.60,maxHoldingMinutes:60}),
  BREAKOUT:Object.freeze({...common,partialAtR:1,partialFraction:.25,remainingFraction:.75,targetR:3,breakEvenAtR:1,maxHoldingMinutes:120}),
 });
 const fields=Object.freeze(Object.keys(plans.TREND_PULLBACK));
