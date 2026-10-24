@@ -19,7 +19,7 @@ const realExamples=require('../test-support/opportunity-copy-examples.json').exa
 const at='2026-10-23T23:00:00Z';
 function example(strategy,scenario){
  const economic={at:Date.parse(at),partialAtR:1,finalTargetGrossR:.84,admissionCriterion:{kind:'NET_GAIN_LOSS',minimum:1.2}};
- const status={partial:'ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL',reached:'ECONOMIC_TARGET_ALREADY_REACHED',net:'NET_RISK_REWARD_INSUFFICIENT',executed:'EXECUTED',expired:'EXPIRED',missing:'INVALIDATED',active:'WATCHING'}[scenario];
+ const status={partial:'ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL',reached:'ECONOMIC_TARGET_ALREADY_REACHED',net:'NET_RISK_REWARD_INSUFFICIENT',executed:'EXECUTED',expired:'EXPIRED',missing:'INVALIDATED',active:'WATCHING',risk:'REJECTED_INSUFFICIENT_MEANINGFUL_RISK'}[scenario];
  if(scenario==='partial')economic.rejectionCause='TARGET_AT_OR_BEFORE_REQUIRED_PARTIAL';
  if(scenario==='reached'){economic.rejectionCause='PLANNED_TARGET_AT_OR_BEHIND_FILL';delete economic.partialAtR;delete economic.finalTargetGrossR;}
  if(['net','executed','active'].includes(scenario)){economic.netOutcomes={estimatedNetTargetGainUsd:scenario==='net'?10.8:18.2,estimatedNetStopLossUsd:10,netGainLossRatio:scenario==='net'?1.08:1.82};economic.finalTargetGrossR=scenario==='net'?1.9:3.26;}
@@ -31,17 +31,34 @@ function example(strategy,scenario){
  if(scenario==='active')detail.economics=service('opportunity-economics').project({...op,decisionHistory:{...op.decisionHistory,lifecycle:[{type:'ECONOMICS_APPROVED',at,evidence:{economicViability:economic}}]}});
  if(scenario==='executed'){detail.positionId=1;detail.economics=service('opportunity-economics').project(op,{thesis:{finalAdmission:{at:Date.parse(at),economicViability:economic}}});}
  detail.checklist=[{key:'regime',state:'PASS'},{key:'setup',state:'PASS'},{key:'recovery',state:'PASS'},{key:'structure',state:'PASS'},{key:'momentum',state:'PASS'},{key:'volume',state:scenario==='missing'?'NOT_EVALUATED':'FAIL'}];
+ if(scenario==='risk')detail.allocation={plan:{reason:status,sizing:{quantity:3173,authorizedNotional:137.10533,margin:137.10533,leverage:1,requestedRiskUsd:28.9,authorizedRiskUsd:2.60186}}};
  return detail;
 }
 const htmlFor=detail=>render(React.createElement(Component,{detail,close(){},viewPosition(){}}));
+
+test('a risk budget rejection before quantity sizing hides unfinished allocation fields',()=>{
+ const detail=example('BREAKOUT','risk');
+ detail.allocation.plan.sizing={requestedRiskUsd:28.9,authorizedRiskUsd:0};
+ const html=htmlFor(detail);
+ assert.ok(!html.includes('opportunity-allocation'));assert.ok(!html.includes('Pendiente'));
+});
+
+test('a recorded depth constraint explains the risk floor; an earlier plan cannot explain the terminal rejection',()=>{
+ const detail=example('BREAKOUT','risk');
+ Object.assign(detail.allocation.plan.sizing,{bindingConstraint:'EXECUTABLE_DEPTH',effectiveRiskFraction:.0900297578,minimumEffectiveRiskFraction:.5});
+ const html=htmlFor(detail);
+ for(const text of ['La profundidad limitó el tamaño de entrada','9,00%','50,00%','Riesgo dimensionado'])assert.ok(html.includes(text),text);
+ detail.allocation.plan.reason='APPROVED';
+ assert.ok(!htmlFor(detail).includes('La profundidad limitó el tamaño de entrada'));
+});
 test('OP actual API projection and modal distinguish fill geometry, final admission ratio and historical minimum',async()=>{
  const p=data.trades.find(t=>t.symbol==='OPUSDT'),op={...p.opportunity,symbol:p.symbol,strategy:'BREAKOUT',direction:'SHORT',mode:'PAPER',settlementAsset:'USDT',positionId:p.id,features:{},score:74.75};
  resetModels({Opportunity:{findOne:async()=>op},Decision:{findAll:async()=>[]},Position:{findOne:async()=>p}});
  const detail=await service('decision-view').opportunityDetail({mode:'PAPER',settlementAsset:'USDT',policy:{minRiskReward:99}},op.id);
  assert.equal(detail.economics.minimum,1.2);assert.equal(detail.economics.state,'APPROVED');
  const html=render(React.createElement(Component,{detail,close(){},viewPosition(){}}));
- for(const text of ['R:R geométrico','3,26','Ratio neto de admisión','1,82','Mínimo neto requerido','1,20','El plan de ganancias cumplía el mínimo','Evaluación antes de entrar'])assert.ok(html.includes(text),text);
- assert.ok(html.includes('Se compara con el ratio neto, no con el R:R geométrico'));
+ for(const text of ['R:R geométrico','3,26','Ratio neto de admisión','1,82','Mínimo neto requerido','1,20','Evaluación antes de entrar'])assert.ok(html.includes(text),text);
+ assert.ok(!html.includes('opportunity-metric-description'));
  assert.ok(!html.includes('99,00'));
 });
 test('invalid target and missing historical values are explicit; censored Score zero is never rendered as a ratio',()=>{
@@ -53,16 +70,19 @@ test('invalid target and missing historical values are explicit; censored Score 
  assert.ok(old.includes('No disponible'));assert.ok(!old.includes('1,20'));
 });
 
-for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const scenario of ['partial','reached','net','executed','expired','missing','active'])test(strategy+' '+scenario+': clear historical result, plan first and ordinary rejects without critical styling',()=>{
+for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const scenario of ['partial','reached','net','executed','expired','missing','active','risk'])test(strategy+' '+scenario+': clear historical result, plan first and ordinary rejects without critical styling',()=>{
  const detail=example(strategy,scenario),before=JSON.stringify(detail),html=htmlFor(detail);
  assert.equal(JSON.stringify(detail),before);assert.ok(html.indexOf('Plan de operación')<html.indexOf('>Señal<'));
  assert.ok(!html.includes('badge danger'));assert.ok(!html.includes('class="negative"'));assert.ok(!html.includes('opportunity-decision-critical'));
- if(scenario==='partial')for(const text of ['El objetivo de ganancia está demasiado cerca','0,84 R','Primera toma de ganancias','1,00 R','No calculable','no alcanzaba para la primera toma de ganancias','1,20'])assert.ok(html.includes(text),text);
+ assert.equal((html.match(/aria-label="Resultado de la oportunidad"/g)||[]).length,1);assert.ok(!html.includes('opportunity-metric-description'));
+ if(scenario!=='risk'){assert.ok(!html.includes('opportunity-allocation'));assert.ok(!html.includes('Pendiente'));}
+ if(scenario==='partial')for(const text of ['El objetivo de ganancia está demasiado cerca','0,84 R','primera toma de ganancias','1,00 R','No calculable','1,20'])assert.ok(html.includes(text),text);
  if(scenario==='reached'){assert.ok(html.includes('El precio ya había llegado al objetivo'));assert.ok(html.includes('No calculable'));assert.ok(!html.includes('Primera toma de ganancias'));}
  if(scenario==='net')for(const text of ['1,08','1,20','La ganancia prevista no alcanza'])assert.ok(html.includes(text),text);
  if(scenario==='executed'){assert.ok(html.includes('La operación se abrió'));assert.ok(html.includes('Ver posición'));assert.ok(!html.includes('Por eso el bot decidió no entrar'));}
  if(scenario==='expired'){assert.ok(html.includes('Se terminó el tiempo para entrar'));assert.ok(!html.includes('Por eso el bot decidió no entrar'));}
- if(scenario==='missing'){assert.ok(html.includes('No disponible'));assert.ok(html.includes('Este registro no conserva una evaluación completa'));assert.ok(!html.includes('1,20'));assert.ok(!html.includes('Primera toma de ganancias'));}
+ if(scenario==='missing'){assert.ok(html.includes('No disponible'));assert.ok(!html.includes('Pendiente'));assert.ok(!html.includes('1,20'));assert.ok(!html.includes('Primera toma de ganancias'));}
+ if(scenario==='risk')for(const text of ['28,90 USDT','2,60 USDT','3.173','137,11','Dimensionamiento evaluado','Riesgo dimensionado'])assert.ok(html.includes(text),text);
  if(scenario==='active'){assert.ok(html.includes('En evaluación'));assert.ok(!html.includes('Operación descartada'));}
 });
 
@@ -138,7 +158,7 @@ test('specific conditions and same-evaluation risk/liquidity figures are explain
  for(const status of ['REJECTED_RISK_BUDGET','REJECTED_EXECUTION_LIQUIDITY'])assert.equal(opportunityOutcome({status,allocation:{plan:earlier}}).comparison,null,'an earlier approved plan is not the rejection evidence');
 });
 
-test('three strategies and seven outcomes: plan first, neutral rejections and six responsive widths in the real browser',{timeout:60000},async()=>{
+test('three strategies and eight outcomes: plan first, compact details and six responsive widths in the real browser',{timeout:60000},async()=>{
  const binary=await browserBinary();assert.ok(binary,'Local Edge/Chromium required');
  const dir=await mkdtemp(path.join(os.tmpdir(),'v3-opportunity-economics-'));
  const css=await readFile(new URL('../src/style.css',import.meta.url),'utf8');
@@ -169,7 +189,7 @@ test('three strategies and seven outcomes: plan first, neutral rejections and si
     assert.equal(v.noRed,true,'ordinary opportunity without critical red '+context);assert.equal(v.scrollable,true,context+' keeps content accessible');assert.equal(v.columns,width<=600?1:2);
     for(const label of ['R:R geométrico','Ratio neto de admisión','Mínimo neto requerido'])assert.ok(v.labels.includes(label));
     if(key.endsWith('-partial'))for(const value of ['0,84 R','1,00 R','No calculable','1,20'])assert.ok(v.text.includes(value),value+' '+context);
-    if(process.env.V3_VISUAL_REVIEW_DIR&&['BREAKOUT-partial','REAL-USUSDT'].includes(key)&&[375,1366].includes(width)){
+    if(process.env.V3_VISUAL_REVIEW_DIR&&['BREAKOUT-partial','BREAKOUT-risk','BREAKOUT-executed','BREAKOUT-expired','BREAKOUT-missing','REAL-USUSDT'].includes(key)&&[320,375,1366].includes(width)){
      const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(path.join(process.env.V3_VISUAL_REVIEW_DIR,'opportunity-'+key+'-'+width+'.png'),Buffer.from(shot.data,'base64'));
     }
    }

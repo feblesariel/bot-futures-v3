@@ -9,7 +9,7 @@ export function opportunityPresentation(detail){
  const descriptions={TREND_PULLBACK:'El precio retrocedió dentro de una tendencia. El bot buscaba una posible continuación de esa tendencia.',BREAKOUT:'El precio salió de un rango estrecho siguiendo la dirección de la tendencia.',MEAN_REVERSION:'El precio llegó a un extremo dentro de un mercado lateral. El bot buscaba una vuelta hacia el interior del rango.'};
  let summary=setup?descriptions[detail.strategy]||'Se detectó una oportunidad de operación.': 'No se guardó información suficiente para describir esta señal.';
  if(detail.strategy==='TREND_PULLBACK'&&setup&&checks.get('momentum')?.state==='PASS'&&checks.get('structure')?.state==='PASS')summary='El precio retrocedió dentro de una tendencia y después volvió a moverse a su favor.';
- const milestones={OPPORTUNITY_CREATED:'Detectada',WAITING_ACCEPTANCE:'Esperando confirmación de ruptura',WAITING_RETEST:'Esperando prueba del nivel',WAITING_RECLAIM:'Esperando recuperación del nivel',WAITING_MICRO_CONTINUATION:'Esperando continuación del movimiento',WAITING_REVERSAL:'Esperando cambio de dirección',ACCEPTANCE_CONFIRMED:'Ruptura confirmada',RECLAIM_CONFIRMED:'Nivel recuperado',MICRO_CONTINUATION_SELECTED:'Confirmación de continuación seleccionada',MICRO_CONTINUATION_CONFIRMED:'Continuación confirmada',PRICE_REJECTION_CONFIRMED:'Reacción del precio confirmada',REVERSAL_CONFIRMED:'Cambio de dirección confirmado',CONFIRMATION_CONFIRMED:'Confirmada',SCORE_APPROVED:'Calidad aprobada',RISK_APPROVED:'Riesgo aprobado',OPPORTUNITY_EXECUTED:'Entrada ejecutada',OPPORTUNITY_REJECTED:'Descartada',OPPORTUNITY_INVALIDATED:'Señal no vigente',OPPORTUNITY_EXPIRED:'Plazo vencido'};
+ const milestones={OPPORTUNITY_CREATED:'Detectada',WAITING_ACCEPTANCE:'Esperando confirmación de ruptura',WAITING_RETEST:'Esperando prueba del nivel',WAITING_RECLAIM:'Esperando recuperación del nivel',WAITING_MICRO_CONTINUATION:'Esperando continuación del movimiento',WAITING_REVERSAL:'Esperando cambio de dirección',ACCEPTANCE_CONFIRMED:'Ruptura confirmada',RECLAIM_CONFIRMED:'Nivel recuperado',MICRO_CONTINUATION_SELECTED:'Confirmación de continuación seleccionada',MICRO_CONTINUATION_CONFIRMED:'Continuación confirmada',PRICE_REJECTION_CONFIRMED:'Reacción del precio confirmada',REVERSAL_CONFIRMED:'Cambio de dirección confirmado',CONFIRMATION_CONFIRMED:'Confirmada',SCORE_APPROVED:'Calidad aprobada',RISK_APPROVED:'Riesgo inicial aprobado',DEPTH_SIZING:'Dimensionamiento por profundidad',OPPORTUNITY_EXECUTED:'Entrada ejecutada',OPPORTUNITY_REJECTED:'Descartada',OPPORTUNITY_INVALIDATED:'Señal no vigente',OPPORTUNITY_EXPIRED:'Plazo vencido'};
  const latest=new Map();for(const event of detail.timeline||[])if(milestones[event.type]&&(event.type!=='OPPORTUNITY_CREATED'||!latest.has(event.type)))latest.set(event.type,event);
  const timeline=[...latest.values()].sort((a,b)=>new Date(a.at)-new Date(b.at)).map(e=>({...e,title:milestones[e.type]}));
  return {summary,signal,timeline,reason:detail.active||detail.status==='EXECUTED'?null:humanSentence(detail.reasonItems?.[0]||detail.conclusion||detail.humanReason)};
@@ -104,6 +104,13 @@ const finite=value=>(typeof value==='number'||typeof value==='string')&&String(v
     const asset=detail.settlementAsset?' '+detail.settlementAsset:'';
     comparison=`Riesgo solicitado: ${opportunityRatio(size.requestedRiskUsd)}${asset}. Riesgo autorizado: ${opportunityRatio(size.authorizedRiskUsd)}${asset}.`;
    }
+   if(causeCode==='REJECTED_INSUFFICIENT_MEANINGFUL_RISK'&&size?.bindingConstraint==='EXECUTABLE_DEPTH'){
+    title='La profundidad limitó el tamaño de entrada';
+    if(finite(size.effectiveRiskFraction)!==null&&finite(size.minimumEffectiveRiskFraction)!==null){
+     message=`La profundidad permitía cubrir el ${opportunityRatio(size.effectiveRiskFraction*100)}% del riesgo solicitado; se requería al menos el ${opportunityRatio(size.minimumEffectiveRiskFraction*100)}%.`;
+     comparison=message;
+    }
+   }
   }
   if(causeCode==='REJECTED_EXECUTION_LIQUIDITY'){
    const depth=matchingPlan?.sizing?.depthSizing;
@@ -119,6 +126,7 @@ const finite=value=>(typeof value==='number'||typeof value==='string')&&String(v
    category='waiting';
   }
   else if(critical){[title,message]=rejectionCopy.PROTECTION_FAILED;comparison=null;category='technical';}
+  const decisionComparison=comparison;
   const basisNote=critical?null:basisExplanation(detail);
   if(basisNote)comparison=comparison?comparison+' '+basisNote:basisNote;
   const netPartial=partial||economicCause==='ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL',netReached=reached||economicCause==='ECONOMIC_TARGET_ALREADY_REACHED';
@@ -129,7 +137,7 @@ const finite=value=>(typeof value==='number'||typeof value==='string')&&String(v
    notCalculable?'Los datos guardados no permitieron comprobar la ganancia y la pérdida previstas de este plan.':
    active?'El bot todavía no guardó una evaluación completa de la ganancia y la pérdida previstas.':'Este registro no conserva una evaluación completa de la ganancia y la pérdida previstas.';
   const economicLabel=({APPROVED:'El plan de ganancias cumplía el mínimo',REJECTED:'El plan de ganancias no cumplía el mínimo',NOT_CALCULABLE:'No se pudo evaluar el plan de ganancias',NOT_AVAILABLE:'Evaluación de ganancias no disponible'})[e.state]||'Evaluación de ganancias no disponible';
-  return {active,executed,expired,critical,title,message,comparison,category,causeCode,
+  return {active,executed,expired,critical,title,message,comparison,decisionComparison,basisNote,category,causeCode,
    statusLabel:executed?'Ejecutada':expired?'Expirada':active?'En evaluación':critical?'Incidencia de ejecución':'Descartada',
    tone:critical?'critical':executed?'approved':active||expired?'neutral':'caution',
    netValue:hasNet?opportunityRatio(ratio):notCalculable?'No calculable':'No disponible',netExplanation,economicLabel,partialR};
