@@ -22,12 +22,15 @@ async function restoreDefaults(engine, request = {}) {
       let policy = factoryPolicy(bot.mode);
       // Authorizations and economics are operational state, never defaults.
       policy.allocatedCapital = bot.policy.allocatedCapital;
+      // Restoring strategy defaults never changes the user's risk authorization.
+      for(const key of ['riskProfile',...require('./risk-profiles').controlledFields])
+        if(Object.hasOwn(bot.policy,key))policy[key]=bot.policy[key];
       // Context-specific costs belonging to the other mode remain untouched.
       const excluded = bot.mode === 'LIVE' ? require('./policy-context').PAPER_ONLY : require('./policy-context').LIVE_ONLY;
       for (const key of excluded) if (Object.hasOwn(bot.policy, key)) policy[key] = bot.policy[key];
       policy=mergePolicy(policy);
       validateRiskPolicy(policy, { allowUnallocatedCapital: true, mode:bot.mode });
-      await bot.update({ policy, revision: Number(bot.revision) + 1 }, { transaction });
+      await bot.update({ policy, environmentPolicies:require('./policy-context').savedEnvironments(bot,policy), revision: Number(bot.revision) + 1 }, { transaction });
       await db.Event.create({ mode: bot.mode, type: 'POLICY_DEFAULTS_RESTORED', level: 'INFO', message: 'Configuración predeterminada restaurada; datos económicos conservados.', metadata: { mode: bot.mode, revision: bot.revision, financialReset: false } }, { transaction });
       return { success: true, mode: bot.mode, revision: bot.revision, policy };
     });

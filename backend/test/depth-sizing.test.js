@@ -21,6 +21,9 @@ for(const change of [b=>b.T=x.now-60001,b=>b.T=x.now+1001,b=>b.bids.reverse(),b=
 });
 function scenario(capital,side='LONG',fraction=.7,mode='LIVE'){
  const {op,p}=x.opportunity('TREND_PULLBACK',side);op.score=75;
+ // This sizing scenario is a NEW causal entry, unlike the shared legacy fixture.
+ op.localSetup={...op.localSetup,strategyRevision:p.strategyRevision,entryContract:p.algorithmContract.entryPlanConstruction};
+ op.exitTargetConstraint={price:op.referenceTarget,knownAt:x.now-180000,observedAt:x.now};
  const policy={...p,allocatedCapital:capital,paperSlippagePct:0,paperAdaptiveSlippageMaxPct:0};
  const port={...x.portfolio(),capital,botEquity:capital,accountEquity:capital,riskBasis:capital,freeCapital:capital,availableRisk:capital*.03};
  const exchange={...x.exchange,mode},before=risk.plan(op,policy,port,[],new Map(),exchange,x.now);

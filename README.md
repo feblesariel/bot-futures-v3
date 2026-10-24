@@ -85,24 +85,53 @@ beneficio neto frente al riesgo, spread, funding, correlación y ajuste históri
 El mínimo de fábrica es 70 por estrategia. Antes de enviar una orden se vuelven
 a comprobar vigencia, costos, profundidad ejecutable, exposición y Risk.
 
+En **PAPER**, Trend Pullback también puede confirmar mediante el patrón local
+ya observado: rebote posterior al extremo, retest que preserva la estructura y
+reclaim del rebote por encima del ruido. RSI y ROC deben mejorar respecto del
+retest, con EMA20/50 y pendiente local alineadas y contexto superior intacto.
+Ese camino no vuelve a exigir precio al otro lado de EMA20 ni RSI absoluto
+48/52 propios de la confirmación clásica. No cambia el extremo, stop, objetivo,
+obstáculos, Score ni economía. Todas las observaciones pertenecen a la misma
+vela 5m, con timestamps crecientes; no se reconstruyen de OHLC ni de velas futuras.
+Al recuperar un episodio tras reinicio se conserva identidad/TTL/geometría,
+pero no se presume continuidad local durante la interrupción: necesita las
+condiciones clásicas vigentes. LIVE conserva su confirmación EMA/RSI y la
+excepción local de ROC que ya existía.
+
+Breakout identifica cada episodio por símbolo, dirección y anclajes de precio
+del rango cerrado, normalizados al tick. Cambiar UUID, contexto, reloj de la
+ventana o liberar el candidato pendiente no crea otra estructura ni otro TTL.
+El estado terminal se conserva y se consulta al recuperar; también bloquea
+secuencias antiguas A → B → A. Un rango diferente debe aportar anclajes nuevos
+y una fecha de conocimiento posterior al nacimiento del episodio anterior.
+La identidad queda limitada al contexto de medición persistido; no reescribe
+ni elimina duplicados históricos. Persisten el bloqueo por símbolo, la clave
+única de episodio y el máximo de posiciones.
+
 ## 4. Gestión de posiciones
 
 La apertura requiere ejecución confirmada y protección; cada posición conserva
 su configuración de entrada. El SL nace de la invalidación de la señal.
 **R** representa la distancia entre la entrada efectiva y el SL inicial.
 
-| Estrategia | Parcial de fábrica | TP final / remanente | TIME_STOP |
-| --- | --- | --- | --- |
-| Trend Pullback | +0,75 R / 25% | hasta +2,50 R / 75% | 180 minutos |
-| Mean Reversion | +0,60 R / 25% | hasta +2,50 R / 75% | 60 minutos |
-| Breakout | +1 R / 25% | hasta +3 R / 75% | 120 minutos |
+| Estrategia | Parcial PAPER | Parcial LIVE | Techo inicial TP / remanente | TIME_STOP |
+| --- | --- | --- | --- | --- |
+| Trend Pullback | +0,75 R / 25% | +0,75 R / 25% | 2,50 R / 75% | 180 minutos |
+| Mean Reversion | +0,60 R / 10% | +0,60 R / 25% | 2,50 R / PAPER 90%, LIVE 75% | 60 minutos |
+| Breakout | +1 R / 25% | +1 R / 25% | 3 R / 75% | 120 minutos |
 
 Los techos de R no fabrican objetivos. Trend Pullback congela el extremo previo
 o una referencia de continuación conocida antes del retroceso; en continuación,
 parcial y protección deben ser posibles antes de cruzar el extremo previo.
 El borde opuesto del rango o la proyección de su amplitud limitan los otros
-targets. Ninguno se extiende al fill ni renueva el TTL por buscar otra referencia.
-El mínimo R:R de fábrica, 1,5, compara ganancia neta del recorrido favorable
+targets. El techo inicial se calcula en la detección desde su entrada de referencia
+y stop estructural original: `entrada ± targetR × abs(entrada − stop)`.
+El objetivo queda congelado; revalidación, cuantización y fill pueden cambiar
+el R:R calculado después desde el fill. Por eso un techo inicial de 3 R no
+significa que todo R:R posterior deba ser ≤3. Ningún target se extiende al fill
+ni renueva el TTL por buscar otra referencia.
+El mínimo neto de fábrica, **1,2 PAPER / 1,5 LIVE**, es global para las tres
+estrategias y compara ganancia neta del recorrido favorable
 (parcial más remanente) con pérdida neta al SL, incluyendo costos. Es admisión, no
 una estimación de expectativa: BE, TIME_STOP y gaps pueden producir otros resultados.
 Los perfiles y umbrales causales nuevos requieren validación PAPER prospectiva.
@@ -113,6 +142,29 @@ mejora el stop tras confirmar el parcial, respetando costos, tick y precio váli
 TIME_STOP está activado de fábrica y puede desactivarse; su reloj parte del fill
 inicial y no se reinicia con parciales o reinicios. Reemplazar SL exige cancelar
 y confirmar el anterior, crear el nuevo y confirmar la protección.
+
+El detalle de oportunidad separa tres magnitudes:
+
+- **R:R geométrico:** distancia direccional al TP / distancia al SL inicial,
+  desde la referencia vigente o desde el fill si hubo ejecución vinculada.
+- **Ratio neto de admisión:** ganancia neta ponderada del parcial y remanente /
+  pérdida estimada al SL de la cantidad completa. Incluye comisiones de entrada
+  y salida, reserva por salida y funding a débito cuando existe evidencia de su
+  calendario; el slippage de entrada ya está en el fill proyectado y no se resta
+  otra vez. Usa cantidad final y redondeo de lotes cuando están disponibles.
+- **Mínimo neto requerido:** criterio guardado de esa evaluación histórica;
+  sólo se compara con el ratio neto. Se indica economía aprobada/rechazada,
+  etapa, momento y fuente. Ejecutadas usan `thesis.finalAdmission`; rechazadas,
+  su evidencia terminal o última evaluación económica completa anterior al cierre.
+
+Un target atravesado o anterior al parcial obligatorio no produce un ratio neto
+válido: se muestra el motivo. Sin evidencia histórica suficiente se muestra
+«No disponible», sin usar el umbral actual ni el componente económico del Score
+censurado a cero. En posiciones se distingue R:R de referencia previo al fill
+del R:R geométrico desde fill. El **R realizado** es PnL neto / riesgo inicial
+monetario; usa fills y costos efectivamente registrados, no reservas proyectadas.
+Ejemplo histórico OPUSDT: geometría desde fill **3,259909**, admisión neta
+**1,820912** frente a **1,20**, resultado neto realizado **2,487686 R**.
 
 Las posiciones se gestionan con mark price incluso fuera del Active Watch.
 La interfaz permite supervisarlas y solicitar cierres manuales.
@@ -139,6 +191,20 @@ correlación; máximo de posiciones, pérdidas diarias/semanales, drawdown,
 apalancamiento y seguridad de liquidación. Los perfiles y valores efectivos están
 en Configuraciones. La reinversión sigue su configuración y ganancias realizadas
 confirmadas; el saldo de cuenta no amplía por sí solo el capital autorizado.
+
+| Perfil | Riesgo máximo por operación | Riesgo abierto total | Direccional / estrategia / correlación | Símbolo | Pérdida diaria / semanal / drawdown | Posiciones / leverage máximo |
+| --- | --- | --- | --- | --- | --- | --- |
+| Conservador | 0,25% | 0,75% | 0,50% / 0,50% / 0,50% | 0,25% | 1% / 2% / 5% | 2 / 2x |
+| Moderado | 0,50% | 1,50% | 1,10% / 0,90% / 0,90% | 0,50% | 2% / 4% / 8% | 3 / 3x |
+| Agresivo | 1,00% | 3,00% | 2,20% / 1,80% / 1,80% | 1,00% | 3% / 6% / 12% | 4 / 5x |
+| CUSTOM | Valores autorizados por el usuario | Configurado | Configurado | ≤ riesgo por operación | Configurado | Configurado |
+
+No existe un techo adicional PAPER de 0,5% que anule Agresivo. Seleccionar un
+perfil no obliga a usar su riesgo máximo: permanecen los multiplicadores y los
+presupuestos efectivos. Restaurar defaults conserva capital autorizado y todos
+los campos del perfil seleccionado, incluido CUSTOM; cambiar el perfil sigue
+siendo una elección explícita. No se aumenta el perfil ni la exposición al
+actualizar Estrategias.
 
 ## 6. Scanner
 
@@ -175,6 +241,15 @@ de trading a Binance. **LIVE** envía órdenes reales y exige permiso del servid
 credenciales válidas, cuenta compatible, reconciliación y controles de seguridad.
 Configuración y contabilidad se distinguen por entorno y moneda.
 
+La fábrica por modo conserva **PAPER: expansión Breakout 1,05, RSI MR 25/75,
+parcial MR 10% a 0,60 R, mínimo neto 1,2 y confirmación local Pullback**.
+**LIVE: expansión 1,20, parcial MR 25% a 0,60 R, mínimo neto 1,5 y confirmación
+Pullback anterior**. Compresión, volumen, stops, objetivos y demás parámetros
+Breakout/MR no se flexibilizan. Modo ausente/desconocido conserva el camino
+restrictivo; una oportunidad PAPER no puede atravesar validación/ejecución LIVE.
+Las correcciones de identidad, riesgo, persistencia y métricas son comunes;
+ninguna copia automáticamente hipótesis estratégicas PAPER hacia LIVE.
+
 Tras una interrupción se verifican posiciones, órdenes y protecciones antes de
 permitir nuevas entradas. Mark price ausente, ejecución incierta, exposición
 incompatible o persistencia no confirmada pueden bloquear la operación.
@@ -190,6 +265,16 @@ y outbox. El esquema está en `backend/src/models` y
 `backend/src/services/schema.js`, sin carpetas separadas de migraciones o seeders.
 El lease evita dos motores simultáneos; fallas de persistencia u ownership
 bloquean entradas hasta confirmar la recuperación.
+
+La política principal es autoritativa para el modo seleccionado. Lecturas no
+reparan ni guardan `environmentPolicies`: un guardado/restauración explícito,
+transaccional y con motor detenido sincroniza solamente la copia correspondiente
+con política, moneda y capital efectivos. Conserva la del otro modo. El
+fingerprint incluye el contrato del algoritmo y los parámetros efectivos;
+los snapshots de oportunidades/posiciones anteriores nunca se normalizan con
+defaults nuevos. Los campos de salida explícitos compatibles se preservan al
+actualizar el modelo de entrada; sólo se completan complementos ausentes.
+Esta intervención no requiere migración SQL ni modifica la base al desarrollar.
 
 El almacenamiento se comprueba al arrancar y cada cinco minutos, sin consultar
 MySQL ni guardar muestras: WARNING con espacio libre ≤10% y CRITICAL con ≤5%.
@@ -221,16 +306,55 @@ Pruebas principales desde la raíz:
 
 ```sh
 npm run docs:check
-node --test --test-concurrency=1 backend/test/causal-strategies.test.js backend/test/causal-runtime.test.js backend/test/stable-paper-flow.test.js
+npm --prefix backend run test:paper-intervention
 node --test --test-concurrency=1 backend/test/automatic-margin.test.js backend/test/depth-sizing.test.js backend/test/dynamic-streams.test.js backend/test/health-console.test.js backend/test/position-management.test.js backend/test/stable-paper-flow.test.js
-node --test frontend/test/source-scope.test.mjs frontend/test/scanner-settings.test.mjs frontend/test/strategy-layout.test.mjs
-npm run build
+node --test frontend/test/opportunity-economics.test.mjs frontend/test/format.test.mjs frontend/test/source-scope.test.mjs frontend/test/strategy-management-settings.test.mjs frontend/test/scanner-settings.test.mjs frontend/test/strategy-layout.test.mjs
+npm --prefix frontend run lint
+npm --prefix frontend run build:validate
 ```
 
 Las pruebas de navegador requieren Chrome, Chromium o Edge. `npm test` invoca las
 suites completas; hay casos históricos pendientes de adaptar a los contratos
 actuales. Setup y `npm run db:init` modifican el esquema; `npm run doctor` consulta
 MySQL. Estos comandos no sustituyen los endpoints de supervisión.
+
+`build:validate` escribe en `.tmp/frontend-build`, sin reemplazar el frontend
+servido a la sesión vigente. Las suites usan persistencia y adaptadores aislados;
+el fixture `paper-session-fa4070a.json` conserva sólo evidencia congelada al corte
+2026-10-24 00:22:06 UTC. Reproduce 42 oportunidades Breakout / 17 estructuras,
+las cuatro identidades contables (total neto 107,63268384 USDT) y OPUSDT.
+Las 35 Pullback siguen con **0 admisiones** desde sus entradas observadas:
+4 targets atravesados, 26 anteriores al parcial y 5 ratios insuficientes.
+Sólo existe una prueba local histórica; no alcanza para demostrar cuántas
+entradas anticipadas habría aportado el cambio. LONG/SHORT sintéticos prueban
+el mecanismo y su integración completa, no rentabilidad ni frecuencia futura.
+
+En esta intervención, la selección dirigida pasó 462 pruebas backend y 63
+frontend; lint, sintaxis y build aislado también pasaron. La suite completa no
+está verde: backend 927/1440, con 513 fallos ya reproducidos en `fa4070a`
+(base aislada: 842/1405, 563 fallos). La comparación no detectó nombres de casos
+fallidos nuevos. El arnés de comparación mantuvo mocks de tiempo/transporte,
+velas REST válidas y limpieza de procesos de prueba, sin cambiar código de
+negocio de la base. Frontend completo: 114/115; persiste la expectativa antigua
+de timestamps de Mercados a 12px frente a sus 11px actuales. También hay fixtures
+antiguos de ejecución/contabilidad/protección que no alcanzan su comprobación
+por contratos obsoletos o mocks incompletos. Esa deuda debe resolverse para cerrar
+la validación global; no se presenta el sistema como certificado para LIVE.
+
+Para activar después de aprobar la revisión: esperar posiciones propias cerradas
+y órdenes resueltas, usar STOP, respaldar configuración/BD y registrar el corte
+de la sesión; compilar producción y reiniciar el proceso en esa ventana. Revisar
+modo, perfil, capital, política efectiva, copia del entorno y fingerprints antes
+de START PAPER. Una configuración ya vigente no necesita restaurar defaults ni
+adoptar parámetros nuevos. Guardar la configuración vigente sin editar sus valores,
+con STOP, sincroniza la copia del entorno que anteriormente conservaba capital cero.
+Si requiere guardar una actualización compatible,
+revisar su preview y confirmar con STOP; eso sincroniza la copia del entorno.
+No usar reset PAPER para activar código: conservar historial y contabilidad.
+La nueva medición debe identificar versión, inicio y muestras locales anteriores
+a la confirmación, además de sus rechazos económicos. Para LIVE quedan pendientes
+pruebas operativas adicionales con conectividad/cuenta reales bajo autorización
+separada; mocks no certifican dinero real y esta secuencia no habilita LIVE.
 
 ## 10. Estructura del proyecto
 

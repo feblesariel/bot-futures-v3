@@ -472,7 +472,8 @@ async function main() {
         }
       }
       if (capitalBaseMode==='NEW_BASE' && !capitalBaseEvidence) throw fault('Confirme un capital LIVE positivo.', 'LIVE_ALLOCATION_EXCEEDS_AVAILABLE',409);
-      const environmentPolicies = { ...(bot.environmentPolicies || {}), [bot.mode]: { policy: bot.policy, settlementAsset: bot.settlementAsset } };
+      const environmentPolicies = require('./services/policy-context').savedEnvironments(bot,
+        obsoleteSelection?structuredClone(saved.policy):policy,nextMode,nextSettlement);
       if (modeChanged) await engine.changeMode();
       await db.sequelize.transaction(async transaction => {
       if(modeChanged){

@@ -63,15 +63,22 @@ test('expiry, terminal records, future timestamps and actual structural invalida
  x.f['5m'].close=104.5;x.advance(record.validUntil.getTime());assert.equal(x.engine.validateOpportunity(x.op,x.policy,'PAPER').status,'EXPIRED');
  assert.deepEqual({stop:x.op.stopPrice,target:x.op.referenceTarget,id:x.op.id},frozen);
 });
-test('two different causal episodes within one SQL second remain distinct; duplicates reuse their own episode',async t=>{
+test('one SQL second: rolling the same range retains its episode; changed causal price anchors create another',async t=>{
  const x=fixture(t,{at:Date.UTC(2026,9,23,10,14,37,100)});await x.engine.persistOpportunity(x.op,'WATCHING',x.bot);
  const secondAt=x.at+500;x.advance(secondAt);
  const f=structuredClone(x.f);f['15m'].closedRange.knownAt+=1;
- const second=new Strategy().detect(x.op.symbol,x.regime,f,fx.market,x.policy,secondAt).find(o=>o.strategy==='BREAKOUT');assert.ok(second);
+ x.engine.strategies=new Strategy();
+ const second=x.engine.strategies.detect(x.op.symbol,x.regime,f,fx.market,x.policy,secondAt).find(o=>o.strategy==='BREAKOUT');assert.ok(second);
  await x.engine.persistOpportunity(second,'WATCHING',x.bot);await x.engine.persistOpportunity(second,'WATCHING',x.bot);
- assert.equal(x.store.rows.length,2);assert.notEqual(second.id,x.op.id);
+ assert.equal(x.store.rows.length,1);assert.equal(second.dbId,x.op.dbId);assert.equal(second.validUntil,x.op.validUntil);
+ assert.equal(x.engine.strategies.alphaPending.get(x.op.symbol+':BREAKOUT').raw.validUntil,x.op.validUntil);
+ assert.equal(second.confirmation.conditionValidSince,secondAt,'a fresh confirmation is allowed inside the original episode TTL');
+ const thirdAt=x.at+700;x.advance(thirdAt);f['15m'].closedRange.high+=.01;f['15m'].closedRange.knownAt=thirdAt-1;
+ const third=new Strategy().detect(x.op.symbol,x.regime,f,fx.market,x.policy,thirdAt).find(o=>o.strategy==='BREAKOUT');assert.ok(third);
+ await x.engine.persistOpportunity(third,'WATCHING',x.bot);await x.engine.persistOpportunity(third,'WATCHING',x.bot);
+ assert.equal(x.store.rows.length,2);assert.notEqual(third.id,x.op.id);
  assert.equal(x.store.rows[0].detectedAt.getTime(),x.store.rows[1].detectedAt.getTime());
- assert.equal(x.op.confirmation.conditionValidSince,x.at);assert.equal(second.confirmation.conditionValidSince,secondAt);
+ assert.equal(x.op.confirmation.conditionValidSince,x.at);assert.equal(third.confirmation.conditionValidSince,thirdAt);
 });
 test('canonical original time comes from the active instance, never an older instance in the same record',()=>{
  const at=fx.at+995,record={detectedAt:new Date(fx.at),features:{signalConfirmation:{conditionValidSince:fx.at+100}},decisionHistory:{activeInstance:'new',lifecycle:[

@@ -69,7 +69,7 @@ function factoryPolicy(mode){
   const policy=mergePolicy({...structuredClone(defaults),...require('./risk-profiles').presets[defaults.riskProfile],reinvestmentMode:defaults.autoCompound?'AUTOMATIC':'OFF'});
   // PAPER defaults only. Existing saved environments are never upgraded by a read.
   if(mode==='PAPER'){
-    policy.minRiskReward=1.2;policy.maxRiskPerTradePct=.5;
+    policy.minRiskReward=1.2;
     policy.strategyPolicies.MEAN_REVERSION.partialFraction=.1;
     policy.strategyPolicies.MEAN_REVERSION.remainingFraction=.9;
     policy.policyFingerprint=policyFingerprint(policy);

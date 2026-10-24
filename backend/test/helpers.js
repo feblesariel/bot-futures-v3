@@ -40,7 +40,7 @@ function runIsolatedSuites(suites) {
   const { test } = require('node:test');
   const { spawn } = require('node:child_process');
   const filename = module.parent.filename;
-  for (const name of Object.keys(suites)) test(name, { timeout: 180000 }, async () => {
+  for (const name of Object.keys(suites)) test(name, { timeout: 180000 }, async context => {
     const env = { ...process.env, TRADING_V3_TEST_CASE: name };
     // The parent runner's V8 reporting channel belongs to its own child only.
     delete env.NODE_TEST_CONTEXT;
@@ -48,12 +48,20 @@ function runIsolatedSuites(suites) {
       env, windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    // Abort must reap the nested node:test process tree on Windows as well.
+    // A hung mock cannot hold the full validation runner open indefinitely.
+    const abort=()=>{
+      if(process.platform==='win32')require('node:child_process').spawnSync('taskkill',['/PID',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});
+      else child.kill();
+    };
+    context.signal.addEventListener('abort',abort,{once:true});
     let output = '';
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
     const code = await new Promise((resolve, reject) => {
       child.once('error', reject);
       child.once('close', resolve);
     });
+    context.signal.removeEventListener('abort',abort);
     const count = output.match(/# tests (\d+)/)?.[1];
     assert.equal(code, 0, output);
     assert.ok(Number(count) > 0, 'The isolated case group must execute assertions');

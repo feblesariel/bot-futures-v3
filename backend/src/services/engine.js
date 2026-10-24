@@ -1701,6 +1701,7 @@ class AutonomousEngine {
   }
   validateOpportunity(op, policy, mode=policy.mode||'LIVE') {
     delete op.strategyViabilityPassedAt;
+    if(op.mode!=null&&op.mode!==mode)return {valid:false,status:'REJECTED_STRATEGY_POLICY',reason:'OPPORTUNITY_MODE_MISMATCH'};
     if(Array.isArray(this.watchRows)&&!this.watchRows.some(row=>row.symbol===op.symbol))return {valid:false,status:'REJECTED_STALE',reason:'OUTSIDE_ACTIVE_WATCH'};
     if(!require('./strategy-policy-update').readiness(policy).ready)return {valid:false,status:'REJECTED_STRATEGY_POLICY',reason:'STRATEGY_POLICY_UPDATE_REQUIRED'};
     if(op.localSetup?.model!==require('./scalping').MODEL||op.localSetup?.strategyRevision!==policy.strategyRevision)return {valid:false,status:'REJECTED_STRATEGY_POLICY',reason:'OBSOLETE_STRATEGY_EPISODE'};
@@ -2445,11 +2446,15 @@ class AutonomousEngine {
       await record.reload();
     }
     if (record && opportunityLifecycle.isActiveOpportunity(record) && !opportunityLifecycle.sameEpisodeStructure(record, op)) {
-      if (record.strategy === 'TREND_PULLBACK' && !opportunityLifecycle.permitsNewEpisode(record, op)) {
+      if (['TREND_PULLBACK','BREAKOUT'].includes(record.strategy) && !opportunityLifecycle.permitsNewEpisode(record, op)) {
         // A delayed/relabelled candidate must not terminate the current owner.
         op.dbId = record.id;
         op.lifecycleTerminal = true;
         return record;
+      }
+      if (record.strategy === 'BREAKOUT') {
+        const previous = (await db.Opportunity.findAll({where:scope})).find(row => row.id !== record.id && opportunityLifecycle.sameEpisodeStructure(row, op));
+        if (previous) { op.dbId=previous.id;op.lifecycleTerminal=true;return previous; }
       }
       await this.finalizeOpportunity({ dbId: record.id, id: record.decisionHistory?.activeInstance }, 'INVALIDATED', {}, null, 'La estrategia inició una estructura nueva.', { origin: 'STRATEGY_EPISODE_RESET' });
       await record.reload();
@@ -2462,9 +2467,13 @@ class AutonomousEngine {
         this.opportunityEpisodeRecords.set(thesisKey, record);
         return record;
       }
+      if (record.strategy === 'BREAKOUT') {
+        const previous = (await db.Opportunity.findAll({where:scope})).find(row => row.id !== record.id && opportunityLifecycle.sameEpisodeStructure(row, op));
+        if (previous) { op.dbId=previous.id;op.lifecycleTerminal=true;return previous; }
+      }
       record = null;
     }
-    if(record?.strategy==='TREND_PULLBACK'&&record.features?.setupEvidence){
+    if(['TREND_PULLBACK','BREAKOUT'].includes(record?.strategy)&&record.features?.setupEvidence){
       // A recreated candidate is an observation of the same durable episode,
       // never permission to replace its objective, reference or causal proof.
       const frozen={stopPrice:Number(record.stopPrice),invalidationPrice:Number(record.invalidationPrice),
@@ -2476,7 +2485,9 @@ class AutonomousEngine {
       op.expectedRR=(op.referenceTarget-op.entryReference)/(op.entryReference-op.stopPrice);
       const pending=this.strategies?.alphaPending?.get(op.symbol+':'+op.strategy)?.raw;
       if(pending?.id===op.id){Object.assign(pending,frozen);pending.featuresSnapshot={...pending.featuresSnapshot,
-        setupEvidence:frozen.setupEvidence,targetSelection:frozen.targetSelection,exitTargetConstraint:frozen.exitTargetConstraint};}
+        setupEvidence:frozen.setupEvidence,targetSelection:frozen.targetSelection,exitTargetConstraint:frozen.exitTargetConstraint};
+        pending.validUntil=Math.min(pending.validUntil,new Date(record.validUntil).getTime());
+      }
       if(op.scoreSnapshot&&record.decisionHistory?.activeInstance!==op.id)Object.assign(op,scoring.score(op,{
         policy:this.policy(bot),mode,historicalAdjustment:op.scoreSnapshot.options?.historicalAdjustment??0,
         correlation:op.scoreSnapshot.options?.correlation??0,weights:op.scoreSnapshot.options?.weights||{}}));

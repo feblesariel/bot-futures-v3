@@ -45,7 +45,7 @@ Object.assign(strategyLimits,{
   breakEvenAtR:{exclusiveMinimum:0,minField:'partialAtR',maxField:'targetR',maxFieldExclusive:true},
   breakEvenStopR:{min:0,maxField:'breakEvenAtR',maxFieldExclusive:true},
 });
-const policyLimitsForMode=mode=>mode==='PAPER'?{...policyLimits,minRiskReward:{min:1.2},maxRiskPerTradePct:{...policyLimits.maxRiskPerTradePct,max:.5}}:policyLimits;
+const policyLimitsForMode=mode=>mode==='PAPER'?{...policyLimits,minRiskReward:{min:1.2}}:policyLimits;
 function policyIssues(policy, { allowUnallocatedCapital = false, mode } = {}) {
   const issues = [], issue=(field,message)=>issues.push({field,message,rule:'STRATEGIC_POLICY'});
   const scanner = require('./scanner-scope').settings(policy);

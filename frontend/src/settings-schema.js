@@ -281,37 +281,37 @@ export const futuresFields = {
 };
 // Explicit metadata; input bounds remain supplied by /api/config.
 const strategyMetadata={
-  enabled:["Estrategia habilitada","","boolean","activado / desactivado"],
-  minScore:["Score mínimo","","number","puntos / 100"],
-  pullbackAtr:["Proximidad a EMA20 15m","","number","ATR15m"],
-  recoveryRsiLong:["RSI mínimo LONG","","number","RSI"],
-  recoveryRsiShort:["RSI máximo SHORT","","number","RSI"],
+  enabled:["Estrategia habilitada","Habilita nuevas señales; las posiciones abiertas conservan su gestión congelada.","boolean","activado / desactivado"],
+  minScore:["Score mínimo","Puntuación mínima exigida para admitir nuevas entradas de esta estrategia.","number","puntos / 100"],
+  pullbackAtr:["Proximidad a EMA20 15m","Distancia máxima del cierre de 15m a EMA20, expresada en ATR de 15m.","number","ATR15m"],
+  recoveryRsiLong:["RSI mínimo LONG","RSI exigido por la confirmación clásica LONG; PAPER puede usar una prueba local causal equivalente.","number","RSI"],
+  recoveryRsiShort:["RSI máximo SHORT","RSI exigido por la confirmación clásica SHORT; PAPER puede usar una prueba local causal equivalente.","number","RSI"],
   minVolumeRatio:["Volumen relativo mínimo","","number","veces"],
-  maxCompression:["Compresión 15m","","number","coeficiente"],
-  maxExtensiónAtr:["Extensión desde rango 15m","","number","ATR5m"],
-  stopAtrBuffer:["Buffer del stop estructural","","number","ATR15m"],
-  partialAtR:["TP parcial","","number","R"],
-  partialFraction:["Porcentaje del parcial","","number","%"],
-  remainingFraction:["Porcentaje restante","","number","%"],
-  targetR:["Límite del TP final","Objetivo limitado por estructura conocida; no garantiza admisión.","number","R"],
-  breakEvenEnabled:["Break-even habilitado","","boolean","activado / desactivado"],
-  breakEvenAtR:["Activación de BE","","number","R"],
+  maxCompression:["Compresión 15m","Compresión máxima del rango cerrado de 15m antes de admitir una ruptura.","number","coeficiente"],
+  maxExtensionAtr:["Extensión desde rango 15m","Distancia máxima del precio al borde roto, expresada en ATR de 5m.","number","ATR5m"],
+  stopAtrBuffer:["Buffer del stop estructural","Buffer detrás del anclaje estructural: ATR5m en Pullback y ATR15m en las otras estrategias.","number","ATR15m"],
+  partialAtR:["TP parcial","Recorrido desde el fill y stop inicial que activa el cierre parcial.","number","R"],
+  partialFraction:["Porcentaje del parcial","Fracción de la cantidad inicial cerrada al confirmar el parcial; respeta los lotes del contrato.","number","%"],
+  remainingFraction:["Porcentaje restante","Fracción inicial destinada a la salida final; complementa el parcial hasta el 100%.","number","%"],
+  targetR:["Techo inicial del TP","Se aplica a la entrada de detección y stop original; el target queda congelado y el R:R desde fill puede variar.","number","R"],
+  breakEvenEnabled:["Break-even habilitado","Permite mejorar el stop después de confirmar el parcial, con costos y redondeo del contrato.","boolean","activado / desactivado"],
+  breakEvenAtR:["Activación de BE","Recorrido desde el fill que habilita la protección; requiere el parcial confirmado.","number","R"],
   breakEvenStopR:["Nivel del stop BE","Desde entrada, con el tratamiento actual de costos.","number","R"],
-  timeStopEnabled:["Cierre automático por tiempo","Se aplica a nuevas posiciones; cada posición conserva su configuración.","boolean",""],
-  maxHoldingMinutes:["Tiempo máximo de posición","","number","min"],
-  overbought:["RSI sobrecompra","","number","RSI"],
-  oversold:["RSI sobreventa","","number","RSI"],
-  dynamicEnabled:["Trail RSI dinámico","","boolean","activado / desactivado"],
-  fixedTrail:["Trail RSI fijo","","number","puntos RSI"],
-  shortMediumThreshold:["Umbral intermedio SHORT","","number","RSI"],
-  shortExtremeThreshold:["Umbral extremo SHORT","","number","RSI"],
-  longMediumThreshold:["Umbral intermedio LONG","","number","RSI"],
-  longExtremeThreshold:["Umbral extremo LONG","","number","RSI"],
-  trailMin:["Trail mínimo","","number","puntos RSI"],
-  trailMed:["Trail intermedio","","number","puntos RSI"],
-  trailMax:["Trail máximo","","number","puntos RSI"],
-  extremeValidityMinutes:["Vigencia del extremo RSI","","number","min"],
-  cooldownMinutes:["Cooldown RSI","","number","min"]
+  timeStopEnabled:["Cierre automático por tiempo","Se aplica a nuevas posiciones; cada posición conserva su configuración.","boolean","activado / desactivado"],
+  maxHoldingMinutes:["Tiempo máximo de posición","Duración máxima desde el fill inicial; parciales y reinicios no reinician este reloj.","number","min"],
+  overbought:["RSI sobrecompra","Umbral de entrada a sobrecompra para armar un nuevo candidato RSI SHORT.","number","RSI"],
+  oversold:["RSI sobreventa","Umbral de entrada a sobreventa para armar un nuevo candidato RSI LONG.","number","RSI"],
+  dynamicEnabled:["Trail RSI dinámico","Selecciona el trail según la profundidad del extremo. No cambia sobrecompra/sobreventa.","boolean","activado / desactivado"],
+  fixedTrail:["Trail RSI fijo","Recuperación en puntos RSI requerida cuando el trail dinámico está desactivado.","number","puntos RSI"],
+  shortMediumThreshold:["Umbral intermedio SHORT","Nivel del extremo RSI SHORT que selecciona el trail intermedio.","number","RSI"],
+  shortExtremeThreshold:["Umbral extremo SHORT","Nivel del extremo RSI SHORT que selecciona el trail máximo.","number","RSI"],
+  longMediumThreshold:["Umbral intermedio LONG","Nivel del extremo RSI LONG que selecciona el trail intermedio.","number","RSI"],
+  longExtremeThreshold:["Umbral extremo LONG","Nivel del extremo RSI LONG que selecciona el trail máximo.","number","RSI"],
+  trailMin:["Trail mínimo","Recuperación RSI exigida en el nivel normal de profundidad del extremo.","number","puntos RSI"],
+  trailMed:["Trail intermedio","Recuperación RSI exigida en el nivel intermedio de profundidad del extremo.","number","puntos RSI"],
+  trailMax:["Trail máximo","Recuperación RSI exigida desde el extremo más profundo; no exige regresar al umbral de armado.","number","puntos RSI"],
+  extremeValidityMinutes:["Vigencia del extremo RSI","Vigencia del candidato RSI desde su armado; un vencimiento requiere un cruce nuevo.","number","min"],
+  cooldownMinutes:["Cooldown RSI","Espera RSI tras cerrar la posición; también se conserva el cooldown del símbolo de cualquier estrategia.","number","min"]
 };
 const managementKeys=new Set(['partialAtR','partialFraction','remainingFraction','targetR','breakEvenEnabled','breakEvenAtR','breakEvenStopR','timeStopEnabled','maxHoldingMinutes']);
 export const strategySections=[['Entrada y setup',k=>!managementKeys.has(k)],['Objetivos y gestión de posición',k=>managementKeys.has(k)]];
@@ -320,8 +320,8 @@ export const fixedStrategyFields=new Set(['breakEvenAfterPartial','trailingAtR',
 export const strategyStopCriteria={TREND_PULLBACK:{value:'Extremo del retroceso y ATR5m',description:'Invalidación del retroceso observado con buffer de ruido ATR5m.'},MEAN_REVERSION:{value:'Borde del rango 15m y ATR15m',description:'Stop detrás del límite del rango cerrado, con buffer ATR15m.'},BREAKOUT:{value:'Borde roto 15m y ATR15m',description:'Buffer desde el nivel roto del rango de 20 cierres 15m.'}};
 export function strategyEntries(name,policy,include=()=>true){return Object.entries(policy).filter(([key])=>strategyMetadata[key]&&include(key));}
 export function strategyField(key,value,name){
- const m=strategyMetadata[key];if(!m)return {label:key,description:'',unit:'',readOnly:true};
- return {...field(m[0],key==='minVolumeRatio'?'Volumen actual normalizado por tiempo transcurrido, con exposición mínima del 20%.':m[1],key==='stopAtrBuffer'&&name==='TREND_PULLBACK'?'ATR5m':m[3],'','',['partialFraction','remainingFraction'].includes(key)?100:1),type:m[2],readOnly:false};
+ const m=strategyMetadata[key];if(!m)return {label:key,description:'',unit:'',readOnly:true,explicit:false};
+ return {...field(m[0],key==='minVolumeRatio'?'Volumen actual normalizado por tiempo transcurrido, con exposición mínima del 20%.':m[1],key==='stopAtrBuffer'&&name==='TREND_PULLBACK'?'ATR5m':m[3],'','',['partialFraction','remainingFraction'].includes(key)?100:1),type:m[2],readOnly:fixedStrategyFields.has(key)};
 }
 export function strategyValuePatch(policy,key,value){
  const patch={...policy,[key]:value};

@@ -11,14 +11,15 @@ function matches(value,where){
     k===Op.or?where[k].some(w=>matches(value,w)):k===Op.in?where[k].includes(value):k===Op.ne?value!==where[k]:
     k===Op.gt?value>where[k]:k===Op.gte?value>=where[k]:k===Op.lte?value<=where[k]:matches(value?.[k],where[k]));
 }
-async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG',datetimeRoundTrip=false,decisionFlow=false,localRecovery=false,continuation=false,timedExit=false}={}){
+async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG',datetimeRoundTrip=false,decisionFlow=false,localRecovery=false,earlyLocal=false,continuation=false,timedExit=false}={}){
+  if(earlyLocal)localRecovery=true;
   if(localRecovery)assert.equal(strategy,'TREND_PULLBACK');
   if(continuation)assert.equal(strategy,'TREND_PULLBACK');
   let now=Date.now();
   // Give the isolated intrabar scenario distinct source timestamps even when
   // the test happens to start in the first milliseconds of a new 5m candle.
   if(localRecovery&&now%300000<4){await new Promise(resolve=>setTimeout(resolve,4));now=Date.now();}
-  const policy=currentPolicy(),symbol='TESTUSDT',base=now-150000,localStart=Math.max(base,Math.floor(now/300000)*300000);
+  const policy=service('policy').factoryPolicy('PAPER'),symbol='TESTUSDT',base=now-150000,localStart=Math.max(base,Math.floor(now/300000)*300000);
   const positions=[],orders=[],fills=[],records=[],sent=[],decisions=[],opportunities=require('./datetime-opportunities').datetimeOpportunities();
   const bot=row({mode:'PAPER',state:'RUNNING',revision:1,settlementAsset:'USDT',paperGeneration:1,paperAccountStartedAt:new Date(base),paperInitialEquity:10000,paperBalance:10000,policy});
   const select=(list,{where,order,limit}={})=>list.filter(r=>!where||matches(r,where)).sort((a,b)=>(a.id-b.id)*(order?.[0]?.[1]==='DESC'?-1:1)).slice(0,limit??list.length);
@@ -33,7 +34,7 @@ async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG',datetimeRound
     ...(datetimeRoundTrip?{Opportunity:opportunities.model,Decision:table(decisions)}:{})});
   const events=new(service('events'))(),telegram={send:async text=>{sent.push(text);return {ok:true,httpStatus:200,messageId:sent.length};}};
   const strategies=new(service('strategies').StrategyEngine)(),fixture=require('./causal-fixture'),f=continuation?require('./continuation-fixture').frames(side,now):fixture.frames(side,base);
-  const marketRow={symbol,eligible:true,settlementAsset:'USDT',quoteVolume:1e9,liquidityProxy:1e9,spreadPct:.01,funding:0};
+  const marketRow={symbol,mode:'PAPER',eligible:true,settlementAsset:'USDT',quoteVolume:1e9,liquidityProxy:1e9,spreadPct:.01,funding:0};
   const scanner=new(service('scanner'))(),chosen=service('scanner-scope').select([{...marketRow,watchPriorityScore:90}],scanner,new Map(),{...policy,activeScope:'TOP_N',watchN:100},now);
   assert.equal(chosen[0].symbol,symbol);
   let op;
@@ -41,7 +42,8 @@ async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG',datetimeRound
     for(const tf of ['1h','4h'])Object.assign(f[tf],{ema20:100,ema50:100,ema20Slope:0});
     for(const x of Object.values(f))x.closedRange={low:side==='LONG'?96:88,high:side==='LONG'?112:104,knownAt:base-60000,compression:.5};
   }
-  const observations=localRecovery?[[108,0,60,-.1],[102.4,30000,45,-2],[103.55,60000,49,-.8],[102.95,90000,47,-1.1],[continuation?104.8:103.57,150000,49,-.7]]:strategy==='TREND_PULLBACK'?[[108,0],[102.4,30000],[102.6,60000],[continuation?104.8:103.6,150000]]:
+  if(earlyLocal){f['5m'].ema20=side==='LONG'?104:96;f['5m'].ema50=100;}
+  const observations=earlyLocal?[[108,0,60,1],[102.4,30000,40,-1],[103.6,60000,45,-.6],[103,90000,43,-.8],[103.65,150000,46,-.4]]:localRecovery?[[108,0,60,-.1],[102.4,30000,45,-2],[103.55,60000,49,-.8],[102.95,90000,47,-1.1],[continuation?104.8:103.57,150000,49,-.7]]:strategy==='TREND_PULLBACK'?[[108,0],[102.4,30000],[102.6,60000],[continuation?104.8:103.6,150000]]:
     strategy==='MEAN_REVERSION'?[[97,0,35],[97,30000,24],[97,60000,20],[97,150000,30]]:[[104.5,150000]];
   for(const [index,[rawPrice,ms,rsi,roc]]of observations.entries()){
     const observedAt=localRecovery?localStart+Math.floor((now-localStart)*index/(observations.length-1)):base+ms;
@@ -55,6 +57,7 @@ async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG',datetimeRound
   assert.ok(op,'real detector must confirm the observed pullback');
   if(continuation)assert.equal(op.targetSelection.basis,service('pullback-objective').CONTINUATION);
   if(localRecovery){assert.equal(op.setupEvidence.confirmationPath,'LOCAL_RETEST_RECLAIM');assert.ok((side==='LONG'?1:-1)*f['5m'].roc5<0);}
+  if(earlyLocal){const sign=side==='LONG'?1:-1;assert.ok(sign*(f['5m'].close-f['5m'].ema20)<0);assert.ok(sign*(f['5m'].rsi-50)<0);}
   const exchange={mode:'PAPER',tick:'0.0001',step:'0.001',filters:[{filterType:'PRICE_FILTER',tickSize:'0.0001'},{filterType:'LOT_SIZE',stepSize:'0.001',minQty:'0.001',maxQty:'100000'}],brackets:[{notionalFloor:0,notionalCap:1e7,initialLeverage:5,maintMarginRatio:.005}]};
   op=service('scoring').score(op,{policy,mode:'PAPER',economicContext:{quantity:10,exchange,now}});assert.ok(op.score>=70);
   const financial={mode:'PAPER',state:'NORMAL',capital:10000,botEquity:10000,accountEquity:10000,riskBasis:10000,freeCapital:10000,availableRisk:150,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},usedMargin:0,multiplier:1};

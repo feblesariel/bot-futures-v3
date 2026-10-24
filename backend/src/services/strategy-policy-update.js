@@ -34,11 +34,11 @@ function configuration(policy={},mode) {
      ['pullbackAtr','recoveryRsiLong','recoveryRsiShort','minVolumeRatio']:[];
    for(const key of compatible)if(saved[key]!=null)rules[key]=saved[key];
   }
-  // Upgrading a different entry model explicitly adopts coherent exit defaults.
-  // Existing open positions retain their immutable policy snapshots.
-  for(const key of require('./strategy-profit-plan').fields)if(current&&Object.hasOwn(saved,key))rules[key]=saved[key];
-  if(current&&Object.hasOwn(saved,'partialFraction')&&!Object.hasOwn(saved,'remainingFraction'))rules.remainingFraction=Number((1-rules.partialFraction).toFixed(12));
-  if(current&&Object.hasOwn(saved,'partialAtR')&&!Object.hasOwn(saved,'breakEvenAtR'))rules.breakEvenAtR=rules.partialAtR;
+  // Explicit exit settings remain the user's choice across entry-model updates.
+  // A preview never rewrites saved policy or existing position snapshots.
+  for(const key of require('./strategy-profit-plan').fields)if(Object.hasOwn(saved,key))rules[key]=saved[key];
+  if(Object.hasOwn(saved,'partialFraction')&&!Object.hasOwn(saved,'remainingFraction'))rules.remainingFraction=Number((1-rules.partialFraction).toFixed(12));
+  if(Object.hasOwn(saved,'partialAtR')&&!Object.hasOwn(saved,'breakEvenAtR'))rules.breakEvenAtR=rules.partialAtR;
   return [name,rules];
  }));
  return {strategyPolicies,...Object.fromEntries(strategicFields.filter(k=>k!=='strategyPolicies').map(k=>[k,policy[k]??factory[k]]))};
@@ -83,7 +83,7 @@ async function updateStrategies(engine, request = {}) {
       if(transitioning(engine))throw fault('Comenzó una operación concurrente; vuelva a confirmar.', 'CONTEXT_BUSY');
       const policy = updatedPolicy(bot.policy, request.policy, bot.mode);
       const before = require('./policy').policyFingerprint(bot.policy), previousRevision = Number(bot.revision);
-      await bot.update({ policy, revision: previousRevision + 1 }, { transaction });
+      await bot.update({ policy, environmentPolicies:require('./policy-context').savedEnvironments(bot,policy), revision: previousRevision + 1 }, { transaction });
       await db.Event.create({ mode: bot.mode, type: 'STRATEGY_CONFIGURATION_UPDATED', level: 'INFO',
         message: 'Configuración estratégica vigente guardada explícitamente; snapshots y controles financieros conservados.',
         metadata: { previousRevision, revision: bot.revision, previousFingerprint: before, policyFingerprint: policy.policyFingerprint,

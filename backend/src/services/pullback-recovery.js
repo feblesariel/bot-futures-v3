@@ -4,7 +4,7 @@ const MODEL='OBSERVED_RETEST_RECLAIM_V1';
 const point=(m,at)=>({price:m.close,rsi:m.rsi,roc5:m.roc5,at});
 function observe(t,m,now,noise){
  const q=t.direction==='LONG'?1:-1;
- if(![m.openTime,m.rsi,m.roc5,noise].every(Number.isFinite)||m.openTime>t.extremeAt||now>=m.openTime+300000){t.localRecovery=null;return null;}
+ if(![m.openTime,m.rsi,m.roc5,noise,now,m.close].every(Number.isFinite)||m.openTime>t.extremeAt||now>=m.openTime+300000||now<t.extremeAt){t.localRecovery=null;return null;}
  let state=t.localRecovery;
  if(!state||state.openTime!==m.openTime)state=t.localRecovery={openTime:m.openTime};
  if(state.proof){
@@ -34,6 +34,8 @@ function check(e,m,now,noise){
  if(!a||!b||![a.price,a.rsi,a.roc5,a.at,b.price,b.rsi,b.roc5,b.at,proof.openTime,proof.extremeAt,proof.reclaimedAt,proof.noise].every(Number.isFinite)||
   !(proof.noise>0&&proof.extremeAt===e.extremeAt&&proof.openTime<=e.extremeAt&&e.extremeAt<a.at&&a.at<b.at&&b.at<proof.reclaimedAt&&proof.reclaimedAt<proof.openTime+300000&&proof.reclaimedAt<=e.knownAt&&e.knownAt<=now)||
   !(q*(a.price-e.extreme)>=e.minimumRecovery&&q*(a.price-b.price)>=e.minimumRecovery/2&&q*(b.price-e.extreme)>proof.noise))return {valid:false,reason:'SETUP_EVIDENCE_MISSING'};
+ if(![m.openTime,m.close,m.rsi,m.roc5,m.ema20,m.ema50,m.ema20Slope,now,noise].every(Number.isFinite)||noise<0)
+   return {valid:false,reason:'SETUP_EVIDENCE_MISSING'};
  if(q*(m.close-b.price)<=0)return {valid:false,reason:'PULLBACK_LOCAL_STRUCTURE_BREACHED'};
  if(q*(m.close-a.price)<Math.max(proof.noise,noise))return {valid:false,reason:'PULLBACK_RECOVERY_LOST'};
  // A rolling ROC anchor must not manufacture recovery. Crossing a 5m boundary

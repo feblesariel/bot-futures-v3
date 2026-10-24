@@ -78,7 +78,8 @@ test('net economics rejects the old diluted payoff, adverse fills and excessive 
 test('explicit strategy upgrade preserves financial limits and snapshots; legacy manual pullback flag cannot bypass evidence',()=>{
  const old=structuredClone(p);old.strategyModel='HISTORICAL_C54C5D7';old.algorithmContract={entryPlanConstruction:'OLD'};old.strategyPolicies.TREND_PULLBACK.targetR=1.25;old.strategyPolicies.TREND_PULLBACK.requirePriorPullback=false;
  const copy=structuredClone(old),next=service('strategy-policy-update').updatedPolicy(old);
- assert.equal(service('strategy-policy-update').readiness(old).ready,false);assert.equal(service('strategy-policy-update').readiness(next).ready,true);assert.equal(next.strategyPolicies.TREND_PULLBACK.targetR,2.5);
+ assert.equal(service('strategy-policy-update').readiness(old).ready,false);assert.equal(service('strategy-policy-update').readiness(next).ready,true);assert.equal(next.strategyPolicies.TREND_PULLBACK.targetR,old.strategyPolicies.TREND_PULLBACK.targetR);
+ assert.equal(service('strategy-policy-update').updatedPolicy(old,{strategyPolicies:{TREND_PULLBACK:{targetR:2.5}}}).strategyPolicies.TREND_PULLBACK.targetR,2.5);
  for(const k of ['maxRiskPerTradePct','maxTotalOpenRiskPct','maxLeverage','minScore','minRiskReward','maxOpenPositions','dailyLossLimitPct'])assert.equal(next[k],old[k]);assert.deepEqual(old,copy);assert.equal(next.strategyPolicies.TREND_PULLBACK.requirePriorPullback,undefined);
 });
 

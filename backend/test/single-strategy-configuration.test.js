@@ -16,7 +16,7 @@ function fixture(mode='LIVE'){
 test('new installations have exactly three current strategies; marker is internal and read-only',()=>{
   const p=policy.factoryPolicy();assert.deepEqual(service('policy-validation').policyIssues(p),[]);assert.equal(update.readiness(p).ready,true);
   assert.deepEqual(Object.keys(p.strategyPolicies).sort(),['BREAKOUT','MEAN_REVERSION','TREND_PULLBACK']);
-  for(const c of Object.values(p.strategyPolicies)){assert.equal(c.timeStopHours,undefined);assert.equal(c.maxHoldingHours,undefined);assert.ok(c.maxHoldingMinutes<=120);}
+  for(const c of Object.values(p.strategyPolicies)){assert.equal(c.maxHoldingHours,undefined);assert.ok(c.maxHoldingMinutes<=180);assert.ok(c.timeStopHours>0);}
   assert.equal(service('policy-context').fields.strategyModel.editable,false);
   assert.throws(()=>service('policy-context').validatePolicyPayload({policy:{strategyModel:p.strategyModel}},p,'LIVE'),{code:'POLICY_FIELD_READ_ONLY'});
 });
@@ -36,10 +36,10 @@ for(const mode of ['PAPER','LIVE'])test(`${mode}: explicit stopped update preser
   const result=await update.updateStrategies(f.engine,f.request);assert.equal(result.success,true);assert.equal(f.bot.revision,8);assert.equal(update.readiness(f.bot.policy).ready,true);
   for(const key of service('risk-profiles').controlledFields)assert.equal(f.bot.policy[key],before[key],key);
   for(const key of ['allocatedCapital','liveFeeEstimatePct','paperFeePct','maxDailyLossPct','maxWeeklyLossPct','maxDrawdownPct','minRiskReward'])assert.equal(f.bot.policy[key],before[key],key);
-  assert.equal(JSON.stringify(f.position),snapshot);assert.equal(JSON.stringify(f.bot.environmentPolicies),other);assert.equal(f.context.cooldownUntil,cooldown);
+  assert.equal(JSON.stringify(f.position),snapshot);assert.deepEqual(f.bot.environmentPolicies[mode].policy,f.bot.policy);for(const [key,value]of Object.entries(JSON.parse(other)))if(key!==mode)assert.deepEqual(f.bot.environmentPolicies[key],value);assert.equal(f.context.cooldownUntil,cooldown);
   assert.equal(f.engine.opportunities.size,0);assert.equal(f.engine.entryAdmissionEpoch,4);assert.equal(f.engine.contextBusy,false);
   assert.equal(f.events[0].metadata.financialReset,false);assert.notEqual(f.events[0].metadata.previousFingerprint,f.events[0].metadata.policyFingerprint);
-  assert.equal(f.bot.policy.strategyPolicies.TREND_PULLBACK.targetR,1.8);assert.equal(f.bot.policy.strategyPolicies.BREAKOUT.targetR,2);
+  assert.equal(f.bot.policy.strategyPolicies.TREND_PULLBACK.targetR,2.5);assert.equal(f.bot.policy.strategyPolicies.BREAKOUT.targetR,3);
   assert.deepEqual(policy.mergePolicy(f.bot.policy),f.bot.policy,'restart does not convert or replace current parameters');
 });
 for(const state of ['RUNNING','STARTING','STOPPING','PAUSED','DEGRADED'])test(`update refuses ${state} without writes`,async()=>{
@@ -56,10 +56,10 @@ test('confirmation, revision, mode, pending intents and transitions fail closed'
   f.setPending([]);f.setTransitions(1);await assert.rejects(update.updateStrategies(f.engine,f.request),{code:'POSITION_TRANSITION_PENDING'});assert.equal(f.bot.revision,7);
 });
 test('update rejects financial edits and obsolete or invalid strategy fields',async()=>{
-  for(const patch of [{allocatedCapital:999},{maxLeverage:20},{strategyModel:'OLD'},{strategyPolicies:{TREND_PULLBACK:{timeStopHours:8}}},{strategyPolicies:{FOURTH:{enabled:true}}}]){
+  for(const patch of [{allocatedCapital:999},{maxLeverage:20},{strategyModel:'OLD'},{strategyPolicies:{TREND_PULLBACK:{minLocalPullbackAtr:8}}},{strategyPolicies:{FOURTH:{enabled:true}}}]){
     const f=fixture();f.request.policy=patch;await assert.rejects(update.updateStrategies(f.engine,f.request));assert.equal(f.bot.revision,7);
   }
-  const f=fixture();f.request.policy.strategyPolicies.TREND_PULLBACK.timeStopMinutes=199;await assert.rejects(update.updateStrategies(f.engine,f.request),{code:'INVALID_POLICY'});assert.equal(f.bot.revision,7);
+  const f=fixture();f.request.policy.strategyPolicies.TREND_PULLBACK.timeStopMinutes=199;await assert.rejects(update.updateStrategies(f.engine,f.request),{code:'INVALID_STRATEGY_FIELDS'});assert.equal(f.bot.revision,7);
 });
 test('two concurrent saves cannot both acquire the update guard; stale repeat preserves revision',async()=>{
   const f=fixture(),first=update.updateStrategies(f.engine,f.request);
@@ -73,14 +73,14 @@ test('all entry authorities share local rules regardless of context marker',()=>
   const f=x.frames();f['5mClosed'].local.efficiency=.1;f['5mClosed'].emaSeparationAtr=.01;
   const current=x.policy(),obsolete={...current,strategyModel:undefined};
   assert.deepEqual(service('regime').classify(f,current),service('regime').classify(f,obsolete));assert.equal(service('scalping').enabled,undefined);assert.equal(service('scalping').adopt,undefined);
-  assert.equal(service('strategies').StrategyEngine.prototype.meanReversion,undefined);
+  assert.equal(typeof service('strategies').StrategyEngine.prototype.meanReversion,'function');
 });
 test('an environment without saved configuration starts with the single current factory configuration',()=>{
   const p=service('policy-context').contextPolicy({mode:'PAPER',policy:x.policy(),paperBalance:0},'LIVE');
   assert.equal(update.readiness(p).ready,true);assert.equal(p.allocatedCapital,0);
 });
 test('a current audit marker cannot hide missing required configuration behind merged defaults',()=>{
-  const p=x.policy();delete p.strategyPolicies.TREND_PULLBACK.minLocalPullbackAtr;
+  const p=x.policy();delete p.strategyPolicies.TREND_PULLBACK.setupTimeframe;
   const f=x.frames(),s=new(service('strategies').StrategyEngine)(),regime=service('regime').classify(f,p);
   assert.equal(update.readiness(p).ready,false);
   assert.deepEqual(s.detectDetailed('TESTUSDT',regime,f,x.market,p,x.now).opportunities,[]);

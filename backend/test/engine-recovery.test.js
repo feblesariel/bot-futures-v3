@@ -2544,7 +2544,7 @@ require('./helpers').runIsolatedSuites({
     const Binance=service('binance'),Market=service('market'),Lease=service('database-lease'),cfg=require('../src/config');
     const {resilientDestination,resilientLogger}=service('operational-logging');
     const {installProcessHandlers}=service('runtime-safety');
-    function binance(){const b=new Binance({},{});b.readWait=async()=>{};b.lookupWait=async()=>{};return b;}
+    function binance(){const b=new Binance({},{});b.readWait=async()=>{};b.lookupWait=async()=>{};b.syncTime=async()=>{b.timeSyncedAt=Date.now();b.timeOffset=0;};return b;}
 
     for(const code of [500,502,503,504,'ENOTFOUND','ETIMEDOUT','ECONNRESET'])test(`${code}: GET retry is bounded; reads never become a financial POST`,async()=>{
       const b=binance();let calls=0;b.get=async()=>({futuresPositionRisk:async()=>{calls++;throw typeof code==='number'?Object.assign(Error('offline'),{status:code}):Object.assign(Error('offline'),{code});}});
@@ -2640,7 +2640,7 @@ require('./helpers').runIsolatedSuites({
       m.last.set('TESTUSDT',now+30000);assert.equal(m.fresh('TESTUSDT'),false);m.stop();
     });
     test('rotating subscriptions release symbol caches and stop releases timers',async()=>{
-      const m=new Market({candles:async()=>Array.from({length:120},(_,i)=>({openTime:Date.now()-(120-i)*14400000,open:1,high:2,low:1,close:2,volume:1})),candlesWs:()=>()=>{}},()=>{});
+      const m=new Market({candles:async({interval})=>{const duration=service('rest-candles').durations[interval],current=Math.floor(Date.now()/duration)*duration;return Array.from({length:120},(_,i)=>{const openTime=current-(119-i)*duration;return {openTime,closeTime:openTime+duration-1,open:1,high:2,low:1,close:2,volume:1};});},candlesWs:()=>()=>{}},()=>{});
       for(let i=0;i<40;i++)await m.watch(['SYM'+i]);assert.equal(m.books.size,1);assert.equal(m.frameUpdated.size,1);assert.equal(m.streams.size,1);
       m.stop();assert.equal(m.books.size,0);assert.equal(m.frameUpdated.size,0);assert.equal(m.watchdog,null);assert.equal(m.recycle,null);
     });

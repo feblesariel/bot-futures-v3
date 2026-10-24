@@ -48,7 +48,7 @@ test('compact SQL metadata preserves authority and excludes resets after the ter
 });
 for(const reason of ['TAKE_PROFIT','TRAILING_STOP','PROTECTED_STOP','BREAK_EVEN','BREAK_EVEN_CLOSE','STOP_LOSS'])test('cooldown '+reason+' uses the same rule for runtime and restart, retaining snapshots',()=>{
   const p=require('../test-support/historical-position-snapshot.cjs')(),saved=structuredClone(p),at=Date.UTC(2026,9,14),position={closeReason:reason,closedAt:new Date(at),policySnapshot:p};
-  const expected=reason==='STOP_LOSS'?20:10;
+  const expected=reason==='STOP_LOSS'?p.symbolCooldownMinutes:10;
   assert.equal(cooldownMinutes(position),expected);assert.equal(cooldownUntil(position,p),at+expected*60000);
   assert.deepEqual(p,saved);
   // An old 20-minute RSI setting cannot impose a second cooldown after TP.
@@ -58,7 +58,7 @@ test('legacy policies remain readable and explicit score/TTL/risk settings are p
   const old={minScore:71,opportunityTtlMinutes:5,maxRiskPerTradePct:.25,strategyPolicies:{TREND_PULLBACK:{minScore:67,requireUnambiguousStructure:true}}};
   const saved=structuredClone(old),p=mergePolicy(old);
   assert.equal(p.minScore,71);assert.equal(p.opportunityTtlMinutes,5);assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,67);assert.equal(p.maxRiskPerTradePct,.25);
-  assert.deepEqual(old,saved);assert.equal(cooldownMinutes({closeReason:'STOP_LOSS'},p),20);
+  assert.deepEqual(old,saved);assert.equal(cooldownMinutes({closeReason:'STOP_LOSS'},p),30);
 });
 for(const reason of ['TAKE_PROFIT','TRAILING_STOP','PROTECTED_STOP','BREAK_EVEN','STOP_LOSS'])test('engine close callback and restart restore the same '+reason+' cooldown',async t=>{
   const at=Date.UTC(2026,9,14),p=mergePolicy(),saved=structuredClone(p);t.mock.method(Date,'now',()=>at);
@@ -67,7 +67,7 @@ for(const reason of ['TAKE_PROFIT','TRAILING_STOP','PROTECTED_STOP','BREAK_EVEN'
   const e=Object.create(service('engine').prototype),Strategy=service('strategies').StrategyEngine;
   Object.assign(e,{strategies:new Strategy(),exits:{checkpoints:new Map()},events:{add:async()=>{}},config:async()=>({mode:'PAPER',settlementAsset:'USDT',policy:p})});
   await e.positionClosed(position,position.closedAt);
-  const expected=at+(reason==='STOP_LOSS'?20:10)*60000;
+  const expected=at+(reason==='STOP_LOSS'?p.symbolCooldownMinutes:10)*60000;
   assert.equal(e.strategies.context(position.symbol).cooldownUntil,expected);
   e.strategies=new Strategy();await e.restoreCooldowns();
   assert.equal(e.strategies.context(position.symbol).cooldownUntil,expected);assert.deepEqual(p,saved);

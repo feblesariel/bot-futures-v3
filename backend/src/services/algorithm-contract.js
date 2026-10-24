@@ -5,6 +5,10 @@ module.exports = Object.freeze({
   entryPlanConstruction: 'CAUSAL_FROZEN_STRUCTURAL_TARGET_NET_RATIO_V1',
   structuralObjectiveModel: 'OBSERVED_CORRECTION_CLOSED_RANGE_MEASURED_BREAK',
   entryRecoveryCoherence: 'FROZEN_EVIDENCE_CURRENT_CONDITIONS_TTL',
+  paperPullbackConfirmation: 'OBSERVED_LOCAL_RETEST_RECLAIM_RSI_ROC_V2',
+  livePullbackConfirmation: 'CLASSIC_EMA_RSI_WITH_EXISTING_LOCAL_ROC_EXCEPTION',
+  breakoutEpisodeIdentity: 'FROZEN_RANGE_PRICE_ANCHORS_CAUSAL_NEW_CLOSED_RANGE_V3',
+  targetCapBasis: 'DETECTION_REFERENCE_AND_ORIGINAL_STRUCTURAL_STOP',
   netOutcomeAnalysis: 'DIAGNOSTIC_WL_NOMINAL_GROSS_COST_AWARE_ADMISSION',
   // Original V8 snapshots only; current admission does not use these floors.
   netOutcomeMinimums: Object.freeze({TREND_PULLBACK:1.25,MEAN_REVERSION:1.20,BREAKOUT:1.30}),

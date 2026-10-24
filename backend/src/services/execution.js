@@ -139,6 +139,7 @@ class ExecutionService {
     return require('./paper-costs').projectedPaperFill(op,policy);
   }
   async open(op, plan, policy, mode, exchange, riskContext = {}) {
+    if(op.mode!=null&&op.mode!==mode)throw Object.assign(Error('El entorno de la oportunidad no coincide con el de ejecución.'),{code:'OPPORTUNITY_MODE_MISMATCH',postNotSent:true});
     require('./strategy-policy-update').assertCurrent(policy);
     if(op.localSetup?.model!==require('./scalping').MODEL||op.localSetup?.strategyRevision!==policy.strategyRevision)throw Object.assign(Error('Episodio estratégico obsoleto.'),{code:'OBSOLETE_STRATEGY_EPISODE',postNotSent:true});
     return this.exclusive(async () => {

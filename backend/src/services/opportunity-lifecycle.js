@@ -46,6 +46,11 @@ function canonicalStructure(op, tick = episodeTick(op)) {
     for (const key of ['peakAt', 'extremeAt']) if (structure[key] != null) structure[key] = Number(structure[key]);
   }
   if (op.strategy !== 'BREAKOUT') return structure;
+  const range = (op.setupEvidence || op.featuresSnapshot?.setupEvidence || op.features?.setupEvidence)?.range;
+  if (range) { structure.rangeHigh = range.high; structure.rangeLow = range.low; }
+  // Window roll, regime labels and pending ownership do not create a range.
+  delete structure.rangeKnownAt;
+  delete structure.regime;
   // A process-start timestamp is not evidence of a new market regime. Preserve
   // it in detector evidence, but exclude it from the structural identity.
   delete structure.contextAt;
@@ -61,6 +66,20 @@ function sameEpisodeStructure(record, op) {
   return Object.keys(stored).filter(key => stored[key] !== undefined).every(key => stored[key] === current[key]);
 }
 function permitsNewEpisode(record, op) {
+  if (record.strategy === 'BREAKOUT') {
+    if (sameEpisodeStructure(record, op)) return false;
+    const before = (record.features?.setupEvidence || record.setupEvidence || record.featuresSnapshot?.setupEvidence)?.range;
+    const next = (op.setupEvidence || op.featuresSnapshot?.setupEvidence || op.features?.setupEvidence)?.range;
+    if (before || next) {
+      const birth = Date.parse(record.decisionHistory?.lifecycle?.find(e => e.type === 'OPPORTUNITY_CREATED')?.at)
+        || require('./opportunity-time').detectedTime(record);
+      return [before?.knownAt, next?.knownAt, next?.low, next?.high, birth, op.timestamp].every(Number.isFinite) &&
+        next.high > next.low && next.knownAt > Math.max(before.knownAt, birth) &&
+        next.knownAt <= op.timestamp && op.timestamp <= Date.now();
+    }
+    // Compatibility for older evidence: changed price anchors, never reset flags.
+    return true;
+  }
   if (record.strategy === 'TREND_PULLBACK') {
     if (sameEpisodeStructure(record, op)) return false;
     const before = canonicalStructure(record), next = canonicalStructure(op);
@@ -88,7 +107,7 @@ function permitsNewEpisode(record, op) {
 }
 function episodeKey(context, op, predecessor = null) {
   const structure = canonicalStructure(op);
-  const fingerprint = require('./score-snapshot').fingerprint(op.strategy === 'TREND_PULLBACK' ? { structure } :
+  const fingerprint = require('./score-snapshot').fingerprint(['TREND_PULLBACK','BREAKOUT'].includes(op.strategy) ? { structure } :
     { structure, predecessor: predecessor?.id || null, resetAt: predecessor?.decisionHistory?.episode?.resetAt || null });
   return `${identity(context, op)}:episode:${fingerprint}`;
 }
@@ -127,6 +146,9 @@ function episodeResetReason(record, strategies, result, features, now = Date.now
   if (outcome?.reason?.includes('Invalidación atravesada')) return 'STRUCTURE_INVALIDATED';
   if(record.features?.localSetup?.strategyRevision===require('./live-fees').REVISION){
     const pending=strategies.alphaPending?.get(record.symbol+':'+record.strategy)?.raw;
+    if (record.strategy === 'BREAKOUT') {
+      return pending && permitsNewEpisode(record, pending) ? 'BREAKOUT_NEW_CLOSED_RANGE' : null;
+    }
     if (record.strategy === 'TREND_PULLBACK') {
       // Losing an in-memory owner is not evidence of structural invalidation.
       // Actual invalidations, context changes and TTL retain their own paths.

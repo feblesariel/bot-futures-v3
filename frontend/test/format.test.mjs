@@ -14,9 +14,9 @@ test('local strategy form exposes effective minute/micro controls and adopts onl
   const p=require('../../backend/src/services/policy').factoryPolicy(),old=require('../../backend/src/services/policy').mergePolicy({});
   const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8'),schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
   const keys=schema.strategyEntries('TREND_PULLBACK',p.strategyPolicies.TREND_PULLBACK).map(([key])=>key);
-  for(const key of ['timeStopMinutes','maxHoldingMinutes','minLocalPullbackAtr','microMinBodyRatio'])assert.ok(keys.includes(key),key);
-  for(const key of ['timeStopHours','maxHoldingHours','stopAtrBuffer','confirmationSeconds','trailingMode','recoveryRsiLong','partialFraction','breakEvenAfterPartial','trailingTimeframe'])assert.ok(!keys.includes(key),key);
-  assert.equal(schema.strategyField('trailingAtr',1,'TREND_PULLBACK',true).unit,'ATR5m');
+  for(const key of ['maxHoldingMinutes','stopAtrBuffer','recoveryRsiLong','partialFraction','breakEvenEnabled'])assert.ok(keys.includes(key),key);
+  for(const key of ['timeStopHours','maxHoldingHours','confirmationSeconds','trailingMode','breakEvenAfterPartial','trailingTimeframe','minLocalPullbackAtr','microMinBodyRatio'])assert.ok(!keys.includes(key),key);
+  assert.equal(schema.strategyField('stopAtrBuffer',1,'TREND_PULLBACK').unit,'ATR5m');
   assert.equal(schema.strategyField('maxHoldingMinutes',30).unit,'min');
   const draft={...old,...require('../../backend/src/services/strategy-policy-update').configuration(old)};
   assert.equal(Object.hasOwn(schema.policyPatch(draft,old),'strategyModel'),false,'audit marker is never editable');
@@ -103,18 +103,18 @@ test('canonical strategy settings are editable without a load/restore preset',as
   const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
   const schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
   const require=createRequire(import.meta.url),{factoryPolicy}=require('../../backend/src/services/policy'),p=factoryPolicy();
-  assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,52);assert.equal(p.strategyPolicies.MEAN_REVERSION.minScore,50);assert.equal(p.strategyPolicies.BREAKOUT.minExtensionAtr,.10);
-  for(const key of ['viabilityCloseLocation','minExtensionAtr','maxRangePositionLong','minRangePositionShort'])assert.notEqual(schema.strategyField(key,.25).label,'Control de estrategia');
+  assert.equal(p.strategyPolicies.TREND_PULLBACK.minScore,70);assert.equal(p.strategyPolicies.MEAN_REVERSION.minScore,70);assert.equal(p.strategyPolicies.BREAKOUT.maxExtensionAtr,1.8);
+  for(const key of ['maxExtensionAtr','recoveryRsiLong','partialFraction'])assert.notEqual(schema.strategyField(key,.25).label,'Control de estrategia');
   assert.equal(Object.keys(schema).some(key=>/preset/i.test(key)),false);
 });
 test('scanner scope uses explicit TOP N limits without hidden Watch25 or Top100 caps',async()=>{
   const require=createRequire(import.meta.url),{factoryPolicy}=require('../../backend/src/services/policy'),{policyLimits}=require('../../backend/src/services/policy-validation'),p=factoryPolicy();
   const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8'),schema=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
-  assert.deepEqual([p.topN,p.watchN,p.scanMinutes,p.minQuoteVolume],[100,25,3,5e6]);
-  assert.equal(inputLimits(policyLimits.topN,p).max,2000);assert.equal(inputLimits(policyLimits.watchN,p).max,2000);
-  assert.equal(inputLimits(policyLimits.watchN,{...p,topN:10}).max,2000);assert.equal(inputLimits(policyLimits.watchN,p).min,1);
-  assert.equal(schema.futuresFields.topN.label,'Candidatos del ranking TOP N');assert.equal(schema.futuresFields.watchN.label,'N de seguimiento activo');
-  assert.equal(schema.futuresFields.topN.range,'1 a 2.000');assert.equal(schema.futuresFields.watchN.range,'1 a 2.000');
+  assert.deepEqual([p.topN,p.watchN,p.scanMinutes,p.minQuoteVolume],[250,30,3,5e6]);
+  assert.equal(inputLimits(policyLimits.topN,p).max,2000);assert.equal(inputLimits(policyLimits.watchN,p).max,50);
+  assert.equal(inputLimits(policyLimits.watchN,{...p,topN:10}).max,10);assert.equal(inputLimits(policyLimits.watchN,p).min,1);
+  assert.equal(schema.futuresFields.topN.label,'Candidatos analizados');assert.equal(schema.futuresFields.watchN.label,'Contratos en seguimiento');
+  assert.equal(schema.futuresFields.topN.range,'1 a 2.000');assert.equal(schema.futuresFields.watchN.range,'1 a 50');
 });
 
 test('every rendered canonical setting has explicit metadata, correct type, and one full policy path',async()=>{
@@ -139,36 +139,19 @@ test('every rendered canonical setting has explicit metadata, correct type, and 
     }
     for(const [name,policy] of Object.entries(p.strategyPolicies))assert.equal(schema.strategyEntries(name,policy)[0][0],'enabled');
   }
-  const a=schema.strategyField('requireLocalMomentumAlignment',true,'TREND_PULLBACK'),b=schema.strategyField('requireUnambiguousStructure',true,'TREND_PULLBACK');
-  assert.equal(a.label,'Pendiente EMA20 15m como calidad');assert.match(a.description,/débil penaliza Score/);assert.match(a.description,/5m sólo es telemetría/);
-  assert.equal(b.label,'Estructura HL/LH como calidad');assert.match(b.description,/exclusivo contrario bloquea/);assert.ok(a.readOnly&&b.readOnly);
   assert.equal(schema.strategyField('unexpected',true).explicit,false);assert.equal(schema.strategyField('unexpected',true).readOnly,true);
 });
 
-test('configuration copy and units describe the current algorithms without exposing algorithm knobs',async()=>{
-  const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');
-  const s=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
-  const require=createRequire(import.meta.url),p=require('../../backend/src/services/policy').factoryPolicy();
-  assert.match(s.strategyFlowHelp.BREAKOUT,/acceptance 1m o retest\/reclaim/);assert.match(s.strategyFlowHelp.BREAKOUT,/supera 2 ATR, se exige retest/);
-  assert.match(s.strategyField('confirmationSeconds',10).description,/por sí solo nunca autoriza/);
-  assert.match(s.strategyFlowHelp.TREND_PULLBACK,/cruce posterior de su cierre aceptado/);assert.match(s.strategyFlowHelp.MEAN_REVERSION,/RSI arma/);
-  assert.match(s.strategyField('dynamicEnabled',true).description,/No cambia sobrecompra\/sobreventa/);
-  assert.match(s.strategyField('trailMax',9).description,/no exige/);
-  assert.equal(s.strategyEntries('MEAN_REVERSION',{...p.strategyPolicies.MEAN_REVERSION,targetR:1.6}).some(([key])=>['targetR','safetyTargetR'].includes(key)),false);
-  for(const key of ['stopAtrBuffer','pullbackAtr','minPullbackDepthAtr'])assert.equal(s.strategyField(key,1).unit,'ATR15m',key);
-  for(const key of ['minExtensionAtr','maxExtensionAtr','trailingAtr'])assert.equal(s.strategyField(key,1).unit,'ATR5m',key);
-  for(const key of ['partialAtR','breakEvenAtR','trailingAtR','targetR','safetyTargetR'])assert.equal(s.strategyField(key,1).unit,'R',key);
-  assert.equal(s.strategyField('minRangePositionShort',.65).unit,'fracción del rango');assert.equal(s.strategyField('trailMax',9).unit,'puntos RSI');
-  assert.equal(s.strategyField('partialFraction',.33).scale,100);assert.equal(s.futuresFields.maxFundingAbs.scale,100);
-  assert.match(s.futuresFields.paperAdaptiveSlippageMaxPct.description,/no limita el deslizamiento total/);
-  assert.match(s.futuresFields.minQuoteVolume.description,/PAPER y LIVE/);
-  assert.match(s.futuresFields.useRelativeAtr.description,/Puede cambiar la clasificación HIGH_VOL/);
-  assert.match(s.strategyField('cooldownMinutes',20).description,/de cualquier estrategia/);
-  const limits=require('../../backend/src/services/policy-validation');
-  assert.deepEqual(inputLimits(limits.strategyLimits.partialFraction,{},100),{min:0,max:100,minExclusive:true,maxExclusive:true,integer:undefined});
-  assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).max,42);
-  assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).maxExclusive,true);
-  assert.equal(Object.keys(s.generalFields).some(key=>key in p.algorithmContract||/shadow/i.test(key)),false);
+test('configuration copy and units describe the causal model and detection target cap',async()=>{
+ const source=await readFile(new URL('../src/settings-schema.js',import.meta.url),'utf8');const s=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+ const require=createRequire(import.meta.url),p=require('../../backend/src/services/policy').factoryPolicy();
+ assert.match(s.strategyFlowHelp.BREAKOUT,/20 cierres 15m/);assert.match(s.strategyFlowHelp.TREND_PULLBACK,/corrección significativa/);assert.match(s.strategyFlowHelp.MEAN_REVERSION,/recuperación RSI/);
+ assert.match(s.strategyField('targetR',3).description,/detección/);assert.match(s.strategyField('targetR',3).description,/fill/);
+ assert.equal(s.strategyField('stopAtrBuffer',.45,'TREND_PULLBACK').unit,'ATR5m');assert.equal(s.strategyField('stopAtrBuffer',.35,'MEAN_REVERSION').unit,'ATR15m');assert.equal(s.strategyField('maxExtensionAtr',1.8,'BREAKOUT').unit,'ATR5m');
+ assert.equal(s.strategyField('partialAtR',1).unit,'R');assert.equal(s.strategyField('maxHoldingMinutes',60).unit,'min');assert.equal(s.strategyField('partialFraction',.1).scale,100);
+ assert.match(s.futuresFields.paperAdaptiveSlippageMaxPct.description,/no limita el deslizamiento total/);
+ const limits=require('../../backend/src/services/policy-validation');assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).max,25);assert.equal(inputLimits(limits.rsiBounds.longMediumThreshold,p.strategyPolicies.MEAN_REVERSION).maxExclusive,true);
+ assert.equal(Object.keys(s.generalFields).some(key=>key in p.algorithmContract||/shadow/i.test(key)),false);
 });
 
 test('settings payload preserves numbers, booleans and aliases without sending runtime/copy metadata',async()=>{
@@ -177,7 +160,7 @@ test('settings payload preserves numbers, booleans and aliases without sending r
   const require=createRequire(import.meta.url),{factoryPolicy,mergePolicy,policyFingerprint}=require('../../backend/src/services/policy');
   const p=factoryPolicy(),before=structuredClone(p),draft=structuredClone(p);
   draft.maxFundingAbs=.00123456789;draft.dynamicScoreEnabled=false;draft.reinvestmentMode='OFF';draft.whitelist=['BTCUSDT'];
-  draft.strategyPolicies.TREND_PULLBACK.minScore=61;draft.strategyPolicies.BREAKOUT.enabled=false;draft.strategyPolicies.TREND_PULLBACK.partialFraction=.34;
+  draft.strategyPolicies.TREND_PULLBACK.minScore=61;draft.strategyPolicies.BREAKOUT.enabled=false;Object.assign(draft.strategyPolicies.TREND_PULLBACK,s.strategyValuePatch(draft.strategyPolicies.TREND_PULLBACK,'partialFraction',.34));
   const patch=JSON.parse(JSON.stringify(s.policyPatch(draft,p)));
   require('../../backend/src/services/policy-context').validatePolicyPayload({policy:patch},p,'PAPER');
   const reloaded=mergePolicy({...p,...patch});require('../../backend/src/services/policy-validation').validateRiskPolicy(reloaded);

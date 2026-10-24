@@ -52,7 +52,10 @@ function checks(op,f,p,now){
    // turns positive. Frozen evidence cannot resurrect that microstructure.
    if(['SETUP_EVIDENCE_MISSING','PULLBACK_LOCAL_STRUCTURE_BREACHED','PULLBACK_RECOVERY_LOST'].includes(localRecovery.reason))reasons.push(localRecovery.reason);
   }
-  if(q*(m.close-m.ema20)<=0||(q*m.roc5<=0&&!localRecovery?.valid)||(q>0?m.rsi<c.recoveryRsiLong:m.rsi>c.recoveryRsiShort))reasons.push('CONTINUATION_MOMENTUM_LOST');
+  const paperLocal=op.mode==='PAPER'&&e.confirmationPath==='LOCAL_RETEST_RECLAIM'&&!op.localRecoveryRestored;
+  const momentum=paperLocal?localRecovery?.valid:
+    q*(m.close-m.ema20)>0&&(q*m.roc5>0||localRecovery?.valid)&&(q>0?m.rsi>=c.recoveryRsiLong:m.rsi<=c.recoveryRsiShort);
+  if(!momentum)reasons.push('CONTINUATION_MOMENTUM_LOST');
   if(q*(m.close-m.ema20)>constants.maximumExtensionAtr5*m.atr||q*(m.close-e.peak)>=0)reasons.push('ENTRY_OVEREXTENDED');
   if(!(participation(m)>=c.minVolumeRatio))reasons.push('PARTICIPATION_INSUFFICIENT');
   const objective=require('./pullback-objective').revalidate(op,f,p,now);

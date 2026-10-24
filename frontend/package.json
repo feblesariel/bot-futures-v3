@@ -6,8 +6,9 @@
     "dev": "vite",
     "lint": "node --test test/source-scope.test.mjs",
     "build": "vite build",
+    "build:validate": "vite build --outDir ../.tmp/frontend-build",
     "preview": "vite preview",
-    "test": "node --test"
+    "test": "node --test --test-concurrency=1"
   },
   "dependencies": {
     "@vitejs/plugin-react": "4.3.4",

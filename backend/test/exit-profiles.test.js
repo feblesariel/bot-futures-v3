@@ -1,7 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const {service,currentPolicy,resetModels,row,noNetwork}=require('./helpers');
 const plan=service('strategy-profit-plan'),update=service('strategy-policy-update'),Exit=service('exit');
-const at=Date.UTC(2026,9,22,12),expected={TREND_PULLBACK:[.75,.35,.65,1.25,180],MEAN_REVERSION:[.6,.5,.5,1.1,60],BREAKOUT:[1,.3,.7,1.75,120]};
+const at=Date.UTC(2026,9,22,12),expected={TREND_PULLBACK:[.75,.25,.75,2.5,180],MEAN_REVERSION:[.6,.25,.75,2.5,60],BREAKOUT:[1,.25,.75,3,120]};
 const names=Object.keys(expected),keys=['partialAtR','partialFraction','remainingFraction','targetR','maxHoldingMinutes'];
 const exchange={tick:'0.01',step:'0.1',filters:[{filterType:'PRICE_FILTER',tickSize:'0.01'},{filterType:'LOT_SIZE',stepSize:'0.1',minQty:'0.1',maxQty:'100000'}]};
 function oldPolicy(){const p=currentPolicy({allocatedCapital:10000});for(const c of Object.values(p.strategyPolicies))Object.assign(c,{partialAtR:.75,partialFraction:.35,remainingFraction:.65,targetR:1.25,breakEvenAtR:.75,maxHoldingMinutes:180});return p;}
@@ -46,15 +46,15 @@ test('independent edits retain other strategies, entry thresholds and financial 
 });
 for(const name of names)for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])test(`${name} ${mode} ${side}: weighted Score, cost plan, lot quantities and native TP share the effective policy`,()=>{
  const p=currentPolicy(),sign=side==='LONG'?1:-1,c=p.strategyPolicies[name],op={strategy:name,symbol:'TESTUSDT',direction:side,entryReference:100,stopPrice:100-sign*2,
-  referenceTarget:100+sign*10,targetCandidates:[100+sign*10],expectedRR:5,spreadPct:.01,quoteVolume:1e9,volatility:1,funding:0,
+  exitTargetConstraint:{price:100+sign*2*c.targetR,knownAt:at-1,observedAt:at},referenceTarget:100+sign*2*c.targetR,targetCandidates:[100+sign*2*c.targetR],expectedRR:c.targetR,spreadPct:.01,quoteVolume:1e9,volatility:1,funding:0,
   featuresSnapshot:{exchangeFilters:exchange.filters,'5m':{volumeRatio:2}}};
  const context={quantity:100,exchange,now:at},econ=service('live-fees').economicViability(op,p,{mode,...context});assert.equal(econ.accepted,true,econ.reason);
  const score=service('scoring').score(op,{policy:p,mode,economicContext:context}),e=econ.evidence;
  assert.equal(score.scoreEconomics.netTargetR,e.expectedNetTargetR);assert.equal(score.scoreEconomics.targetPrice,e.targetPrice);
  assert.equal(e.exitPlan.legs[0].quantity,expected[name][1]*100);assert.equal(e.exitPlan.legs[1].quantity,expected[name][2]*100);
- assert.equal(e.targetPrice,service('live-orders').initialTarget(e.expectedEntryPrice,op.stopPrice,side,p,name,exchange));
+ assert.equal(e.targetPrice,service('live-orders').initialTarget(e.expectedEntryPrice,op.stopPrice,side,p,name,exchange,op.referenceTarget,op.exitTargetConstraint));
  assert.equal(e.exitPlan.partialAtR,expected[name][0]);assert.equal(e.exitPlan.costAdjustedBreakEvenPrice,Number(service('binance').quantize(e.expectedEntryPrice+sign*service('live-fees').breakEvenBuffer({strategy:name,side,entryPrice:e.expectedEntryPrice,stopPrice:op.stopPrice,quantity:100,remainingQuantity:100*(1-c.partialFraction),entryFee:e.expectedEntryFeeUsd,policySnapshot:p,thesis:{opportunity:op,liveFeeEstimate:{ratePct:e.feeRatePct}}}),exchange.tick,'round')));
- assert.equal(score.expectedRR,5);assert.ok(e.expectedNetTargetR<e.grossRiskReward);
+ assert.equal(score.expectedRR,c.targetR);assert.ok(e.expectedNetTargetR<e.grossRiskReward);
 });
 test('smaller MR goals cannot bypass canonical negative-net admission',()=>{
  const p=currentPolicy(),op={strategy:'MEAN_REVERSION',direction:'LONG',entryReference:100,stopPrice:99.99,referenceTarget:101,targetCandidates:[101],spreadPct:.01,quoteVolume:1e9,funding:0,featuresSnapshot:{exchangeFilters:exchange.filters}};
@@ -74,7 +74,7 @@ for(const name of names)for(const mode of ['PAPER','LIVE'])test(`${name} ${mode}
 });
 for(const name of names)for(const mode of ['PAPER','LIVE'])test(`${name} ${mode}: real opening adapter freezes all management fields before later edits`,async()=>{
  const p=currentPolicy(),c=p.strategyPolicies[name],original=structuredClone(p),op={strategy:name,symbol:'TESTUSDT',direction:'LONG',entryReference:100,stopPrice:98,invalidationPrice:98,
-  referenceTarget:100+2*c.targetR,targetCandidates:[100+2*c.targetR],funding:0,spreadPct:.01,quoteVolume:1e9,featuresSnapshot:{exchangeFilters:exchange.filters},localSetup:{model:service('scalping').MODEL,strategyRevision:p.strategyRevision}};
+  exitTargetConstraint:{price:100+2*c.targetR,knownAt:at-1,observedAt:at},referenceTarget:100+2*c.targetR,targetCandidates:[100+2*c.targetR],funding:0,spreadPct:.01,quoteVolume:1e9,featuresSnapshot:{exchangeFilters:exchange.filters},localSetup:{model:service('scalping').MODEL,strategyRevision:p.strategyRevision,entryContract:p.algorithmContract.entryPlanConstruction}};
  resetModels({Position:{count:async()=>0,create:async values=>row({id:1,...values})},Order:{findAll:async()=>[]},Configuration:{findOne:async()=>({paperGeneration:1})}});
  const execution=new(service('execution'))(noNetwork,{add:async()=>{}},noNetwork);execution.openPaper=async()=>{};execution.openLive=async()=>{};
  const opened=await execution.open(op,{quantity:100,notional:10000,margin:10000,leverage:1,riskUsd:200},p,mode,exchange);
@@ -103,14 +103,14 @@ for(const name of names)for(const mode of ['PAPER','LIVE'])for(const confirmed o
 });
 for(const mode of ['PAPER','LIVE'])test(`${mode}: explicit profile save and full-default restore use existing guarded persistence, no financial reset`,async()=>{
  const old=oldPolicy(),snapshot=structuredClone(old),bot=row({mode,state:'STOPPED',revision:7,policy:old,paperBalance:9689.84782766,paperInitialEquity:10000,paperGeneration:1,environmentPolicies:{OTHER:{policy:oldPolicy()}}}),events=[];
- const baseline=JSON.stringify({balance:bot.paperBalance,initial:bot.paperInitialEquity,generation:bot.paperGeneration,other:bot.environmentPolicies});
+ const baseline=JSON.stringify({balance:bot.paperBalance,initial:bot.paperInitialEquity,generation:bot.paperGeneration,other:bot.environmentPolicies.OTHER});
  resetModels({sequelize:{transaction:fn=>fn({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>bot},Order:{findAll:async()=>[]},Position:{count:async()=>0},Event:{create:async e=>events.push(e)}});
  const engine={execution:{},strategies:{contexts:new Map(),invalidate(){}},opportunities:new Map()};
  await update.updateStrategies(engine,{mode,revision:7,confirmation:'UPDATE STRATEGIES',policy:{strategyPolicies:Object.fromEntries(names.map(name=>[name,{...plan.plans[name]}]))}});
  for(const name of names)assert.deepEqual(keys.map(k=>bot.policy.strategyPolicies[name][k]),expected[name]);
  for(const key of ['minScore','maxDailyLossPct','maxRiskPerTradePct','maxLeverage','allocatedCapital'])assert.equal(bot.policy[key],snapshot[key]);
  await service('restore-defaults').restoreDefaults(engine,{mode,revision:8,confirmation:'RESTORE DEFAULTS'});
- for(const name of names)assert.deepEqual(keys.map(k=>bot.policy.strategyPolicies[name][k]),expected[name]);
- assert.equal(JSON.stringify({balance:bot.paperBalance,initial:bot.paperInitialEquity,generation:bot.paperGeneration,other:bot.environmentPolicies}),baseline);
+ for(const name of names){const values=[...expected[name]];if(mode==='PAPER'&&name==='MEAN_REVERSION'){values[1]=.1;values[2]=.9;}assert.deepEqual(keys.map(k=>bot.policy.strategyPolicies[name][k]),values);}
+ assert.equal(JSON.stringify({balance:bot.paperBalance,initial:bot.paperInitialEquity,generation:bot.paperGeneration,other:bot.environmentPolicies.OTHER}),baseline);
  assert.ok(events.every(e=>e.metadata.financialReset===false));assert.equal(snapshot.strategyPolicies.MEAN_REVERSION.maxHoldingMinutes,180);
 });
