@@ -145,6 +145,8 @@ class ExecutionService {
     return this.exclusive(async () => {
       if(mode==='LIVE' && (await db.Order.findAll({where:liveExecutionState.pendingWhere,attributes:['kind','status']})).some(liveExecutionState.unresolved))
         throw Object.assign(Error('Hay una orden propia pendiente de reconciliación; no se envía otra entrada.'),{code:'REJECTED_ENTRY_GUARD'});
+      if(mode==='LIVE'&&await db.Position.count({where:{mode:'LIVE',managedByBot:true,status:['OPEN_UNPROTECTED','RECONCILING','MANUAL_REVIEW_REQUIRED']}}))
+        throw Object.assign(Error('Exposición propia sin protección confirmada; nuevas entradas bloqueadas.'),{code:'REJECTED_ENTRY_GUARD',postNotSent:true});
       if(this.entriesPausedByCloseAll)throw Object.assign(Error('Entradas pausadas por cierre conjunto.'),{code:'REJECTED_ENTRY_GUARD'});
       // Serialized with all entry paths. The engine's portfolio may have been
       // read before another caller completed an opening; enforce persisted slots.

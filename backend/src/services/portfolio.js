@@ -270,7 +270,8 @@ class PortfolioRiskEngine {
     const allocation=automatic.allocate(originalOpportunity,policy,portfolio,positions.filter(p=>!isExternal(p)),exchange,
       {quantity:Math.min(notional/opportunity.entryReference,sizing.depthSizing?depth.quantity:Infinity),price:opportunity.entryReference,fillPrice,now});
     sizing.marginAllocation=allocation;
-    if(!allocation.accepted)return reject(allocation.reason,'Capacidad real o distancia de liquidacion insuficiente.',{exposure,sizing});
+    if(!allocation.accepted)return reject(allocation.reason,'Capacidad real o distancia de liquidacion insuficiente.',{exposure,sizing:{...sizing,
+      preCapitalRiskUsd:sizing.authorizedRiskUsd,authorizedRiskUsd:0,effectiveRiskPct:0,effectiveRiskFraction:0,authorizedNotional:0,quantity:0,margin:0}});
     const free=allocation.budget,leverage=allocation.leverage,quantity=allocation.quantity;
     if(allocation.bindingConstraint){sizing.bindingConstraint=allocation.bindingConstraint;sizing.bindingConstraints.push(allocation.bindingConstraint);}
     const limits=exchangeLimits(exchange,quantity*fillPrice);
@@ -320,7 +321,7 @@ class PortfolioRiskEngine {
     const allocation=require('./automatic-margin').allocate({...op,referenceTarget:economic.evidence.targetPrice},policy,portfolio,
       positions.filter(p=>!isExternal(p)),exchange,{quantity:qty,price:sizingPrice,fillPrice:fill,entryDebitPerQty:debitPerQty,feeRatePct:cost.feeRatePct});
     if(!allocation.accepted)return {...plan,accepted:false,reason:allocation.reason,exposure,sizing:{...plan.sizing,marginAllocation:allocation}};
-    if(allocation.quantity<qty)constraint=allocation.bindingConstraint||'AVAILABLE_CAPITAL';
+    if(allocation.quantity<qty)constraint=allocation.bindingConstraint||'QUANTITY_STEP';
     qty=allocation.quantity;
     const authorizedRiskUsd = unit*qty;
     const sizing = {...plan.sizing,bindingConstraint:constraint,authorizedRiskUsd,effectiveRiskPct:authorizedRiskUsd/portfolio.riskBasis*100,effectiveRiskFraction:authorizedRiskUsd/plan.sizing.requestedRiskUsd,

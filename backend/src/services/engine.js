@@ -1066,6 +1066,7 @@ class AutonomousEngine {
       throw Object.assign(Error('Recuperación técnica pendiente. START no autorizado; se conservan los bloqueos financieros de nuevas entradas.'),
         { status: 409, code: 'AUTO_RECOVERY_PENDING' });
     require('./strategy-policy-update').assertCurrent(bot.policy);
+    require('./shared-strategy-policy').assertReady(bot);
     if (bot.mode === 'PAPER' || bot.state === 'RUNNING') await this.assertStartRisk(bot);
     if (bot.state === "RUNNING") return this.snapshot();
     if(this.closeAll?.busy)throw Object.assign(Error('Cierre conjunto en curso; entradas pausadas.'),{code:'CLOSE_ALL_BUSY',status:409});
@@ -1288,6 +1289,7 @@ class AutonomousEngine {
     }
   }
   async livePreflight(confirmLive, policy) {
+    require('./shared-strategy-policy').assertReady(await this.config());
     if (!confirmLive)
       throw Object.assign(Error("Confirme que LIVE usa dinero real."), {
         status: 400,
@@ -1342,6 +1344,8 @@ class AutonomousEngine {
   }
   async liveReadiness(policy) {
     const checks = [], add = (code, ok, message, details = null, failureStatus = 'BLOCKED') => checks.push({ id: code, code, ok: Boolean(ok), message, reason: message, details, status: ok ? 'PASS' : failureStatus });
+    const parity=require('./shared-strategy-policy').readiness(await this.config());
+    add('SHARED_STRATEGIES',parity.ready,parity.message||'Reglas estratégicas compartidas verificadas.',parity);
     add('SERVER_ENABLED', cfg.liveEnabled, cfg.liveEnabled ? 'Inicio LIVE habilitado; requiere confirmación explícita.' : 'Inicio LIVE deshabilitado en el servidor. Puede configurar la cuenta y comprobar su preparación.');
     const databaseReady = await db.sequelize.authenticate().then(() => true).catch(() => false);
     add('DATABASE', databaseReady, databaseReady ? 'Base de datos disponible.' : 'No se pudo conectar con MySQL.');
@@ -1902,6 +1906,7 @@ class AutonomousEngine {
     position.thesis={...position.thesis,finalQuantity:{preparedQuantity:prepared.quantity,preparedQuantitySteps:prepared.steps.toString(),
       finalAuthorizedQuantity:null,finalAuthorizedQuantitySteps:null,stepSize}};
     const revalidate = () => {
+      if(!require('./shared-strategy-policy').readiness(bot).ready)reject('SHARED_STRATEGIES_DIVERGED');
       if (bot.mode !== mode || bot.state !== 'RUNNING' || this.degradation || this.stopping || this.starting ||
           this.contextBusy || this.closeAll?.busy || this.execution.entriesPausedByCloseAll ||
           admission.epoch !== this.entryAdmissionEpoch || admission.stateEpoch !== this.stateEpoch ||
@@ -2071,6 +2076,7 @@ class AutonomousEngine {
       if (this.storageHealth?.snapshot().blockNewEntries || this.databaseBlocked || cfg.databaseLeaseReady === false || this.stopping || this.contextBusy || this.closeAll?.busy || bot.state !== 'RUNNING' || this.market.lock || (!explicit && !this.opportunities.size)) return;
       const policy = this.policy(bot);
       require('./strategy-policy-update').assertCurrent(bot.policy);
+      require('./shared-strategy-policy').assertReady(bot);
       this.validatePolicy(policy);
       await this.learningStatistics(bot, policy);
       const observedCandidates = explicit
@@ -3234,7 +3240,7 @@ class AutonomousEngine {
     // Maintenance must not finalize the gap between provisional Position and
     // persisted intent while the serialized execution path is still opening.
     if (this.execution?.lock || this.execution?.closing?.size) return;
-    const stopRecoveryErrors=safetyActions && cfg.liveEnabled && this.execution.recoverStopReplacements?await this.execution.recoverStopReplacements():[];
+    const stopRecoveryErrors=safetyActions && this.execution.recoverStopReplacements?await this.execution.recoverStopReplacements():[];
     this.latestManualResolutions ||= [];
     const pending=await db.Order.findAll({where:liveExecutionState.pendingWhere,attributes:['positionId','kind','clientOrderId','status']});
     // Rotate historical unknown protections in bounded batches. Normal active
@@ -3394,7 +3400,7 @@ class AutonomousEngine {
       });
       if (position.managedByBot) {
         rememberAccounting(position);
-        if (safetyActions && cfg.liveEnabled) await this.recoverIncompleteLiveProtection(position, accounting);
+        if (safetyActions) await this.recoverIncompleteLiveProtection(position, accounting);
         const replacement=position.thesis?.stopReplacement?.version===2?null:position.thesis?.stopReplacement;
         if(replacement && ['PENDING','AWAITING_RECONCILIATION'].includes(replacement.state)){
           const intent=accounting.intents.find(order=>order.clientOrderId===replacement.clientOrderId);
@@ -3520,7 +3526,7 @@ class AutonomousEngine {
         }
         if (orphaned.length) {
           const bot = await this.config();
-          if (!safetyActions || !cfg.liveEnabled || bot.mode !== 'LIVE') {
+          if (!safetyActions || bot.mode !== 'LIVE') {
             await position.update({ status: 'RECONCILING', remainingQuantity: 0, margin: 0, plannedRiskUsd: 0 });
             block('LIVE_ORPHAN_PROTECTION_PENDING', position, { clientOrderIds: orphaned.map(order => order.clientOrderId) });
             await this.events.add('LIVE_ORPHAN_PROTECTION_PENDING', `${position.symbol}: posición flat con protecciones propias pendientes; esta consulta no autoriza cancelarlas.`, 'WARN', { positionId: position.id });

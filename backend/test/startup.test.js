@@ -28,13 +28,14 @@ require('./helpers').runIsolatedSuites({
         revision: 1,
         policy: require('./helpers').currentPolicy({ allocatedCapital: 1000 }),
         async update(values) { Object.assign(this, values); },
-        async reload() {if(calls.reloadState)this.state=calls.reloadState;return this;},
+        async reload() {if(calls.reloadState)this.state=calls.reloadState;if(calls.reloadRevision)this.revision++;return this;},
         market: { state: "CONNECTED" },
         capital: { botEquity: 1000 },
         lastError: null,
         activeIncident: null,
         lastRecoveredIncident: {eventId:115,code:'REJECTED_POST_FILL_RISK',state:'RECOVERED'},
       };
+      futures.environmentPolicies=require('../src/services/shared-strategy-policy').initial(futures.policy);
       const cfg = {
         port: 0,
         db: { host: "unused", database: "test" },
@@ -74,6 +75,7 @@ require('./helpers').runIsolatedSuites({
         async snapshot() {
           return futures;
         }
+        databasePersistence(){return {snapshot:()=>({state:'HEALTHY',blockNewEntries:false,incidents:[]})};}
         recoveryStatus() {
           return {lastError:{code:null,message:'ENGINE_ERROR'}};
         }
@@ -149,7 +151,7 @@ require('./helpers').runIsolatedSuites({
         if (name === "./services/dashboard")
           return require("../src/services/dashboard");
         if (name === "./services/product") return { PRODUCT_DISPLAY_NAME: "Test" };
-        if (['./services/policy', './services/policy-context', './services/risk-profiles','./services/credential-status','./services/policy-validation','./services/strategy-policy-update','./services/scalping','./services/live-fees'].includes(name))
+        if (['./services/policy', './services/policy-context','./services/shared-strategy-policy', './services/risk-profiles','./services/credential-status','./services/policy-validation','./services/strategy-policy-update','./services/scalping','./services/live-fees'].includes(name))
           return require('../src/' + name.slice(2));
         if (
           [
@@ -216,9 +218,16 @@ require('./helpers').runIsolatedSuites({
           assert.equal(futures.policy.riskProfile, name); assert.equal(futures.paperBalance, 1000);
         }
         assert.equal(futures.revision, 3);
+        const guardedPolicy=structuredClone(futures.policy);
+        for(const revision of [undefined,2]){
+          const denied=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision,applyRiskProfile:'AGGRESSIVE'})});
+          assert.equal(denied.status,409);assert.equal((await denied.json()).code,'CONFIG_CONTEXT_CHANGED');assert.deepEqual(futures.policy,guardedPolicy);
+        }
+        calls.reloadRevision=true;const racedSave=await saveProfile('AGGRESSIVE');delete calls.reloadRevision;
+        assert.equal(racedSave.status,409);assert.equal((await racedSave.json()).code,'CONFIG_CONTEXT_CHANGED');assert.deepEqual(futures.policy,guardedPolicy);
         const {factoryPolicy,mergePolicy,policyFingerprint}=require('../src/services/policy'),factory=factoryPolicy();
         const settingsPatch={topN:100,watchN:25,strategyPolicies:{...factory.strategyPolicies,TREND_PULLBACK:{...factory.strategyPolicies.TREND_PULLBACK,minScore:61}}};
-        for(const state of ['RUNNING','DEGRADED']){futures.state=state;const denied=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:settingsPatch})});assert.equal(denied.status,409);assert.equal(futures.policy.strategyPolicies.TREND_PULLBACK.minScore,52);}
+        for(const state of ['RUNNING','DEGRADED']){futures.state=state;const denied=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:settingsPatch})});assert.equal(denied.status,409);assert.equal(futures.policy.strategyPolicies.TREND_PULLBACK.minScore,70);}
         futures.state='STOPPED';const beforePolicy=structuredClone(futures.policy);
         const upgraded=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:settingsPatch})});assert.equal(upgraded.status,200);const savedPolicy=(await upgraded.json()).policy;
         assert.equal(savedPolicy.policyFingerprint,policyFingerprint(savedPolicy));assert.deepEqual(mergePolicy(JSON.parse(JSON.stringify(futures.policy))),savedPolicy);
@@ -228,13 +237,14 @@ require('./helpers').runIsolatedSuites({
           assert.equal(futures.policy.topN,100);assert.equal(futures.policy.watchN,25);
         }
         for(const key of ['allocatedCapital','riskProfile','maxRiskPerTradePct','maxLeverage','maxOpenPositions','maxTotalOpenRiskPct','maxDailyLossPct','maxWeeklyLossPct','maxDrawdownPct','minimumSampleSize','learningWindowTrades','learningHalfLifeDays'])assert.equal(savedPolicy[key],beforePolicy[key],key);
-        assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,61);assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes,12);assert.equal(futures.paperBalance,1000);
+        assert.equal(savedPolicy.strategyPolicies.TREND_PULLBACK.minScore,61);assert.equal(Object.hasOwn(savedPolicy.strategyPolicies.TREND_PULLBACK,'recoveryFreshnessMinutes'),false);assert.equal(futures.paperBalance,1000);
+        assert.equal(futures.environmentPolicies.PAPER.policy.strategyPolicies.TREND_PULLBACK.minScore,61);assert.equal(futures.environmentPolicies.LIVE.policy.strategyPolicies.TREND_PULLBACK.minScore,61);
         // Exercise the UI mapping through the real config route; persistence is synthetic.
         const settingsSource=fs.readFileSync(path.resolve(__dirname,'../../frontend/src/settings-schema.js'),'utf8');
         const {policyPatch}=await import(`data:text/javascript;base64,${Buffer.from(settingsSource).toString('base64')}`);
         const uiDraft=structuredClone(savedPolicy);
         uiDraft.maxFundingAbs=.00123456789;uiDraft.dynamicScoreEnabled=false;uiDraft.reinvestmentMode='OFF';
-        uiDraft.strategyPolicies.BREAKOUT.enabled=false;uiDraft.strategyPolicies.TREND_PULLBACK.partialFraction=.34;
+        uiDraft.strategyPolicies.BREAKOUT.enabled=false;uiDraft.strategyPolicies.TREND_PULLBACK.partialFraction=.34;uiDraft.strategyPolicies.TREND_PULLBACK.remainingFraction=.66;
         const uiPayload=policyPatch(uiDraft,savedPolicy);
         const uiSaved=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:uiPayload})});
         assert.equal(uiSaved.status,200,JSON.stringify(await uiSaved.clone().json()));
@@ -248,7 +258,7 @@ require('./helpers').runIsolatedSuites({
         const restoreDraft=mergePolicy({...savedPolicy,reinvestmentMode:savedPolicy.reinvestmentMode||(savedPolicy.autoCompound===false?'OFF':'AUTOMATIC')});
         const uiRestored=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:policyPatch(restoreDraft,uiReloaded)})});
         assert.equal(uiRestored.status,200);assert.deepEqual((await uiRestored.json()).policy,restoreDraft);
-        const invalid=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:{strategyPolicies:{...savedPolicy.strategyPolicies,TREND_PULLBACK:{...savedPolicy.strategyPolicies.TREND_PULLBACK,recoveryFreshnessMinutes:0}}}})});assert.equal(invalid.status,400);
+        const invalid=await fetch(url+'/api/config',{method:'PUT',headers:writeHeaders,body:JSON.stringify({revision:futures.revision,policy:{strategyPolicies:{...savedPolicy.strategyPolicies,TREND_PULLBACK:{...savedPolicy.strategyPolicies.TREND_PULLBACK,recoveryRsiLong:-1}}}})});assert.equal(invalid.status,400);
         // Real HTTP configuration flow, with only synthetic account reads and
         // in-memory financial persistence. Ordinary saves never create a stage.
         const savedContext={mode:futures.mode,policy:futures.policy};capitalBasePhase=true;
@@ -348,7 +358,7 @@ require('./helpers').runIsolatedSuites({
         capitalBasePhase=false;Object.assign(futures,savedContext);
         modeSwitchPhase=true;
         const switchContext={...futures},paperPolicy=mergePolicy({...futures.policy,allocatedCapital:100}),livePolicy=mergePolicy({...futures.policy,allocatedCapital:2900.26});
-        futures.environmentPolicies={PAPER:{policy:paperPolicy,settlementAsset:'USDT'},LIVE:{policy:livePolicy,settlementAsset:'USDC'}};
+        futures.environmentPolicies={sharedStrategies:require('../src/services/shared-strategy-policy').initial(paperPolicy).sharedStrategies,PAPER:{policy:paperPolicy,settlementAsset:'USDT'},LIVE:{policy:livePolicy,settlementAsset:'USDC'}};
         futures.mode='PAPER';futures.policy=paperPolicy;futures.settlementAsset='USDT';futures.state='STOPPED';
         const historyBefore=JSON.stringify(capitalHistory),ledgersBefore=JSON.stringify(capitalStages),riskBefore=JSON.stringify(resetRisk),paperFunds=futures.paperBalance;
         const reconciliationsBefore=calls.reconciliations;
@@ -364,10 +374,10 @@ require('./helpers').runIsolatedSuites({
         }
         const obsolete={...livePolicy,strategyModel:undefined,strategyPolicies:{TREND_PULLBACK:{enabled:true,minScore:54,timeStopHours:3,maxHoldingHours:8}}};
         futures.environmentPolicies.LIVE.policy=obsolete;
-        const oldSelection=await switchMode('LIVE');assert.equal(oldSelection.status,200,JSON.stringify(await oldSelection.json()));
-        assert.deepEqual(futures.policy,obsolete,'selecting an old context preserves its complete raw policy instead of silently upgrading');
-        assert.equal(require('../src/services/strategy-policy-update').readiness(futures.policy).ready,false,'selected old context stays blocked for entries');
-        assert.equal((await switchMode('PAPER')).status,200);futures.environmentPolicies.LIVE.policy=livePolicy;
+        const oldSelection=await switchMode('LIVE');assert.equal(oldSelection.status,409);assert.equal((await oldSelection.json()).code,'SHARED_STRATEGIES_DIVERGED');
+        assert.deepEqual(futures.policy,paperPolicy,'a divergent old context cannot replace the selected policy');
+        assert.deepEqual(futures.environmentPolicies.LIVE.policy,obsolete,'the old LIVE policy remains untouched for explicit reconciliation');
+        futures.environmentPolicies.LIVE.policy=livePolicy;
         assert.equal(calls.reconciliations,reconciliationsBefore,'a mode-only PUT never reads/reconciles Binance or authorizes the old LIVE allocation');
         for(const state of ['RUNNING','PAUSED']){futures.state=state;const rejected=await switchMode('LIVE');assert.equal(rejected.status,409);assert.equal((await rejected.json()).code,'ENGINE_MUST_STOP');}
         futures.state='STOPPED';calls.engine.starting=true;
@@ -394,7 +404,7 @@ require('./helpers').runIsolatedSuites({
         assert.equal(JSON.stringify(capitalStages),ledgersBefore);assert.equal(JSON.stringify(capitalHistory),historyBefore);
         modeSwitchPhase=false;Object.assign(futures,switchContext);calls.engine.contextBusy=false;
         const health = await fetch(url + "/health?detail=1");
-        assert.equal(health.status, 200);
+        assert.equal(health.status, 200,JSON.stringify(calls.lastError));
         const healthBody = await health.json();
         assert.equal(healthBody.db, 'CONNECTED');
         assert.equal(healthBody.lastError,null);

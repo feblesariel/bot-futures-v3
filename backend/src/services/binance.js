@@ -18,20 +18,20 @@ function normalizeOrder(order,algo=false){
 }
 
 class BinanceService{
-  constructor(secrets,events){this.secrets=secrets;this.events=events;this.client=null;this.publicClient=Binance({wsFuturesMarket:'wss://fstream.binance.com/market/ws'});this.timeOffset=0;this.timeSyncedAt=0;this.timeSyncPromise=null;this.filters=new Map();this.cooldownUntil=0;this.publicRequestCount=0;this.publicBudget=new (require('./public-read-budget'))();this.shadowPublicStreams=process.env.TRADING_V3_SHADOW_FLOW!=='0';this.contractStreams=new (require('./contract-streams'))({shadow:this.shadowPublicStreams,staleMs:require('../config').staleMs});}
+  constructor(secrets,events){this.secrets=secrets;this.events=events;this.client=null;this.publicClient=require('./binance-http-transport').attachPublic(this,Binance({wsFuturesMarket:'wss://fstream.binance.com/market/ws'}));this.timeOffset=0;this.timeSyncedAt=0;this.timeSyncPromise=null;this.filters=new Map();this.cooldownUntil=0;this.publicRequestCount=0;this.publicBudget=new (require('./public-read-budget'))();this.shadowPublicStreams=process.env.TRADING_V3_SHADOW_FLOW!=='0';this.contractStreams=new (require('./contract-streams'))({shadow:this.shadowPublicStreams,staleMs:require('../config').staleMs});}
   async auditWrite(operation,details){try{await this.events?.add('BINANCE_REQUEST_AUDIT',`${operation} ${details.symbol || ''} ${details.status}`,['ERROR','REJECTED'].includes(details.status)?'ERROR':'INFO',{operation,endpoint:details.endpoint,symbol:details.symbol,clientOrderId:details.clientOrderId,orderId:details.orderId||null,quantity:details.quantity||null,responseStatus:details.status,elapsedMs:details.elapsedMs||0,retryCount:details.retryCount||0,errorCode:details.errorCode||null,...(details.timing?{timing:details.timing}:{})});}catch{ /* Logging must never cause a second order or hide exchange evidence. */ }}
   async syncTime(){
     if(this.timeSyncPromise)return this.timeSyncPromise;
     this.timeSyncPromise=(async()=>{const start=Date.now();const server=Number(await observe('binance-rest','futuresTime','fapi.binance.com',()=>deadline(this.publicClient.futuresTime())));if(!Number.isFinite(server))throw fail('Hora Binance no disponible.','BINANCE_TIME',503);this.timeOffset=server-(start+Date.now())/2;this.timeSyncedAt=Date.now();})().finally(()=>{this.timeSyncPromise=null;});return this.timeSyncPromise;
   }
   async signedTime(){const wall=Date.now(),monotonic=require('node:perf_hooks').performance.now();if(Math.abs(wall-this.timeSyncedAt)>60000||this.lastSignedWall!=null&&Math.abs((wall-this.lastSignedWall)-(monotonic-this.lastSignedMono))>1000)await this.syncTime();this.lastSignedWall=Date.now();this.lastSignedMono=require('node:perf_hooks').performance.now();return Math.floor(Date.now()+this.timeOffset-250);}
-  async get(write=false){const key=write?'writeClient':'client';if(!this[key]){const keys=await this.secrets.binance();if(write)this.writeKeys=keys;this[key]=Binance({...keys,getTime:async()=>{const stamp=await this.signedTime();if(write)await this.assertWriteLease();return stamp;},httpFutures:'https://fapi.binance.com'});}return this[key];}
-  async read(method,args={},publicOnly=false){
+  async get(write=false){const key=write?'writeClient':'client';if(!this[key]){const keys=await this.secrets.binance();if(write)this.writeKeys=keys;this[key]=require('./binance-http-transport').attachPrivate(this,Binance({...keys,getTime:async()=>{const stamp=await this.signedTime();if(write)await this.assertWriteLease();return stamp;},httpFutures:'https://fapi.binance.com'}),keys);}return this[key];}
+  async read(method,args={},publicOnly=false,{defensive=false}={}){
     this.publicBudget ||= new (require('./public-read-budget'))();
     if(!['futuresTime','futuresCandles','futuresMarkPrice','futuresAccountInfo','futuresPositionRisk','futuresPositionMode','futuresUserTrades','futuresIncome','futuresOpenOrders','futuresGetOpenAlgoOrders','futuresGetAlgoOrder','futuresGetOrder','futuresExchangeInfo','futuresLeverageBracket','futuresCommissionRate','futuresAllOrders'].includes(method))throw fail('Este endpoint no está permitido como lectura.','READ_ONLY_GUARD');
     if(publicOnly&&Object.hasOwn(args,'symbol'))await this.exchange(args.symbol,{requireTrading:false});
     for(let attempt=0;attempt<3;attempt++){
-      if(this.cooldownUntil>Date.now())throw fail('Binance limitó las consultas. Se reintentará tras la pausa del servidor.','BINANCE_RATE_LIMIT',503);
+      require('./binance-safety-rate').check(this,'READ',!publicOnly||defensive&&method==='futuresMarkPrice');
       try{if(publicOnly)this.publicRequestCount=(this.publicRequestCount||0)+1;const result=await observe('binance-rest',method,'fapi.binance.com',async()=>publicOnly?this.publicBudget.run(method==='futuresCandles'?2:1,()=>deadline(this.publicClient[method](args)),{priority:method==='futuresMarkPrice'?2:0}):deadline((await this.get())[method](args)),attempt);if(publicOnly)this.publicReadHealth={ok:true,at:new Date().toISOString()};return result;}
       catch(error){
         this.responseFailure(error);
@@ -91,6 +91,7 @@ class BinanceService{
   fundingBulk(){return this.publicRest('/fapi/v1/premiumIndex');}
   async fundingHistory(symbol,startTime,endTime){await this.exchange(symbol,{requireTrading:false});const query=new URLSearchParams({symbol,startTime:String(startTime),endTime:String(endTime),limit:'1000'});return this.publicRest(`/fapi/v1/fundingRate?${query}`);}
   markPrice(symbol){return this.read('futuresMarkPrice',{symbol},true);}
+  defensiveMarkPrice(symbol){return this.read('futuresMarkPrice',{symbol},true,{defensive:true});}
   account(){return this.read('futuresAccountInfo');}
   positions(){return this.read('futuresPositionRisk');}
   positionMode(){return this.read('futuresPositionMode');}
@@ -188,11 +189,12 @@ class BinanceService{
   async assertTrading(context,purpose='ENTRY'){
     if(require('../config').databaseLeaseReady === false)throw fail('No hay ownership exclusivo de la base. Mutaciones LIVE bloqueadas.','DATABASE_LEASE_LOST',503);
     const bot=await db.Configuration.findOne({where:{singletonKey:1}});
-    const protective=['SL','TP','CLOSE','CANCEL_PROTECTION'].includes(purpose);if(context?.mode!=='LIVE'||bot?.mode!=='LIVE'||(!protective&&bot.state!=='RUNNING')||!require('../config').liveEnabled)throw fail('LIVE no está habilitado para enviar órdenes reales.','LIVE_TRADING_GUARD');
+    const protective=['SL','TP','CLOSE','CANCEL_PROTECTION'].includes(purpose);if(context?.mode!=='LIVE'||bot?.mode!=='LIVE'||(!protective&&(bot.state!=='RUNNING'||!require('../config').liveEnabled)))throw fail('LIVE no está habilitado para enviar órdenes reales.','LIVE_TRADING_GUARD');
     if(context.imported||context.managedByBot===false)throw fail('Posición importada: sólo lectura. Gestione esta posición directamente en Binance.','IMPORTED_READ_ONLY');
     const owned = context.id && await db.Position.findByPk(context.id);
-    if(!owned || !owned.managedByBot || owned.mode !== 'LIVE' || owned.symbol !== context.symbol || owned.strategy === 'IMPORTED')throw fail('No se pudo demostrar ownership de la posición LIVE.','LIVE_OWNERSHIP_CONFLICT');
-    if(this.cooldownUntil>Date.now())throw fail('Binance está en pausa por rate limit.','BINANCE_RATE_LIMIT',503);
+    if(!owned || !owned.managedByBot || owned.mode !== 'LIVE' || owned.symbol !== context.symbol || owned.strategy === 'IMPORTED'||owned.side!==context.side)throw fail('No se pudo demostrar ownership de la posición LIVE.','LIVE_OWNERSHIP_CONFLICT');
+    if(protective&&!(Number(owned.remainingQuantity)>0)&&purpose!=='CANCEL_PROTECTION')throw fail('No existe exposición propia autorizada para esta acción defensiva.','LIVE_POSITION_FLAT');
+    require('./binance-safety-rate').check(this,purpose,protective);
   }
   async assertWriteLease() {
     const config = require('../config');
@@ -203,11 +205,14 @@ class BinanceService{
     const status = Number(error.response?.status || error.status), code = Number(error.code);
     this.lastFailure = { at: new Date().toISOString(), status: Number.isFinite(status) ? status : null,
       code: /^[A-Za-z0-9_-]{1,64}$/.test(String(error.code || '')) ? String(error.code) : 'BINANCE_REQUEST_FAILED' };
+    const rate=require('./binance-safety-rate'),restriction=rate.restriction(error);rate.remember(this,restriction);
+    if(restriction)error.remoteRestriction=restriction;
+    if(code===-1008)this.cooldownUntil=Math.max(this.cooldownUntil||0,Date.now()+1000);
     if([-2014,-2015].includes(code)&&this.events&&(!this.lastAuthAlertAt||Date.now()-this.lastAuthAlertAt>=60000)){
       this.lastAuthAlertAt=Date.now();
       void Promise.resolve().then(()=>this.events.add('BINANCE_AUTH_FAILURE','Binance rechazó autenticación o permisos. Nuevas entradas bloqueadas.','ERROR',{reason:'BINANCE_AUTH_FAILURE',code:String(code)})).catch(()=>{});
     }
-    if (status === 429 || status === 418 || code === -1003) {
+    if (restriction) {
       const header = error.response?.headers?.get?.('retry-after') || error.response?.headers?.['retry-after'];
       const delay = Number.isFinite(Number(header)) && header != null ? Number(header)*1000 : Date.parse(header)-Date.now();
       const bannedUntil=Number(String(error.message||'').match(/\bbanned until (\d{13})\b/i)?.[1]||0);
@@ -216,6 +221,7 @@ class BinanceService{
     if ([-1111,-1013,-4014,-4023].includes(code)) this.filtersUpdatedAt = 0;
   }
   snapshot() { return { cooldownUntil: this.cooldownUntil > Date.now() ? new Date(this.cooldownUntil).toISOString() : null,
+    defensiveRestrictions:(this.safetyRestrictions||[]).filter(r=>r.until>Date.now()).map(r=>({...r,until:new Date(r.until).toISOString()})),
     retryAfterMs: Math.max(0,this.cooldownUntil-Date.now()), timeSyncedAt: this.timeSyncedAt || null,
     lastFailure: this.lastFailure || null, filtersUpdatedAt: this.filtersUpdatedAt || null,
     exchangeInfoReady: Boolean(this.filtersUpdatedAt) }; }
@@ -374,9 +380,10 @@ class BinanceService{
   // hidden read retry after removing the hard STOP. The 3s resolution budget
   // reuses the existing 500 + 1000 + 1500ms ambiguity backoff envelope.
   async safetyRead(method,args={},ms=3000){
-    if(this.cooldownUntil>Date.now())throw fail('Binance está en pausa por rate limit.','BINANCE_RATE_LIMIT',503);
+    if(!['futuresPositionRisk','futuresGetAlgoOrder','futuresGetOrder','futuresOpenOrders','futuresGetOpenAlgoOrders','futuresAllOrders','futuresUserTrades'].includes(method))throw fail('Endpoint de seguridad no permitido.','READ_ONLY_GUARD');
+    require('./binance-safety-rate').check(this,'READ',true);
     const client=await this.get();
-    try{return await deadline(client[method](args),ms);}
+    try{return await deadline(client[method](args,{timeout:ms}),ms);}
     catch(error){this.responseFailure(error);if([-2011,-2013].includes(Number(error.code)))return null;throw error;}
   }
   async safetyLookup(symbol,id,algo,ms=3000){
@@ -392,25 +399,27 @@ class BinanceService{
     if(!id?.startsWith(`BOTV3_${context.id}_`)||params.symbol!==context.symbol||!await db.Order.findOne({where:{positionId:context.id,clientOrderId:id,mode:'LIVE',status:'SUBMITTING'}}))throw fail('Intent propio no persistido.','ORDER_OWNERSHIP');
     if(algo&&(params.closePosition!==true||params.quantity!=null||params.reduceOnly!=null||params.workingType!=='MARK_PRICE'||params.positionSide!=='BOTH'))throw fail('Protección insegura.','UNSAFE_PROTECTION');
     if(!algo&&(params.type!=='MARKET'||params.reduceOnly!==true||params.positionSide!=='BOTH'||!(Number(params.quantity)>0)))throw fail('Cierre inseguro.','UNSAFE_CLOSE');
+    if(params.side!==(context.side==='LONG'?'SELL':'BUY')||algo&&params.type!==(purpose==='SL'?'STOP_MARKET':'TAKE_PROFIT_MARKET')||
+      !algo&&(purpose!=='CLOSE'||Number(params.quantity)>Number(context.remainingQuantity)))throw fail('Acción defensiva incompatible con la exposición propia.','UNSAFE_PROTECTION');
     const started=Date.now();
     await this.auditWrite(purpose,{symbol:params.symbol,clientOrderId:id,status:'SUBMITTING'});
     const writeClient = await this.get(true); await this.assertWriteLease();
     try{
-      const response=normalizeOrder(await deadline(writeClient.futuresOrder({...params,...(algo?{clientAlgoId:id}:{}),recvWindow:5000}),3000),algo);
+      const response=normalizeOrder(await deadline(writeClient.futuresOrder({...params,...(algo?{clientAlgoId:id}:{}),recvWindow:5000},{timeout:3000}),3000),algo);
       await this.auditWrite(purpose,{symbol:params.symbol,clientOrderId:id,orderId:response.orderId,status:response.status,elapsedMs:Date.now()-started});return response;
     }catch(error){
       this.responseFailure(error);
       const rejectionCode=require('./order-resolution').rejectionCode(error);
       const rejected=rejectionCode!==null||[-1111,-1013,-1100,-1102,-4001,-4006,-4014,-4024,-4130,-2021,-2022].includes(Number(error.code));
       await this.auditWrite(purpose,{symbol:params.symbol,clientOrderId:id,status:rejected?'REJECTED':'UNCERTAIN',errorCode:String(error.code||'UNKNOWN'),elapsedMs:Date.now()-started});
-      throw Object.assign(fail('Resultado de orden de seguridad pendiente de confirmar.',rejected?'BINANCE_ORDER_REJECTED':'ORDER_UNCERTAIN',503),{binanceCode:rejectionCode??error.code,clientOrderId:id});
+      throw Object.assign(fail('Resultado de orden de seguridad pendiente de confirmar.',rejected?'BINANCE_ORDER_REJECTED':'ORDER_UNCERTAIN',503),{binanceCode:rejectionCode??error.code,clientOrderId:id,remoteRestriction:error.remoteRestriction});
     }
   }
   async safetyCancel(order,context){
     await this.assertTrading(context,'CANCEL_PROTECTION');
     if(order.symbol!==context.symbol||!order.clientOrderId?.startsWith(`BOTV3_${context.id}_`)||!await db.Order.findOne({where:{positionId:context.id,clientOrderId:order.clientOrderId,mode:'LIVE'}}))throw fail('STOP ajeno.','ORDER_OWNERSHIP');
     const client = await this.get(true); await this.assertWriteLease();
-    try { return await deadline(client.futuresCancelOrder(order.algo?{clientAlgoId:order.clientOrderId,recvWindow:5000}:{symbol:context.symbol,origClientOrderId:order.clientOrderId,recvWindow:5000}),3000); }
+    try { return await deadline(client.futuresCancelOrder(order.algo?{clientAlgoId:order.clientOrderId,recvWindow:5000}:{symbol:context.symbol,origClientOrderId:order.clientOrderId,recvWindow:5000},{timeout:3000}),3000); }
     catch (error) { this.responseFailure(error); throw error; }
   }
   async exchange(symbol,{requireTrading=true}={}){

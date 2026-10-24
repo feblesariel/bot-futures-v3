@@ -520,7 +520,7 @@ require('./helpers').runIsolatedSuites({
     const tick=()=>new Promise(resolve=>setImmediate(resolve));
     async function fixture(symbols=['ACEUSDT','BTCUSDT','ETHUSDT','POSUSDT']) {
       const calls=[],sockets=[],events=[];
-      const b={candles:async args=>{calls.push(args);const ms={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[args.interval];return Array.from({length:120},(_,i)=>({openTime:Date.now()-(120-i)*ms,open:1,high:2,low:1,close:2,volume:10}));},
+      const b={candles:async args=>{calls.push(args);return require('../test-support/rest-market-rows')(args.interval,args.limit||120);},
         candlesWs:(symbol,frame,callback,error)=>{
           if(frame==='1m')return ()=>{}; // This fixture observes the primary 5m transport only.
           const s={symbol,frame,callback,error,closed:false,messages:Date.now(),heartbeat:Date.now()};
@@ -529,7 +529,7 @@ require('./helpers').runIsolatedSuites({
         }};
       const m=new Market(b,()=>{},(...args)=>events.push(args));
       await m.watch(symbols);clearInterval(m.watchdog);m.watchdog=null;
-      for(const s of sockets)s.callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:10,eventTime:Date.now()});
+      for(const s of sockets)s.callback({startTime:Math.floor(Date.now()/300000)*300000,open:1,high:2,low:1,close:2,volume:10,eventTime:Date.now()});
       await tick();calls.length=0;events.length=0;
       const stale=symbol=>{m.last.set(symbol,Date.now()-66844);m.accepted.set(symbol,m.last.get(symbol));m.frameUpdated.get(symbol)['5m']=m.last.get(symbol);};
       return {m,b,calls,sockets,events,stale};
@@ -545,7 +545,7 @@ require('./helpers').runIsolatedSuites({
         const failed=f.sockets[0];failed.closed=true;failed.error(Object.assign(Error('lost'),{code:'WS_CLOSED'}));
         await Promise.all([f.m.check(),f.m.check()]);assert.equal(f.m.selectiveReconnects,1);assert.equal(f.calls.length,4);assert.ok(f.calls.every(c=>c.symbol===symbols[0]));
         assert.ok(f.sockets.slice(1,25).every(s=>!s.closed));assert.equal(f.m.streams.size,25);assert.equal(f.m.subscriptions.size,25);
-        f.sockets.at(-1).callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
+        f.sockets.at(-1).callback({startTime:Math.floor(Date.now()/300000)*300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
         assert.equal(f.m.snapshot().quorum.fresh,13);assert.equal(f.m.snapshot().globalFresh,true);assert.equal(f.sockets.filter(s=>!s.closed).length,25);
       }finally{f.m.stop();}
     });
@@ -558,7 +558,7 @@ require('./helpers').runIsolatedSuites({
         assert.equal(f.m.snapshot().quorum.fresh,13);assert.equal(f.m.snapshot().globalFresh,false,'13/26 is a tie and must block entries');
         await e.onTick('POSUSDT',{close:2});assert.deepEqual(prices,['POSUSDT']);assert.equal(f.sockets.find(s=>s.symbol==='POSUSDT').closed,false);
         await f.m.watch([...watch,'POSUSDT','SECOND_POSITION']);clearInterval(f.m.watchdog);f.m.watchdog=null;
-        f.sockets.at(-1).callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
+        f.sockets.at(-1).callback({startTime:Math.floor(Date.now()/300000)*300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
         assert.equal(f.m.streams.size,27);assert.equal(f.m.subscriptions.size,27);assert.equal(f.m.snapshot().quorum.fresh,14);assert.equal(f.m.snapshot().globalFresh,true);
         assert.ok(f.sockets.slice(0,26).every(s=>!s.closed));assert.equal(f.m.selectiveReconnects,0);
       }finally{f.m.stop();}
@@ -572,7 +572,7 @@ require('./helpers').runIsolatedSuites({
         assert.equal(f.calls.length,0);assert.equal(f.sockets.length,4);assert.ok(f.sockets.every(s=>!s.closed));assert.equal(f.m.reconnects,0);
         const events=f.events.length;await f.m.check();assert.equal(f.events.length,events,'no tick/watchdog event noise');
         assert.equal(f.m.diagnose('BTCUSDT').fresh,true);
-        f.sockets[0].callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
+        f.sockets[0].callback({startTime:Math.floor(Date.now()/300000)*300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
         assert.equal(f.m.diagnose('ACEUSDT').fresh,true);assert.ok(f.m.snapshot().symbols.ACEUSDT.lastIncident.durationMs>=0);
       }finally{f.m.stop();}
     });
@@ -585,7 +585,7 @@ require('./helpers').runIsolatedSuites({
         assert.ok(f.sockets.slice(1,4).every(s=>!s.closed));assert.equal(f.calls.length,4);assert.ok(f.calls.every(c=>c.symbol==='ACEUSDT'));
         old.callback({startTime:Date.now(),open:1,high:999,low:1,close:999,volume:1,eventTime:Date.now()});
         assert.equal(f.m.books.get('ACEUSDT')['5m'].at(-1).close,price);assert.equal(f.m.fresh('ACEUSDT'),false,'REST cannot certify WS freshness');
-        f.sockets.at(-1).callback({startTime:Date.now()-300000,open:1,high:3,low:1,close:3,volume:1,eventTime:Date.now()+1});
+        f.sockets.at(-1).callback({startTime:Math.floor(Date.now()/300000)*300000,open:1,high:3,low:1,close:3,volume:1,eventTime:Date.now()+1});
         assert.equal(f.m.diagnose('ACEUSDT').fresh,true);assert.equal(f.m.snapshot().globalFresh,true);
         assert.equal(f.sockets.filter(s=>s.symbol==='ACEUSDT'&&!s.closed).length,1);
       }finally{f.m.stop();}
@@ -623,7 +623,7 @@ require('./helpers').runIsolatedSuites({
         f.stale('ACEUSDT');f.stale('BTCUSDT');await f.m.check();assert.equal(f.m.snapshot().globalFresh,false);
         for(const s of f.sockets){s.closed=true;s.error(Object.assign(Error('source lost'),{code:'ECONNRESET'}));}
         await f.m.check();assert.equal(f.m.selectiveReconnects,4);assert.equal(f.m.streams.size,4);assert.equal(f.m.subscriptions.size,4);
-        for(const s of f.sockets.slice(4))s.callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:10,eventTime:Date.now()+1});
+        for(const s of f.sockets.slice(4))s.callback({startTime:Math.floor(Date.now()/300000)*300000,open:1,high:2,low:1,close:2,volume:10,eventTime:Date.now()+1});
         assert.equal(f.m.snapshot().globalFresh,true);assert.equal(f.sockets.filter(s=>!s.closed).length,4);
         assert.ok(f.events.some(([state,,,data])=>state==='CONNECTED'&&data.startedAt&&data.recoveredAt&&data.durationMs>=0));
       }finally{f.m.stop();}
@@ -667,11 +667,11 @@ require('./helpers').runIsolatedSuites({
     });
     test('concurrent Watch and selective recovery retain one subscription and stop discards late REST completions',async()=>{
       const f=await fixture();try{
-        let release;const pending=new Promise(r=>release=r),original=f.b.candles;f.b.candles=()=>pending;
+        let release;const pending=new Promise(r=>release=r),original=f.b.candles;f.b.candles=async args=>{await pending;return original(args);};
         f.sockets[0].error(Object.assign(Error('lost'),{code:'WS_CLOSED'}));const recovery=f.m.check();await tick();
         await f.m.watch(['ACEUSDT','BTCUSDT','ETHUSDT','POSUSDT']);clearInterval(f.m.watchdog);f.m.watchdog=null;
         assert.equal(f.m.lock,false);assert.equal(f.sockets.length,4);assert.equal(f.m.diagnose('BTCUSDT').fresh,true);
-        release(await original({symbol:'ACEUSDT',interval:'4h'}));await recovery;
+        release();await recovery;
         assert.equal(f.sockets.filter(s=>s.symbol==='ACEUSDT'&&!s.closed).length,1);assert.equal(f.m.subscriptions.size,4);
       }finally{f.m.stop();}
     });
@@ -680,7 +680,7 @@ require('./helpers').runIsolatedSuites({
         f.m.checkedWall=Date.now()-30000;f.m.checkedMono=require('node:perf_hooks').performance.now();await f.m.check();
         assert.equal(f.m.snapshot().globalFresh,false);assert.equal(f.m.snapshot().health,'GLOBAL_MARKET_STALE');assert.equal(f.sockets.length,4);
         assert.ok(f.events.some(([state,,,data])=>state==='GLOBAL_MARKET_STALE'&&data.cause==='CLOCK_UNCERTAIN'));
-        for(const s of f.sockets)s.callback({startTime:Date.now()-300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
+        for(const s of f.sockets)s.callback({startTime:Math.floor(Date.now()/300000)*300000,open:1,high:2,low:1,close:2,volume:11,eventTime:Date.now()+1});
         await f.m.check();assert.equal(f.m.snapshot().globalFresh,true);assert.equal(f.m.reconnects,0);
       }finally{f.m.stop();}
     });
@@ -706,19 +706,19 @@ require('./helpers').runIsolatedSuites({
 
     test('configuration reads preserve persisted LIVE policy and never create defaults when it is missing',async()=>{
       const engine=Object.create(Engine.prototype), policy=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).mergePolicy({allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1});
-      let bot=row({mode:'LIVE',settlementAsset:'USDT',state:'STOPPED',policy});
+      let bot=row.configuration({mode:'LIVE',settlementAsset:'USDT',state:'STOPPED',policy});
       resetModels({Configuration:{findOne:async()=>bot}});
       assert.equal((await engine.config()).policy,policy);
       const stored=structuredClone(policy);
       bot=null;await assert.rejects(engine.config(),{code:'CONFIGURATION_UNVERIFIED'});
-      bot=row({mode:'LIVE',settlementAsset:'USDT',policy:{riskProfile:'AGGRESSIVE'}});
+      bot=row.configuration({mode:'LIVE',settlementAsset:'USDT',policy:{riskProfile:'AGGRESSIVE'}});
       await assert.rejects(engine.config(),{code:'CONFIGURATION_UNVERIFIED'});
       assert.deepEqual(policy,stored);
     });
 
     test('financial read failure keeps its exact code without inventing an execution incident',async()=>{
       const engine=new Engine({}, {add:async()=>{throw Error('Unexpected event write');}}, {}, {});
-      const bot=row({policy:require('./helpers').currentPolicy(),mode:'LIVE',settlementAsset:'USDT',state:'STOPPED',policy:({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).mergePolicy({allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1})});
+      const bot=row.configuration({policy:require('./helpers').currentPolicy(),mode:'LIVE',settlementAsset:'USDT',state:'STOPPED',policy:({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).mergePolicy({allocatedCapital:97.83,riskProfile:'AGGRESSIVE',maxRiskPerTradePct:1})});
       resetModels({Event:{findAll:async()=>[]},ExchangeCredential:{count:async()=>0},Opportunity:{findAll:async()=>[]}});
       engine.accounting.presentationInput=async()=>({bot,positions:[],history:[],fills:[],orders:[],now:new Date()});
       engine.accounting.presentation=async()=>({});engine.hasUnresolvedLiveOrders=async()=>false;
@@ -870,7 +870,7 @@ require('./helpers').runIsolatedSuites({
 
     function fixture() {
       cfg.databaseLeaseReady = true;
-      const bot=row({policy:require('./helpers').currentPolicy(), state: 'RUNNING', mode: 'PAPER', settlementAsset: 'USDT', policy:{...require('./helpers').currentPolicy(),allocatedCapital:100 } });
+      const bot=row.configuration({policy:require('./helpers').currentPolicy(), state: 'RUNNING', mode: 'PAPER', settlementAsset: 'USDT', policy:{...require('./helpers').currentPolicy(),allocatedCapital:100 } });
       const records = [];
       const engine = Object.create(Engine.prototype);
       Object.assign(engine, {
@@ -1137,6 +1137,7 @@ require('./helpers').runIsolatedSuites({
       market.streams.set('TESTUSDT', () => {});
       market.last.set('TESTUSDT', Date.now());
       market.frameUpdated.set('TESTUSDT', { '5m': Date.now(), '15m': 0, '1h': Date.now(), '4h': Date.now() });
+      market.books.set('TESTUSDT',Object.fromEntries(['5m','15m','1h','4h'].map(tf=>[tf,require('../test-support/rest-market-rows')(tf)])));
       market.desiredSymbols.add('TESTUSDT');
       market.hydrate = async (symbol, frames) => {
         assert.deepEqual(frames, ['15m']);
@@ -1405,31 +1406,27 @@ require('./helpers').runIsolatedSuites({
       const f = fixture(), e = f.e, p = ({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).mergePolicy({ strategyPolicies: { TREND_PULLBACK: { enabled: false }, MEAN_REVERSION: { enabled: false } } });
       e.strategies = new (service('strategies').StrategyEngine)(); e.policy = () => p;
       const regime = { name: 'TREND_UP', confidence: 85, regimeQuality: 80, volatility: 'NORMAL' };
-      const context = { close: 101.4, open: 100, high: 102, low: 99, ema20: 101.1, ema50: 99, ema20Slope: .3, atr: 2, atrPct: 1, atrPercentile: 50, relativeAtrPercentile: 50, emaSeparationAtr: 1.05, directionalEfficiency: .8, rsi: 55, roc5: .3, volumeRatio: 1, volumeRatioRaw: 1, openTime: f.now - 60000, rangeHigh: 101, rangeLow: 95, recentLow: 99, recentHigh: 103, higherLow: true, lowerHigh: false, compression: .6, atrExpansionRatio: 1.3, currentAtr: 2, referenceAtr: 2 / 1.3, bodyToRange: .8, closeLocation: .9, returns: [] };
-      const features=require('../test-support/scalping-fixture').frames('BREAKOUT','LONG',f.now);
-      const acceptedClose=Math.floor(f.now/60000)*60000;
-      features.microCandles=[{openTime:acceptedClose-60000,closeTime:acceptedClose,eventTime:acceptedClose,receivedAt:acceptedClose,closed:true,open:99.9,close:100.6,high:100.65,low:99.6,volume:30}];
+      const causal=require('../test-support/causal-fixture'),features=causal.frames('LONG',f.now);
+      causal.update(features,104.5,f.now);
       const market = { settlementAsset: 'USDT', quoteVolume: 1e9, liquidityProxy: 1e9, spreadPct: .01, funding: 0, filters: [{ filterType: 'PRICE_FILTER', tickSize: '.01' }] };
       const evaluate = async at => {
         const before = service('decision-observability').capture(e.strategies, 'TESTUSDT');
         const result = e.strategies.detectDetailed('TESTUSDT', regime, features, market, p, at);
         assert.equal(await e.observeDetection(before, result, 'TESTUSDT', features, p, at, f.bot), true);
         for (const detected of result.detected || []) await e.persistOpportunity(detected, 'DETECTED');
-        for (const raw of result.opportunities) await e.persistOpportunity(service('scoring').score(raw), 'WATCHING');
+        for (const raw of result.opportunities){Object.assign(raw,service('scoring').score(raw));await e.persistOpportunity(raw, 'WATCHING');}
         await Promise.all([...e.observationJobs || []]); return result;
       };
-      const a = (await evaluate(f.now)).detected[0]; assert.ok(a);
-      await evaluate(f.now + 15000); assert.equal(f.records[0].status, 'DETECTED');
-      const acceptedAt=Math.ceil(f.now/60000)*60000+60001;require('./micro-fixture').micro(features,f.now,acceptedAt);
-      await evaluate(acceptedAt);assert.equal(f.records[0].status,'WATCHING');
-      features['5m'].close = 100.1;features['5m'].lastUpdated=acceptedAt+5000;await evaluate(acceptedAt + 5000);
-      assert.equal(f.records[0].status, 'DETECTED');
-      features['5m'].close = 100.4;features['5m'].lastUpdated=acceptedAt+10000;const b = (await evaluate(acceptedAt + 10000)).detected[0];
+      const a = (await evaluate(f.now)).opportunities[0]; assert.ok(a);
+      assert.equal(f.records[0].status,'WATCHING');
+      causal.update(features,104.01,f.now+1000);const lost=await evaluate(f.now+1000);
+      assert.equal(lost.opportunities.length,0);assert.equal(e.strategies.alphaPending.get('TESTUSDT:BREAKOUT').raw.signalStage,'DETECTED');
+      causal.update(features,104.5,f.now+2000);const b = (await evaluate(f.now+2000)).opportunities[0];assert.ok(b);
       assert.equal(b.id, a.id); assert.equal(b.dbId, a.dbId);
-      features['5m'].volumeRatioRaw = 1.1; require('./micro-fixture').micro(features,acceptedAt+5000,acceptedAt+75000,'LONG',100.39);await evaluate(acceptedAt + 75000);
-      assert.equal(f.records.length, 1); assert.equal(b.validUntil, f.now + 480000);
-      assert.equal(e.strategies.alphaPending.get('TESTUSDT:BREAKOUT').raw.validUntil, f.now + 480000);
-      assert.ok(f.records[0].decisionHistory.lifecycle.some(event => event.type === 'WAITING_RECLAIM'));
+      causal.update(features,104.5,f.now+3000);await evaluate(f.now+3000);
+      assert.equal(f.records.length, 1); assert.equal(b.validUntil, f.now + 300000);
+      assert.equal(e.strategies.alphaPending.get('TESTUSDT:BREAKOUT').raw.validUntil, f.now + 300000);
+      assert.equal(b.setupEvidence.range.high,a.setupEvidence.range.high);assert.equal(b.setupEvidence.range.low,a.setupEvidence.range.low);
     });
 
     test('E: cooldown is one terminal admission result; 100 new UUIDs do not create repeated Opportunities or Decisions', async () => {
@@ -1560,7 +1557,7 @@ require('./helpers').runIsolatedSuites({
 
     function fixture(){
       cfg.liveEnabled=true;cfg.databaseLeaseReady=true;
-      const bot=row({policy:require('./helpers').currentPolicy(),mode:'LIVE',state:'RUNNING',settlementAsset:'USDT',policy:require('./helpers').currentPolicy()}),orders=[],positions=[],records=[];
+      const bot=row.configuration({policy:require('./helpers').currentPolicy(),mode:'LIVE',state:'RUNNING',settlementAsset:'USDT',policy:require('./helpers').currentPolicy()}),orders=[],positions=[],records=[];
       const engine=Object.create(Engine.prototype);
       resetModels({sequelize:{authenticate:async()=>{}},Order:{findAll:async()=>orders},Position:{findAll:async()=>positions}});
       Object.assign(engine,{config:async()=>bot,events:{add:async(...args)=>records.push(args)},stateEpoch:0,execution:{lock:false,closing:new Set(),revision:1},
@@ -1953,7 +1950,7 @@ require('./helpers').runIsolatedSuites({
     const Exit = service('exit'), Execution = service('execution'), Engine = service('engine');
 
     function fixture(saved = {}) {
-      const now = Date.now(), events = [], fills = [], orders = [], bot = row({ mode: 'PAPER', state: 'RUNNING', settlementAsset: 'USDT', paperBalance: 1000, policy:require('./helpers').currentPolicy() });
+      const now = Date.now(), events = [], fills = [], orders = [], bot = row.configuration({ mode: 'PAPER', state: 'RUNNING', settlementAsset: 'USDT', paperBalance: 1000, policy:require('./helpers').currentPolicy() });
       const position = row({ id: 1, mode: 'PAPER', settlementAsset:'USDT', symbol: 'TESTUSDT', managedByBot: true, status: 'OPEN_PROTECTED', side: 'LONG', strategy: 'TREND_PULLBACK', entryPrice: 100, quantity: 10, remainingQuantity: 5,
         exchangeSnapshot:{tick:'0.01',step:'0.001'},partialTaken: true, stopPrice: 95, currentStop: 101, targetPrice: 115, margin: 250, notional: 500, highestPrice: 108, lowestPrice: 99, mfe: 80, mae: 10, fees: 0, grossPnl: 0, netPnl: 0,
         policySnapshot: { paperFeePct: 0, paperSlippagePct: 0, paperAdaptiveSlippageMaxPct: 0, strategyPolicies: { TREND_PULLBACK: { timeStopHours: 36 } } },
@@ -2437,12 +2434,12 @@ require('./helpers').runIsolatedSuites({
       }finally{f.cleanup();}
     });
 
-    test('disabled LIVE reconciliation cannot initiate emergency close or stop replacement',async()=>{
+    test('explicit read-only reconciliation cannot initiate emergency close or stop replacement',async()=>{
       const f=fixture(),cfg=require('../src/config');try{
         cfg.liveEnabled=false;f.protective.length=0;f.orders.splice(2);f.p.thesis.stopReplacement=null;
         f.e.execution.flattenUnprotected=()=>assert.fail('disabled LIVE cannot close');
         f.e.execution.recoverStopReplacements=()=>assert.fail('disabled LIVE cannot replace');
-        await f.e.reconcileLive();assert.notEqual(f.e.reconciliationStatus(f.bot).state,'CONFIRMED');
+        await f.e.reconcileLive({safetyActions:false});assert.notEqual(f.e.reconciliationStatus(f.bot).state,'CONFIRMED');
       }finally{cfg.liveEnabled=true;f.cleanup();}
     });
 

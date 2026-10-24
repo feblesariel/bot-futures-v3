@@ -8,7 +8,7 @@ const symbols = Array.from({ length: 100 }, (_, i) => 'S' + i + 'USDT');
 // Real engine transitions and recovery; DB, exchange and financial state are isolated.
 function fixture(mode = 'PAPER', locked = true) {
   cfg.databaseLeaseReady = true; cfg.liveEnabled = true;
-  const bot = row({ state: 'RUNNING', mode, settlementAsset: 'USDT', policy: currentPolicy(), paperGeneration: 1 });
+  const bot = row.configuration({ state: 'RUNNING', mode, settlementAsset: 'USDT', policy: currentPolicy(), paperGeneration: 1 });
   const risk = { state: locked ? 'RISK_LOCKED' : 'NORMAL', riskLockReason: locked ? 'DAILY_LOSS' : null,
     reason: locked ? 'Límite diario alcanzado.' : '' };
   const financial = { dailyLocked: locked, dailyStartEquity: 10000, initialEquity: 10000, lastEquity: 9689.84782766 };

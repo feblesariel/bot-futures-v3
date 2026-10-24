@@ -88,7 +88,13 @@ async function replace(execution,position,next,reason,mark){
   const old=await db.Order.findOne({where:{mode:'PAPER',positionId:p.id,kind:'SL',status:'ACTIVE'}});
   if(!old?.clientOrderId)throw Object.assign(Error('No identified active paper stop'),{code:'PROTECTION_FAILED'});
   const revision=randomUUID();
-  await execution.paperTransaction(async transaction=>{await p.update({thesis:{...p.thesis,stopReplacement:{version:2,revision,state:'PREPARED',at:new Date().toISOString(),clientOrderId:orderClientId(p,'SL_REPLACE','P0_'+revision),oldClientOrderId:old.clientOrderId,oldStopPrice:old.stopPrice,newStop:validation.next,reason}}},{transaction});});
+  const reserved=await execution.paperTransaction(async transaction=>{
+   const current=await db.Position.findByPk(p.id,{transaction,lock:transaction.LOCK.UPDATE});
+   if(current?.status!=='OPEN_PROTECTED'||active(current)||!validateStopImprovement(current,next,{markPrice:mark.price,tick:stopTick(current),filters:current.exchangeSnapshot?.filters||[]}).accepted)return false;
+   await current.update({thesis:{...current.thesis,stopReplacement:{version:2,revision,state:'PREPARED',at:new Date().toISOString(),clientOrderId:orderClientId(current,'SL_REPLACE','P0_'+revision),oldClientOrderId:old.clientOrderId,oldStopPrice:old.stopPrice,newStop:validation.next,reason}}},{transaction});
+   Object.assign(p,current.toJSON?.()||current);return true;
+  });
+  if(!reserved)return false;
   const result=await recover(execution,p,mark);position.set?.(p.toJSON?.()||p);return result;
  }finally{execution.closing.delete(position.id);}
 }

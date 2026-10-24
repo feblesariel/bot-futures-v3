@@ -27,7 +27,7 @@ La plantilla es [backend/.env.example](backend/.env.example).
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Conexión MySQL; puerto 3306 |
 | `APP_MASTER_KEY`, `SESSION_SECRET` | Cifrado y sesión; setup prepara las claves |
 | `PORT`, `FRONTEND_URL` | HTTP 3003; origen permitido `http://localhost:5174` |
-| `LIVE_AUTONOMOUS_ENABLED` | Sólo `true` permite habilitar LIVE en el servidor |
+| `LIVE_AUTONOMOUS_ENABLED` | Sólo `true` permite nuevas entradas LIVE; deshabilitarlo conserva la defensa de exposición LIVE propia existente |
 | `MARKET_WS_STALE_MS`, `MARKET_WS_RECYCLE_MS` | Frescura 60000 ms; reciclado 10800000 ms |
 | `POSITION_RECONCILIATION_MS`, `ORDER_ACTIVE_POLL_MS` | Reconciliación 30000 ms; seguimiento de órdenes 1000 ms |
 | `DEBUG`, `DISABLE_NOTIFICATIONS` | `DEBUG=1` muestra detalle; `DISABLE_NOTIFICATIONS=true` deshabilita envíos Telegram |
@@ -333,15 +333,17 @@ Esta intervención no requiere migración SQL ni modifica la base al desarrollar
    durante la ventana. Las reglas antiguas quedan bloqueadas para nuevas entradas
    por el contrato de admisión V2. No activar LIVE.
 3. Con la sesión autenticada, consultar **GET `/api/config/shared-strategies-preview`**.
-   El preview toma PAPER como base, aplica los cambios experimentales documentados y
-   devuelve diffs PAPER/LIVE, `mode`, `revision` y `sourceFingerprint`. No escribe.
+   El preview comparte la estrategia PAPER seleccionada sin restablecer parámetros
+   y devuelve diffs PAPER/LIVE, `mode`, `revision`, `sourceFingerprint` y
+   `reviewFingerprint`. No escribe. Si el contrato de entrada es antiguo, primero
+   revisarlo y actualizarlo explícitamente en STOPPED; después revisar este preview.
 4. Revisar ambos diffs y preservar los perfiles/capital elegidos. Para aplicar el
    preview revisado usar **PUT `/api/config`** con `syncSharedStrategies:true`,
    `confirmation:"SYNC SHARED STRATEGIES"`, y sus `mode`, `revision`,
-   `sourceFingerprint` exactos; requiere además el header habitual
+   `sourceFingerprint` y `reviewFingerprint` exactos; requiere además el header habitual
    `X-Requested-With: TradingBotV3`. No incluir claves Binance ni credenciales.
    La operación verifica STOPPED, ausencia de posiciones/órdenes propias pendientes
-   de ambos modos, lease, revisión y fuente; persiste todo en una transacción y
+   de ambos modos, lease, revisión, fuente y huella de ambas políticas; persiste todo en una transacción y
    registra `SHARED_STRATEGIES_SYNCHRONIZED`, sin reset financiero ni reescritura
    de históricos. No se invoca automáticamente desde startup, reset o una lectura.
 5. Verificar política efectiva y fingerprints, modo PAPER y perfil seleccionado.
@@ -380,6 +382,7 @@ Pruebas principales desde la raíz:
 
 ```sh
 npm run docs:check
+npm run test:live-safety
 npm --prefix backend run test:paper-intervention
 node --test --test-concurrency=1 backend/test/automatic-margin.test.js backend/test/depth-sizing.test.js backend/test/dynamic-streams.test.js backend/test/health-console.test.js backend/test/position-management.test.js backend/test/stable-paper-flow.test.js
 node --test --test-concurrency=1 frontend/test/opportunity-consistency.test.mjs frontend/test/opportunity-economics.test.mjs frontend/test/format.test.mjs frontend/test/source-scope.test.mjs frontend/test/strategy-management-settings.test.mjs frontend/test/scanner-settings.test.mjs frontend/test/strategy-layout.test.mjs frontend/test/exit-profiles.test.mjs
@@ -403,24 +406,34 @@ Sólo existe una prueba local histórica; no alcanza para demostrar cuántas
 entradas anticipadas habría aportado el cambio. LONG/SHORT sintéticos prueban
 el mecanismo y su integración completa, no rentabilidad ni frecuencia futura.
 
-Validación de esta intervención sobre la base `02af5ae`: selección backend
-**514/514** y selección frontend **141/141**, con casos LONG/SHORT, controles
-adversariales, sincronización transaccional simulada, riesgos históricos y
-tabla/modal. Lint y build aislado pasaron. La suite completa backend pasa
-**963/1467**; sus **504 fallos** ya estaban entre los **513** de la base
-(927/1440). No aparecieron nombres de casos fallidos nuevos. Se corrigieron
-expectativas desactualizadas de Mean Reversion y un fixture de frescura dependiente
-del minuto del reloj, sin cambiar las reglas de datos de mercado.
-El frontend completo pasa **195/196**, frente a **185/186** de la base; conserva
-el fallo previo de timestamps de Mercados: expectativa 12px frente al estilo
-vigente 11px. Las pruebas del modal recorren 320, 375, 430, 600,
-1366 y 1920px, con rechazo económico, Risk, ejecución, expiración e históricos
-incompletos. Esta deuda global, incluidos fixtures antiguos de ejecución,
-contabilidad y protección, impide presentar LIVE como certificado.
-El control documental exige README como único Markdown: un informe de auditoría
-previo y excluido de Git en `reports/session-2026-10-24/INFORME.md` hace fallar
-ese control local. Se conserva el informe; no se modifica el validador para
-ocultar esa condición ni se generan reportes canónicos adicionales.
+La auditoría del 24/10/2026 sobre `b73629b` registró 961/1467 casos raíz backend
+aprobados y 633 fallos al expandir los grupos internos. Son datos de esa base,
+no el resultado de la versión en disco. La selección `test:live-safety` ejecuta
+los contratos vigentes de despacho final, protección, recuperación, comisiones,
+capital, Risk, paridad y persistencia de pivotes. Utiliza transportes y modelos
+aislados, bloquea credenciales reales y no sustituye la suite completa. Su script
+se llama `validate-live-safety.cjs` para evitar que Node lo descubra y lo ejecute
+otra vez dentro de la suite global. Cada entrega debe conservar los resultados
+globales y su inventario de fallos, incluso cuando esta selección pasa.
+
+Las pruebas de navegador verifican el timestamp compacto heredado de 11px de
+Mercados y el estándar de 12px, sin alterar CSS. Conservan las comprobaciones de
+tabla/modal, estados, referencias históricas y tamaños de pantalla desde 320px.
+Las expectativas de parámetros y controles retirados se adaptan al contrato
+vigente, sin restaurarlos en producción. Los fallos pendientes de la suite global
+requieren clasificación y resolución; que existieran antes no equivale a que
+estén resueltos. PAPER y mocks no certifican seguridad ni rentabilidad LIVE.
+
+Validación del cierre técnico del 24/10/2026, desde `b73629b` sin commit ni
+activación: selección crítica **751/751**, frontend completo **196/196**, lint,
+comprobación sintáctica backend, build aislado y control documental aprobados.
+Backend global **1080/1521**; al expandir grupos, **1774/2238**, con **464 fallos
+pendientes (22 P0, 306 P1, 136 P2)** según prioridades de verificación heredadas
+de la auditoría. Se resolvieron 169 fallos de casos internos y se agregaron 54
+casos; no se eliminaron casos ni aparecieron nombres de fallos nuevos contra
+esa base. Los 22 P0 restantes pertenecen al contrato anterior de `entry-window`;
+la equivalencia o retirada formal de esas garantías sigue pendiente. Este estado
+es **NO-GO para LIVE**, aunque la selección de contratos críticos vigentes pase.
 
 `audited-admission-examples.json` conserva evidencia adicional de NEAR #124,
 KMNO #4/#7, LA #63 e ICNT #17. ICNT tuvo Score terminal 68,30 y expiró; otra
@@ -451,3 +464,107 @@ separada; esta intervención no lo habilita.
 
 README.md es la referencia documental principal. Dependencias instaladas,
 secretos, logs y builds permanecen locales y fuera de Git.
+
+## 11. Protección LIVE y recuperación defensiva
+
+El reemplazo conserva obligatoriamente **CANCELAR SL propio → CONFIRMAR su
+cancelación en Binance → CREAR nuevo SL → CONFIRMAR identidad y protección**.
+No coloca un segundo stop mientras el anterior sigue activo. Antes de cancelar
+valida ownership, exposición, nivel, filtros, lease e identidad persistida.
+
+El intento V2 en `Position.thesis.stopReplacement` conserva posición, símbolo,
+dirección, cantidad, IDs viejo/nuevo/cierre, motivo y fases:
+`PREPARED`, `OLD_STOP_CANCEL_PENDING`, `OLD_STOP_CANCELLED`,
+`NEW_STOP_SUBMITTING`, `NEW_STOP_CONFIRMED`, `EMERGENCY_CLOSE_REQUIRED`,
+`EMERGENCY_CLOSE_SUBMITTING` y `MANUAL_REVIEW_REQUIRED`. Las órdenes tienen su
+propio intent persistido antes del POST. `protectionKnowledge` distingue
+`OLD_CONFIRMED`, `KNOWN_ABSENT`, `UNKNOWN` y `NEW_CONFIRMED`. Una cancelación
+incierta conserva el stop anterior como desconocido; no autoriza otro POST.
+
+`cancelConfirmedAt` inicia la medición del intervalo observado sin SL;
+`protectionGapMs` termina al verificar el nuevo stop y la exposición restante.
+La confirmación del stop deja `RECONCILING`: no declara `OPEN_PROTECTED` hasta
+reconciliar también las demás protecciones y la contabilidad. Mientras haya
+exposición sin protección confirmada, reconciliación o revisión manual, se
+bloquean nuevas entradas. Un fallo de persistencia suspende la siguiente mutación;
+el reinicio debe recuperar la última fase durable y consultar Binance.
+
+La pausa interna para entradas y las restricciones reales del exchange son
+distintas. Las consultas privadas y acciones defensivas propias no quedan
+inutilizadas por la pausa interna. HTTP 429 respeta `Retry-After` (segundos o fecha),
+backoff y alcance demostrado de la restricción; sin un plazo explícito se utiliza
+una espera conservadora. Un límite de cantidad de órdenes `-1015` puede permitir
+consultas/cancelación, pero no otro envío. HTTP 418 o restricciones de IP/cuenta
+bloquean las acciones afectadas, incluida la defensa. No se interpreta cualquier
+429 como una exención reduce-only; la exención documentada de sobrecarga `-1008`
+es otro caso. Se conserva el presupuesto público existente; la resolución
+defensiva limita las consultas a tres intentos en una ventana de 3s y no introduce
+reintentos automáticos de POST. Los límites activos figuran en el snapshot de
+Binance y en el intento persistido. Consultar la
+[documentación oficial de Binance](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info).
+
+El SDK instalado pierde estado HTTP y `Retry-After` en errores JSON. El adaptador
+HTTP explícito conserva esos datos, firma los mismos endpoints privados y mantiene
+las formas de respuesta de reloj, velas, cuenta y órdenes. No genera IDs aleatorios,
+no reintenta POST ni sigue redirecciones; conserva IDs grandes como cadenas y
+excluye credenciales/configuración de Axios de los errores persistibles. Las
+pruebas HTTP de loopback reproducen la pérdida del SDK y verifican el reemplazo
+completo con 429 JSON, además de 418, firma, identidad algo y cancelación. Ese
+servidor simulado no conecta con una cuenta Binance.
+
+Una respuesta perdida o timeout produce un resultado UNKNOWN: se consulta el
+client order ID original, historial y fills; no se repite ciegamente la orden.
+Sólo una negativa definitiva permite hasta dos intentos controlados de reparar
+la protección, con identidades durables distintas y nivel todavía válido. Un
+envío comprobablemente no realizado queda `NOT_SENT`. Si no puede confirmar
+protección, se inicia un único cierre MARKET reduce-only del remanente propio,
+con ID persistido. Un fill parcial conserva estado crítico; una disminución de
+cantidad debe atribuirse a fills propios confirmados. No basta el ACK de cierre.
+Exposición cero sin evidencia contable suficiente queda
+`EXCHANGE_FLAT_ACCOUNTING_PENDING`; no se inventan fills. Sólo después de
+reconciliar exposición cero se cancelan protectores sobrantes propios.
+
+STOP y `LIVE_AUTONOMOUS_ENABLED=false` prohíben entradas; mantienen consultas y
+acciones defensivas autorizadas sobre exposición propia LIVE. STOP no equivale
+a cerrar todas las posiciones. `reconcileLive({safetyActions:false})` conserva
+su semántica estricta de sólo lectura. El lease y las restricciones de ownership
+siguen aplicándose; posiciones importadas no se gestionan automáticamente.
+
+Si Binance o la red impiden consultar, proteger o cerrar, el bot conserva el
+incidente crítico, bloquea entradas y emite alerta urgente deduplicada. No puede
+garantizar un máximo absoluto sin protección durante una caída externa.
+Intervención manual: verificar la cuenta y el contrato por un canal independiente,
+comprobar posición, órdenes y fills reales, resolver la exposición en Binance
+según autorización operativa y reconciliar antes de reanudar. No reiniciar para
+borrar el incidente ni enviar cierres repetidos con resultado desconocido.
+
+### Contrato de configuración y precisión
+
+Las instalaciones nuevas crean ambas políticas y `sharedStrategies` con huella
+común. Guardar propaga sólo los campos estratégicos compartidos, conserva capital,
+perfil y costos por entorno y exige revisión exacta antes de guardar y bajo el
+bloqueo transaccional. Restauración, cambio de entorno, START y preflight LIVE
+rechazan divergencias; las lecturas no las reparan. Configuración antigua sin
+contrato requiere la adopción explícita de la sección 8: nunca sobrescribir LIVE
+silenciosamente ni modificar snapshots históricos.
+
+Los stops de pivote local se validan con su evidencia causal y representación
+decimal canónica a 12 decimales, compatible con `DECIMAL(30,12)`. Se conserva el
+precio bruto en la referencia nueva; se admiten únicamente el nivel estructural
+canónico o su cuantización explícita al tick. No se amplía una tolerancia para
+aceptar otro pivote. La corrección no desplaza stops de posiciones existentes ni
+demuestra que rechazos históricos hubieran superado la economía.
+
+El riesgo geométrico es distancia entrada-stop por cantidad; la pérdida neta
+incluye comisiones, funding, slippage y posibles gaps. Margen no equivale a riesgo.
+El stop LIVE usa `MARK_PRICE`: el disparador mark puede diferir del precio de
+contrato y del fill real. Los tests de transportes simulados prueban secuencia,
+identidad y recuperación, no latencia WAN, liquidez ni conectividad privada real.
+
+Antes de un piloto: selección crítica y escenarios pertinentes globales aprobados,
+sin garantías P0 pendientes, reconciliación privada verificable, permisos mínimos,
+filtros y límites efectivos revisados, alertas y recuperación operativas, política
+adoptada explícitamente y nueva medición PAPER con versión/configuración registradas.
+Cualquier fallo crítico, exposición desconocida, protección no confirmada o
+evidencia insuficiente de recuperación mantiene **NO-GO**. La autorización para
+operar dinero real y sus límites requieren una decisión posterior independiente.

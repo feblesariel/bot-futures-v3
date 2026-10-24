@@ -132,7 +132,7 @@ test('transient persistence holds WATCHING, same instance, original levels and T
 });
 test('blocked admission retries do not read positions, accounting or submit orders until retry time',async t=>{
  t.mock.method(Date,'now',()=>x.now);const v=pending(),e=Object.create(service('engine').prototype);
- Object.assign(v.op,{nextAdmissionAt:x.now+3000});Object.assign(e,{config:async()=>({state:'RUNNING',mode:'PAPER',policy:v.p}),market:{lock:false},opportunities:new Map([[v.op.id,v.op]]),policy:()=>v.p,validatePolicy:()=>{},learningStatistics:async()=>{}});
+ Object.assign(v.op,{nextAdmissionAt:x.now+3000});Object.assign(e,{config:async()=>row.configuration({state:'RUNNING',mode:'PAPER',policy:v.p}),market:{lock:false},opportunities:new Map([[v.op.id,v.op]]),policy:()=>v.p,validatePolicy:()=>{},learningStatistics:async()=>{}});
  resetModels({});await e.decide();assert.equal(e.opportunities.size,0);assert.equal(e.decisionBusy,false);assert.equal(v.op.validUntil,x.now+480000);
 });
 test('PK persistence never shifts original technical levels or TTL and uses MAX without JSON sort',async t=>{

@@ -28,6 +28,7 @@ function validatePolicyPayload(body,current,targetMode) {
 function contextPolicy(bot,targetMode,patch={}){
   const base=targetMode===bot.mode?bot.policy:bot.environmentPolicies?.[targetMode]?.policy||{...factoryPolicy(targetMode),allocatedCapital:targetMode==='PAPER'?Number(bot.paperBalance):0};
   const common=require('./shared-strategy-policy');
+  if(common.installed(bot))common.assertReady(bot);
   return mergePolicy({...base,...(common.installed(bot)?bot.environmentPolicies.sharedStrategies.values:{}),...patch});
 }
 // Only explicit configuration transactions call this. Reads never repair DB
@@ -35,4 +36,8 @@ function contextPolicy(bot,targetMode,patch={}){
 function savedEnvironments(bot,policy=bot.policy,mode=bot.mode,settlementAsset=bot.settlementAsset){
   return require('./shared-strategy-policy').environments(bot,policy,mode,settlementAsset);
 }
-module.exports={fields,category,PAPER_ONLY,LIVE_ONLY,SHARED,LIVE_API_DERIVED,READ_ONLY_RUNTIME,validatePolicyPayload,contextPolicy,savedEnvironments};
+function assertRevision(bot,revision){
+  if(revision==null||!Number.isSafeInteger(Number(revision))||Number(revision)!==Number(bot.revision))
+    throw Object.assign(Error('La configuración cambió o falta su revisión. Recargue antes de guardar.'),{code:'CONFIG_CONTEXT_CHANGED',status:409});
+}
+module.exports={fields,category,PAPER_ONLY,LIVE_ONLY,SHARED,LIVE_API_DERIVED,READ_ONLY_RUNTIME,validatePolicyPayload,contextPolicy,savedEnvironments,assertRevision};

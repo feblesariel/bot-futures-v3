@@ -26,6 +26,12 @@ function currentPolicy(patch={}) {
   return mergePolicy({...base,...patch,strategyPolicies});
 }
 module.exports.currentPolicy=currentPolicy;
+function currentConfiguration(values={}){
+ const policy=values.policy||currentPolicy();
+ return row({...values,policy,environmentPolicies:values.environmentPolicies||require('../src/services/shared-strategy-policy').initial(policy,values.settlementAsset||'USDT')});
+}
+module.exports.currentConfiguration=currentConfiguration;
+row.configuration=currentConfiguration;
 
 // Use the same domain file in the child, selecting one case group before registration.
 // Keep individual assertions in their domain; no generated tests or result files.

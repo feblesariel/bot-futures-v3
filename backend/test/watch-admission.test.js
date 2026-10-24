@@ -20,7 +20,7 @@ test('Watch25 fills by market ranking despite disabled strategies, preserving ma
   assert.ok(!chosen.some(r=>['INELIGIBLE','INVALID_SCORE'].includes(r.symbol)));
   const ordinary=chosen.filter(r=>r!==mr&&r!==resident);
   assert.deepEqual(ordinary,rows.slice(0,23),'remaining slots keep descending market priority');
-  assert.equal(scanner.choose(rows,new Map(),100,600000,now).length,100,'explicit TOP N is no longer capped at Watch25');
+  assert.equal(scanner.choose(rows,new Map(),100,600000,now).length,50,'scanner coverage does not raise the current hard limit of 50 active Watch streams');
 });
 
 test('new Watch subscription receives ticks and updates UNCERTAIN -> HIGH trend -> normal trend without authorizing entries',async t=>{
@@ -30,7 +30,8 @@ test('new Watch subscription receives ticks and updates UNCERTAIN -> HIGH trend 
   const candles=interval=>Array.from({length:120},(_,i)=>{
     const close=interval==='4h'&&!aligned?120-i*.1:100+i*.1;
     const width=interval==='1h'&&!high&&i>=95?1-(i-94)*.03:1;
-    return {openTime:Math.floor(now/durations[interval])*durations[interval]-(120-i)*durations[interval],
+    const openTime=Math.floor(now/durations[interval])*durations[interval]-(119-i+(['1h','4h'].includes(interval)?1:0))*durations[interval];
+    return {openTime,closeTime:openTime+durations[interval]-1,
       open:close,close,high:close+width,low:close-width,volume:i===119?1:1000};
   });
   const callbacks=new Map(),errors=[],results=[],observedPrices=[];

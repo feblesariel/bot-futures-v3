@@ -4,7 +4,7 @@ const Engine = service('engine'), executionLedger = service('live-execution-stat
 
 function fixture() {
   cfg.liveEnabled = true; cfg.databaseLeaseReady = true;
-  const bot=row({policy:require('../test/helpers').currentPolicy(), mode: 'LIVE', state: 'STOPPED', settlementAsset: 'USDT', policy:{...require('../test/helpers').currentPolicy(),allocatedCapital: 98 } });
+  const bot=row.configuration({policy:require('../test/helpers').currentPolicy(), mode: 'LIVE', state: 'STOPPED', settlementAsset: 'USDT', policy:{...require('../test/helpers').currentPolicy(),allocatedCapital: 98 } });
   const p = row({ id: 15, mode: 'LIVE', managedByBot: true, symbol: 'FILUSDT', side: 'LONG', settlementAsset: 'USDT',
     status: 'OPEN_PROTECTED', quantity: 12.5, remainingQuantity: 8.4, entryPrice: 1.0856, leverage: 1,
     openedAt: new Date(Date.now() - 600000), thesis: { executionState: { orderStatus: 'FILLED', fillConfirmed: true,

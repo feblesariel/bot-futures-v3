@@ -31,6 +31,7 @@ test(`${mode} ${name}: explicit restore keeps risk authorization and synchronize
  const selected=name==='CUSTOM'?{...base,riskProfile:'CUSTOM',maxRiskPerTradePct:.65,maxSymbolRiskPct:.6}:rp.applyPreset(base,name);
  const other=mode==='PAPER'?'LIVE':'PAPER',otherPolicy={policy:service('policy').factoryPolicy(other),settlementAsset:'USDC'};
  const bot=row({mode,state:'STOPPED',revision:5,settlementAsset:'USDT',policy:{...selected,allocatedCapital:10000},environmentPolicies:{[other]:otherPolicy}});
+ bot.environmentPolicies={...service('shared-strategy-policy').initial(bot.policy),...bot.environmentPolicies};
  const saved=structuredClone(bot.policy),events=[];
  resetModels({Configuration:{findOne:async()=>bot},Position:{count:async()=>0},Event:{create:async v=>events.push(v)},sequelize:{transaction:async fn=>fn({LOCK:{UPDATE:'UPDATE'}})}});
  await service('restore-defaults').restoreDefaults({strategies:{contexts:new Map(),invalidate(){}},opportunities:new Map()},{confirmation:'RESTORE DEFAULTS',mode,revision:5});
@@ -41,6 +42,7 @@ test(`${mode} ${name}: explicit restore keeps risk authorization and synchronize
 test('explicit saves synchronize the selected environment and capital, preserving the other environment and history',()=>{
  const paper=service('policy').factoryPolicy('PAPER'),live=service('policy').factoryPolicy('LIVE');
  const bot={mode:'PAPER',settlementAsset:'USDT',policy:{...paper,allocatedCapital:10000},environmentPolicies:{PAPER:{policy:{...paper,allocatedCapital:0}},LIVE:{policy:live,settlementAsset:'USDC'}}};
+ bot.environmentPolicies={...service('shared-strategy-policy').initial(bot.policy),...bot.environmentPolicies};
  const old=JSON.stringify(bot),next={...bot.policy,maxRiskPerTradePct:.7,maxSymbolRiskPct:.6,riskProfile:'CUSTOM'};
  const saved=service('policy-context').savedEnvironments(bot,next);
  assert.equal(saved.PAPER.policy.allocatedCapital,10000);assert.equal(saved.PAPER.policy.riskProfile,'CUSTOM');

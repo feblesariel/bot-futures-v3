@@ -103,6 +103,7 @@ for(const name of names)for(const mode of ['PAPER','LIVE'])for(const confirmed o
 });
 for(const mode of ['PAPER','LIVE'])test(`${mode}: explicit profile save and full-default restore use existing guarded persistence, no financial reset`,async()=>{
  const old=oldPolicy(),snapshot=structuredClone(old),bot=row({mode,state:'STOPPED',revision:7,policy:old,paperBalance:9689.84782766,paperInitialEquity:10000,paperGeneration:1,environmentPolicies:{OTHER:{policy:oldPolicy()}}}),events=[];
+ bot.environmentPolicies={...service('shared-strategy-policy').initial(bot.policy),...bot.environmentPolicies};
  const baseline=JSON.stringify({balance:bot.paperBalance,initial:bot.paperInitialEquity,generation:bot.paperGeneration,other:bot.environmentPolicies.OTHER});
  resetModels({sequelize:{transaction:fn=>fn({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>bot},Order:{findAll:async()=>[]},Position:{count:async()=>0},Event:{create:async e=>events.push(e)}});
  const engine={execution:{},strategies:{contexts:new Map(),invalidate(){}},opportunities:new Map()};

@@ -59,7 +59,7 @@ async function initialize(db) {
       mode: "PAPER",
       state: "STOPPED",
       policy,
-      environmentPolicies: {},
+      environmentPolicies: require('./shared-strategy-policy').initial(policy),
       paperBalance: 0,
     },
   });

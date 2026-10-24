@@ -37,7 +37,7 @@ for(const side of ['LONG','SHORT']){
    assert.ok(x.q*(proof.rebound.price-proof.retest.price)<e.minimumRecovery/2,'the old depth-coupled retest would still wait');
    assert.ok(x.q*(proof.rebound.price-proof.retest.price)>=Math.max(2*proof.noise,.125*proof.retest.atr));
    assert.equal(e.stopReference.basis,'CONFIRMED_RETEST');assert.equal(e.stopReference.anchor,proof.retest.price);
-   assert.equal(o.stopPrice,e.stopReference.anchor-x.q*e.stopReference.buffer);
+   assert.equal(o.stopPrice,Number(service('pullback-stop').canonical(e.stopReference.anchor-x.q*e.stopReference.buffer)));
    assert.ok(Math.abs(o.entryReference-o.stopPrice)>=.7*x.f['5m'].atr);
    assert.ok(x.q*(o.stopPrice-e.stopReference.originalStop)>0);assert.equal(o.validUntil-o.timestamp,300000);
    const ec=service('live-fees').economicViability(o,x.p,{mode:o.mode,quantity:10,exchange,now:at});
@@ -130,7 +130,6 @@ for(const strategy of ['MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','S
 });
 function bot(){
  const p=service('policy').factoryPolicy('PAPER'),l=service('risk-profiles').applyPreset(service('policy').factoryPolicy('LIVE'),'AGGRESSIVE');
- p.minimumEffectiveRiskFraction=.5;p.strategyPolicies.MEAN_REVERSION.minScore=70;p.algorithmContract={entryPlanConstruction:'OLD'};
  l.minRiskReward=1.5;l.strategyPolicies.MEAN_REVERSION.partialFraction=.25;l.strategyPolicies.MEAN_REVERSION.remainingFraction=.75;l.allocatedCapital=321;
  return row({mode:'PAPER',state:'STOPPED',revision:8,settlementAsset:'USDT',policy:p,paperBalance:9876,environmentPolicies:{PAPER:{policy:structuredClone(p),settlementAsset:'USDT'},LIVE:{policy:l,settlementAsset:'USDC'}}});
 }
@@ -150,12 +149,12 @@ test('controlled synchronization uses one transaction and leaves existing financ
  const b=bot(),candidate=sync.preview(b),events=[];
  resetModels({Configuration:{findOne:async()=>b},Position:{count:async()=>0},Order:{findAll:async()=>[]},Event:{create:async e=>events.push(e)},sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})}});
  const result=await sync.synchronize({strategies:{contexts:new Map(),invalidate(){}},opportunities:new Map()},
-  {mode:'PAPER',revision:8,sourceFingerprint:candidate.sourceFingerprint,confirmation:'SYNC SHARED STRATEGIES'});
+  {mode:'PAPER',revision:8,sourceFingerprint:candidate.sourceFingerprint,reviewFingerprint:candidate.reviewFingerprint,confirmation:'SYNC SHARED STRATEGIES'});
  assert.equal(result.success,true);assert.equal(b.state,'STOPPED');assert.equal(b.mode,'PAPER');assert.equal(b.paperBalance,9876);assert.equal(b.revision,9);
  assert.equal(b.environmentPolicies.LIVE.policy.maxRiskPerTradePct,1);assert.equal(events[0].metadata.financialReset,false);
 });
 for(const reason of ['RUNNING','REVISION','FINGERPRINT','POSITION','ORDER','LOCK'])test('maintenance refuses '+reason+' before a policy write',async()=>{
- const b=bot(),candidate=sync.preview(b),request={mode:'PAPER',revision:8,sourceFingerprint:candidate.sourceFingerprint,confirmation:'SYNC SHARED STRATEGIES'};
+ const b=bot(),candidate=sync.preview(b),request={mode:'PAPER',revision:8,sourceFingerprint:candidate.sourceFingerprint,reviewFingerprint:candidate.reviewFingerprint,confirmation:'SYNC SHARED STRATEGIES'};
  const engine={execution:{},opportunities:new Map()};let writes=0;b.update=async()=>{writes++;};
  if(reason==='RUNNING')b.state='RUNNING';if(reason==='REVISION')request.revision=7;if(reason==='FINGERPRINT')request.sourceFingerprint='stale';if(reason==='LOCK')engine.execution.lock=true;
  resetModels({Configuration:{findOne:async()=>b},Position:{count:async()=>reason==='POSITION'?1:0},Order:{findAll:async()=>reason==='ORDER'?[{mode:'LIVE',kind:'ENTRY',status:'SUBMITTING'}]:[]},Event:{create:async()=>{writes++;}},sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})}});

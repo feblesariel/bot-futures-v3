@@ -361,7 +361,7 @@ async function main() {
       const bot = await engine.config();
       const resetInitialBalance=req.body.resetInitialBalance===true;
       if(!req.body.mode&&!resetInitialBalance)require('./services/strategy-policy-update').assertCurrent(bot.policy);
-      if(req.body.revision!=null&&Number(req.body.revision)!==Number(bot.revision))throw fault('La configuracion cambio. Recargue antes de guardar.','CONFIG_CONTEXT_CHANGED',409);
+      require('./services/policy-context').assertRevision(bot,req.body.revision);
       const requestedSettlement = String(
         req.body.settlementAsset || (req.body.mode && req.body.mode !== bot.mode ? bot.environmentPolicies?.[req.body.mode]?.settlementAsset : null) || bot.settlementAsset || "USDT",
       ).toUpperCase();
@@ -478,8 +478,10 @@ async function main() {
         obsoleteSelection?structuredClone(saved.policy):policy,nextMode,nextSettlement);
       if (modeChanged) await engine.changeMode();
       await db.sequelize.transaction(async transaction => {
+      await bot.reload({transaction,lock:transaction.LOCK.UPDATE});
+      require('./services/policy-context').assertRevision(bot,req.body.revision);
+      if(bot.state!=='STOPPED'&&!(resetInitialBalance&&bot.state==='PAUSED'))throw fault('El estado operativo cambió.',resetInitialBalance?'CONFIG_CONTEXT_CHANGED':'ENGINE_MUST_STOP',409);
       if(modeChanged){
-        await bot.reload({transaction,lock:transaction.LOCK.UPDATE});
         if(bot.mode!==previousMode || Number(bot.revision)!==Number(previousRevision))
           throw fault('La configuración cambió. Recargue antes de cambiar de entorno.','CONFIG_CONTEXT_CHANGED',409);
         await validateModeChange(transaction);

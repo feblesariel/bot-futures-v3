@@ -93,16 +93,23 @@ for(const side of ['LONG','SHORT']){
   assert.ok(score.score<70);assert.equal(p.minScore,70);assert.equal(p.minRiskReward,1.2);
   const portfolio={mode:'PAPER',state:'NORMAL',capital:10000,botEquity:10000,accountEquity:10000,riskBasis:10000,freeCapital:10000,usedMargin:0,
    availableRisk:300,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},multiplier:1,externalExposure:{count:0}};
-  const plan=new(service('portfolio').PortfolioRiskEngine)().plan(score,p,portfolio,[],new Map(),exchange);
+  const plan=new(service('portfolio').PortfolioRiskEngine)().plan(score,p,portfolio,[],new Map(),exchange,x.now);
   assert.equal(plan.accepted,false);assert.equal(plan.reason,'REJECTED_LOW_SCORE');
  });
  test(side+': restart preserves identity/TTL but never infers local continuity during downtime',()=>{
   const x=fixture(side),o=x.op,record={id:42,status:'WATCHING',symbol:o.symbol,strategy:o.strategy,direction:o.direction,regime:o.regime,features:o.featuresSnapshot,
-   detectedAt:new Date(o.timestamp),validUntil:new Date(o.validUntil),entryReference:o.entryReference,stopPrice:o.stopPrice,invalidationPrice:o.stopPrice,targetPrice:o.referenceTarget,
+   detectedAt:new Date(o.timestamp),validUntil:new Date(o.validUntil),entryReference:String(o.entryReference),stopPrice:service('pullback-stop').canonical(o.stopPrice),invalidationPrice:service('pullback-stop').canonical(o.stopPrice),targetPrice:String(o.referenceTarget),
    decisionHistory:{activeInstance:o.id}};
   const restored=alpha.restore(record,x.now);assert.ok(restored);restored.spreadPct=fx.market.spreadPct;assert.equal(restored.id,o.id);assert.equal(restored.validUntil,o.validUntil);
   assert.equal(alpha.revalidate(restored,x.regime,x.f,p,x.now).valid,false);
   x.f['5m'].roc5=x.q*.1;assert.equal(alpha.revalidate(restored,x.regime,x.f,p,x.now).valid,true);
+  assert.equal(restored.stopPrice,o.stopPrice,'DECIMAL storage and engine restore retain the canonical pivot');
+  const planner=new(service('portfolio').PortfolioRiskEngine)(),financial={...require('../test-support/scalping-fixture').portfolio(),mode:'PAPER',state:'NORMAL'};
+  // Hold current market/quality evidence fixed: only the restored stop is under
+  // test here. A restart does not promise the same liquidity or sizing later.
+  const plans=[o,restored].map(op=>planner.plan({...o,stopPrice:op.stopPrice,score:85},p,financial,[],new Map(),exchange,x.now));
+  for(const plan of plans)assert.equal(plan.accepted,true,plan.reason);
+  assert.equal(plans[0].quantity,plans[1].quantity);assert.equal(plans[0].riskUsd,plans[1].riskUsd);
  });
  test(side+': rolling the ROC anchor cannot create a fresh local confirmation',()=>{
   const x=fixture(side);x.f['5m'].openTime+=duration;x.f['5m'].roc5=x.q*-.001;

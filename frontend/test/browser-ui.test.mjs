@@ -124,7 +124,7 @@ test(
     f.history={rows:[{...position,status:'CLOSED',closedAt:at,exitPrice:60300,netPnl:2.7,realizedR:.225,closeReason:'TAKE_PROFIT'}],total:21,pages:2};
     const op={id:7,symbol:'BTCUSDT',strategy:'TREND_PULLBACK',direction:'LONG',status:'EXECUTED',statusLabel:'Ejecutada',score:74,scoreMin:60,detectedAt:at,positionId:1,mode:'PAPER',settlementAsset:'USDT'};
     const opDetail={...op,tickSize:"0.01",participation:.83,conclusion:'Entrada ejecutada y protegida.',regime:{name:'TREND_UP',confidence:72},setupExplanation:position.thesis.opportunity.reasons,checklist:['regime','setup','structure','momentum','volume','confirmation','capital','spread'].map(key=>({key,label:key,state:'PASS'})),tradePlan:{entry:60000,stop:58800,target:62640,rewardRisk:2.2,quantity:.01,notional:600,margin:200,leverage:3,riskUsd:12,riskPct:.24},timeline:[{type:'OPPORTUNITY_CREATED',key:'detected',title:'Tesis detectada',at},{type:'CONFIRMATION_CONFIRMED',key:'confirmed',title:'Confirmación conseguida',at},{type:'OPPORTUNITY_EXECUTED',key:'entry',title:'Entrada ejecutada',at}],technical:{code:'EXECUTED'}};
-    const known=new Set(['/api/binance','/api/telegram','/api/logout','/api/session','/api/overview','/api/config','/api/scanner','/api/decision-opportunities/counts','/api/decision-opportunities','/api/decision-opportunities/7','/api/positions/1','/api/positions/21','/api/positions/1/paper-review','/api/portfolio','/api/history','/api/engine/start','/api/engine/stop']);
+    const known=new Set(['/api/binance','/api/telegram','/api/logout','/api/session','/api/overview','/api/config','/api/scanner','/api/technical/observability','/api/decision-opportunities/counts','/api/decision-opportunities','/api/decision-opportunities/7','/api/positions/1','/api/positions/21','/api/positions/1/paper-review','/api/portfolio','/api/history','/api/engine/start','/api/engine/stop']);
     const server = await createServer({
       cacheDir:path.join(dir,'vite-cache'),
       root: path.resolve(import.meta.dirname, ".."),
@@ -144,6 +144,7 @@ test(
               const u = new URL(req.url, "http://local");
               if (u.pathname.startsWith("/api/")) {
                 requests.push(u.pathname);
+                if(!known.has(u.pathname))console.log('UNEXPECTED_QA_API '+u.pathname);
                 if(u.pathname==='/api/session'&&!sessionAuthenticated){res.statusCode=401;res.end('{}');return;}
                 if (u.pathname === '/api/overview' && backendOffline) { req.socket.destroy(); return; }
                 if(u.pathname==='/api/overview' && holdNextOverview){
@@ -202,6 +203,7 @@ test(
                 }
                 if(u.pathname === '/api/portfolio') value={costs:{fees:99,funding:7,pending:0},statistics:[{key:'strategy:TREND_PULLBACK',count:8,eligibleForAdjustment:false,netPnl:2.7},{key:'strategy:BREAKOUT',count:100,eligibleForAdjustment:true,netPnl:8,winRate:52,profitFactor:1.2,expectancyR:.08,averageWinner:4,averageLoser:-3}]};
                 if (u.pathname === "/api/session") value = {ok:true};
+                if (u.pathname === '/api/technical/observability') value={asOf:f.asOf,scanner:f.scan.counters,websocket:{connections:f.scan.counters.websocketConnections??null}};
                 if (u.pathname === "/api/overview")
                   value = { ...f, at: new Date().toISOString() };
                 if (u.pathname === '/api/config' && req.method === 'PUT') {
@@ -437,15 +439,16 @@ test(
       async function checkTimestamps(context) {
         const timestamps = await evaluate(`([...document.querySelectorAll('.data-timestamp,.event-timestamp')].map(e=>{
           const style=getComputedStyle(e), localTime=e.dateTime?new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date(e.dateTime)):null;
-          return {kind:e.className,text:e.textContent,dateTime:e.dateTime,size:style.fontSize,weight:style.fontWeight,lineHeight:style.lineHeight,color:style.color,expectedColor:getComputedStyle(document.documentElement).getPropertyValue('--muted').trim(),localTime};
+          const parent=getComputedStyle(e.parentElement);
+          return {kind:e.className,text:e.textContent,dateTime:e.dateTime,size:style.fontSize,weight:style.fontWeight,lineHeight:style.lineHeight,parentSize:parent.fontSize,parentLineHeight:parent.lineHeight,color:style.color,expectedColor:getComputedStyle(document.documentElement).getPropertyValue('--muted').trim(),localTime};
         }))`);
         for(const item of timestamps) {
           const compact=item.kind.includes('data-timestamp-compact');
-          // The last-scan timestamp moved out of the metric card in cc43be0;
-          // it now shares the canonical 12px metadata style. Compact means text.
-          assert.equal(item.size,'12px',context+' timestamp size');
+          // Markets' compact last-scan caption intentionally inherits the metric
+          // caption typography; other metadata keeps the canonical 12px style.
+          assert.equal(item.size,compact?item.parentSize:'12px',context+' timestamp size');
           assert.equal(item.weight,'400',context+' timestamp weight');
-          assert.equal(item.lineHeight,'18px',context+' timestamp line height');
+          assert.equal(item.lineHeight,compact?item.parentLineHeight:'18px',context+' timestamp line height');
           if(item.kind.includes('data-timestamp'))assert.equal(item.text,compact?item.localTime:'Actualizado '+item.localTime,context+' exact local freshness time');
           if(!item.dateTime)assert.ok(item.text.includes('Sin registro'),context+' absent event has no invented date');
         }
@@ -469,6 +472,7 @@ test(
               timelineHasNext:!!section.nextElementSibling,
               lastContent:body.lastElementChild.className,
               rowPadding:getComputedStyle(last).padding,
+              compactEvolution:section.classList.contains('opportunity-evolution'),
               scroll:getComputedStyle(body).overflowY,
             };
           })()`);
@@ -478,7 +482,7 @@ test(
           assert.equal(borders.technicalSections,0,context+' technical evidence sections removed');
           assert.ok(/entry-explanation|opportunity-evolution/.test(borders.lastContent),context+' final useful content has no empty evidence wrapper');
           assert.equal(borders.footer,borders.hasFooter?1:0,context+' footer owns its divider');
-          assert.equal(borders.rowPadding,'14px 0px',context+' timeline padding unchanged');
+          assert.equal(borders.rowPadding,borders.compactEvolution?'14px 0px 8px':'14px 0px',context+' timeline retains its configured compact or position spacing');
           assert.equal(borders.scroll,'auto',context+' body still scrolls');
       }
       async function checkHistoryFilters(width,count) {
@@ -611,12 +615,12 @@ test(
         if(route==='/configuration') {
           await until('document.querySelectorAll("details").length>0');
           await evaluate('document.querySelectorAll("details").forEach(d=>d.open=true)');
-          assert.deepEqual(await evaluate('[...document.querySelectorAll("input")].filter(e=>e.getAttribute("aria-label")==="Score mínimo de la estrategia").map(e=>Number(e.value)).sort((a,b)=>a-b)'),[50,52,52]);
-          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").value'),'12');
-          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación").max'),'60');
-          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").value'),'5000000');
-          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen diario mínimo").min'),'5000000');
-          for(const [label,value,max] of [['Mercados a analizar','100','100'],['Seguimiento activo','25','25']]){
+          assert.deepEqual(await evaluate('[...document.querySelectorAll("input")].filter(e=>e.getAttribute("aria-label")==="Score mínimo").map(e=>Number(e.value)).sort((a,b)=>a-b)'),[68,70,70]);
+          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Vigencia del extremo RSI").value'),'15');
+          assert.equal(await evaluate('[...document.querySelectorAll("input")].some(e=>e.getAttribute("aria-label")==="Vigencia máxima de recuperación")'),false,'retired recovery control is not restored');
+          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen mínimo").value'),'5000000');
+          assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Volumen mínimo").min'),'5000000');
+          for(const [label,value,max] of [['Candidatos analizados','250','2000'],['Contratos en seguimiento','30','50']]){
             assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==='+JSON.stringify(label)+').value'),value);
             assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==='+JSON.stringify(label)+').max'),max);
           }
@@ -630,7 +634,7 @@ test(
           assert.equal(await evaluate('document.body.innerText.includes("Control de estrategia")'),false);
           assert.equal(await evaluate('document.body.innerText.includes("Define este control")'),false);
           assert.equal(await evaluate('[...document.querySelectorAll(".content input[name],.content select[name]")].map(e=>e.name).length===new Set([...document.querySelectorAll(".content input[name],.content select[name]")].map(e=>e.name)).size'),true,'every form name and policy path is unique');
-          assert.equal(await evaluate('document.querySelector("[name=\\"strategyPolicies.MEAN_REVERSION.targetR\\"]")===null'),true);
+          assert.equal(await evaluate('Number(document.querySelector("[name=\\"strategyPolicies.MEAN_REVERSION.targetR\\"]").value.replace(",","."))'),2.5,'current configured target cap remains visible');
           assert.equal(await evaluate('document.querySelector("[name=reinvestmentMode] option[value=MANUAL]")===null'),true);
         }
         await until('document.querySelectorAll(".sidebar nav a").length===6');
@@ -644,7 +648,7 @@ test(
           await pause(70);
           assert.equal(await evaluate('document.querySelector(".topbar [aria-label=Conexiones]")===null'),true);
           await checkSharedChrome(route,width);
-          if(route==='/configuration') {await until('!!document.querySelector(".field-limits")');assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Mercados a analizar").getAttribute("max")'), '100');}
+          if(route==='/configuration') {await until('!!document.querySelector(".field-limits")');assert.equal(await evaluate('[...document.querySelectorAll("input")].find(e=>e.getAttribute("aria-label")==="Candidatos analizados").getAttribute("max")'), '2000');}
           assert.equal(await evaluate('[...document.querySelectorAll(".sidebar nav a")].some(a=>a.textContent.includes("Portafolio"))'),false);
           if(route==='/configuration')assert.equal(await evaluate('[...document.querySelectorAll(".form-field")].filter(x=>x.querySelector("select,input[type=checkbox],input[type=radio]")).every(x=>!x.querySelector(".field-limits"))'),true,'no limits on choice controls');
           if(route==='/connections')await checkConnectionModals(width);
@@ -834,38 +838,41 @@ test(
             "https://www.binance.com/es-AR/futures/BTCUSDT",
           );
         if(route==='/markets') {
-          await until('document.querySelector(".watch-volatility")?.textContent.includes("calculando")');
-          assert.equal(await evaluate('document.querySelector(".watch-volatility").closest(".metric").querySelector(".badge")===null'),true,'calculating is muted text without a pill');
+          assert.equal(await evaluate('document.querySelectorAll(".markets-metrics .metric")[3].innerText.includes("Conexiones WS no disponibles")'),true,'missing connection evidence is explicit');
+          assert.equal(await evaluate('document.querySelector(".watch-volatility")'),null,'retired aggregate summary is not reconstructed');
+          f.scan.counters={...f.scan.counters,fresh:25,websocketConnections:50};
+          f.market={...f.market,symbols:{BTCUSDT:{fresh:true},SOLUSDT:{fresh:true}}};
+          f.asOf=new Date().toISOString();
           f.scan.watchVolatility={asOf:new Date().toISOString(),watchCount:25,highVolatilityWatchCount:19,status:'CURRENT',
             symbols:[{symbol:'BTCUSDT',name:'TREND_UP',volatility:'HIGH_VOLATILITY',fresh:true}]};
-          await until('document.querySelector(".watch-volatility")?.textContent==="Alta volatilidad: 19"');
-          assert.ok(await evaluate('document.querySelector(".watch-volatility").title.includes("uno de los motivos")'));
+          await until('document.querySelector(".market-volatility")?.textContent==="Alta volatilidad"');
+          assert.ok(await evaluate('document.querySelector(".market-volatility").title.includes("no bloquea entradas por sí sola")'));
           assert.ok(await evaluate('document.querySelector(".markets-table").textContent.includes("Alta volatilidad")'));
           marketPresentationProbe=true;
           f.scan.last=new Date(new Date(f.scan.last).getTime()+60000).toISOString();
           await until('document.querySelectorAll(".markets-table tbody tr").length===4');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-metrics .metric>span")].map(e=>e.textContent)'),['Universo','Elegibles','Analizados','Seguimiento'],'short funnel labels preserve their concepts');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-metrics .metric>strong")].map(e=>e.textContent)'),['600','142','50','25'],'KPI values still come from the same counters');
+          assert.equal(await evaluate('document.querySelectorAll(".markets-metrics .metric")[3].innerText.includes("50 conexiones WS individuales")'),true,'coverage and socket counts retain distinct meanings');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-table th")].map(e=>e.textContent)'),['Contrato','Volumen','Régimen','Claridad','Prioridad','Estado']);
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].map(e=>e.children[3].textContent)'),['69 / 100','7 / 100','99 / 100','—'],'clarity uses integer display without changing stored values');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].map(e=>e.children[4].textContent)'),['84,4 / 100','5,0 / 100','100,0 / 100','—'],'Watch Priority uses one decimal and never invents missing values');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].slice(0,2).map(e=>e.children[1].textContent)'),['67,72 M USDT','6,12 B USDT'],'compact M/B volume format preserved');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].map(e=>e.children[2].textContent)'),['Tendencia alcista','Mercado lateral','Tendencia bajista','Mercado sin dirección clara'],'all regime copies unchanged');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".market-status")].map(e=>[...e.querySelectorAll(".badge")].map(b=>b.textContent))'),[
-            ['Watch activo'],['Seguimiento'],['Watch activo'],[]],'the most specific operational state replaces redundant badges');
+            ['Datos frescos'],['Sin confirmar'],['Datos frescos'],['Sin confirmar']],'states require observed freshness, not Watch membership');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".market-status")].map(e=>e.querySelector(".market-volatility")?.textContent||"")'),[
             'Alta volatilidad','','','Alta volatilidad']);
-          assert.equal(await evaluate('document.querySelector(".watch-volatility").closest(".metric").querySelector(".badge")===null'),true,'watch summary is secondary text without pills');
+          assert.equal(await evaluate('document.querySelectorAll(".markets-metrics .badge").length'),0,'coverage metadata does not add pills');
           assert.equal(await evaluate('[...document.querySelectorAll(".markets-table tbody tr")].every(e=>!e.children[2].querySelector(".badge")&&!e.children[2].textContent.includes("Alta volatilidad"))'),true,'regime column contains only regime');
           assert.equal(await evaluate('[...document.querySelectorAll(".market-volatility")].every(e=>!e.querySelector(".badge")&&getComputedStyle(e).fontSize==="10px"&&getComputedStyle(e).backgroundColor==="rgba(0, 0, 0, 0)")'),true,'volatility is a secondary warning, not another pill');
           assert.equal(await evaluate('document.querySelector(".page-actions button").textContent.trim()'),'Actualizar','refresh copy stays unambiguous within Markets');
           assert.deepEqual(await evaluate('[...document.querySelectorAll(".markets-metrics time")].map(e=>({at:e.dateTime,title:e.title,text:e.textContent}))'),[
-            {at:f.scan.last,title:'Último escaneo completado · '+date(f.scan.last)+' · hora local',text:date(f.scan.last).split(' ')[1]},
-            {at:f.scan.watchVolatility.asOf,title:'Corte del estado de seguimiento · '+date(f.scan.watchVolatility.asOf)+' · hora local',text:date(f.scan.watchVolatility.asOf).split(' ')[1]}],'scan completion and watch-state snapshot remain separate timestamps');
+            {at:f.scan.last,title:'Último escaneo completado · '+date(f.scan.last)+' · hora local',text:date(f.scan.last).split(' ')[1]}],'only the actual scan completion timestamp is rendered in the metrics');
           for(const width of [1920,1440,1280,1024,768,540,390]){
             await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});
             await pause(70);
-            assert.ok(await evaluate('(()=>{const e=document.querySelector(".watch-volatility"),m=e.closest(".metric");return e.getBoundingClientRect().right<=m.getBoundingClientRect().right;})()'));
+            assert.ok(await evaluate('[...document.querySelectorAll(".markets-metrics .metric>small")].every(e=>e.getBoundingClientRect().right<=e.closest(".metric").getBoundingClientRect().right)'),'coverage captions fit');
             assert.ok(await evaluate('[...document.querySelectorAll(".market-status")].every(e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect(),c=e.closest("td").getBoundingClientRect(),b=[...e.children].map(x=>x.getBoundingClientRect());return s.display==="flex"&&s.flexWrap==="wrap"&&s.gap==="6px"&&r.left>=c.left-1&&r.right<=c.right+1&&b.every(x=>x.left>=r.left-1&&x.right<=r.right+1)&&b.every((x,i)=>b.slice(i+1).every(y=>x.right<=y.left+1||y.right<=x.left+1||x.bottom<=y.top+1||y.bottom<=x.top+1));})'),'status badges wrap without overlap or overflow at '+width);
             const badgeSizes=await evaluate('[...document.querySelectorAll(".market-status .badge")].map(e=>{const s=getComputedStyle(e);return [e.getBoundingClientRect().height,s.fontSize,s.paddingTop,s.paddingBottom,s.paddingLeft,s.paddingRight,s.borderRadius,s.lineHeight];})');
             assert.ok(badgeSizes.every(s=>JSON.stringify(s)===JSON.stringify(badgeSizes[0])),'all status badges have identical sizes at '+width);
@@ -873,7 +880,7 @@ test(
             const metrics=await evaluate('[...document.querySelectorAll(".markets-metrics .metric")].map(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e),v=e.querySelector("strong"),n=getComputedStyle(v);return{height:r.height,top:r.top,padding:s.padding,size:n.fontSize,labelHeight:e.firstElementChild.getBoundingClientRect().height};})');
             assert.ok(metrics.every(m=>Math.abs(m.height-metrics[0].height)<1&&m.padding===metrics[0].padding&&m.size===metrics[0].size),'all market KPI cards share height, padding and value scale at '+width);
             assert.equal(new Set(metrics.map(m=>Math.round(m.top))).size,width>900?1:2,'four cards on desktop and orderly two-column reflow at '+width);
-            assert.ok(await evaluate('[...document.querySelectorAll(".markets-metrics time")].every(e=>parseFloat(getComputedStyle(e).opacity)<1&&getComputedStyle(e).fontSize==="10px")'),'KPI timestamps are secondary');
+            assert.ok(await evaluate('[...document.querySelectorAll(".markets-metrics time")].every(e=>getComputedStyle(e).fontSize===getComputedStyle(e.parentElement).fontSize)'),'scan time inherits caption typography');
             assert.ok(await evaluate('[...document.querySelectorAll(".markets-table td")].every(e=>getComputedStyle(e).fontVariantNumeric.includes("tabular-nums"))'),'financial table keeps tabular numbers');
             assert.ok(await evaluate('(()=>{const e=document.querySelector(".markets-table .table-wrap");return e.scrollWidth<=e.clientWidth+2;})()'),'Markets has no additional horizontal table scroll '+width);
             if(width>=1280){
@@ -883,13 +890,12 @@ test(
             await checkPageFlow(route,width);
           }
           f.scan.watchVolatility={...f.scan.watchVolatility,status:'STALE'};
-          await until('document.querySelector(".watch-volatility")?.textContent==="Volatilidad: desactualizada"');
-          assert.ok(await evaluate('document.querySelector(".market-volatility").title.includes("Dato desactualizado")'),'stale row volatility stays explicit without changing badge height');
+          await until('document.querySelector(".market-volatility")?.title.includes("Dato desactualizado")');
           f.scan.watchVolatility={...f.scan.watchVolatility,asOf:new Date().toISOString(),status:'CURRENT',highVolatilityWatchCount:6};
-          await until('document.querySelector(".watch-volatility")?.textContent==="Alta volatilidad: 6"');
+          await until('!document.querySelector(".market-volatility")?.title.includes("Dato desactualizado")');
           f.scan.watchVolatility={...f.scan.watchVolatility,asOf:new Date().toISOString(),status:'CURRENT',highVolatilityWatchCount:0,
             symbols:[{symbol:'BTCUSDT',name:'TREND_UP',volatility:'NORMAL',fresh:true}]};
-          await until('document.querySelector(".watch-volatility")?.textContent==="Alta volatilidad: 0"');
+          await until('!document.querySelector(".markets-table tbody tr:first-child .market-volatility")');
           const scannerRequests=requests.filter(p=>p==='/api/scanner').length;
           f.asOf=new Date(new Date(f.asOf).getTime()+1000).toISOString();
           await pause(4300);
@@ -991,9 +997,9 @@ test(
       }
       Object.assign(position,managementRows[1]);
       await evaluate('[...document.querySelectorAll(".open-positions-table button")].find(b=>b.textContent.trim()==="Detalle").click()');
-      await until('!!document.querySelector(".position-detail .management-execution")');
-      assert.equal(await evaluate('document.querySelector(".management-execution").textContent'),'33% · 0,0033 ejecutados');
-      assert.ok(await evaluate('document.querySelector(".management-strip").textContent.includes("Elegible · pendiente de aplicación")'),'eligible BE never shown as applied');
+      await until('!!document.querySelector(".position-detail .management-strip")');
+      assert.ok(await evaluate('[...document.querySelectorAll(".management-strip>div")].find(e=>e.querySelector("dt").textContent==="TP parcial").textContent.includes("Ejecutada 0,0033")'),'actual confirmed partial quantity is visible');
+      assert.equal(await evaluate('[...document.querySelectorAll(".management-strip>div")].find(e=>e.querySelector("dt").textContent==="Break-even").querySelector("dd>span").textContent'),'Pendiente de aplicar','eligible BE never shown as applied');
       assert.ok(await evaluate('document.querySelector(".position-fields").textContent.includes("Cantidad restante")'),'confirmed remaining quantity visible in detail');
       const managementMode=f.mode;
       for(const mode of ['PAPER','LIVE'])for(const [index,row] of managementRows.entries()){
@@ -1135,7 +1141,7 @@ test(
       const actualSettings=await evaluate('[...document.querySelectorAll("input[name],select[name]")].map(e=>({name:e.name,value:e.type==="checkbox"?e.checked:e.value,disabled:e.disabled}))');
       for(const {path,value,meta} of expectedSettings){
         const actual=actualSettings.filter(e=>e.name===path);assert.equal(actual.length,1,path+' rendered once');
-        assert.equal(typeof value==='number'?Number(actual[0].value.replace(',','.')):actual[0].value,typeof value==='number'?value*(meta.scale||1):value,path+' binding and displayed unit');
+        assert.equal(typeof value==='number'?Number(actual[0].value.replace(',','.')):typeof value==='boolean'?(actual[0].value===true||actual[0].value==='true'):actual[0].value,typeof value==='number'?value*(meta.scale||1):value,path+' binding and displayed unit');
         if(meta.readOnly)assert.equal(actual[0].disabled,true,path+' mandatory policy flag cannot be disabled');
       }
       for(const [width,mobile] of [[1440,false],[390,true]]){
@@ -1679,7 +1685,8 @@ test(
       }
       assert.deepEqual(errors, []);
       assert.ok(requests.includes("/api/scanner"));
-      assert.ok(requests.every(x=>known.has(x)),"No unknown API polling");
+      assert.ok(requests.includes('/api/technical/observability'),'Markets uses the existing read-only technical coverage endpoint');
+      assert.deepEqual([...new Set(requests.filter(x=>!known.has(x)))],[],"No unknown API polling");
       console.log(
         "QA PASS: 6 pages x 6 widths, history filters/pagination, protected session, PAPER confirmation, public contract links",
       );

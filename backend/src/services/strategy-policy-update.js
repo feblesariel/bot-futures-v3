@@ -83,7 +83,13 @@ async function updateStrategies(engine, request = {}) {
       if(transitioning(engine))throw fault('Comenzó una operación concurrente; vuelva a confirmar.', 'CONTEXT_BUSY');
       const policy = updatedPolicy(bot.policy, request.policy, bot.mode);
       const before = require('./policy').policyFingerprint(bot.policy), previousRevision = Number(bot.revision);
-      await bot.update({ policy, environmentPolicies:require('./policy-context').savedEnvironments(bot,policy), revision: previousRevision + 1 }, { transaction });
+      // Legacy entry contracts must be explicitly upgraded before the separate
+      // shared-policy adoption preview is possible. Stage ONLY this mode; START
+      // stays blocked until adoption, and an existing LIVE policy is untouched.
+      const shared=require('./shared-strategy-policy');
+      const environmentPolicies=shared.installed(bot)?require('./policy-context').savedEnvironments(bot,policy):
+        {...structuredClone(bot.environmentPolicies||{}),[bot.mode]:{...bot.environmentPolicies?.[bot.mode],policy:structuredClone(policy),settlementAsset:bot.settlementAsset}};
+      await bot.update({ policy, environmentPolicies, revision: previousRevision + 1 }, { transaction });
       await db.Event.create({ mode: bot.mode, type: 'STRATEGY_CONFIGURATION_UPDATED', level: 'INFO',
         message: 'Configuración estratégica vigente guardada explícitamente; snapshots y controles financieros conservados.',
         metadata: { previousRevision, revision: bot.revision, previousFingerprint: before, policyFingerprint: policy.policyFingerprint,

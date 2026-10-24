@@ -1,17 +1,17 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const {service,currentPolicy,resetModels,row,noNetwork}=require('./helpers');
 const {score}=service('scoring'),fees=service('live-fees'),{StrategyEngine}=service('strategies');
-const at=Date.UTC(2026,9,22,0),market={quoteVolume:1e12,topBookNotional:1e6,trades:1e4,spreadPct:.01,funding:0};
+const at=Date.UTC(2026,9,22,0),market={quoteVolume:1e12,topBookNotional:1e6,trades:1e4,spreadPct:.01,funding:0,filters:[{filterType:'PRICE_FILTER',tickSize:'0.01'}]};
 const exchange={tick:'0.01',step:'0.1',filters:[{filterType:'PRICE_FILTER',tickSize:'0.01'},{filterType:'LOT_SIZE',stepSize:'0.1',minQty:'0.1',maxQty:'100000'}]};
 function frames(side='LONG',now=at){const long=side==='LONG';return {
-  '5m':{close:100,ema20:long?99:101,rsi:long?55:45,roc5:long?1:-1,volumeRatio:2,atr:2,atrPct:2,openTime:now-now%300000,lastUpdated:now},
+  '5m':{close:100,ema20:long?99:101,rsi:long?55:45,roc5:long?1:-1,volumeRatio:2,elapsedFraction:.5,observedAt:now,atr:2,atrPct:2,openTime:now-now%300000,lastUpdated:now},
   '15m':{close:100,ema20:100,ema50:long?98:102,atr:2,recentLow:97,recentHigh:103,higherLow:long,lowerHigh:!long,compression:.5,rangeHigh:99,rangeLow:101},
   '1h':{atrPct:2},'4h':{}};}
 function opportunity(side='LONG',strategy='TREND_PULLBACK'){
  const sign=side==='LONG'?1:-1,p=currentPolicy();return {id:'test',symbol:'TESTUSDT',strategy,direction:side,regime:strategy==='MEAN_REVERSION'?'RANGE':side==='LONG'?'TREND_UP':'TREND_DOWN',
   regimeConfidence:95,setupQuality:85,structureQuality:88,momentumQuality:90,volatilitySuitability:85,liquidityQuality:95,
   quoteVolume:1e9,spreadPct:.01,volatility:2,funding:0,entryReference:100,stopPrice:100-sign*2,invalidationPrice:100-sign*2,
-  referenceTarget:100+sign*10,targetCandidates:[100+sign*10],expectedRR:5,featuresSnapshot:{...frames(side),exchangeFilters:exchange.filters},
+  referenceTarget:100+sign*10,targetCandidates:[100+sign*10],exitTargetConstraint:{price:100+sign*10,knownAt:at-1,observedAt:at},expectedRR:5,featuresSnapshot:{...frames(side),exchangeFilters:exchange.filters},
   timestamp:at,validUntil:at+300000,localSetup:{model:service('scalping').MODEL,strategyRevision:p.strategyRevision,entryContract:service('algorithm-contract').entryPlanConstruction}};
 }
 for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])test(`${mode} ${strategy} ${side}: Score and admission share the canonical configured weighted plan`,()=>{
@@ -19,22 +19,22 @@ for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])for(const 
  const economic=fees.economicViability(op,p,{mode,...context}),result=score(op,{policy:p,mode,economicContext:context});
  assert.equal(result.scoreEconomics.netTargetR,economic.evidence.expectedNetTargetR);
  assert.equal(result.scoreEconomics.targetPrice,economic.evidence.targetPrice);
- assert.equal(result.scoreBreakdown.rewardRisk,Number(Math.max(0,Math.min(12,economic.evidence.expectedNetTargetR*4)).toFixed(3)));
+ assert.equal(result.scoreBreakdown.rewardRisk,Number(Math.max(0,Math.min(12,economic.evidence.netOutcomes.netGainLossRatio*4)).toFixed(3)));
  const entry=economic.evidence.expectedEntryPrice;
- assert.equal(economic.evidence.targetPrice,service('live-orders').initialTarget(entry,op.stopPrice,side,p,strategy,exchange,op.referenceTarget));
+ assert.equal(economic.evidence.targetPrice,service('live-orders').initialTarget(entry,op.stopPrice,side,p,strategy,exchange,op.referenceTarget,op.exitTargetConstraint));
  assert.equal(result.expectedRR,5);assert.equal(result.referenceTarget,op.referenceTarget);
  assert.ok(result.scoreEconomics.netTargetR<result.scoreEconomics.grossPlanR);assert.equal(JSON.stringify(p),before);assert.equal(p.minScore,70);
  const replay=score(result.scoreSnapshot.input,{...result.scoreSnapshot.options,captureSnapshot:false});assert.equal(replay.score,result.score);
  const changed=currentPolicy({strategyPolicies:{[strategy]:{targetR:2,partialFraction:.2,remainingFraction:.8}}});
  const alternate=score(op,{policy:changed,mode,economicContext:context});assert.notEqual(alternate.scoreEconomics.netTargetR,result.scoreEconomics.netTargetR);
- assert.notEqual(alternate.scoreEconomics.targetPrice,result.scoreEconomics.targetPrice);
+ assert.equal(alternate.scoreEconomics.targetPrice,result.scoreEconomics.targetPrice,'editing the detection cap never moves a frozen structural target');
 });
 test('waiting price cannot inflate the executable component using an abandoned structural target; costs still matter',()=>{
- const p=currentPolicy(),op=opportunity(),context={now:at,quantity:10,exchange};
+ const p=currentPolicy(),op={...opportunity(),referenceTarget:104,targetCandidates:[104],exitTargetConstraint:{price:104,knownAt:at-1,observedAt:at}},context={now:at,quantity:10,exchange};
  const initial=score(op,{policy:p,mode:'PAPER',economicContext:context});
- const later=score({...op,entryReference:98.5,expectedRR:23},{policy:p,mode:'PAPER',economicContext:context});
- assert.equal(later.expectedRR,23);assert.ok(later.scoreBreakdown.rewardRisk<initial.scoreBreakdown.rewardRisk);
- assert.ok(later.scoreEconomics.targetPrice<initial.scoreEconomics.targetPrice);
+ const later=score({...op,expectedRR:23},{policy:p,mode:'PAPER',economicContext:context});
+ assert.equal(later.expectedRR,23);assert.equal(later.scoreBreakdown.rewardRisk,initial.scoreBreakdown.rewardRisk);
+ assert.equal(later.scoreEconomics.targetPrice,initial.scoreEconomics.targetPrice);
  const costly=score(op,{policy:currentPolicy({liveFeeEstimatePct:.1}),mode:'PAPER',economicContext:context});
  assert.ok(costly.scoreBreakdown.rewardRisk<initial.scoreBreakdown.rewardRisk);
  const final=fees.economicViability(op,p,{mode:'PAPER',...context});
@@ -46,7 +46,7 @@ test('missing or invalid current economic context earns no legacy RR points',()=
  assert.equal(r.scoreEconomics.valid,false);assert.equal(r.scoreBreakdown.rewardRisk,0);
 });
 test('MR structural target constraint and lot-rounded partial use the existing economic resolver',()=>{
- const p=currentPolicy(),op={...opportunity('LONG','MEAN_REVERSION'),exitTargetConstraint:{price:101.9,knownAt:at-1,observedAt:at}};
+ const p=currentPolicy(),op={...opportunity('LONG','MEAN_REVERSION'),stopPrice:99,invalidationPrice:99,referenceTarget:101.9,targetCandidates:[101.9],exitTargetConstraint:{price:101.9,knownAt:at-1,observedAt:at}};
  const context={quantity:11.3,exchange,now:at},economic=fees.economicViability(op,p,{mode:'PAPER',...context});
  assert.equal(economic.accepted,true);assert.equal(economic.evidence.targetPrice,101.9);
  const scored=score(op,{policy:p,mode:'PAPER',economicContext:context});
@@ -54,7 +54,10 @@ test('MR structural target constraint and lot-rounded partial use the existing e
  assert.notEqual(scored.scoreEconomics.partialFraction,.50);assert.equal(scored.expectedRR,5);
 });
 function mr(side,extreme,trail){
- const p=currentPolicy(),e=new StrategyEngine(),f=frames(side),regime={name:'RANGE',confidence:65};
+ const p=currentPolicy(),e=new StrategyEngine(),f=require('../test-support/causal-fixture').frames(side,at),regime={name:'RANGE',confidence:95,volatility:'NORMAL'};
+ for(const tf of ['1h','4h'])Object.assign(f[tf],{ema20:100,ema50:100,ema20Slope:0});
+ for(const v of Object.values(f))v.closedRange={low:side==='LONG'?96:88,high:side==='LONG'?112:104,knownAt:at-60000,compression:.5};
+ f['5m'].close=side==='LONG'?97:103;
  let raw;for(const [i,rsi]of [50,extreme,extreme+(side==='LONG'?1:-1)*trail].entries()){
    f['5m'].rsi=rsi;f['5m'].lastUpdated=at+i*1000;
    raw=e.detectDetailed('TESTUSDT',regime,f,market,p,at+i*1000).opportunities[0]||raw;
@@ -66,15 +69,21 @@ for(const [side,extreme,trail]of [['LONG',24,5],['LONG',20,8],['LONG',15,10],['L
  assert.equal(evidence.extremeRsi,extreme);assert.equal(evidence.requiredTrail,trail);
  assert.equal(e.revalidateOpportunity(raw,regime,f,p,at+2001).valid,true);
  const restored=service('alpha').restore({features:{...raw.featuresSnapshot,localSetup:raw.localSetup},decisionHistory:{activeInstance:raw.id},validUntil:new Date(raw.validUntil),detectedAt:new Date(raw.timestamp),entryReference:raw.entryReference,stopPrice:raw.stopPrice,invalidationPrice:raw.stopPrice,targetPrice:raw.referenceTarget,strategy:'MEAN_REVERSION',direction:side,regime:'RANGE'},at+2001);
- assert.equal(e.revalidateOpportunity(restored,regime,f,p,at+2001).valid,true);
+ assert.equal(e.revalidateOpportunity({...restored,spreadPct:market.spreadPct},regime,f,p,at+2001).valid,true,'restored thesis uses explicit current spread evidence, as engine admission does');
  f['5m'].rsi=extreme+(side==='LONG'?1:-1)*(trail-.01);
  let result=e.revalidateOpportunity(raw,regime,f,p,at+2002);assert.equal(result.valid,false);assert.equal(result.status,'INVALIDATED');assert.match(result.reason,/RSI_RECOVERY_LOST/);
  assert.deepEqual(raw.meanReversionEvidence,evidence);
  const reset=e.detectDetailed('TESTUSDT',regime,f,market,p,at+2002);assert.equal(reset.opportunities.length,0);
- // Existing reset/cross detector, no synthetic replacement signal.
+ // A transient recovery loss retains the same causal episode and original TTL.
  for(const [i,rsi]of [50,extreme,extreme+(side==='LONG'?1:-1)*trail].entries()){
    f['5m'].rsi=rsi;f['5m'].lastUpdated=at+3000+i*1000;
    const r=e.detectDetailed('TESTUSDT',regime,f,market,p,at+3000+i*1000);
+   if(i===2){assert.equal(r.opportunities.length,1);assert.equal(r.opportunities[0].meanReversionEvidence.candidateId,evidence.candidateId);assert.equal(r.opportunities[0].validUntil,raw.validUntil);}
+ }
+ e.reset('TESTUSDT');
+ for(const [i,rsi]of [50,extreme,extreme+(side==='LONG'?1:-1)*trail].entries()){
+   f['5m'].rsi=rsi;f['5m'].lastUpdated=at+6000+i*1000;
+   const r=e.detectDetailed('TESTUSDT',regime,f,market,p,at+6000+i*1000);
    if(i===2){assert.equal(r.opportunities.length,1);assert.notEqual(r.opportunities[0].meanReversionEvidence.candidateId,evidence.candidateId);}
  }
 });
@@ -87,21 +96,14 @@ test('MR data stale, future, missing RSI and missing candidate evidence fail clo
  assert.match(e.revalidateOpportunity(missing,regime,f,p,at+2002).reason,/RSI_RECOVERY_EVIDENCE_MISSING/);
 });
 for(const side of ['LONG','SHORT'])test(`${side} pullback: proximity at startup is not prior history; actual observed retrace is`,()=>{
- const e=new StrategyEngine(),p=currentPolicy({strategyPolicies:{TREND_PULLBACK:{requirePriorPullback:true}}}),f=frames(side),regime={name:side==='LONG'?'TREND_UP':'TREND_DOWN',confidence:95},selected={direction:side};
- let r=e.trendPullback('TESTUSDT',selected,regime,f,market,p,at);assert.equal(r.opportunity,undefined);assert.match(r.reason,/sin pullback previo/);
- assert.equal(r.setupTrace.stage,'NEAR_EMA');
- f['5m'].close=side==='LONG'?99.5:100.5;
- r=e.trendPullback('TESTUSDT',selected,regime,f,market,p,at+1000);assert.ok(r.opportunity);assert.ok(r.setupTrace.pullbackStartedAt);
- // A process restart/gap cannot inherit that runtime trace.
- r=new StrategyEngine().trendPullback('TESTUSDT',selected,regime,f,market,p,at+2000);assert.equal(r.opportunity,undefined);
- r=e.trendPullback('TESTUSDT',selected,regime,f,market,p,at+400000);assert.equal(r.opportunity,undefined);
- const permissive=currentPolicy();assert.notEqual(permissive.strategyPolicies.TREND_PULLBACK.requirePriorPullback,true);
- assert.ok(new StrategyEngine().trendPullback('X',selected,regime,f,market,permissive,at).opportunity);
+ const fx=require('../test-support/causal-fixture'),p=currentPolicy(),e=new StrategyEngine(),f=fx.frames(side,at),regime={name:side==='LONG'?'TREND_UP':'TREND_DOWN',confidence:95,volatility:'NORMAL'};
+ assert.equal(e.detectDetailed('TESTUSDT',regime,f,fx.market,p,at).opportunities.some(o=>o.strategy==='TREND_PULLBACK'),false);
+ const confirmed=fx.pullback(new StrategyEngine(),side,at,p);assert.ok(confirmed.op);assert.ok(confirmed.op.setupEvidence.peakAt<confirmed.op.setupEvidence.extremeAt);
+ assert.equal(new StrategyEngine().detectDetailed('TESTUSDT',regime,confirmed.f,fx.market,p,at).opportunities.some(o=>o.strategy==='TREND_PULLBACK'),false);
 });
 test('optional prior-pullback flag round-trips only when explicit and never changes the factory default',()=>{
- const p=currentPolicy({strategyPolicies:{TREND_PULLBACK:{requirePriorPullback:true}}});
- assert.equal(service('policy').mergePolicy(p).strategyPolicies.TREND_PULLBACK.requirePriorPullback,true);
- assert.equal(currentPolicy({strategyPolicies:{TREND_PULLBACK:{requirePriorPullback:false}}}).strategyPolicies.TREND_PULLBACK.requirePriorPullback,false);
+ const p=currentPolicy();
+ assert.throws(()=>service('policy-context').validatePolicyPayload({policy:{strategyPolicies:{TREND_PULLBACK:{requirePriorPullback:true}}}},p,'PAPER'),{code:'INVALID_STRATEGY_FIELDS'});
  assert.equal(Object.hasOwn(currentPolicy().strategyPolicies.TREND_PULLBACK,'requirePriorPullback'),false);
 });
 test('breakout counters retain bounded periods and fixed labels, without database or transport calls',()=>{
@@ -114,9 +116,9 @@ test('breakout counters retain bounded periods and fixed labels, without databas
  assert.equal(b.snapshot(at+200*60000).minutes.length,0);
 });
 test('real Breakout detector reports first failed original gate and reuses confirmed candidates separately',()=>{
- const b=service('breakout-observation').breakoutObservation,before=b.snapshot(at).total,e=new StrategyEngine(),p=currentPolicy(),f=frames(),r={name:'TREND_UP',confidence:95};
+ const b=service('breakout-observation').breakoutObservation,before=b.snapshot(at).total,e=new StrategyEngine(),p=currentPolicy(),f=require('../test-support/causal-fixture').frames('LONG',at),r={name:'TREND_UP',confidence:95,volatility:'NORMAL'};
  f['5m'].close=98;e.detectDetailed('X',r,f,market,p,at);
- f['5m'].close=100;const first=e.detectDetailed('X',r,f,market,p,at+1);assert.ok(first.opportunities.find(o=>o.strategy==='BREAKOUT'));
+ f['5m'].close=104.5;const first=e.detectDetailed('X',r,f,market,p,at+1);assert.ok(first.opportunities.find(o=>o.strategy==='BREAKOUT'));
  e.detectDetailed('X',r,f,market,p,at+2);const after=b.snapshot(at+2).total;
  assert.equal(after['firstFailure.RANGE_BREAK']-(before['firstFailure.RANGE_BREAK']||0),1);
  assert.equal(after['stage.CONFIRMED']-(before['stage.CONFIRMED']||0),1);
@@ -125,18 +127,20 @@ test('real Breakout detector reports first failed original gate and reuses confi
 
 async function admissionFixture(t,mode,side,strategy='MEAN_REVERSION'){
  t.mock.method(Date,'now',()=>at+2002);
- const x=mr(side,side==='LONG'?24:76,5),p=x.p,f=x.f;
+ const x=mr(side,side==='LONG'?24:76,5),p=x.p;let f=x.f;
  let op=x.raw;
  if(strategy!=='MEAN_REVERSION'){
-   op=opportunity(side,strategy);op.featuresSnapshot=f;
-   op.confirmation={conditionValidSince:at,confirmationAt:at,requiredMs:0};op.signalStage='CONFIRMED';
+   const fx=require('../test-support/causal-fixture');
+   if(strategy==='TREND_PULLBACK'){const result=fx.pullback(new StrategyEngine(),side,at+2000,p);f=result.f;op=result.op;}
+   else{f=fx.frames(side,at+2000);f['5m'].close=side==='LONG'?104.5:95.5;op=new StrategyEngine().detectDetailed('TESTUSDT',service('regime').classify(f,p),f,{...fx.market,filters:exchange.filters},p,at+2000).opportunities.find(o=>o.strategy===strategy);}
+   assert.ok(op,'causal '+strategy+' fixture');
  }
  for(const tf of ['1h','4h'])Object.assign(f[tf],strategy==='MEAN_REVERSION'?{ema20:100,ema50:100,ema20Slope:0}:{ema20:side==='LONG'?102:98,ema50:100,ema20Slope:2});
  x.e.alphaPending.set(`TESTUSDT:${strategy}`,{raw:structuredClone(op)});
  const financial={mode,state:'NORMAL',capital:10000,botEquity:10000,accountEquity:10000,riskBasis:10000,freeCapital:10000,availableRisk:300,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},multiplier:1,usedMargin:0};
  const portfolio=new(service('portfolio').PortfolioRiskEngine)();portfolio.state=async()=>financial;
  const meta={...structuredClone(exchange),mode,brackets:[{notionalFloor:0,notionalCap:1e7,initialLeverage:20,maintMarginRatio:.005}]};
- const bot=row({mode,state:'RUNNING',policy:p,revision:1,settlementAsset:'USDT',paperBalance:10000});
+ const bot=row.configuration({mode,state:'RUNNING',policy:p,revision:1,settlementAsset:'USDT',paperBalance:10000});
  const engine=Object.create(service('engine').prototype),execution=new(service('execution'))(noNetwork,{add:async()=>{}},noNetwork,portfolio);
  const cfg=require('../src/config');cfg.liveEnabled=true;cfg.databaseLeaseReady=true;
  execution.lock=true;execution.revision=1;

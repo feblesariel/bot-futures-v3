@@ -21,7 +21,7 @@ async function runPaperFlow({strategy='TREND_PULLBACK',side='LONG',datetimeRound
   if(localRecovery&&now%300000<4){await new Promise(resolve=>setTimeout(resolve,4));now=Date.now();}
   const policy=service('policy').factoryPolicy('PAPER'),symbol='TESTUSDT',base=now-150000,localStart=Math.max(base,Math.floor(now/300000)*300000);
   const positions=[],orders=[],fills=[],records=[],sent=[],decisions=[],opportunities=require('./datetime-opportunities').datetimeOpportunities();
-  const bot=row({mode:'PAPER',state:'RUNNING',revision:1,settlementAsset:'USDT',paperGeneration:1,paperAccountStartedAt:new Date(base),paperInitialEquity:10000,paperBalance:10000,policy});
+  const bot=require('../test/helpers').currentConfiguration({mode:'PAPER',state:'RUNNING',revision:1,settlementAsset:'USDT',paperGeneration:1,paperAccountStartedAt:new Date(base),paperInitialEquity:10000,paperBalance:10000,policy});
   const select=(list,{where,order,limit}={})=>list.filter(r=>!where||matches(r,where)).sort((a,b)=>(a.id-b.id)*(order?.[0]?.[1]==='DESC'?-1:1)).slice(0,limit??list.length);
   const table=list=>({findOne:async q=>select(list,q)[0]||null,findAll:async q=>select(list,q),findByPk:async id=>list.find(r=>r.id===Number(id)),
     findOrCreate:async q=>{const old=select(list,q)[0];return old?[old,false]:[await table(list).create({...q.defaults,...q.where}),true];},
