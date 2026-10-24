@@ -1,19 +1,61 @@
 import React from 'react';
-import {Modal,Badge,MetricCard,Button,EventTimestamp} from './ui';
+import {Modal,MetricCard,Button,EventTimestamp} from './ui';
 import ContractLink from './contract-link';
 import {price,num,money,percent,status,opportunityScore} from '../format';
-import {opportunityPresentation} from '../opportunity-presentation.mjs';
+import {opportunityPresentation,opportunityOutcome,opportunityRatio} from '../opportunity-presentation.mjs';
+
 export default function OpportunityDetail({detail,close,viewPosition}){
- const view=opportunityPresentation(detail),plan=detail.tradePlan||{},economics=detail.economics||{},ratio=v=>Number(v).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2}),level=v=>price(v,detail.tickSize),asset=detail.settlementAsset;
+ const view=opportunityPresentation(detail),outcome=opportunityOutcome(detail),plan=detail.tradePlan||{},economics=detail.economics||{};
+ const level=value=>price(value,detail.tickSize),asset=detail.settlementAsset;
+ const levels=[['Entrada',level(plan.entry)],['Stop',level(plan.stop)],['Objetivo (TP)',level(plan.target)]];
+ const allocation=[['Cantidad',plan.quantity==null?'Pendiente':num(plan.quantity,8)],['Nocional',money(plan.notional,asset)],
+  ['Margen',money(plan.margin,asset)],['Apalancamiento',plan.leverage==null?'Pendiente':plan.leverage+'×'],
+  ['Riesgo autorizado',plan.riskUsd==null?'Pendiente':money(plan.riskUsd,asset)+(plan.riskPct==null?'':' · '+percent(plan.riskPct))]];
+ const ratios=[
+  ['R:R geométrico',plan.rewardRisk==null?'No disponible':opportunityRatio(plan.rewardRisk)+' R','Recorrido potencial hasta el objetivo en relación con la distancia al stop.'],
+  ...(outcome.partialR==null?[]:[['Parcial requerido',opportunityRatio(outcome.partialR)+' R','Nivel del primer Take Profit según la evaluación guardada.']]),
+  ['Ratio neto de admisión',outcome.netValue,outcome.netExplanation],
+  ['Mínimo neto requerido',opportunityRatio(economics.minimum),'Valor que exige el bot para autorizar económicamente la entrada. Se compara con el ratio neto, no con el R:R geométrico.'],
+ ];
  return <Modal title={<ContractLink symbol={detail.symbol}/>} className="opportunity-detail" close={close}
-   footer={detail.status==='EXECUTED'&&detail.positionId?<Button variant="ghost" onClick={()=>viewPosition(detail.positionId)}>Ver posición</Button>:null}>
- <header className="position-identity opportunity-identity"><Badge size="sm" tone={detail.direction==='LONG'?'good':'danger'}>{detail.direction}</Badge><span>{status(detail.strategy)}</span><Badge size="sm">{detail.statusLabel||status(detail.status)}</Badge><EventTimestamp label="Detectada" timestamp={detail.detectedAt}/></header>
- <div className="position-headline metrics opportunity-quality"><MetricCard label="Puntuación" value={opportunityScore(detail,detail.scoreMin)}/><MetricCard label="Confianza del contexto" value={detail.regime?.confidence==null?'—':num(detail.regime.confidence,1)+' / 100'}/><MetricCard label="Régimen" value={status(detail.regime?.name)}/></div>
- <div className="opportunity-context"><p className="opportunity-summary">{view.summary}</p>{view.reason&&<p className="opportunity-outcome">{view.reason}</p>}</div>
- <div className="opportunity-columns"><section className="position-section"><h3>Señal</h3><ul className="signal-checks">{view.signal.map(item=><li key={item.key}><span className={item.state==='PASS'?'positive':item.state==='FAIL'?'negative':'muted'}>{item.state==='PASS'?'✓':item.state==='FAIL'?'×':'○'}</span><span>{item.label}<small>{item.state==='NOT_EVALUATED'?'Sin evidencia registrada':item.state==='FAIL'?'Condición no cumplida':item.key==='volume'&&detail.participation!=null?num(detail.participation,2)+'×':null}</small></span></li>)}</ul></section>
- <section className="position-section"><h3>Plan de operación</h3><dl className="position-fields">{[['Entrada',level(plan.entry)],['Stop',level(plan.stop)],['Target',level(plan.target)],['R:R geométrico',plan.rewardRisk==null?'No disponible':num(plan.rewardRisk,2)],['Ratio neto de admisión',economics.ratio==null?(economics.state==='NOT_CALCULABLE'?'No calculable':'No disponible'):ratio(economics.ratio)],['Mínimo neto requerido',economics.minimum==null?'No disponible':ratio(economics.minimum)],['Cantidad',plan.quantity==null?'Pendiente de sizing':num(plan.quantity,8)],['Nocional',money(plan.notional,asset)],['Margen',money(plan.margin,asset)],['Apalancamiento',plan.leverage==null?'Pendiente de sizing':plan.leverage+'×'],['Riesgo autorizado',plan.riskUsd==null?'Pendiente de sizing':money(plan.riskUsd,asset)+(plan.riskPct==null?'':' · '+percent(plan.riskPct))]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className="hint">El R:R geométrico mide el recorrido al target. El mínimo se compara con la ganancia/pérdida neta, incluidos parcial y costos.</p>
- <p className="hint"><Badge tone={economics.state==='APPROVED'?'good':['REJECTED','NOT_CALCULABLE'].includes(economics.state)?'danger':'neutral'}>{({APPROVED:'Economía aprobada',REJECTED:'Economía rechazada',NOT_CALCULABLE:'Ratio no calculable'})[economics.state]||'Economía no disponible'}</Badge>{economics.state!=='APPROVED'&&economics.reasonText?<span> · {economics.reasonText}</span>:null}</p>
- {economics.at?<p className="hint"><span>{economics.source==='POSITION_FINAL_ADMISSION'?'Admisión final':economics.source==='TERMINAL_REJECTION'?'Evaluación del rechazo':'Última evaluación registrada'} · </span><EventTimestamp timestamp={economics.at} compact/></p>:null}</section></div>
- <section className="position-section opportunity-evolution"><h3>Evolución</h3>{view.timeline.length?<ol className="position-timeline">{view.timeline.map((e,i)=><li key={e.key||i}><EventTimestamp timestamp={e.at} compact/><div className="timeline-event"><h4>{e.title}</h4></div></li>)}</ol>:<p className="hint">Sin hitos registrados.</p>}</section>
+  footer={detail.status==='EXECUTED'&&detail.positionId?<Button variant="ghost" onClick={()=>viewPosition(detail.positionId)}>Ver posición</Button>:null}>
+  <header className="position-identity opportunity-identity">
+   <span className="opportunity-direction">{detail.direction}</span><span>{status(detail.strategy)}</span>
+   <span className="opportunity-status">{outcome.statusLabel}</span><EventTimestamp label="Detectada" timestamp={detail.detectedAt}/>
+  </header>
+  <div className="position-headline metrics opportunity-quality">
+   <MetricCard label="Puntuación" value={opportunityScore(detail,detail.scoreMin)}/>
+   <MetricCard label="Confianza del contexto" value={detail.regime?.confidence==null?'—':num(detail.regime.confidence,1)+' / 100'}/>
+   <MetricCard label="Régimen" value={status(detail.regime?.name)}/>
+  </div>
+  <div className="opportunity-context">
+   <p className="opportunity-summary">{view.summary}</p>
+   <section className={'opportunity-decision opportunity-decision-'+outcome.tone} aria-label="Resultado de la oportunidad">
+    <h3>{outcome.title}</h3><p>{outcome.message}</p>
+    {outcome.comparison&&<p className="opportunity-comparison">{outcome.comparison}</p>}
+   </section>
+  </div>
+  <div className="opportunity-columns">
+   <section className="position-section opportunity-plan">
+    <h3>Plan de operación</h3>
+    <dl className="position-fields opportunity-levels">{levels.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    <dl className="opportunity-ratios">{ratios.map(([label,value,description])=><div key={label}><dt>{label}</dt><dd>{value}</dd><dd className="opportunity-metric-description">{description}</dd></div>)}</dl>
+    {(['APPROVED','REJECTED'].includes(economics.state)||economics.at)&&<div className="opportunity-economic-record">
+     {['APPROVED','REJECTED'].includes(economics.state)&&<p className={'opportunity-economic-state '+(economics.state==='APPROVED'?'positive':'muted')}>{outcome.economicLabel}</p>}
+     {economics.at&&<p className="opportunity-economic-source">{economics.source==='POSITION_FINAL_ADMISSION'?'Admisión final':economics.source==='TERMINAL_REJECTION'?'Evaluación del descarte':'Última evaluación guardada'} · <EventTimestamp timestamp={economics.at}/></p>}
+    </div>}
+    <dl className="position-fields opportunity-allocation">{allocation.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+   </section>
+   <section className="position-section opportunity-signal">
+    <h3>Señal</h3>
+    {view.signal.length?<ul className="signal-checks">{view.signal.map(item=><li key={item.key}>
+     <span className={item.state==='PASS'?'positive':item.state==='FAIL'?'opportunity-check-unmet':'muted'} aria-hidden="true">{item.state==='PASS'?'✓':item.state==='FAIL'?'×':'○'}</span>
+     <span>{item.label}<small>{item.state==='NOT_EVALUATED'?'Sin evidencia registrada':item.state==='FAIL'?'Condición no cumplida':item.key==='volume'&&detail.participation!=null?num(detail.participation,2)+'×':null}</small></span>
+    </li>)}</ul>:<p className="hint">No se guardó el detalle de las condiciones técnicas de esta oportunidad.</p>}
+   </section>
+  </div>
+  <section className="position-section opportunity-evolution"><h3>Evolución</h3>
+   {view.timeline.length?<ol className="position-timeline">{view.timeline.map((event,index)=><li key={event.key||index}><EventTimestamp timestamp={event.at} compact/><div className="timeline-event"><h4>{event.title}</h4></div></li>)}</ol>:<p className="hint">Sin hitos registrados.</p>}
+  </section>
  </Modal>;
 }

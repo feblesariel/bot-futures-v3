@@ -29,6 +29,10 @@ function project(op,position){
   const state=!value?'NOT_AVAILABLE':ratio===null?'NOT_CALCULABLE':minimum===null?'NOT_AVAILABLE':
     gain>0&&ratio>=minimum&&!value.rejectionCause?'APPROVED':'REJECTED';
   return {metric:'NET_GAIN_LOSS',ratio,minimum,state,reason,at:iso(at??value?.at),stage,source,
+    // Presentation only: copy the selected historical evaluation, never reprice
+    // the opportunity or substitute today's exit configuration.
+    targetGrossR:finite(value?.finalTargetGrossR??value?.exitPlan?.finalTargetGrossR),
+    partialAtR:finite(value?.partialAtR??value?.exitPlan?.partialAtR),
     quantity:finite(value?.quantity),projectedNetTargetR:finite(value?.expectedNetTargetR),
     policyFingerprint:policy?.policyFingerprint||position?.policySnapshot?.policyFingerprint||null};
 }
