@@ -33,6 +33,10 @@ function project(op,position){
     // the opportunity or substitute today's exit configuration.
     targetGrossR:finite(value?.finalTargetGrossR??value?.exitPlan?.finalTargetGrossR),
     partialAtR:finite(value?.partialAtR??value?.exitPlan?.partialAtR),
+    pricing:value?{mode:value.mode??null,entryReference:finite(value.entryReference),
+      evaluatedEntry:finite(value.expectedEntryPrice??value.projectedFill??value.finalFill),
+      stop:finite(value.stopPrice),target:finite(value.targetPrice??value.plannedTarget),
+      finalFill:finite(value.finalFill),paperSlippagePct:finite(value.projectedPaperCost?.slippagePct)}:null,
     quantity:finite(value?.quantity),projectedNetTargetR:finite(value?.expectedNetTargetR),
     policyFingerprint:policy?.policyFingerprint||position?.policySnapshot?.policyFingerprint||null};
 }

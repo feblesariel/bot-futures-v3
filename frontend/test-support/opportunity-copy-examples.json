@@ -1,0 +1,494 @@
+{
+  "source": "Read-only original PAPER snapshots; no repricing or future observations",
+  "examples": [
+    {
+      "id": 5,
+      "symbol": "SUSDT",
+      "strategy": "TREND_PULLBACK",
+      "direction": "SHORT",
+      "mode": "PAPER",
+      "settlementAsset": "USDT",
+      "status": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+      "regime": "TREND_DOWN",
+      "regimeConfidence": 85,
+      "score": "63.950",
+      "entryReference": "0.050730000000",
+      "stopPrice": "0.050916000672",
+      "targetPrice": "0.050540000000",
+      "expectedRR": "1.02150169",
+      "detectedAt": "2026-10-24T01:43:12Z",
+      "finalizedAt": "2026-10-24T01:43:13Z",
+      "features": {
+        "regimeEvidence": {
+          "name": "TREND_DOWN",
+          "scale": "0_100_HEURISTIC",
+          "quality": 85
+        }
+      },
+      "decisionHistory": {
+        "activeInstance": "13e4e78f-c80c-440f-a0b1-b3e5317ab1fb",
+        "policySnapshot": {
+          "minScore": 70,
+          "minRiskReward": 1.2,
+          "strategyModel": "CAUSAL_STRATEGIES_V1",
+          "policyFingerprint": "5bee046a08585f60893d93ff05798ae527cb4f22066b9900f3d36ec1a7e886c2",
+          "strategy": {
+            "enabled": true,
+            "targetR": 2.5,
+            "exitMode": "HARD_TARGET",
+            "minScore": 70,
+            "partialAtR": 0.75,
+            "pullbackAtr": 1.1,
+            "trailingAtR": 0,
+            "trailingAtr": 2.5,
+            "breakEvenAtR": 0.75,
+            "trailingMode": "SWING",
+            "stopAtrBuffer": 0.45,
+            "timeStopHours": 36,
+            "breakEvenStopR": 0,
+            "minVolumeRatio": 0.35,
+            "setupTimeframe": "5m",
+            "partialFraction": 0.25,
+            "recoveryRsiLong": 48,
+            "timeStopEnabled": true,
+            "breakEvenEnabled": true,
+            "confirmationMode": "CURRENT_CONDITIONS",
+            "recoveryRsiShort": 52,
+            "maxHoldingMinutes": 180,
+            "remainingFraction": 0.75,
+            "strictHoldingLimit": true,
+            "breakEvenAfterPartial": true
+          }
+        },
+        "terminal": {
+          "at": "2026-10-24T01:43:12.943Z",
+          "code": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+          "reason": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+          "previousStatus": "WATCHING",
+          "rejectionEvidence": {
+            "stage": "ENTRY_ADMISSION",
+            "reason": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+            "observedAt": "2026-10-24T01:43:12.936Z",
+            "economics": {
+              "at": 1792806192936,
+              "mode": "PAPER",
+              "direction": "SHORT",
+              "entryReference": 0.05073,
+              "stopPrice": 0.05091600067187792,
+              "targetPrice": 0.05054,
+              "plannedTarget": 0.05054,
+              "expectedEntryPrice": 0.05069855409986337,
+              "projectedFill": 0.05069855409986337,
+              "finalFill": null,
+              "partialAtR": 0.75,
+              "partialFraction": 0.25,
+              "finalTargetGrossR": 0.7291634832153229,
+              "minRiskReward": 1.2,
+              "rejectionCause": "TARGET_AT_OR_BEFORE_REQUIRED_PARTIAL",
+              "initialRiskPerUnit": 0.0002174465720145569,
+              "targetDistance": 0.00015855409986336583,
+              "projectedPaperCost": {
+                "kind": "ENTRY",
+                "model": "ADVERSE_PROXY_V1",
+                "price": 0.05069855409986337,
+                "source": "OPPORTUNITY_SNAPSHOT",
+                "basePct": 0.02,
+                "reference": 0.05073,
+                "spreadPct": 0.019729703067961176,
+                "volatility": 0.5081397020300373,
+                "adaptivePct": 0.04198679309408678,
+                "quoteVolume": 9493555.52952,
+                "slippagePct": 0.061986793094086785,
+                "costMultiplier": 1
+              }
+            }
+          }
+        },
+        "lifecycle": [
+          {
+            "type": "OPPORTUNITY_CREATED",
+            "at": "2026-10-24T01:43:12.365Z",
+            "instance": "13e4e78f-c80c-440f-a0b1-b3e5317ab1fb",
+            "key": "created:13e4e78f-c80c-440f-a0b1-b3e5317ab1fb"
+          },
+          {
+            "type": "CONFIRMATION_STARTED",
+            "at": "2026-10-24T01:43:12.365Z",
+            "instance": "13e4e78f-c80c-440f-a0b1-b3e5317ab1fb",
+            "key": "started:1792806192365",
+            "checks": [
+              "regime",
+              "setup",
+              "recovery",
+              "momentum",
+              "volume",
+              "structure"
+            ]
+          },
+          {
+            "type": "CONFIRMATION_CONFIRMED",
+            "at": "2026-10-24T01:43:12.365Z",
+            "instance": "13e4e78f-c80c-440f-a0b1-b3e5317ab1fb",
+            "key": "confirmed:1792806192365",
+            "checks": [
+              "confirmation"
+            ]
+          },
+          {
+            "type": "SCORE_CALCULATED",
+            "at": "2026-10-24T01:43:12.373Z",
+            "instance": "13e4e78f-c80c-440f-a0b1-b3e5317ab1fb",
+            "key": "score:a0ac88b9ec03ff44668b3e12758fc64576efea9c9b506de588ecf8e64a752606"
+          },
+          {
+            "type": "STRATEGY_VIABILITY_APPROVED",
+            "at": "2026-10-24T01:43:12.936Z",
+            "instance": "13e4e78f-c80c-440f-a0b1-b3e5317ab1fb",
+            "key": "13e4e78f-c80c-440f-a0b1-b3e5317ab1fb:viability:approved",
+            "checks": [
+              "strategyViability"
+            ]
+          },
+          {
+            "type": "EVALUATION_STARTED",
+            "at": "2026-10-24T01:43:12.937Z",
+            "instance": "13e4e78f-c80c-440f-a0b1-b3e5317ab1fb",
+            "key": "13e4e78f-c80c-440f-a0b1-b3e5317ab1fb:evaluation:1"
+          },
+          {
+            "type": "OPPORTUNITY_REJECTED",
+            "at": "2026-10-24T01:43:12.943Z",
+            "instance": "13e4e78f-c80c-440f-a0b1-b3e5317ab1fb",
+            "key": "terminal:13e4e78f-c80c-440f-a0b1-b3e5317ab1fb:ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "symbol": "INJUSDT",
+      "strategy": "TREND_PULLBACK",
+      "direction": "SHORT",
+      "mode": "PAPER",
+      "settlementAsset": "USDT",
+      "status": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+      "regime": "TREND_DOWN",
+      "regimeConfidence": 92,
+      "score": "67.380",
+      "entryReference": "7.709000000000",
+      "stopPrice": "7.742528257465",
+      "targetPrice": "7.682000000000",
+      "expectedRR": "0.80529088",
+      "detectedAt": "2026-10-24T01:55:45Z",
+      "finalizedAt": "2026-10-24T01:55:45Z",
+      "features": {
+        "regimeEvidence": {
+          "name": "TREND_DOWN",
+          "scale": "0_100_HEURISTIC",
+          "quality": 92
+        }
+      },
+      "decisionHistory": {
+        "activeInstance": "df6613ff-4463-4c98-b26d-1df5a9f3ba14",
+        "policySnapshot": {
+          "minScore": 70,
+          "minRiskReward": 1.2,
+          "strategyModel": "CAUSAL_STRATEGIES_V1",
+          "policyFingerprint": "5bee046a08585f60893d93ff05798ae527cb4f22066b9900f3d36ec1a7e886c2",
+          "strategy": {
+            "enabled": true,
+            "targetR": 2.5,
+            "exitMode": "HARD_TARGET",
+            "minScore": 70,
+            "partialAtR": 0.75,
+            "pullbackAtr": 1.1,
+            "trailingAtR": 0,
+            "trailingAtr": 2.5,
+            "breakEvenAtR": 0.75,
+            "trailingMode": "SWING",
+            "stopAtrBuffer": 0.45,
+            "timeStopHours": 36,
+            "breakEvenStopR": 0,
+            "minVolumeRatio": 0.35,
+            "setupTimeframe": "5m",
+            "partialFraction": 0.25,
+            "recoveryRsiLong": 48,
+            "timeStopEnabled": true,
+            "breakEvenEnabled": true,
+            "confirmationMode": "CURRENT_CONDITIONS",
+            "recoveryRsiShort": 52,
+            "maxHoldingMinutes": 180,
+            "remainingFraction": 0.75,
+            "strictHoldingLimit": true,
+            "breakEvenAfterPartial": true
+          }
+        },
+        "terminal": {
+          "at": "2026-10-24T01:55:45.647Z",
+          "code": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+          "reason": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+          "previousStatus": "WATCHING",
+          "rejectionEvidence": {
+            "stage": "ENTRY_ADMISSION",
+            "reason": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+            "observedAt": "2026-10-24T01:55:45.639Z",
+            "economics": {
+              "at": 1792806945639,
+              "mode": "PAPER",
+              "direction": "SHORT",
+              "entryReference": 7.709,
+              "stopPrice": 7.742528257464614,
+              "targetPrice": 7.682,
+              "plannedTarget": 7.682,
+              "expectedEntryPrice": 7.706780842635947,
+              "projectedFill": 7.706780842635947,
+              "finalFill": null,
+              "partialAtR": 0.75,
+              "partialFraction": 0.25,
+              "finalTargetGrossR": 0.6932205518837666,
+              "minRiskReward": 1.2,
+              "rejectionCause": "TARGET_AT_OR_BEFORE_REQUIRED_PARTIAL",
+              "initialRiskPerUnit": 0.03574741482866717,
+              "targetDistance": 0.0247808426359466,
+              "projectedPaperCost": {
+                "kind": "ENTRY",
+                "model": "ADVERSE_PROXY_V1",
+                "price": 7.706780842635947,
+                "source": "OPPORTUNITY_SNAPSHOT",
+                "basePct": 0.02,
+                "reference": 7.709,
+                "spreadPct": 0.012965964343602384,
+                "volatility": 0.42484913363031374,
+                "adaptivePct": 0.008786578856563972,
+                "quoteVolume": 87412000.1702,
+                "slippagePct": 0.028786578856563976,
+                "costMultiplier": 1
+              }
+            }
+          }
+        },
+        "lifecycle": [
+          {
+            "type": "OPPORTUNITY_CREATED",
+            "at": "2026-10-24T01:55:45.056Z",
+            "instance": "df6613ff-4463-4c98-b26d-1df5a9f3ba14",
+            "key": "created:df6613ff-4463-4c98-b26d-1df5a9f3ba14"
+          },
+          {
+            "type": "CONFIRMATION_STARTED",
+            "at": "2026-10-24T01:55:45.056Z",
+            "instance": "df6613ff-4463-4c98-b26d-1df5a9f3ba14",
+            "key": "started:1792806945056",
+            "checks": [
+              "regime",
+              "setup",
+              "recovery",
+              "momentum",
+              "volume",
+              "structure"
+            ]
+          },
+          {
+            "type": "CONFIRMATION_CONFIRMED",
+            "at": "2026-10-24T01:55:45.056Z",
+            "instance": "df6613ff-4463-4c98-b26d-1df5a9f3ba14",
+            "key": "confirmed:1792806945056",
+            "checks": [
+              "confirmation"
+            ]
+          },
+          {
+            "type": "SCORE_CALCULATED",
+            "at": "2026-10-24T01:55:45.063Z",
+            "instance": "df6613ff-4463-4c98-b26d-1df5a9f3ba14",
+            "key": "score:315aea6447d61d44e3a10ca791c1d36c61b52da06c08bebe0ad4e758db47447e"
+          },
+          {
+            "type": "STRATEGY_VIABILITY_APPROVED",
+            "at": "2026-10-24T01:55:45.639Z",
+            "instance": "df6613ff-4463-4c98-b26d-1df5a9f3ba14",
+            "key": "df6613ff-4463-4c98-b26d-1df5a9f3ba14:viability:approved",
+            "checks": [
+              "strategyViability"
+            ]
+          },
+          {
+            "type": "EVALUATION_STARTED",
+            "at": "2026-10-24T01:55:45.640Z",
+            "instance": "df6613ff-4463-4c98-b26d-1df5a9f3ba14",
+            "key": "df6613ff-4463-4c98-b26d-1df5a9f3ba14:evaluation:1"
+          },
+          {
+            "type": "OPPORTUNITY_REJECTED",
+            "at": "2026-10-24T01:55:45.647Z",
+            "instance": "df6613ff-4463-4c98-b26d-1df5a9f3ba14",
+            "key": "terminal:df6613ff-4463-4c98-b26d-1df5a9f3ba14:ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL"
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "symbol": "USUSDT",
+      "strategy": "TREND_PULLBACK",
+      "direction": "SHORT",
+      "mode": "PAPER",
+      "settlementAsset": "USDT",
+      "status": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+      "regime": "TREND_DOWN",
+      "regimeConfidence": 83,
+      "score": "66.720",
+      "entryReference": "0.005483000000",
+      "stopPrice": "0.005524260632",
+      "targetPrice": "0.005477000000",
+      "expectedRR": "0.14541706",
+      "detectedAt": "2026-10-24T01:56:42Z",
+      "finalizedAt": "2026-10-24T01:56:43Z",
+      "features": {
+        "regimeEvidence": {
+          "name": "TREND_DOWN",
+          "scale": "0_100_HEURISTIC",
+          "quality": 83
+        }
+      },
+      "decisionHistory": {
+        "activeInstance": "02698ed1-1d7b-47c2-84f2-42a64f0261b4",
+        "policySnapshot": {
+          "minScore": 70,
+          "minRiskReward": 1.2,
+          "strategyModel": "CAUSAL_STRATEGIES_V1",
+          "policyFingerprint": "5bee046a08585f60893d93ff05798ae527cb4f22066b9900f3d36ec1a7e886c2",
+          "strategy": {
+            "enabled": true,
+            "targetR": 2.5,
+            "exitMode": "HARD_TARGET",
+            "minScore": 70,
+            "partialAtR": 0.75,
+            "pullbackAtr": 1.1,
+            "trailingAtR": 0,
+            "trailingAtr": 2.5,
+            "breakEvenAtR": 0.75,
+            "trailingMode": "SWING",
+            "stopAtrBuffer": 0.45,
+            "timeStopHours": 36,
+            "breakEvenStopR": 0,
+            "minVolumeRatio": 0.35,
+            "setupTimeframe": "5m",
+            "partialFraction": 0.25,
+            "recoveryRsiLong": 48,
+            "timeStopEnabled": true,
+            "breakEvenEnabled": true,
+            "confirmationMode": "CURRENT_CONDITIONS",
+            "recoveryRsiShort": 52,
+            "maxHoldingMinutes": 180,
+            "remainingFraction": 0.75,
+            "strictHoldingLimit": true,
+            "breakEvenAfterPartial": true
+          }
+        },
+        "terminal": {
+          "at": "2026-10-24T01:56:42.988Z",
+          "code": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+          "reason": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+          "previousStatus": "WATCHING",
+          "rejectionEvidence": {
+            "stage": "ENTRY_ADMISSION",
+            "reason": "ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL",
+            "observedAt": "2026-10-24T01:56:42.982Z",
+            "economics": {
+              "at": 1792807002982,
+              "mode": "PAPER",
+              "direction": "SHORT",
+              "entryReference": 0.005483,
+              "stopPrice": 0.005524260632492406,
+              "targetPrice": 0.005477,
+              "plannedTarget": 0.005477,
+              "expectedEntryPrice": 0.005479497726431854,
+              "projectedFill": 0.005479497726431854,
+              "finalFill": null,
+              "partialAtR": 0.75,
+              "partialFraction": 0.25,
+              "finalTargetGrossR": 0.05579902315714009,
+              "minRiskReward": 1.2,
+              "rejectionCause": "TARGET_AT_OR_BEFORE_REQUIRED_PARTIAL",
+              "initialRiskPerUnit": 0.00004476290606055238,
+              "targetDistance": 0.0000024977264318536488,
+              "projectedPaperCost": {
+                "kind": "ENTRY",
+                "model": "ADVERSE_PROXY_V1",
+                "price": 0.005479497726431854,
+                "source": "OPPORTUNITY_SNAPSHOT",
+                "basePct": 0.02,
+                "reference": 0.005483,
+                "spreadPct": 0.018200018200020616,
+                "volatility": 0.7505127099742268,
+                "adaptivePct": 0.04387513346974948,
+                "quoteVolume": 17613263.585474,
+                "slippagePct": 0.06387513346974948,
+                "costMultiplier": 1
+              }
+            }
+          }
+        },
+        "lifecycle": [
+          {
+            "type": "OPPORTUNITY_CREATED",
+            "at": "2026-10-24T01:56:42.404Z",
+            "instance": "02698ed1-1d7b-47c2-84f2-42a64f0261b4",
+            "key": "created:02698ed1-1d7b-47c2-84f2-42a64f0261b4"
+          },
+          {
+            "type": "CONFIRMATION_STARTED",
+            "at": "2026-10-24T01:56:42.404Z",
+            "instance": "02698ed1-1d7b-47c2-84f2-42a64f0261b4",
+            "key": "started:1792807002404",
+            "checks": [
+              "regime",
+              "setup",
+              "recovery",
+              "momentum",
+              "volume",
+              "structure"
+            ]
+          },
+          {
+            "type": "CONFIRMATION_CONFIRMED",
+            "at": "2026-10-24T01:56:42.404Z",
+            "instance": "02698ed1-1d7b-47c2-84f2-42a64f0261b4",
+            "key": "confirmed:1792807002404",
+            "checks": [
+              "confirmation"
+            ]
+          },
+          {
+            "type": "SCORE_CALCULATED",
+            "at": "2026-10-24T01:56:42.409Z",
+            "instance": "02698ed1-1d7b-47c2-84f2-42a64f0261b4",
+            "key": "score:adf900a5025f5cbceaad2a8a3a7b269ddabaefce71475a3b7805e087bc693558"
+          },
+          {
+            "type": "STRATEGY_VIABILITY_APPROVED",
+            "at": "2026-10-24T01:56:42.982Z",
+            "instance": "02698ed1-1d7b-47c2-84f2-42a64f0261b4",
+            "key": "02698ed1-1d7b-47c2-84f2-42a64f0261b4:viability:approved",
+            "checks": [
+              "strategyViability"
+            ]
+          },
+          {
+            "type": "EVALUATION_STARTED",
+            "at": "2026-10-24T01:56:42.983Z",
+            "instance": "02698ed1-1d7b-47c2-84f2-42a64f0261b4",
+            "key": "02698ed1-1d7b-47c2-84f2-42a64f0261b4:evaluation:1"
+          },
+          {
+            "type": "OPPORTUNITY_REJECTED",
+            "at": "2026-10-24T01:56:42.988Z",
+            "instance": "02698ed1-1d7b-47c2-84f2-42a64f0261b4",
+            "key": "terminal:02698ed1-1d7b-47c2-84f2-42a64f0261b4:ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL"
+          }
+        ]
+      }
+    }
+  ]
+}
