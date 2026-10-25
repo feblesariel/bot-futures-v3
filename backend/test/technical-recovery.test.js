@@ -49,6 +49,32 @@ function fixture(mode = 'PAPER', locked = true) {
   return { engine, bot, risk, financial, flags, records, positions, managed, outage };
 }
 
+for(const mode of ['PAPER','LIVE'])test(mode+': exhausted public ECONNABORTED recovers only after a new scan and safe gates, without START or duplicate transitions',async()=>{
+ const f=fixture(mode,false),error=Object.assign(Error('public HTTP timeout'),{code:'ECONNABORTED'});
+ await f.engine.fail(error,'SCANNER');
+ assert.equal(f.bot.state,'DEGRADED');assert.equal(f.engine.degradation.reason,'PUBLIC_REST_UNAVAILABLE');
+ assert.equal(f.engine.degradation.autoRecoverable,true);
+ f.engine.lastScan=new Date(Date.now()-60000);
+ await f.engine.recoverDegraded();assert.equal(f.bot.state,'DEGRADED','old fresh streams do not prove REST recovery');
+ f.engine.lastScan=new Date(Date.now()+1);f.flags.stale.add(symbols[0]);
+ await f.engine.recoverDegraded();assert.equal(f.bot.state,'DEGRADED');
+ f.flags.stale.clear();f.engine.liveRecoveryBlocker=()=>null;
+ await Promise.all([f.engine.recoverDegraded(),f.engine.recoverDegraded()]);
+ await f.engine.recoverDegraded();
+ assert.equal(f.bot.state,'RUNNING');
+ assert.equal(f.records.filter(([t,,,m])=>t==='ENGINE_STATE_CHANGED'&&m.reason==='AUTO_RECOVERY').length,1);
+ assert.equal(f.engine.execution.lock,false);
+});
+
+test('manual STOP during an exhausted public timeout forbids automatic resumption',async()=>{
+ const f=fixture('PAPER',false);
+ await f.engine.fail(Object.assign(Error('timeout'),{code:'ECONNABORTED'}),'SCANNER');
+ await f.engine.setState('STOPPED','manual STOP');
+ f.engine.lastScan=new Date(Date.now()+1);await f.engine.recoverDegraded();
+ assert.equal(f.bot.state,'STOPPED');assert.equal(f.engine.degradation,null);
+ assert.equal(f.records.some(([t,,,m])=>t==='ENGINE_STATE_CHANGED'&&m.reason==='AUTO_RECOVERY'),false);
+});
+
 for (const mode of ['PAPER', 'LIVE']) for (const locked of [false, true])
   test(mode + ': WS recovery resolves infrastructure independently of financial entry permission: locked=' + locked, async () => {
     const f = fixture(mode, locked), before = JSON.stringify({ risk: f.risk, financial: f.financial });

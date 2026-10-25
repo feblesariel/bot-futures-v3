@@ -455,11 +455,11 @@ class AutonomousEngine {
     const requestedAutoRecovery = canAutoRecover(bot.mode, metadata.reason, metadata.component, metadata.autoRecoverable) &&
       (bot.mode !== 'LIVE' || !metadata.code ||
         (metadata.reason === 'RECONCILIATION_FAILED' && metadata.component === 'LIVE_RECONCILIATION' &&
-          ['BINANCE_RATE_LIMIT','BINANCE_READ_ERROR','ETIMEDOUT','ECONNRESET','EAI_AGAIN','ECONNREFUSED',
+          ['BINANCE_RATE_LIMIT','BINANCE_READ_ERROR','ETIMEDOUT','ECONNABORTED','ECONNRESET','EAI_AGAIN','ECONNREFUSED',
             'ENOTFOUND','ENETUNREACH','-1000','-1001','-1007','-1008','LIVE_ORPHAN_PROTECTION_PENDING'].includes(String(metadata.code))) ||
         (metadata.reason === 'TRANSIENT_DATABASE_ERROR' && ['ER_LOCK_DEADLOCK','ER_LOCK_WAIT_TIMEOUT','1213','1205'].includes(String(metadata.code))) ||
         (['PUBLIC_REST_UNAVAILABLE','TRANSIENT_CONNECTIVITY_ERROR'].includes(metadata.reason) &&
-          ['ECONNRESET','ETIMEDOUT','ENOTFOUND','EAI_AGAIN','ENETUNREACH','ECONNREFUSED','BINANCE_RATE_LIMIT','BINANCE_PUBLIC_ERROR'].includes(String(metadata.code))) ||
+          ['ECONNRESET','ETIMEDOUT','ECONNABORTED','ENOTFOUND','EAI_AGAIN','ENETUNREACH','ECONNREFUSED','BINANCE_RATE_LIMIT','BINANCE_PUBLIC_ERROR'].includes(String(metadata.code))) ||
         (metadata.reason === 'BINANCE_TRANSIENT_REJECTION' && metadata.component === 'EXECUTION' &&
           metadata.code === 'BINANCE_ORDER_REJECTED' && metadata.positionIds?.length > 0) ||
         (metadata.reason === 'EXECUTION_STATE_UNKNOWN' && ['ORDER_UNCERTAIN','EXECUTION_STATE_UNKNOWN'].includes(metadata.code) && metadata.positionIds?.length > 0));
@@ -3801,7 +3801,7 @@ class AutonomousEngine {
     if (String(error.code || '').startsWith('REJECTED_')) return;
     const code = String(error.code || error.original?.code || error.parent?.code || 'UNKNOWN');
     const databaseTransient = ['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT', '1213', '1205'].includes(code) || /Deadlock found when trying to get lock/i.test(error.message);
-    const networkTransient = ['ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'ECONNREFUSED', 'BINANCE_RATE_LIMIT', 'BINANCE_PUBLIC_ERROR'].includes(code);
+    const networkTransient = ['ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'ECONNREFUSED', 'BINANCE_RATE_LIMIT', 'BINANCE_PUBLIC_ERROR'].includes(code);
     const valuationPending = code === 'COMMISSION_VALUATION_PENDING',fillUnknown=code==='BINANCE_FILL_UNKNOWN';
     const accountingUnsafe=['LIVE_ACCOUNTING_INVALID','COMMISSION_ASSET_UNKNOWN','ACCOUNTING_RESERVE_UNAVAILABLE','ACCOUNTING_RISK_UNSAFE'].includes(code);
     const executionUnknown=['EXECUTION_STATE_UNKNOWN','ORDER_UNCERTAIN'].includes(code);

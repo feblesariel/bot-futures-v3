@@ -183,6 +183,18 @@ cambios en objetos de Score/economía no reinterpretan el motivo histórico.
 
 ## 7. PAPER, LIVE y recuperación
 
+Las lecturas REST reintentan como máximo tres veces los timeouts `ETIMEDOUT`
+y `ECONNABORTED` de Axios, con esperas de 400/800 ms y límite de 12 s por intento.
+Un fallo público del scanner se clasifica `PUBLIC_REST_UNAVAILABLE`, bloquea
+entradas tras agotar intentos y exige un escaneo exitoso posterior al incidente.
+La recuperación automática conserva la autorización de la sesión y verifica
+ownership, persistencia, cobertura, configuración, contabilidad y protecciones;
+LIVE además exige conciliación y preflight vigentes. Risk mantiene sus bloqueos.
+Un STOP explícito, reinicio del proceso o incidente que exige intervención no
+autoriza RUNNING automáticamente. Los errores públicos no acreditan un problema
+de permisos privados. La causa sanitizada conserva método, intentos y estado HTTP
+sin credenciales ni URL firmada. Esta política no reintenta órdenes a ciegas.
+
 PAPER simula ejecución/contabilidad; LIVE usa estado, fills y costos reales y
 protecciones adicionales de Binance. Las mismas reglas no aseguran el mismo
 resultado. Deshabilitar entradas LIVE no deshabilita defensa propia autorizada.

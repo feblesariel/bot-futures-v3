@@ -12,6 +12,41 @@ function connect(b,origin){
  return b;
 }
 const make=origin=>connect(new Binance({binance:async()=>keys},{add:async()=>{}}),origin);
+test('Axios HTTP timeout is retried as a bounded public GET and retains safe failure evidence',async()=>{
+ let calls=0;
+ await server((_req,res)=>{calls++;if(calls===3)reply(res,200,{symbols:[]});},async origin=>{
+  const b=make(origin);b.readWait=async()=>{};
+  const send=b.httpRequest;b.httpRequest=options=>send({...options,timeout:30});
+  assert.deepEqual((await b.read('futuresExchangeInfo',{},true)).symbols,[]);
+  assert.equal(calls,3);
+ });
+ const b=make('http://127.0.0.1:1');let attempts=0;b.readWait=async()=>{};
+ b.httpRequest=async()=>{attempts++;throw Object.assign(Error('timeout; secret request config'),{code:'ECONNABORTED',config:keys});};
+ await assert.rejects(b.read('futuresExchangeInfo',{},true),error=>{
+  assert.equal(error.code,'ECONNABORTED');assert.equal(attempts,3);
+  assert.doesNotMatch(error.message,/credenciales|permisos/);
+  const safe=service('runtime-safety').safeException(error);
+  assert.match(safe.cause.message,/futuresExchangeInfo/);
+  assert.match(safe.cause.message,/ECONNABORTED/);
+  assert.doesNotMatch(JSON.stringify(safe),/OFFLINE_ONLY|secret request config/);
+  return true;
+ });
+});
+test('publicRest retries ECONNABORTED at most three times, while bans and private permission errors stay distinct',async t=>{
+ const original=axios.get;t.after(()=>{axios.get=original;});
+ const b=make('http://127.0.0.1:1');b.readWait=async()=>{};let calls=0;
+ axios.get=async()=>{calls++;if(calls<3)throw Object.assign(Error('timeout'),{code:'ECONNABORTED'});return {data:[]};};
+ assert.deepEqual(await b.publicRest('/fapi/v1/ticker/24hr'),[]);assert.equal(calls,3);
+ calls=0;axios.get=async()=>{calls++;throw Object.assign(Error('timeout'),{code:'ECONNABORTED'});};
+ await assert.rejects(b.publicRest('/fapi/v1/ticker/24hr'),{code:'BINANCE_PUBLIC_ERROR'});assert.equal(calls,3);
+ for(const status of [429,418]){
+  const limited=make('http://127.0.0.1:1');let requests=0;
+  axios.get=async()=>{requests++;throw {response:{status,headers:{'retry-after':'120'}}};};
+  await assert.rejects(limited.publicRest('/fapi/v1/ticker/24hr'),{code:'BINANCE_RATE_LIMIT'});assert.equal(requests,1);
+ }
+ b.httpRequest=async()=>({status:401,headers:{},data:'{"code":-2015,"msg":"denied"}'});
+ await assert.rejects(b.account(),e=>e.code==='-2015'&&/credenciales o permisos/.test(e.message));
+});
 for(const status of [429,418])test('actual JSON HTTP '+status+' retains Retry-After and blocks remote actions, unlike the SDK error surface',async()=>{
  let calls=0;await server((_req,res)=>{calls++;reply(res,status,{code:-1003,msg:'Too many requests'},120);},async origin=>{
   const sdk=require('binance-api-node').default({...keys,httpFutures:origin,getTime:()=>1792830000000});
