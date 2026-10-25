@@ -183,6 +183,17 @@ cambios en objetos de Score/economía no reinterpretan el motivo histórico.
 
 ## 7. PAPER, LIVE y recuperación
 
+STOP → guardar perfil → PLAY conserva la validación de revisión, contrato y Risk.
+STOP bloquea entradas de inmediato y conserva la transición hasta que terminen
+los trabajos previos; el scanner cancela su publicación pendiente antes de que
+SAVE/PLAY puedan reutilizar el contexto anterior. Las posiciones siguen gestionadas.
+La reconstrucción REST puede cargar primero 15m/1h/4h: los callbacks de mercado
+y las consultas de indicadores esperan el historial 5m antes de consumirlo.
+Ese contexto parcial no acredita frescura ni autoriza entradas. Un fallo esperado
+o capturado durante START se informa sin cerrar HTTP y conserva el estado seguro;
+las excepciones globales inesperadas mantienen su cierre seguro y stack durable
+en `backend/logs/process-incidents.jsonl`.
+
 Las lecturas REST reintentan como máximo tres veces los timeouts `ETIMEDOUT`
 y `ECONNABORTED` de Axios, con esperas de 400/800 ms y límite de 12 s por intento.
 Un fallo público del scanner se clasifica `PUBLIC_REST_UNAVAILABLE`, bloquea

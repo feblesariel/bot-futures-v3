@@ -1419,6 +1419,10 @@ class AutonomousEngine {
         "STOPPED",
         "Entradas detenidas; posiciones siguen gestionadas.",
       );
+      // STOP closes admission immediately, but must retain transition ownership
+      // until old discovery/start jobs settle. Otherwise SAVE/PLAY can inherit
+      // a scan hydrated under the previous configuration or reopen old streams.
+      await Promise.allSettled([this.scanPromise,this.decidePromise,this.marketSubscriptionSync,this.startPromise]);
       const paper = await db.Position.findAll({
         where: { mode: bot.mode, settlementAsset: bot.settlementAsset, managedByBot: true, status: "OPEN_PROTECTED" },
       }),
@@ -1449,6 +1453,7 @@ class AutonomousEngine {
     this.cycleId = randomUUID();
     const top = await this.universe.refresh(policy),
       ranked = [];
+    if(this.stopping||this.shuttingDown)return {canceled:true,reason:'ENGINE_STOPPING'};
     // One active-episode read per scan, not one full JSON read per symbol/tick.
     const episodeContext=await this.measurementContext(bot);
     this.activeEpisodeCache={key:[bot.mode,bot.settlementAsset,bot.paperGeneration].join(':'),rows:Object.hasOwn(db,'Opportunity')?await db.Opportunity.findAll({where:{...require('./measurement').measurementWhere(episodeContext,'Opportunity'),status:[...opportunityLifecycle.ACTIVE_OPPORTUNITY_STATUSES]}}):[]};
@@ -1458,10 +1463,12 @@ class AutonomousEngine {
       { length: Math.min(4, top.length) },
       async () => {
         while (index < top.length) {
+          if(this.stopping||this.shuttingDown)return;
           const item = top[index++];
           let featuresReady=false;
           try {
             await this.market.hydrate(item.symbol, undefined, { reuse: true });
+            if(this.stopping||this.shuttingDown)return;
             const features = this.market.features(item.symbol);
             if (!features){const failure=this.market.featureErrors?.get(item.symbol);throw Object.assign(Error(failure?.message||'Timeframes incompletos o stale.'),{code:failure?.code||'MARKET_FEATURES_UNAVAILABLE'});}
             featuresReady=true;
@@ -1535,6 +1542,7 @@ class AutonomousEngine {
     const completed = await Promise.allSettled(workers);
     const failed = completed.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
+    if(this.stopping||this.shuttingDown)return {canceled:true,reason:'ENGINE_STOPPING'};
     const residence = n(policy.watchMinResidenceMinutes) * 60000,
       chosen = require('./scanner-scope').select(ranked, this.scanner, this.watchResidence, policy),
       now = Date.now(),

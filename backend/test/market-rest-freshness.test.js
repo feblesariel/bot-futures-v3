@@ -8,6 +8,24 @@ function bars(tf,now=at,count=120){
 }
 function marketWith(read){const m=new Market({candles:read});m.now=()=>at;m.fresh=()=>false;return m;}
 function seed(m,tf){const rows=rest.validate(bars(tf),tf,at,60);m.books.set(symbol,{[tf]:rows});m.frameUpdated.set(symbol,{[tf]:at-1000});return rows;}
+test('a WS candle during partial context hydration waits for 5m history without claiming freshness',async()=>{
+ const now=Date.now(),ticks=[],m=new Market({candles:async args=>bars(args.interval,now)},(...args)=>ticks.push(args));m.now=()=>now;
+ await m.hydrateFrames(symbol,['15m','1h','4h']);
+ const candle={...bars('5m',now).at(-1),eventTime:now};
+ assert.doesNotThrow(()=>m.update(symbol,candle));
+ assert.equal(m.books.get(symbol)['5m'],undefined);
+ assert.equal(m.last.has(symbol),false);assert.equal(m.eventTimes.has(symbol),false);
+ assert.equal(m.features(symbol),null);
+ await m.hydrateFrames(symbol,['5m']);
+ assert.ok(m.books.get(symbol)['5m'].length>=60);
+ m.update(symbol,candle);
+ assert.equal(m.books.get(symbol)['5m'].at(-1).openTime,candle.openTime);
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(ticks.length,1);
+});
+test('features with an observation defer until partial books have a 5m array',async()=>{
+ const m=marketWith(async args=>bars(args.interval));await m.hydrateFrames(symbol,['15m']);
+ assert.equal(m.features(symbol,{...bars('5m').at(-1),observedAt:at}),null);
+});
 for(const tf of Object.keys(durations)){
  test(tf+': current REST content accepted; forming bars are used only by 5m/15m',async()=>{
   const m=marketWith(async()=>bars(tf));await m.hydrateFrames(symbol,[tf]);

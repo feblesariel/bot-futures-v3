@@ -8,7 +8,7 @@ const groups={
  'alpha-engine':['risk','risk-profile-transition','exits'],
  'engine-recovery':['market-selective-recovery','engine-recovery','decision-persistence-incident','live-operational-recovery','process-crash','resilience-chaos','resilience-crash'],
 };
-const files=['binance-http-safety','live-safety-matrix','pullback-price-persistence','shared-policy-persistence','entry-consistency','watch-admission','pullback-recovery','unified-admission','stable-paper-flow','depth-sizing','automatic-margin','quantization',
+const files=['market-restart','market-rest-freshness','binance-http-safety','live-safety-matrix','pullback-price-persistence','shared-policy-persistence','entry-consistency','watch-admission','pullback-recovery','unified-admission','stable-paper-flow','depth-sizing','automatic-margin','quantization',
  'entry-window','parity','stage2-regressions','intraday-management','intraday-net-outcome','structural-objectives','pullback-eligibility'];
 const env={...process.env,DOTENV_CONFIG_PATH:path.join(__dirname,'NO_ACTIVE_ENV'),DB_HOST:'127.0.0.1',DB_PORT:'1',DB_NAME:'ISOLATED_ONLY',DB_USER:'offline',DB_PASSWORD:'offline',
  APP_MASTER_KEY:'0'.repeat(64),SESSION_SECRET:'offline-only',LIVE_AUTONOMOUS_ENABLED:'false',TRADING_V3_SHADOW_FLOW:'0'};
