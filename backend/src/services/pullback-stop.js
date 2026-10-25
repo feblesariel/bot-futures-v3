@@ -3,6 +3,10 @@ const MODEL='CONFIRMED_RETEST_PIVOT_V1';
 // Canonical storage authority, not a tolerance band around a structural level.
 // Tick quantization remains an explicit second permitted representation.
 const canonical=value=>require('./binance').quantize(value,'1e-12','round');
+// A stored JSON operand and its recomputed product can differ by one ULP.
+// This bound applies ONLY to the derived minimum buffer, never to stop/pivot
+// identity. It scales with the operands, without an absolute price tolerance.
+const meetsComputedMinimum=(value,minimum)=>value>=minimum||minimum-value<=2*Number.EPSILON*Math.max(Math.abs(value),Math.abs(minimum));
 // A real, reclaimed HL/LH may invalidate the corrective continuation earlier
 // than the original extreme. Keep the ATR buffer and current noise clearance;
 // never solve a stop backwards from a desired R or financial acceptance.
@@ -26,7 +30,7 @@ function valid(op,c){
  const proof=e.recoveryProof,q=e.direction==='LONG'?1:-1;
  if(r.model!==MODEL||!proof?.retest||!['LONG','SHORT'].includes(e.direction)||![r.anchor,r.anchorAt,r.knownAt,r.buffer,r.atr,r.spread,r.tick].every(Number.isFinite)||
   !(r.atr>0&&r.spread>=0&&r.tick>=0&&r.anchor===proof.retest.price&&r.anchorAt===proof.retest.at&&proof.reclaimedAt<=r.knownAt&&r.knownAt<=e.knownAt&&
-  r.buffer>=Math.max(c.stopAtrBuffer*r.atr,2*r.tick,r.spread)&&q*(r.anchor-e.extreme)>0))return false;
+  meetsComputedMinimum(r.buffer,Math.max(c.stopAtrBuffer*r.atr,2*r.tick,r.spread))&&q*(r.anchor-e.extreme)>0))return false;
  const raw=r.anchor-q*r.buffer,tick=conditions.tickOf({filters:op.featuresSnapshot?.exchangeFilters})||r.tick;
  try{
   const rounded=tick>0?Number(require('./binance').quantize(raw,String(tick),'round')):raw;

@@ -2,7 +2,8 @@
 // are excluded: they do not change strategy, sizing or execution decisions.
 module.exports = Object.freeze({
   operatingStrategyContract: 'CAUSAL_STRATEGIES_V1',
-  entryPlanConstruction: 'UNIFIED_CAUSAL_FROZEN_STRUCTURAL_TARGET_NET_RATIO_V2',
+  entryPlanConstruction: 'UNIFIED_CAUSAL_FROZEN_STRUCTURAL_TARGET_NET_RATIO_V3',
+  pullbackEligibility: 'OBSERVE_UNFINANCEABLE_CORRECTION_UNTIL_CAUSAL_PIVOT_V1',
   structuralObjectiveModel: 'OBSERVED_CORRECTION_CLOSED_RANGE_MEASURED_BREAK',
   entryRecoveryCoherence: 'FROZEN_EVIDENCE_CURRENT_CONDITIONS_TTL',
   strategyParity: require('./shared-strategy-parameters').version,
@@ -22,7 +23,7 @@ module.exports = Object.freeze({
   localScalpingEconomics: 'NET_GAIN_LOSS_POLICY_FLOOR',
   localScalpingLifecycle: 'FROZEN_THESIS_TRANSIENT_ADMISSION_V2',
   localScalpingCertificate: 'CURRENT_OBSERVED_5M_CONDITIONS',
-  localScalpingEarlyEconomics: 'NO_ADDITIONAL_ECONOMIC_GATE',
+  localScalpingEarlyEconomics: 'PULLBACK_FINANCEABLE_EPISODES_OTHER_STRATEGIES_FINAL_GATES',
   localAdmissionRetryMs: 3000,
   localTrailingMinIntervalMs: 15000,
   localTrailingMinImprovementAtr: .10,

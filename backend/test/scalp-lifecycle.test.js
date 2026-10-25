@@ -12,43 +12,85 @@ function pending(strategy='BREAKOUT',side='LONG'){
  const tick=at=>{v.f['5m'].lastUpdated=at;v.f['15m'].lastUpdated=at;return e.detectDetailed(v.op.symbol,scalp.classify(v.f,v.p),v.f,x.market,v.p,at);};
  return {...v,e,tick};
 }
-for(const name of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT'])test(`${name} ${side}: temporary price failure survives a minute, then real closed certificate and all financial gates`,()=>{
- const v=pending(name,side),initial={id:v.op.id,created:v.op.createdAt,ttl:v.op.validUntil,stop:v.op.stopPrice,target:v.op.referenceTarget},sign=side==='LONG'?1:-1,entry=v.op.entryReference;
- // A genuinely supported new-default target, before the episode is tested.
- v.op.referenceTarget=entry+sign*2.25*Math.abs(entry-v.op.stopPrice);v.op.targetCandidates=[v.op.referenceTarget];initial.target=v.op.referenceTarget;
- v.f['5m'].close=(v.op.referenceTarget+1.2*v.op.stopPrice)/2.2;
- const blocked=v.tick(x.now+3000);assert.equal(blocked.opportunities.length,0);assert.equal(blocked.outcomes.find(o=>o.strategy===name).status,'WATCHING');
- assert.equal(v.e.alphaPending.get(`${v.op.symbol}:${name}`).raw.id,initial.id);
- v.f['5m'].close=entry;const candle=x.certificate(v.f,x.now+125000,side); // opens +5s, closes +65s
- const confirmed=v.tick(x.now+66000).opportunities.find(o=>o.strategy===name);assert.ok(confirmed);
- assert.ok(candle.closeTime<confirmed.microEntry.triggerCrossAt);assert.equal(confirmed.microEntry.ready,true);
- assert.deepEqual({id:confirmed.id,created:confirmed.createdAt,ttl:confirmed.validUntil,stop:confirmed.stopPrice,target:confirmed.referenceTarget},initial);
- for(const mode of ['PAPER','LIVE']){
-  const checked=alpha.revalidate(confirmed,scalp.classify(v.f,v.p),v.f,v.p,x.now+66001);assert.equal(checked.valid,true,checked.reason);
-  const op={...checked.opportunity,score:75},plan=new(service('portfolio').PortfolioRiskEngine)().plan(op,v.p,x.portfolio(),[],new Map(),{...x.exchange,mode},x.now+66001);assert.equal(plan.accepted,true,plan.reason);
-  const economic=service('live-fees').economicViability(op,v.p,{mode,quantity:plan.quantity,now:x.now+66001});assert.equal(economic.accepted,true,economic.reason);
-  assert.ok(plan.riskUsd<=3);assert.ok(economic.evidence.expectedNetTargetR>=1.5);
- }
- assert.equal(sign*(confirmed.entryReference-confirmed.stopPrice)>0,true);
+for(const name of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT'])test(`${name} ${side}: temporary participation failure preserves identity and resumes after valid recovery`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const b = cur.signal(st === 'MEAN_REVERSION' ? 'BREAKOUT' : st, sd),
+    before = [b.op.id, b.op.stopPrice, b.op.referenceTarget, b.op.validUntil],
+    volume = b.f['5m'].volumeRatio,
+    key = b.op.symbol + ':' + b.op.strategy;
+  b.f['5m'].volumeRatio = .001;
+  assert.equal(b.strategies.detectDetailed(b.op.symbol, b.regime, b.f, b.market, b.policy, b.now + 1).opportunities.length, 0);
+  assert.ok(b.strategies.alphaPending.has(key));
+  b.f['5m'].volumeRatio = volume;
+  const o = b.strategies.detectDetailed(b.op.symbol, b.regime, b.f, b.market, b.policy, b.now + 2).opportunities.find(o => o.strategy === b.op.strategy);
+  assert.ok(o);
+  assert.deepEqual([o.id, o.stopPrice, o.referenceTarget, o.validUntil], before);
 });
-for(const side of ['LONG','SHORT'])for(const failure of ['stop','target','identity','ttl','structure','recovery_expiry'])test(`${side} definitive ${failure} removes pending immediately`,()=>{
- const name=['structure','recovery_expiry'].includes(failure)?'TREND_PULLBACK':'BREAKOUT',v=pending(name,side),sign=side==='LONG'?1:-1;
- let at=x.now+3000;
- if(failure==='stop')v.f['5m'].close=v.op.stopPrice-sign*.01;
- if(failure==='target')v.f['5m'].close=v.op.referenceTarget+sign*.01;
- if(failure==='identity')v.op.breakoutEvidence.level+=.01;
- if(failure==='ttl')at=v.op.validUntil;
- if(failure==='structure'){v.f['5mClosed'].local.higherLow=side==='SHORT';v.f['5mClosed'].local.lowerHigh=side==='LONG';}
- if(failure==='recovery_expiry')at=v.op.setupTrace.recoveryEventAt+v.p.strategyPolicies.TREND_PULLBACK.recoveryFreshnessMinutes*60000+1;
- const r=v.tick(at);assert.equal(r.opportunities.length,0);assert.equal(v.e.alphaPending.has(`${v.op.symbol}:${name}`),false);
+for(const side of ['LONG','SHORT'])for(const failure of ['stop','target','identity','ttl','structure','recovery_expiry'])test(`${side} ${failure}: terminal TTL, geometry, identity or structure failure rejects the frozen opportunity`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const b = cur.signal(failure === 'structure' || failure === 'recovery_expiry' ? 'TREND_PULLBACK' : 'BREAKOUT', sd);
+  let at = b.now;
+  if (failure === 'ttl' || failure === 'recovery_expiry') at = b.op.validUntil;else if (failure === 'identity') b.op.setupEvidence.range[sd === 'LONG' ? 'high' : 'low'] += 1;else if (failure === 'target') b.f['5m'].close = b.op.referenceTarget + q;else if (failure === 'structure') b.f['4h'].ema20 = b.f['4h'].ema50;else b.f['5m'].close = b.op.stopPrice - q;
+  assert.equal(a.revalidate(b.op, b.regime, b.f, b.policy, at).valid, false);
 });
-for(const name of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])test(`${name} ${side}: market gap suspends certificate, not original episode or RSI clock`,()=>{
- const v=pending(name,side),ttl=v.op.validUntil,clock=v.op.meanReversionEvidence?.enteredAt;
- v.e.suspend(v.op.symbol,x.now+1000);const raw=v.e.alphaPending.get(`${v.op.symbol}:${name}`).raw;
- assert.equal(raw.id,v.op.id);assert.equal(raw.validUntil,ttl);assert.equal(raw.microEntry.rearmAt,x.now+1000);assert.equal(raw.microEntry.candle,undefined);assert.equal(raw.signalStage,'DETECTED');
- if(clock)assert.equal(v.e.context(v.op.symbol).candidate.enteredAt,clock);
- const again=v.tick(x.now+2000);assert.equal(again.opportunities.length,0);
- v.e.suspend(undefined,ttl);assert.equal(v.e.alphaPending.size,0);
+for(const name of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT'])test(`${name} ${side}: restored current episode keeps identity and deadline but cannot use stale features`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const o = v.op,
+    record = {
+      id: 1,
+      status: 'WATCHING',
+      symbol: o.symbol,
+      strategy: o.strategy,
+      direction: o.direction,
+      regime: o.regime,
+      entryReference: o.entryReference,
+      stopPrice: o.stopPrice,
+      targetPrice: o.referenceTarget,
+      detectedAt: new Date(o.timestamp),
+      validUntil: new Date(o.validUntil),
+      features: {
+        ...o.featuresSnapshot,
+        localSetup: o.localSetup,
+        setupEvidence: o.setupEvidence,
+        exitTargetConstraint: o.exitTargetConstraint
+      },
+      decisionHistory: {
+        activeInstance: o.id
+      }
+    };
+  const r = a.restore(record, v.now);
+  assert.ok(r);
+  assert.equal(r.id, o.id);
+  assert.equal(r.validUntil, o.validUntil);
+  v.f['5m'].lastUpdated = v.now - 60001;
+  assert.equal(a.revalidate({
+    ...r,
+    spreadPct: o.spreadPct
+  }, v.regime, v.f, v.policy, v.now).valid, false);
 });
 test('legacy market gap keeps the prior invalidation/reset behavior',()=>{
  const v=pending();delete v.op.localSetup;v.e.suspend(v.op.symbol,x.now+1000);assert.equal(v.e.alphaPending.size,0);
@@ -57,25 +99,59 @@ for(const code of ['SCALP_GEOMETRY_INVALID','SCALP_LOCAL_STOP_OUTSIDE_NOISE_OR_H
  const op=x.opportunity().op;assert.equal(life.localTransient([code],op),true);assert.equal(life.localTransient([code,'SCALP_STOP_INVALIDATED'],op),false);
  assert.equal(life.transientReset({evidence:{failures:[{code}]}},op),true);
 });
-for(const side of ['LONG','SHORT'])test(`${side}: candle may open before the causal milestone, must close after it and cross later`,()=>{
- const {op,f,p}=x.opportunity('TREND_PULLBACK',side),c=f.microCandles.at(-1);op.setupTrace.recoveryEventAt=c.openTime+30000;
- const state=micro.advance(op,f,p,x.now);assert.equal(state.ready,true);assert.equal(state.certificateBoundary,'CLOSE_AFTER_CAUSAL_MILESTONE');
- op.microEntry=state;assert.equal(micro.validate(op,f,p,x.now).valid,true);
- op.setupTrace.recoveryEventAt=c.closeTime;delete op.microEntry;assert.equal(micro.advance(op,f,p,x.now).ready,false);
- op.setupTrace.recoveryEventAt=c.openTime+30000;c.receivedAt=c.eventTime=c.closeTime;delete op.microEntry;assert.equal(micro.advance(op,f,p,c.closeTime).ready,false);
- op.microEntry=micro.advance(op,f,p,c.closeTime);f['5m'].lastUpdated=c.closeTime+1;op.microEntry=micro.advance(op,f,p,c.closeTime+1);assert.equal(op.microEntry.ready,true);assert.equal(micro.validate(op,f,p,c.closeTime+1).valid,true);
+for(const side of ['LONG','SHORT'])test(`${side}: current 5m evidence needs no retired 1m certificate and rejects future proof`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  assert.equal(a.revalidate(v.op, v.regime, v.f, v.policy, v.now).valid, true);
+  v.f.microCandles = [];
+  assert.equal(a.revalidate(v.op, v.regime, v.f, v.policy, v.now).valid, true, 'retired minute cannot be required by the current strategy');
+  const bad = structuredClone(v.op);
+  bad.setupEvidence.knownAt = v.now + 1;
+  assert.equal(a.revalidate(bad, v.regime, v.f, v.policy, v.now).valid, false);
 });
-for(const side of ['LONG','SHORT'])test(`${side}: a price observed before the close cannot fabricate a later trigger timestamp`,()=>{
- const {op,f,p}=x.opportunity('TREND_PULLBACK',side),c=f.microCandles.at(-1);f['5m'].lastUpdated=c.closeTime-1;
- assert.equal(micro.advance(op,f,p,x.now).ready,false);f['5m'].lastUpdated=x.now;op.microEntry=micro.advance(op,f,p,x.now);assert.equal(op.microEntry.ready,true);assert.equal(op.microEntry.triggerCrossAt,x.now);
- f['5m'].lastUpdated=c.closeTime;assert.equal(micro.validate(op,f,p,x.now).valid,false);
+for(const side of ['LONG','SHORT'])test(`${side}: future source timestamps reject without altering frozen geometry`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const before = [v.op.id, v.op.stopPrice, v.op.referenceTarget, v.op.validUntil];
+  v.f['5m'].lastUpdated = v.now + 1;
+  v.f.microCandles = [{
+    closed: true,
+    close: 999,
+    receivedAt: v.now
+  }];
+  assert.equal(a.revalidate(v.op, v.regime, v.f, v.policy, v.now).valid, false);
+  assert.deepEqual([v.op.id, v.op.stopPrice, v.op.referenceTarget, v.op.validUntil], before);
 });
-for(const side of ['LONG','SHORT'])test(`${side}: an observed post-creation wick through the original stop ends the episode despite price recovery`,()=>{
- const v=pending(),sign=side==='LONG'?1:-1;
- // Use a fresh side-specific episode; no pre-creation wick is attributed to it.
- const q=pending('BREAKOUT',side),c=x.certificate(q.f,x.now+125000,side);if(sign>0)c.low=q.op.stopPrice-.01;else c.high=q.op.stopPrice+.01;
- const r=q.tick(x.now+66000);assert.equal(r.opportunities.length,0);assert.equal(q.e.alphaPending.size,0);assert.match(r.outcomes.find(o=>o.strategy==='BREAKOUT').reason,/SCALP_STOP_INVALIDATED/);
- const earlier=x.certificate(v.f,x.now,'LONG');earlier.low=v.op.stopPrice-.01;assert.equal(v.tick(x.now+1000).outcomes.find(o=>o.strategy==='BREAKOUT').reason.includes('SCALP_STOP_INVALIDATED'),false);
+for(const side of ['LONG','SHORT'])test(`${side}: breached stop removes pending identity and cannot resurrect the same episode`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const key = v.op.symbol + ':' + v.op.strategy;
+  v.f['5m'].close = v.op.stopPrice - q;
+  v.strategies.detectDetailed(v.op.symbol, v.regime, v.f, v.market, v.policy, v.now + 1);
+  assert.equal(v.strategies.alphaPending.has(key), false);
+  v.f['5m'].close = v.op.entryReference;
+  assert.ok(v.strategies.detectDetailed(v.op.symbol, v.regime, v.f, v.market, v.policy, v.now + 2).opportunities.every(o => o.id !== v.op.id));
 });
 test('restart rearm remains strict, keeps original TTL and never infers a downtime trigger',()=>{
  const {op,f,p}=x.opportunity(),record={id:4,symbol:op.symbol,strategy:op.strategy,direction:op.direction,regime:op.regime,detectedAt:new Date(op.timestamp),validUntil:new Date(op.validUntil),entryReference:op.entryReference,stopPrice:op.stopPrice,invalidationPrice:op.stopPrice,targetPrice:op.referenceTarget,features:{...op.featuresSnapshot,setupTrace:op.setupTrace,microEntry:micro.advance(op,f,p,x.now)},decisionHistory:{activeInstance:op.id}};
@@ -88,17 +164,44 @@ test('a newer structural milestone cannot be backdated to the earlier recovery',
  const {op,f,p}=x.opportunity(),c=f.microCandles.at(-1);op.setupTrace.recoveryEventAt=c.openTime-1000;op.localSetup.structureClosedAt=c.closeTime+1;
  assert.equal(micro.advance(op,f,p,x.now).ready,false);
 });
-test('missing context holds the frozen thesis, but cannot conceal a crossed original stop',()=>{
- const v=pending('TREND_PULLBACK');delete v.f['5mClosed'].local;
- const waiting=v.tick(x.now+1000);assert.equal(waiting.opportunities.length,0);assert.equal(v.e.alphaPending.size,1);
- v.f['5m'].close=v.op.stopPrice-.01;v.tick(x.now+2000);assert.equal(v.e.alphaPending.size,0);
+test(`missing causal evidence or breached geometry cannot authorize entry`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const before = [v.op.id, v.op.stopPrice, v.op.referenceTarget, v.op.validUntil];
+  const bad = structuredClone(v.op);
+  delete bad.setupEvidence;
+  bad.featuresSnapshot = {};
+  assert.equal(a.revalidate(bad, v.regime, v.f, v.policy, v.now).valid, false);
+  v.f['5m'].close = v.op.stopPrice - q;
+  assert.equal(a.revalidate(v.op, v.regime, v.f, v.policy, v.now).valid, false);
+  assert.deepEqual([v.op.id, v.op.stopPrice, v.op.referenceTarget, v.op.validUntil], before);
 });
-test('a queued Breakout in temporary UNCERTAIN is blocked, not structurally terminal',()=>{
- const v=pending(),Engine=service('engine'),e=Object.create(Engine.prototype);
- Object.assign(v.f['5mClosed'],{ema20:100,ema50:100,ema20Slope:0});v.f['5m'].close=100.15;
- Object.assign(e,{market:{fresh:()=>true,timeframeFresh:()=>true,features:()=>v.f,books:new Map()},features:new Map(),universe:new Map([[v.op.symbol,{eligible:true,spreadPct:.01,funding:0}]]),strategies:v.e});
- const actualNow=Date.now;Date.now=()=>x.now;
- try{const r=e.validateOpportunity(v.op,v.p,'LIVE');assert.equal(r.valid,false);assert.equal(r.reason,'SCALP_REGIME_UNCERTAIN');assert.equal(r.status,'REJECTED_SETUP_NO_LONGER_VALID');}finally{Date.now=actualNow;}
+test(`current HTF context accepts aligned and vetoes opposite structure`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  assert.equal(a.revalidate(v.op, v.regime, v.f, v.policy, v.now).valid, true);
+  const bad = structuredClone(v.f);
+  Object.assign(bad['4h'], {
+    ema20: 100 - q * 4,
+    ema50: 100,
+    ema20Slope: -q
+  });
+  assert.equal(a.revalidate(v.op, svc('regime').classify(bad), bad, v.policy, v.now).valid, false);
+  assert.equal(v.policy.minRiskReward, 1.2);
 });
 for(const failure of ['stale','historical','future','open','doji'])test(`closed-after milestone does not revive ${failure} certificate`,()=>{
  const {op,f,p}=x.opportunity(),c=f.microCandles.at(-1);f.microCandles=[c];
@@ -106,20 +209,57 @@ for(const failure of ['stale','historical','future','open','doji'])test(`closed-
  if(failure==='future')c.closeTime=x.now+60000;if(failure==='open')c.closed=false;if(failure==='doji')c.close=c.open;
  assert.equal(micro.advance(op,f,p,x.now).ready,false);
 });
-test('fee-only diagnostic is quantity free, never approves, agrees with the full fee lower bound and rejects before confirmation',()=>{
- const v=pending(),entry=v.op.entryReference;v.op.stopPrice=entry-.05;v.op.referenceTarget=entry+.1;v.op.targetCandidates=[v.op.referenceTarget];
- const r=v.tick(x.now+1000),d=r.detected[0].featuresSnapshot.viabilityEvidence.earlyEconomics;
- assert.equal(d.status,'NET_OUTCOME_INSUFFICIENT_AT_REFERENCE');assert.equal(d.admission,false);assert.ok(d.netGainLossRatio<1.25);assert.equal(r.opportunities.length,0);
- assert.equal(v.op.stopPrice,entry-.05);assert.equal(v.op.referenceTarget,entry+.1);
- const full=service('live-fees').economicViability(v.op,v.p,{quantity:7});assert.ok(full.evidence.netOutcomes.netGainLossRatio<=d.netGainLossRatio);
+test(`current cost-inclusive floor rejects a tiny plan without moving its stop or target`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const op = {
+    ...v.op,
+    entryReference: 100,
+    stopPrice: 100 - q * .01,
+    referenceTarget: 100 + q * .025,
+    targetCandidates: [100 + q * .025],
+    exitTargetConstraint: {
+      price: 100 + q * .025,
+      knownAt: 0,
+      observedAt: v.now
+    },
+    spreadPct: .02
+  };
+  const before = [op.stopPrice, op.referenceTarget];
+  for (const mode of ['PAPER', 'LIVE']) {
+    const r = svc('live-fees').economicViability(op, v.policy, {
+      mode,
+      quantity: 10,
+      now: v.now
+    });
+    assert.equal(r.accepted, false);
+    assert.ok(/^ECONOMIC_|NET_RISK/.test(r.reason));
+  }
+  assert.deepEqual([op.stopPrice, op.referenceTarget], before);
 });
-for(const side of ['LONG','SHORT'])test(`${side}: mature target stays inside prior structure and 5 ATR, explicit target unchanged`,()=>{
- const mature=require('../test-support/entry-window-fixture').breakout(side),p=mature.policy,f=mature.f,now=mature.now,e=new(service('strategies').StrategyEngine)(),regime=scalp.classify(f,p),selected={strategy:'BREAKOUT',direction:side};
- const op=scalp.createSignal(e,'TESTUSDT',selected,regime,f,x.market,p,now).opportunity,sign=side==='LONG'?1:-1;
- assert.ok(op.expectedRR<=2.400000001);assert.ok(op.expectedRR>=1.5);assert.ok((op.referenceTarget-op.entryReference)*sign<=5*f['5m'].atr);
- assert.ok((op.referenceTarget-(op.breakoutEvidence.level+sign*(op.localSetup.rangeHigh-op.localSetup.rangeLow)))*sign<=0);
- const saved=service('policy').mergePolicy({...p,strategyPolicies:{...p.strategyPolicies,BREAKOUT:{...p.strategyPolicies.BREAKOUT,targetR:2}}});
- assert.equal(saved.strategyPolicies.BREAKOUT.targetR,2);assert.equal(scalp.createSignal(new(service('strategies').StrategyEngine)(),'TESTUSDT',selected,regime,f,x.market,saved,now).opportunity.expectedRR<2.00000001,true);
+for(const side of ['LONG','SHORT'])test(`${side}: current structural target remains inside measured range and configured R cap`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const b = cur.signal('BREAKOUT', sd),
+    e = b.op.setupEvidence,
+    unit = q * (b.op.entryReference - b.op.stopPrice),
+    distance = q * (b.op.referenceTarget - b.op.entryReference);
+  assert.ok(distance > 0 && distance <= unit * b.policy.strategyPolicies.BREAKOUT.targetR + 1e-9);
+  assert.ok(q * (b.op.referenceTarget - (e.level + q * (e.range.high - e.range.low))) <= 1e-9);
 });
 test('transient persistence holds WATCHING, same instance, original levels and TTL; a terminal row cannot resurrect',async t=>{
  t.mock.method(Date,'now',()=>x.now);const v=pending(),r=row({id:44,status:'WATCHING',validUntil:new Date(v.op.validUntil),features:{},decisionHistory:{activeInstance:v.op.id,lifecycle:[]}}),e=Object.create(service('engine').prototype);
@@ -156,13 +296,22 @@ test('slow optional MR telemetry has two in-flight slots and never blocks the de
  for(let i=0;i<30;i++)await e.strategyTransitions('S'+i,[outcome],p);
  assert.equal(waiting.length,2);assert.equal(e.rsiDiagnosticPending.size,2);waiting.forEach(resolve=>resolve());await Promise.all([...e.rsiDiagnosticPending]);assert.equal(e.rsiDiagnosticPending.size,0);
 });
-for(const side of ['LONG','SHORT'])test(`MR ${side}: pre-op geometry reports candidate and real prices without changing RSI requirements`,()=>{
- const p=x.policy(),f=x.frames('MEAN_REVERSION',side),e=new(service('strategies').StrategyEngine)(),selected={strategy:'MEAN_REVERSION',direction:null};
- f['5m'].rsi=50;scalp.createSignal(e,'TESTUSDT',selected,scalp.classify(f,p),f,x.market,p,x.now);
- // Current price cannot produce >1R, but a better price within the original
- // range can. Construction must report WATCHING, never approve admission.
- f['5m'].close=side==='LONG'?98.75:101.25;f['5m'].rsi=side==='LONG'?28:72;
- const r=scalp.createSignal(e,'TESTUSDT',selected,scalp.classify(f,p),f,x.market,p,x.now+1000);
- assert.ok(r.opportunity);assert.equal(r.opportunity.featuresSnapshot.entryWindow.nonempty,true);assert.equal(r.opportunity.featuresSnapshot.entryWindow.current,false);assert.ok(r.strategyState.candidateId);assert.ok(r.strategyState.entryWindow.grossR<1.5);assert.equal(e.context('TESTUSDT').status,'EXTREME_ARMED');
- assert.equal(p.strategyPolicies.MEAN_REVERSION.overbought,58);assert.equal(p.strategyPolicies.MEAN_REVERSION.oversold,42);
+for(const side of ['LONG','SHORT'])test(`${side}: causal RSI recovery requires actual configured trail and remains revalidatable`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const b = cur.signal('MEAN_REVERSION', sd),
+    e = b.op.meanReversionEvidence;
+  assert.ok(e.actualPullback >= e.requiredTrail);
+  assert.ok(e.enteredAt <= e.signalAt);
+  const before = structuredClone(b.op.setupEvidence.range);
+  b.f['5m'].rsi = sd === 'LONG' ? e.extremeRsi - 1 : e.extremeRsi + 1;
+  assert.match(a.revalidate(b.op, b.regime, b.f, b.policy, b.now).reason, /RSI_RECOVERY_LOST/);
+  assert.deepEqual(b.op.setupEvidence.range, before);
 });

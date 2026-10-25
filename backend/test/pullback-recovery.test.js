@@ -19,7 +19,7 @@ function fixture(side='LONG',prices=sequence){
   f['5m']={...service('features').calculate(source,{now,durationMs:duration}),lastUpdated:now};
   for(const tf of ['15m','1h','4h','5mClosed']){f[tf].observedAt=now;f[tf].lastUpdated=now;}
   change(f);result=engine.detectDetailed('TESTUSDT',regime,f,fx.market,p,now);
-  const found=result.opportunities.find(o=>o.strategy==='TREND_PULLBACK');op=found||op;
+  const found=result.opportunities.find(o=>o.strategy==='TREND_PULLBACK');op=found||result.candidates?.find(o=>o.strategy==='TREND_PULLBACK')||op;
   observations.push({at:now,price:f['5m'].close,roc5:f['5m'].roc5,rsi:f['5m'].rsi,ema20:f['5m'].ema20,op:found});return found;
  };
  for(const [i,price]of prices.entries())step(price,at-4000+i*1000);

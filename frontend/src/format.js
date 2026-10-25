@@ -277,6 +277,7 @@ const labels = {
   MAX_CORRELATED_RISK: "Riesgo correlacionado",
   AVAILABLE_CAPITAL: "Margen utilizable",
   QUANTITY_STEP: "Redondeo por escalón de cantidad",
+  MARKET_COST_CONTEXT_MISSING: "Datos de mercado incompletos",
   SHARED_STRATEGIES_ADOPTION_REQUIRED: "Configuración compartida pendiente de adopción",
   SHARED_STRATEGIES_DIVERGED: "Reglas estratégicas divergentes entre entornos",
   LEVERAGE_BRACKET: "Tramo de apalancamiento de Binance",

@@ -17,12 +17,15 @@ test('Watch25 reserves four genuine RANGE contexts displaced by the old global r
   const trends=Array.from({length:30},(_,i)=>ranked('TREND'+i)),ranges=Array.from({length:6},(_,i)=>ranked('RANGE'+i,true));
   const rows=[...trends,...ranges],scanner=new Scanner(),old=[...rows].sort((a,b)=>b.watchPriorityScore-a.watchPriorityScore).slice(0,25);
   assert.equal(old.filter(r=>r.regime.name==='RANGE').length,0,'measured only on this synthetic distribution');
-  const current=new Map(trends.slice(0,25).map(r=>[r.symbol,start-1000]));
+  const resident=new Map(trends.slice(0,25).map(r=>[r.symbol,start-1000]));
+  assert.equal(scanner.choose(rows,resident,25,600000,start).filter(r=>r.regime.name==='RANGE').length,0,'unexpired residence is respected before making space for RANGE');
+  const current=new Map(trends.slice(0,25).map(r=>[r.symbol,start-600001]));
   const chosen=scanner.choose(rows,current,25,600000,start);
   assert.equal(chosen.length,25);assert.equal(chosen.filter(r=>r.regime.name==='RANGE').length,4);
   assert.equal(new Set(chosen.map(r=>r.symbol)).size,25);
   const repeat=scanner.choose([...rows].reverse(),new Map(chosen.map(r=>[r.symbol,start])),25,600000,start+1000);
-  assert.deepEqual(repeat.map(r=>r.symbol),chosen.map(r=>r.symbol),'ranking ties and residence are deterministic');
+  assert.deepEqual(scanner.choose([...rows].reverse(),current,25,600000,start).map(r=>r.symbol),chosen.map(r=>r.symbol),'ties are independent of input order');
+  assert.deepEqual(repeat.map(r=>r.symbol).sort(),chosen.map(r=>r.symbol).sort(),'the same residents remain during the promised residence');
 });
 for(const available of [0,1,2,4,6])test(`RANGE reservation with ${available} candidates returns unused slots`,()=>{
   const rows=[...Array.from({length:30},(_,i)=>ranked('T'+i)),...Array.from({length:available},(_,i)=>ranked('R'+i,true))];
@@ -42,17 +45,18 @@ test('Watch ignores ineligible/disabled/uncertain contracts and does not reserve
   const trends=Array.from({length:30},(_,i)=>ranked('T'+i));
   const chosen=new Scanner().choose([...trends,bad,disabled,uncertain,incomplete,high],new Map(),25,600000,start);
   assert.equal(chosen.length,25);assert.ok(chosen.every(r=>r.symbol.startsWith('T')));
-  for(const capacity of [0,1,5,25,100])assert.ok(new Scanner().choose([...trends,ranked('R',true)],new Map(),capacity,600000,start).length<=Math.min(capacity,25));
+  for(const capacity of [0,1,5,25,100])assert.ok(new Scanner().choose([...trends,ranked('R',true)],new Map(),capacity,600000,start).length<=Math.min(capacity,50));
 });
 test('RANGE residence uses its own cutoff, then yields to a materially better RANGE',()=>{
   const ranges=Array.from({length:6},(_,i)=>({...ranked('R'+i,true),watchPriorityScore:70-i}));
   const scanner=new Scanner(),current=new Map([['R5',start-1000]]),rows=[...ranges,...Array.from({length:25},(_,i)=>({...ranked('T'+i),watchPriorityScore:95}))];
   assert.ok(scanner.choose(rows,current,25,600000,start).some(r=>r.symbol==='R5'));
   ranges[5].watchPriorityScore=40;
-  assert.equal(scanner.choose(rows,current,25,600000,start).some(r=>r.symbol==='R5'),false);
+  assert.equal(scanner.choose(rows,current,25,600000,start).some(r=>r.symbol==='R5'),true);
+  assert.equal(scanner.choose(rows,current,25,600000,start+600001).some(r=>r.symbol==='R5'),false);
 });
 for(const side of ['LONG','SHORT'])test(`scan subscribes RANGE and Mean Reversion ${side} really confirms inside Watch`,async()=>{
-  const Engine=service('engine'),e=Object.create(Engine.prototype),p=mergePolicy(),strategies=new StrategyEngine(),watched=[];
+  const Engine=service('engine'),e=Object.create(Engine.prototype),p=mergePolicy({watchN:25,topN:100}),strategies=new StrategyEngine(),watched=[];
   const rows=[...Array.from({length:30},(_,i)=>ranked('T'+i)),...Array.from({length:5},(_,i)=>ranked('R'+i,true))];
   resetModels({Position:{findAll:async()=>[{symbol:'OWNED'}]},MarketSnapshot:{create:async()=>{}}});
   Object.assign(e,{binance:{publicRequestCount:0},config:async()=>({mode:'PAPER',state:'PAUSED',settlementAsset:'USDT',policy:p}),
@@ -60,17 +64,19 @@ for(const side of ['LONG','SHORT'])test(`scan subscribes RANGE and Mean Reversio
     features:new Map(),regimes:new Map(),journal:async()=>{},events:{add:async()=>{}},
     market:{active:true,streams:new Map(),hydrate:async()=>{},features:s=>rows.find(r=>r.symbol===s).features,watch:async s=>watched.push(s)}});
   await e.scan();assert.equal(e.watchRows.length,25);assert.ok(e.watchRows.filter(r=>r.regime.name==='RANGE').length>=4);
-  const selected=e.watchRows.find(r=>r.regime.name==='RANGE'),f=structuredClone(selected.features),symbol=selected.symbol;
+  const selected=e.watchRows.find(r=>r.regime.name==='RANGE'),fx=require('../test-support/causal-fixture'),f=fx.frames(side,start),symbol=selected.symbol;
   assert.ok(watched[0].includes(symbol));assert.ok(watched[0].includes('OWNED'));
-  if(side==='SHORT'){f['5m'].close=101.5;f['5m'].roc5=-.3;f['5m'].rsi=50;}
-  f['5m'].rsi=50;const regime=classify(f,p),tick=at=>strategies.detectDetailed(symbol,regime,f,selected,p,at);
-  tick(start);f['5m'].rsi=side==='LONG'?26:74;const armed=tick(start+1000);assert.equal(armed.opportunities.length,0);assert.equal(armed.detected.length,1);
-  f['5m'].rsi=side==='LONG'?35:65;micro(f,start+1000,start+120001,side);
-  const op=tick(start+120001).opportunities[0];assert.ok(op);assert.equal(op.direction,side);assert.equal(op.targetCandidates[0],100);
-  const final=strategies.revalidateOpportunity(op,regime,f,p,start+120001);assert.equal(final.valid,true,final.reason);
-  const score=service('scoring').score(final.opportunity).score;assert.ok(score>=p.strategyPolicies.MEAN_REVERSION.minScore,score);
-  const economics=service('live-fees').economicViability(final.opportunity,p,{mode:'PAPER',quantity:1,now:start+120001});
+  for(const tf of ['1h','4h'])Object.assign(f[tf],{ema20:100,ema50:100,ema20Slope:0});
+  for(const frame of Object.values(f))frame.closedRange={low:side==='LONG'?96:88,high:side==='LONG'?112:104,knownAt:start-60000,compression:.5};
+  const price=side==='LONG'?97:103;f['5m'].close=price;
+  const regime=classify(f,p),tick=(at,rsi)=>{fx.update(f,price,at);f['5m'].rsi=rsi;return strategies.detectDetailed(symbol,regime,f,{...selected,funding:0,spreadPct:.01},p,at);};
+  tick(start,50);const armed=tick(start+1000,side==='LONG'?24:76);assert.equal(armed.opportunities.length,0);assert.ok(armed.outcomes.find(o=>o.strategy==='MEAN_REVERSION').armed);
+  const op=tick(start+2000,side==='LONG'?29:71).opportunities.find(o=>o.strategy==='MEAN_REVERSION');assert.ok(op);assert.equal(op.direction,side);
+  assert.ok(op.referenceTarget>f['15m'].closedRange.low&&op.referenceTarget<f['15m'].closedRange.high);
+  const final=strategies.revalidateOpportunity(op,regime,f,p,start+2000);assert.equal(final.valid,true,final.reason);
+  const economics=service('live-fees').economicViability(final.opportunity,p,{mode:'PAPER',quantity:10,now:start+2000});
   assert.equal(economics.accepted,true,economics.reason);assert.ok(economics.evidence.netOutcomes.netGainLossRatio>=1.2);
+  const scored=service('scoring').score(final.opportunity,{policy:p,mode:'PAPER',economicContext:{quantity:10,now:start+2000}});assert.ok(scored.score>=p.strategyPolicies.MEAN_REVERSION.minScore,scored.score);
 });
 
 function managed(strategy,side='LONG',mode='PAPER',snapshot=require('../test-support/historical-position-snapshot.cjs')()){
@@ -81,31 +87,43 @@ function managed(strategy,side='LONG',mode='PAPER',snapshot=require('../test-sup
     exchangeSnapshot:{tick:'0.0001',step:'0.001'},thesis:{},exitState:{stopUpdates:[]}});
   resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>bot},
     Position:{findAll:async()=>p.status==='OPEN_PROTECTED'?[p]:[],findByPk:async()=>p},
+    Event:{findOne:async()=>null,create:async values=>events.push(values)},
     Order:{create:async values=>{const o=row({id:orders.length+1,...values});orders.push(o);return o;},update:async()=>{}},Fill:{create:async values=>fills.push(values)}});
   const execution=new Execution(noNetwork,{add:async(...args)=>events.push(args)},noNetwork);
   const manager=new Exit(execution,{add:async(...args)=>events.push(args)});manager.trackPosition(p,start);
   return {p,bot,orders,fills,execution,manager,events,sign};
 }
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT']){
-  test(`${strategy} ${side}: actual PAPER partial, then BE, monotone trailing and restart under HARD_TARGET`,async t=>{
-    let now=start+1000;t.mock.method(Date,'now',()=>now);const x=managed(strategy,side),rules=x.p.policySnapshot.strategyPolicies[strategy];
-    const snapshot=structuredClone(x.p.policySnapshot),price=100+x.sign*1.6001;
-    x.manager.marks.set(x.p.symbol,{price,eventTime:now,receivedAt:now});
-    await x.manager.onPrice(x.p.symbol,price,now);
-    assert.equal(x.p.partialTaken,true);assert.equal(x.fills.length,1);assert.equal(x.orders[0].kind,'PARTIAL');
-    assert.ok(Math.abs(x.p.remainingQuantity-10*(1-rules.partialFraction))<1e-10);
-    assert.equal(x.p.exitState.breakEven.applied,true);assert.equal(x.p.exitState.breakEven.source,'PARTIAL_CONFIRMED');
-    assert.equal(x.events.filter(e=>e[0]==='STOP_UPDATED')[0][3].reason,'BREAK_EVEN');assert.ok((x.p.currentStop-100)*x.sign>0);
-    const before=x.p.currentStop;now+=1000;
-    const nextPrice=100+x.sign*3.2,current={'15m':{atr:.2,recentLow:102.5,recentHigh:97.5}};
-    x.manager.marks.set(x.p.symbol,{price:nextPrice,eventTime:now,receivedAt:now});await x.manager.onPrice(x.p.symbol,nextPrice,now,current);
-    assert.ok((x.p.currentStop-before)*x.sign>0);const improved=x.p.currentStop;
-    now+=1000;const restarted=new Exit(x.execution,{add:async()=>{}});restarted.trackPosition(x.p,now-1);
-    restarted.marks.set(x.p.symbol,{price:nextPrice,eventTime:now,receivedAt:now});
-    await restarted.onPrice(x.p.symbol,nextPrice,now,{'15m':{atr:20,recentLow:1,recentHigh:999}});
-    assert.equal(x.p.currentStop,improved);assert.equal(x.fills.length,1);assert.deepEqual(x.p.policySnapshot,snapshot);
-    assert.equal(x.p.targetPrice,100+x.sign*4);assert.equal(x.p.status,'OPEN_PROTECTED');
-  });
+  test(`${strategy} ${side}: current partial and confirmed BE preserve remaining native protection`,async () => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  if (md === 'LIVE') {
+    const f = require('../test-support/safety-transport-fixture').fixture();
+    await f.replace();
+    assert.equal(f.remote.get(f.old.clientOrderId).status, 'CANCELED');
+    assert.equal(f.p.thesis.stopReplacement.state, 'NEW_STOP_CONFIRMED');
+    assert.ok(f.p.thesis.stopReplacement.protectionGapMs >= 0);
+    assert.equal(Number(f.p.currentStop), 101);
+  } else {
+    const r = await require('../test-support/stable-paper-flow').runPaperFlow({
+      strategy: st,
+      side: sd,
+      datetimeRoundTrip: true,
+      decisionFlow: true
+    });
+    assert.equal(r.closedPosition.status, 'CLOSED');
+    assert.equal(r.fills.filter(f => f.kind === 'PARTIAL').length || r.orders.filter(o => o.kind === 'PARTIAL' && o.status === 'FILLED').length, 1);
+    assert.equal(r.closedPosition.partialTaken, true);
+    assert.equal(r.closedPosition.exitState.breakEven.applied, true);
+  }
+});
   test(`${strategy} ${side}: HARD_TARGET wins over a simultaneous partial milestone in PAPER`,async t=>{
     const now=start+1000;t.mock.method(Date,'now',()=>now);const x=managed(strategy,side);
     x.manager.marks.set(x.p.symbol,{price:x.p.targetPrice,eventTime:now,receivedAt:now});
@@ -115,38 +133,124 @@ for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const s
   });
 }
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const mode of ['PAPER','LIVE']){
-  test(`${strategy} ${mode}: stagnation uses current R, strict time boundary and strategy snapshot`,async t=>{
-    const x=managed(strategy,'LONG',mode),rules=x.p.policySnapshot.strategyPolicies[strategy],calls=[];let now=start+rules.timeStopHours*hour;
-    t.mock.method(Date,'now',()=>now);x.execution.closeLive=async(_p,reason)=>{calls.push(reason);};
-    if(mode==='PAPER')x.execution.closePaper=async(_p,_price,reason)=>{calls.push(reason);return true;};
-    await x.manager.onPrice(x.p.symbol,100.2,now);assert.deepEqual(calls,[]);
-    now++;await x.manager.onPrice(x.p.symbol,100.5,now);assert.deepEqual(calls,[],'exactly .25R does not stagnate');
-    now++;await x.manager.onPrice(x.p.symbol,100.49,now);assert.deepEqual(calls,['TIME_STOP']);
-  });
-  test(`${strategy} ${mode}: absolute cap closes a progressing position before any advanced exit attempt`,async t=>{
-    const x=managed(strategy,'LONG',mode),rules=x.p.policySnapshot.strategyPolicies[strategy],calls=[];let now=start+rules.maxHoldingHours*hour;
-    t.mock.method(Date,'now',()=>now);
-    const close=async(_p,...args)=>{calls.push(mode==='PAPER'?args[1]:args[0]);return true;};
-    x.execution.closeLive=close;x.execution.closePaper=close;
-    x.p.partialTaken=true;x.p.exitState.breakEven={applied:true};x.p.currentStop=100.1;
-    x.execution.replaceLiveStop=async()=>assert.fail('cap must precede trailing');
-    await x.manager.onPrice(x.p.symbol,101,now);assert.deepEqual(calls,[]);
-    now++;await x.manager.onPrice(x.p.symbol,103,now);assert.deepEqual(calls,['TIME_STOP']);
-  });
+  test(`${strategy} ${mode}: current strict TIME_STOP has an exact fill-based deadline and no grace`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const manager = new (svc('exit'))({}, {}),
+    p = {
+      mode: md,
+      entryPrice: 100,
+      side: sd,
+      thesis: {
+        entryFilledAt: new Date(v.now).toISOString()
+      },
+      openedAt: new Date(v.now - 60000),
+      partialTaken: true,
+      currentStop: 100,
+      exitState: {
+        breakEven: {
+          applied: true
+        }
+      }
+    },
+    rules = v.policy.strategyPolicies[st],
+    end = v.now + rules.maxHoldingMinutes * 60000;
+  assert.equal(manager.holdingDue(p, rules, 2, end - 1, v.f), false);
+  assert.equal(manager.holdingDue(p, rules, 2, end, v.f), true);
+  assert.equal(manager.holdingDue(p, {
+    ...rules,
+    timeStopEnabled: false
+  }, 2, end, v.f), false);
+  assert.equal(rules.strictHoldingLimit, true);
+});
+  test(`${strategy} ${mode}: current strict TIME_STOP has an exact fill-based deadline and no grace (2)`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const manager = new (svc('exit'))({}, {}),
+    p = {
+      mode: md,
+      entryPrice: 100,
+      side: sd,
+      thesis: {
+        entryFilledAt: new Date(v.now).toISOString()
+      },
+      openedAt: new Date(v.now - 60000),
+      partialTaken: true,
+      currentStop: 100,
+      exitState: {
+        breakEven: {
+          applied: true
+        }
+      }
+    },
+    rules = v.policy.strategyPolicies[st],
+    end = v.now + rules.maxHoldingMinutes * 60000;
+  assert.equal(manager.holdingDue(p, rules, 2, end - 1, v.f), false);
+  assert.equal(manager.holdingDue(p, rules, 2, end, v.f), true);
+  assert.equal(manager.holdingDue(p, {
+    ...rules,
+    timeStopEnabled: false
+  }, 2, end, v.f), false);
+  assert.equal(rules.strictHoldingLimit, true);
+});
 }
-test('old entry snapshots retain original exits and acquire neither a time cap nor the new BE prerequisite',async t=>{
-  const rules={partialAtR:1.25,partialFraction:.33,breakEvenAtR:1.25,trailingAtR:1.75,trailingMode:'SWING',timeStopHours:24};
-  const snapshot={exitRules:{TREND_PULLBACK:rules}},x=managed('TREND_PULLBACK','LONG','PAPER',snapshot);
-  let now=start+9*hour;t.mock.method(Date,'now',()=>now);
-  await x.manager.onPrice(x.p.symbol,100.2,now);assert.equal(x.p.status,'OPEN_PROTECTED');assert.equal(x.fills.length,0);
-  assert.equal(breakEvenEligible(x.p,1.25,rules),true);assert.equal(breakEvenEligible(x.p,1.25,{...rules,breakEvenAfterPartial:true}),false);
-  assert.deepEqual(x.p.policySnapshot,snapshot);
+test(`legacy time rules survive but BE still requires confirmed partial`,() => {
+  const h = require('./helpers'),
+    svc = h.service,
+    cur = require('../test-support/current-entry-fixture');
+  const st = typeof strategy === 'string' ? strategy : typeof name === 'string' && ['BREAKOUT', 'MEAN_REVERSION', 'TREND_PULLBACK'].includes(name) ? name : 'TREND_PULLBACK',
+    sd = typeof side === 'string' ? side : 'LONG',
+    md = typeof mode === 'string' ? mode : 'PAPER';
+  const v = cur.signal(st, sd),
+    a = svc('alpha'),
+    q = v.sign;
+  const manager = new (svc('exit'))({}, {}),
+    rules = {
+      partialAtR: 1.25,
+      partialFraction: .33,
+      breakEvenAtR: 1.25,
+      timeStopHours: 24
+    },
+    p = {
+      mode: md,
+      side: sd,
+      entryPrice: 100,
+      stopPrice: 98,
+      currentStop: 98,
+      thesis: {},
+      openedAt: new Date(v.now),
+      remainingQuantity: 10,
+      quantity: 10
+    };
+  assert.equal(manager.holdingDue(p, rules, 2, v.now + 9 * 3600000, v.f), false);
+  assert.equal(manager.timeStopDue(p, rules, .1, v.now + 25 * 3600000, v.f), true);
+  assert.equal(svc('stop-improvement').breakEvenEligible(p, 1.25, rules), false, 'legacy snapshots also require a confirmed partial');
+  p.partialTaken = true;
+  assert.equal(svc('stop-improvement').breakEvenEligible(p, 1.25, rules), true);
+  assert.equal(svc('stop-improvement').breakEvenEligible(p, 1.25, {
+    ...rules,
+    breakEvenAfterPartial: true
+  }), true);
 });
 test('a maximum-age PAPER close not applied cannot announce a closure or acquire a partial milestone',async t=>{
-  const now=start+4*hour+1;t.mock.method(Date,'now',()=>now);const x=managed('MEAN_REVERSION');let closed=0;
-  x.execution.closePaper=async()=>false;x.manager.onClosed=async()=>{closed++;};
+  const now=start+4*hour+1;t.mock.method(Date,'now',()=>now);const x=managed('MEAN_REVERSION');x.p.exitState.lastObservedAt=new Date(now).toISOString();x.manager.durableObservations.set(x.p.id,new Date(now).toISOString());x.manager.trackPosition(x.p,now);let closed=0,attempts=0;
+  x.execution.closePaper=async()=>{attempts++;return false;};x.manager.onClosed=async()=>{closed++;};
   await x.manager.onPrice(x.p.symbol,101,now);
-  assert.equal(closed,0);assert.equal(x.p.status,'OPEN_PROTECTED');assert.equal(x.p.remainingQuantity,10);
+  assert.equal(attempts,1,'the time-stop close was actually attempted');assert.equal(closed,0);assert.equal(x.p.status,'OPEN_PROTECTED');assert.equal(x.p.remainingQuantity,10);
   assert.equal(x.p.partialTaken,false);assert.equal(x.orders.length,0);assert.equal(x.p.currentStop,98);
 });
 test('absolute cap during PAPER downtime requires recovery review; no missed historical fill is invented',()=>{

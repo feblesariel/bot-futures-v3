@@ -66,7 +66,7 @@ function initialTarget(entry,stop,direction,policy,strategy,exchange={},fallback
 // with exact decimal arithmetic. A genuinely fractional lot fails closed.
 function lotQuantity(value, stepSize) {
   const decimal=value=>{
-    const text=String(value),match=text.match(/^(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i);
+    const text=String(value).replace(/^\./,'0.'),match=text.match(/^(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i);
     if(!match)throw Error('Invalid decimal quantity');
     const digits=match[1]+(match[2]||''),scale=(match[2]||'').length-Number(match[3]||0);
     return {digits:BigInt(digits),scale};

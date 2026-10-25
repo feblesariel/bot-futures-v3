@@ -103,3 +103,11 @@ for(const [id,entry,stop,target]of [
  assert.equal(result.accepted,false);assert.equal(result.reason,'ECONOMIC_TARGET_AT_OR_BEFORE_PARTIAL');
  assert.equal(result.evidence.targetPrice,target);assert.ok(result.evidence.targetMinusPartial<0);
 });
+// Equivalent decimal metadata accepted elsewhere must preserve exact lot units.
+require('node:test').test('lot quantity accepts leading-dot and scientific step without accepting fractional lots',()=>{
+ const assert=require('node:assert/strict'),{service}=require('./helpers'),{lotQuantity}=service('live-orders');
+ for(const step of ['.001','0.001','1e-3']){
+  assert.equal(lotQuantity(1.458,step).steps,1458n);assert.equal(lotQuantity(1.458,step).text,'1.458');
+  assert.throws(()=>lotQuantity(1.4581,step),{code:'EXCHANGE_FILTER'});
+ }
+});

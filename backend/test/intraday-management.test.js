@@ -7,12 +7,12 @@ const exchange={tick:'0.0001',step:'0.001',filters:[{filterType:'PRICE_FILTER',t
 const port=(count=0)=>({mode:'LIVE',capital:300,riskBasis:300,botEquity:300,accountEquity:300,freeCapital:300-count*60,usedMargin:count*60,ownPositionCount:count,availableRisk:9,openRisk:0,longRisk:0,shortRisk:0,strategyRisk:{},state:'NORMAL',multiplier:1,externalExposure:{count:0}});
 function opportunity(side='LONG',strategy='TREND_PULLBACK'){
   const sign=side==='LONG'?1:-1,targetR=policy().strategyPolicies[strategy].targetR;
-  return {id:'isolated',symbol:'TESTUSDT',direction:side,strategy,entryReference:100,stopPrice:100-sign*2,invalidationPrice:100-sign*2,targetCandidates:[100+sign*2*targetR],referenceTarget:100+sign*2*targetR,expectedRR:targetR,score:80,spreadPct:.01,quoteVolume:1e9,liquidity:1e9,volatility:1,volatilityRegime:'HIGH_VOLATILITY',funding:0,validUntil:Date.now()+60000,featuresSnapshot:{exchangeFilters:exchange.filters}};
+  return {exitTargetConstraint:{price:100+sign*2*targetR,knownAt:Date.now()-1000,observedAt:Date.now()-1000},id:'isolated',symbol:'TESTUSDT',direction:side,strategy,entryReference:100,stopPrice:100-sign*2,invalidationPrice:100-sign*2,targetCandidates:[100+sign*2*targetR],referenceTarget:100+sign*2*targetR,expectedRR:targetR,score:80,spreadPct:.01,quoteVolume:1e9,liquidity:1e9,volatility:1,volatilityRegime:'HIGH_VOLATILITY',funding:0,validUntil:Date.now()+60000,featuresSnapshot:{exchangeFilters:exchange.filters}};
 }
 for(const strategy of Object.keys(scalp.overrides))for(const side of ['LONG','SHORT'])test(`${strategy} ${side}: coherent weighted economics and PAPER/LIVE admission`,()=>{
   const p=policy(),op=opportunity(side,strategy),sign=side==='LONG'?1:-1;
   // Explicit expectations for the adopted per-strategy exit profiles.
-  const [fraction,targetR,weightedR]={TREND_PULLBACK:[.35,1.25,1.075],MEAN_REVERSION:[.50,1.10,.85],BREAKOUT:[.30,1.75,1.525]}[strategy];
+  const [fraction,targetR,weightedR]={TREND_PULLBACK:[.25,2.5,2.0625],MEAN_REVERSION:[.10,2.5,2.31],BREAKOUT:[.25,3,2.5]}[strategy];
   for(const mode of ['PAPER','LIVE']){
     const e=fees.economicViability(op,p,{mode,quantity:10,fillPrice:100,exchange});
     assert.equal(e.accepted,true,e.reason);assert.ok(Math.abs(e.evidence.grossRiskReward-weightedR)<1e-10);
@@ -20,8 +20,8 @@ for(const strategy of Object.keys(scalp.overrides))for(const side of ['LONG','SH
     assert.ok(e.evidence.netOutcomes.breakEvenWinRatePct>0&&e.evidence.netOutcomes.breakEvenWinRatePct<100);
     assert.ok(e.evidence.exitPlan.partialThenOriginalStopNetR<-.125);
     assert.ok(e.evidence.expectedNetTargetProfitUsd<20*weightedR);
-    assert.equal(e.evidence.admissionCriterion.kind,'WEIGHTED_EXIT_PLAN_POSITIVE_NET');
-    assert.equal(orders.initialTarget(100,100-sign*2,side,p,strategy,exchange,999),100+sign*2*targetR);
+    assert.equal(e.evidence.admissionCriterion.kind,'NET_GAIN_LOSS');
+    assert.equal(orders.initialTarget(100,100-sign*2,side,p,strategy,exchange,op.referenceTarget,op.exitTargetConstraint),100+sign*2*targetR);
     const risk=new PortfolioRiskEngine(),plan=risk.plan(op,p,port(),[],new Map(),{...exchange,mode});
     assert.equal(plan.accepted,true,plan.reason);assert.ok(plan.riskUsd<=3);
     const admission=risk.prepareAdmissionPlan(op,plan,p,port(),[],new Map(),{...exchange,mode});
@@ -29,25 +29,25 @@ for(const strategy of Object.keys(scalp.overrides))for(const side of ['LONG','SH
   }
 });
 test('costs can consume the plan: reject before any order transport',()=>{
-  const op=opportunity();op.stopPrice=op.invalidationPrice=99.99;
+  const op=opportunity();op.stopPrice=op.invalidationPrice=99.99;op.referenceTarget=100.025;op.targetCandidates=[100.025];op.exitTargetConstraint.price=100.025;
   const result=fees.economicViability(op,policy(),{quantity:10,exchange});
   assert.equal(result.accepted,false);assert.equal(result.reason,'NET_RISK_REWARD_INSUFFICIENT');
 });
 test('quantity rounding and minimum residual are common to economics and execution',()=>{
-  const op=opportunity(),e=fees.economicViability(op,policy(),{quantity:.003,exchange,fillPrice:100});
+  const op=opportunity(),e=fees.economicViability(op,policy(),{quantity:.004,exchange,fillPrice:100});
   assert.equal(e.accepted,true);assert.equal(e.evidence.exitPlan.partialQuantity,.001);
-  assert.ok(Math.abs(e.evidence.exitPlan.partialFraction-1/3)<1e-12);
-  assert.ok(Math.abs(e.evidence.grossRiskReward-(.75/3+1.25*2/3))<1e-9);
+  assert.ok(Math.abs(e.evidence.exitPlan.partialFraction-1/4)<1e-12);
+  assert.ok(Math.abs(e.evidence.grossRiskReward-(.75/4+2.5*3/4))<1e-9);
   assert.equal(fees.economicViability(op,policy(),{quantity:.001,exchange}).reason,'ECONOMIC_PARTIAL_QUANTITY_INVALID');
   assert.equal(fees.economicViability({...op,featuresSnapshot:{exchangeFilters:[{filterType:'LOT_SIZE',minQty:100,stepSize:100}]}},policy()).accepted,true,'unit diagnosis must not quantize a fictitious size');
   assert.equal(orders.strategyPartialQuantity({quantity:10,remainingQuantity:8,exchangeSnapshot:exchange},.5).quantity,5);
 });
 for(const side of ['LONG','SHORT'])test(`${side}: target uses actual fill and economics matches quantized protection`,()=>{
   const p=policy(),op=opportunity(side),fill=side==='LONG'?100.08:99.92,sign=side==='LONG'?1:-1;
-  const target=orders.initialTarget(fill,op.stopPrice,side,p,op.strategy,exchange,op.referenceTarget);
-  assert.ok(Math.abs((target-fill)*sign/Math.abs(fill-op.stopPrice)-1.25)<.0001);
+  const target=orders.initialTarget(fill,op.stopPrice,side,p,op.strategy,exchange,op.referenceTarget,op.exitTargetConstraint);
+  assert.ok(Math.abs((target-fill)*sign/Math.abs(fill-op.stopPrice)-(op.referenceTarget-fill)*sign/Math.abs(fill-op.stopPrice))<.0001);
   assert.equal(fees.economicViability(op,p,{quantity:10,fillPrice:fill,exchange}).evidence.targetPrice,target);
-  const old={...p,strategyRevision:'SEPTEMBER_RULES_C54C5D7'};
+  const old={...p,strategyModel:undefined,strategyRevision:'SEPTEMBER_RULES_C54C5D7'};
   assert.equal(orders.initialTarget(fill,op.stopPrice,side,old,op.strategy,exchange,op.referenceTarget),op.referenceTarget);
 });
 for(const count of [0,1,2,3])test(`automatic margin with ${count} prior positions: uses available capacity without a slot quota`,()=>{
@@ -129,47 +129,29 @@ for(const strategy of Object.keys(scalp.overrides))for(const side of ['LONG','SH
   await restarted.closeLiveFraction(position,fraction,'PARTIAL_TAKE_PROFIT',.75);
   assert.equal(position.remainingQuantity,remaining);assert.equal(posts,1);assert.equal(durable.length,1);
 });
-for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])test(`${mode} ${side}: TIME_STOP dispatches remaining close at exactly 180min`,async()=>{
-  const now=Date.now(),sign=side==='LONG'?1:-1,p=policy(),position=row({id:201,symbol:'TESTUSDT',mode,managedByBot:true,status:'OPEN_PROTECTED',strategy:'BREAKOUT',side,entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*2.5,quantity:10,remainingQuantity:5,initialRiskUsd:20,partialTaken:true,openedAt:new Date(now-60000),thesis:{entryFilledAt:new Date(now-180*60000).toISOString()},policySnapshot:p,exitState:{breakEven:{applied:true}},highestPrice:100,lowestPrice:100});
+for(const mode of ['PAPER','LIVE'])for(const side of ['LONG','SHORT'])test(`${mode} ${side}: TIME_STOP dispatches remaining close at exactly configured 120min`,async()=>{
+  const now=Date.now(),sign=side==='LONG'?1:-1,p=policy(),position=row({id:201,symbol:'TESTUSDT',mode,managedByBot:true,status:'OPEN_PROTECTED',strategy:'BREAKOUT',side,entryPrice:100,stopPrice:100-sign*2,currentStop:100-sign*2,targetPrice:100+sign*2.5,quantity:10,remainingQuantity:5,initialRiskUsd:20,partialTaken:true,openedAt:new Date(now-60000),thesis:{entryFilledAt:new Date(now-120*60000).toISOString()},policySnapshot:p,exitState:{breakEven:{applied:true}},highestPrice:100,lowestPrice:100});
   resetModels({Configuration:{findOne:async()=>({mode})},Position:{findAll:async()=>[position]}});
   const calls=[],manager=new Exit({closePaper:async(_p,_price,reason,fraction)=>{calls.push({reason,fraction});return true;},closeLive:async(_p,reason)=>{calls.push({reason,fraction:1});return true;}},{add:async()=>{}});
   manager.flush=async()=>{};manager.recoveryGate=async()=>false;manager.applyFunding=async p=>p;
   await manager.onPrice(position.symbol,100-sign*.1,now);
   assert.deepEqual(calls,[{reason:'TIME_STOP',fraction:1}]);assert.equal(position.remainingQuantity,5,'only confirmed execution may update exposure');
 });
-for(const strategy of ['TREND_PULLBACK','BREAKOUT'])for(const side of ['LONG','SHORT'])test(strategy+' '+side+': HIGH preserves valid historical detection, confirmation and PAPER/LIVE admission',()=>{
- const p=policy(),strategies=new(service('strategies').StrategyEngine)(),up=side==='LONG',now=Date.now();
- const h={ema20:up?105:95,ema50:100,ema20Slope:up?.2:-.2,atrPercentile:99,atrPct:1};
- const f={'1h':h,'4h':{...h},'5m':{close:strategy==='BREAKOUT'?(up?105.5:94.5):(up?102:98),ema20:up?101:99,
-   rsi:50,roc5:up?1:-1,volumeRatio:1.3,atr:1,atrPct:.5,lastUpdated:now},
-   '15m':{close:100,ema20:100,ema50:up?99:101,atr:2,recentLow:97,recentHigh:103,higherLow:up,lowerHigh:!up,compression:.7,rangeHigh:105,rangeLow:95}};
- const market={eligible:true,quoteVolume:1e9,liquidityProxy:1e9,spreadPct:.01,funding:0},r=service('regime').classify(f);
- assert.equal(r.volatility,'HIGH_VOLATILITY');
- const result=strategies.detectDetailed('TESTUSDT',r,f,market,p,now),op=result.opportunities.find(x=>x.strategy===strategy);
- assert.ok(op);assert.equal(op.volatilityRegime,'HIGH_VOLATILITY');assert.equal(strategies.revalidateOpportunity(op,r,f,p,now).valid,true);
- const Engine=service('engine'),engine=Object.assign(Object.create(Engine.prototype),{strategies,
-   market:{fresh:()=>true,timeframeFresh:()=>true,features:()=>f},universe:{get:()=>market}});
- for(const mode of ['PAPER','LIVE']){const checked=engine.validateOpportunity(structuredClone(op),p,mode);assert.equal(checked.valid,true,JSON.stringify({mode,...checked}));}
- market.spreadPct=p.maxSpreadPct+1;assert.equal(engine.validateOpportunity(op,p,'PAPER').status,'REJECTED_SPREAD');
- market.spreadPct=.01;market.funding=p.maxFundingAbs+1;assert.equal(engine.validateOpportunity(op,p,'LIVE').status,'REJECTED_FUNDING');
- market.funding=0;market.eligible=false;assert.equal(engine.validateOpportunity(op,p,'PAPER').valid,false);
-});
-
-for(const side of ['LONG','SHORT'])test('MEAN_REVERSION '+side+': HIGH RANGE preserves RSI reset, recovery and admission',()=>{
- const p=policy(),strategies=new(service('strategies').StrategyEngine)(),now=Date.now(),h={ema20:100,ema50:100,ema20Slope:0,atrPercentile:99,atrPct:1};
- const f={'1h':h,'4h':{...h},'5m':{close:100,rsi:50,atr:1,atrPct:1,lastUpdated:now},
-   '15m':{atr:2,recentLow:97,recentHigh:103}},r=service('regime').classify(f),market={eligible:true,quoteVolume:1e9,spreadPct:.01,funding:0};
- assert.equal(r.name,'RANGE');assert.equal(r.volatility,'HIGH_VOLATILITY');
- let result;
- for(const rsi of side==='LONG'?[50,24,19,27]:[50,76,81,73]){
-   f['5m'].rsi=rsi;result=strategies.detectDetailed('TESTUSDT',r,f,market,p,now);
-   if(rsi!==(side==='LONG'?27:73))assert.equal(result.opportunities.length,0,'reset and recovery remain required');
- }
- const op=result.opportunities.find(x=>x.strategy==='MEAN_REVERSION');assert.ok(op);assert.equal(op.direction,side);
- assert.equal(op.volatilityRegime,'HIGH_VOLATILITY');assert.equal(strategies.revalidateOpportunity(op,r,f,p,now).valid,true);
- const Engine=service('engine'),engine=Object.assign(Object.create(Engine.prototype),{strategies,
-   market:{fresh:()=>true,timeframeFresh:()=>true,features:()=>f},universe:{get:()=>market}});
- for(const mode of ['PAPER','LIVE']){const checked=engine.validateOpportunity(structuredClone(op),p,mode);assert.equal(checked.valid,true,JSON.stringify({mode,...checked}));}
+// Same six directional/range guarantees, now using the causal detector rather
+// than September's one-call entries. HIGH never substitutes for setup evidence.
+for(const strategy of ['TREND_PULLBACK','BREAKOUT','MEAN_REVERSION'])for(const side of ['LONG','SHORT'])test(strategy+' '+side+': HIGH retains causal confirmation and both admission guards',()=>{
+ const x=require('../test-support/current-entry-fixture').signal(strategy,side),{op,f,strategies,now}=x,p=x.policy;
+ f['1h'].atrPercentile=99;const r=service('regime').classify(f);assert.equal(r.volatility,'HIGH_VOLATILITY');
+ const market={eligible:true,quoteVolume:1e9,spreadPct:.01,funding:0};
+ const engine=Object.assign(Object.create(service('engine').prototype),{strategies,market:{fresh:()=>true,timeframeFresh:()=>true,features:()=>f},universe:{get:()=>market}});
+ const original=Date.now;Date.now=()=>now;
+ try{
+  assert.equal(strategies.revalidateOpportunity(op,r,f,p,now).valid,true);
+  for(const mode of ['PAPER','LIVE'])assert.equal(engine.validateOpportunity(structuredClone(op),p,mode).valid,true);
+  market.spreadPct=p.maxSpreadPct+1;assert.equal(engine.validateOpportunity(op,p,'PAPER').status,'REJECTED_SPREAD');
+  market.spreadPct=.01;market.funding=p.maxFundingAbs+1;assert.equal(engine.validateOpportunity(op,p,'LIVE').status,'REJECTED_FUNDING');
+  market.funding=0;market.eligible=false;assert.equal(engine.validateOpportunity(op,p,'PAPER').valid,false);
+ }finally{Date.now=original;}
 });
 
 test('HIGH never bypasses financial Risk, Score, stop-distance or market gates',()=>{

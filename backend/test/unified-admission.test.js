@@ -13,7 +13,7 @@ function local(side,mode,{reclaim=104.3}={}){
   result=engine.detectDetailed('TESTUSDT',regime,f,market,p,now);op=result.opportunities.find(o=>o.strategy==='TREND_PULLBACK')||op;
   observations.push({at:now,op:result.opportunities.find(o=>o.strategy==='TREND_PULLBACK')});
  }
- return {engine,p,f,regime,market,op,result,q,observations};
+ return {engine,p,f,regime,market,op,candidate:result.candidates?.find(o=>o.strategy==='TREND_PULLBACK'),result,q,observations};
 }
 test('factory, validators and parameters are identical across modes, with historical policies unchanged',()=>{
  const p=service('policy').factoryPolicy('PAPER'),l=service('policy').factoryPolicy('LIVE');assert.deepEqual(p,l);
@@ -39,7 +39,7 @@ for(const side of ['LONG','SHORT']){
    assert.equal(e.stopReference.basis,'CONFIRMED_RETEST');assert.equal(e.stopReference.anchor,proof.retest.price);
    assert.equal(o.stopPrice,Number(service('pullback-stop').canonical(e.stopReference.anchor-x.q*e.stopReference.buffer)));
    assert.ok(Math.abs(o.entryReference-o.stopPrice)>=.7*x.f['5m'].atr);
-   assert.ok(x.q*(o.stopPrice-e.stopReference.originalStop)>0);assert.equal(o.validUntil-o.timestamp,300000);
+   assert.ok(x.q*(o.stopPrice-e.stopReference.originalStop)>0);assert.equal(o.validUntil,e.significantAt+300000);
    const ec=service('live-fees').economicViability(o,x.p,{mode:o.mode,quantity:10,exchange,now:at});
    assert.equal(ec.accepted,true,JSON.stringify(ec.evidence));assert.ok(ec.evidence.netOutcomes.netGainLossRatio>=1.2);
    assert.ok(service('scoring').score(o,{policy:x.p,mode:o.mode,economicResult:ec}).score>=70);
@@ -49,9 +49,11 @@ for(const side of ['LONG','SHORT']){
   assert.deepEqual(paper.op.setupEvidence,live.op.setupEvidence);
  });
  test(side+': small pivot clearance keeps the original stop; forged, stale and breached pivots fail closed',()=>{
-  const fallback=local(side,'PAPER',{reclaim:104.05});assert.ok(fallback.op);
-  assert.equal(fallback.op.setupEvidence.stopReference.basis,'CORRECTION_EXTREME');
-  assert.equal(fallback.op.stopPrice,102*qOf(side)+(side==='LONG'?0:200)-qOf(side)*.9);
+  const fallback=local(side,'PAPER',{reclaim:104.05});assert.equal(fallback.op,undefined);assert.ok(fallback.candidate);
+  assert.equal(fallback.result.outcomes.find(o=>o.strategy==='TREND_PULLBACK').reason,'PULLBACK_ECONOMIC_CANDIDATE');
+  assert.equal(fallback.candidate.setupEvidence.stopReference.basis,'CORRECTION_EXTREME');
+  assert.equal(fallback.candidate.stopPrice,102*qOf(side)+(side==='LONG'?0:200)-qOf(side)*.9);
+  assert.equal(service('live-fees').economicViability(fallback.candidate,fallback.p,{now:at}).accepted,false);
   for(const mode of ['PAPER','LIVE'])for(const change of [
    x=>{x.f['5m'].close=x.op.setupEvidence.recoveryProof.retest.price;},
    x=>{x.f['5m'].lastUpdated=at-60001;},x=>{x.f['5m'].atr*=4;},

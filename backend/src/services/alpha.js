@@ -34,7 +34,7 @@ function checks(op,regime,f,p,now){
  return {valid:reasons.length===0,reasons,transient:reasons.length>0&&reasons.every(r=>conditions.transientCodes.has(r)),viabilityEvidence:{at:now,sourceCommit:SOURCE_COMMIT,stopNoise:conditions.stopNoise(op,f,p),...(objectiveFailure?{objective:objectiveFailure}:{})}};
 }
 function detect(engine,symbol,regime,f,market,rawPolicy,now){
- const p=rawPolicy===engine.normalizedPolicy?rawPolicy:mergePolicy(rawPolicy),selections=engine.selectorResult(regime,f,p),outcomes=[],opportunities=[];
+ const p=rawPolicy===engine.normalizedPolicy?rawPolicy:mergePolicy(rawPolicy),selections=engine.selectorResult(regime,f,p),outcomes=[],opportunities=[],candidates=[];
  if(!require('./strategy-policy-update').readiness(rawPolicy).ready)return {selections:[],outcomes:[{status:'DISABLED',reason:'STRATEGY_POLICY_UPDATE_REQUIRED'}],opportunities:[],detected:[]};
  engine.alphaPending ||= new Map();
  for(const selected of selections){
@@ -51,8 +51,15 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   metrics.count((previous?'detectorReused.':'detectorInvoked.')+selected.strategy);
   metrics.observe('detector.'+selected.strategy,performance.now()-started);
   let op=result.opportunity;
-  const evidence=Object.fromEntries(['transition','armed','expired','strategyState','setupTrace'].map(k=>[k,result[k]]));
-  if(!op){outcomes.push({...selected,status:'NO_SETUP',reason:result.reason,...evidence});continue;}
+  const evidence=Object.fromEntries(['transition','armed','expired','strategyState','setupTrace','candidateEvaluation'].map(k=>[k,result[k]]));
+  if(!op){
+    // Diagnostic candidates are deliberately separate from opportunities and
+    // alphaPending. The engine persists neither as an executable episode.
+    if(result.candidate){const candidate={...result.candidate,referenceTarget:result.candidate.targetCandidates[0],volatilityRegime:regime.volatility,
+      localSetup:{model:MODEL,strategyRevision:p.strategyRevision,entryContract:require('./algorithm-contract').entryPlanConstruction},exitPolicy:exitPolicy(p.strategyPolicies[selected.strategy])};
+      candidates.push({...observed(candidate,f,market,p,now),signalStage:'CANDIDATE'});}
+    outcomes.push({...selected,status:'NO_SETUP',reason:result.reason,...evidence});continue;
+  }
   if(!previous){
    op={...op,referenceTarget:op.targetCandidates[0],volatilityRegime:regime.volatility,
     localSetup:{model:MODEL,strategyRevision:p.strategyRevision,sourceCommit:SOURCE_COMMIT,entryTimeframe:'5m',structureSource:'CAUSAL_CORRECTION_OR_CLOSED_15M_RANGE',entryContract:require('./algorithm-contract').entryPlanConstruction},exitPolicy:exitPolicy(p.strategyPolicies[selected.strategy])};
@@ -69,7 +76,7 @@ function detect(engine,symbol,regime,f,market,rawPolicy,now){
   engine.alphaPending.set(key,{since:raw.timestamp,raw});opportunities.push(raw);
   outcomes.push({...selected,direction:raw.direction,status:'CONFIRMED',reason:'CAUSAL_CURRENT_CONDITIONS',...evidence});
  }
- return {selections,outcomes,opportunities,detected:[]};
+ return {selections,outcomes,opportunities,detected:[],candidates};
 }
 function revalidate(op,regime,f,rawPolicy,now=Date.now()){
  if(!require('./strategy-policy-update').readiness(rawPolicy).ready)return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'STRATEGY_POLICY_UPDATE_REQUIRED'};

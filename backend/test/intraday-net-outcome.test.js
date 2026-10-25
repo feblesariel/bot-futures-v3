@@ -1,102 +1,78 @@
+// V8 price-window/micro certificates are retired. Preserve their economic,
+// causal, immutable-plan and safety guarantees through today's authorities.
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {service}=require('./helpers'),x=require('../test-support/scalping-fixture');
-const fees=service('live-fees'),window=service('entry-window'),micro=service('micro-entry'),setup=service('scalping');
-
-test('one current revision requires explicit adoption; merge cannot upgrade V7 and snapshots remain unchanged',()=>{
-  const saved=x.policy();delete saved.strategyRevision;const original=JSON.stringify(saved),u=service('strategy-policy-update');
-  assert.equal(u.readiness(service('policy').mergePolicy(saved)).ready,false);
-  const updated=u.updatedPolicy(saved);assert.equal(updated.strategyRevision,fees.REVISION);assert.equal(u.readiness(updated).ready,true);
-  assert.equal(JSON.stringify(saved),original);
-  for(const key of service('risk-profiles').controlledFields)assert.equal(updated[key],saved[key]);
-  assert.equal(updated.allocatedCapital,300);assert.equal(updated.marginReservePct,undefined);assert.equal(updated.positionMarginTargetPct,undefined);
-  assert.equal(service('policy-context').fields.strategyRevision.editable,false);
-  assert.notEqual(updated.policyFingerprint,service('policy').mergePolicy(saved).policyFingerprint);
-  const contract=service('algorithm-contract'),fingerprint=service('policy').policyFingerprint;
-  assert.equal(contract.netOutcomeMinimums,fees.netMinimums);assert.ok(Object.isFrozen(fees.netMinimums));
-  assert.notEqual(fingerprint(updated,contract),fingerprint(updated,{...contract,netOutcomeMinimums:{...fees.netMinimums,TREND_PULLBACK:1.26}}),'the actual economic minima are part of the cohort fingerprint');
+const {service,currentPolicy}=require('./helpers'),{signal}=require('../test-support/current-entry-fixture');
+const fees=service('live-fees'),alpha=service('alpha'),updates=service('strategy-policy-update');
+const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,`${a} != ${b}`);
+const evaluate=(op,p,extra={})=>fees.economicViability(op,p,{quantity:10,fillPrice:100,...extra});
+test('explicit revision adoption preserves snapshots and risk; algorithm minimum participates in fingerprints',()=>{
+ const saved=currentPolicy({allocatedCapital:300});delete saved.strategyRevision;const before=JSON.stringify(saved);
+ assert.equal(updates.readiness(service('policy').mergePolicy(saved)).ready,false);
+ const next=updates.updatedPolicy(saved);assert.equal(updates.readiness(next).ready,true);assert.equal(JSON.stringify(saved),before);
+ for(const key of service('risk-profiles').controlledFields)assert.equal(next[key],saved[key]);
+ assert.equal(next.allocatedCapital,300);assert.equal(next.marginReservePct,undefined);
+ const contract=service('algorithm-contract'),fp=service('policy').policyFingerprint;
+ assert.ok(Object.isFrozen(fees.netMinimums));assert.equal(contract.netOutcomeMinimums,fees.netMinimums);
+ assert.notEqual(fp(next,contract),fp(next,{...contract,netOutcomeMinimums:{...fees.netMinimums,TREND_PULLBACK:1.26}}));
 });
-
 for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const side of ['LONG','SHORT']){
-  test(`${strategy} ${side}: net gain/loss replaces both former 1.5R vetoes`,()=>{
-    const p=x.policy(),sign=side==='LONG'?1:-1,r=strategy==='MEAN_REVERSION'?1.53:strategy==='BREAKOUT'?1.63:1.60;
-    const op={strategy,direction:side,entryReference:100,stopPrice:100-sign,referenceTarget:100+sign*r,spreadPct:0,quoteVolume:1e9,volatility:0};
-    const result=fees.economicViability(op,p,{fillPrice:100});assert.equal(result.accepted,true,JSON.stringify(result.evidence.netOutcomes));
-    assert.ok(result.evidence.expectedNetTargetR<1.5);assert.ok(result.evidence.netOutcomes.netGainLossRatio>=fees.netMinimums[strategy]);
-    const old={...p};delete old.strategyRevision;assert.equal(fees.economicViability(op,old,{fillPrice:100}).accepted,false);
-    assert.equal(p.minRiskReward,1.5,'legacy audit field is not silently changed');
-  });
-  test(`${strategy} ${side}: one affordable plan cannot authorize a stale certificate, liquidity or Risk`,()=>{
-    const {op,f,p}=x.opportunity(strategy,side),w=window.evaluate(op,f,p,x.now);
-    assert.equal(w.current,true,JSON.stringify(w));assert.equal(w.admission,false);
-    f.microCandles=[];assert.equal(micro.advance(op,f,p,x.now).ready,false);
-    const expired=window.evaluate({...op,validUntil:x.now},f,p,x.now);assert.equal(expired.current,false);
-    assert.equal(op.stopPrice,op.invalidationPrice);assert.equal(p.maxRiskPerTradePct,1);assert.equal(p.maxTotalOpenRiskPct,3);
-  });
+ test(`${strategy} ${side}: effective net gain/loss is independent of geometric R and reconciles cost cash flows`,()=>{
+  const x=signal(strategy,side),q=x.sign,op={...x.op,entryReference:100,stopPrice:100-q,referenceTarget:100+q*1.9,targetCandidates:[100+q*1.9],exitTargetConstraint:{price:100+q*1.9,knownAt:x.now-1,observedAt:x.now},spreadPct:0,volatility:0,quoteVolume:1e9};
+  const r=evaluate(op,x.policy,{now:x.now});assert.equal(r.accepted,true,r.reason);
+  const e=r.evidence,n=e.netOutcomes;assert.equal(e.admissionCriterion.kind,'NET_GAIN_LOSS');assert.equal(e.admissionCriterion.minimum,1.2);
+  near(n.netGainLossRatio,n.estimatedNetTargetGainUsd/n.estimatedNetStopLossUsd);
+  near(e.expectedNetTargetProfitUsd,e.grossTargetProfitUsd-e.expectedRoundTripCostsUsd);
+  assert.ok(n.netGainLossRatio<1.9&&n.netGainLossRatio>=1.2);assert.ok(e.expectedNetTargetR<1.9);
+  const stressed=evaluate(op,x.policy,{now:x.now,feeEstimate:{ratePct:.5,source:'ISOLATED_STRESS'}});assert.equal(stressed.accepted,false);assert.equal(stressed.reason,'NET_RISK_REWARD_INSUFFICIENT');
+ });
+ test(`${strategy} ${side}: affordable economics never authorizes stale evidence, liquidity or locked risk`,()=>{
+  const x=signal(strategy,side),before=JSON.stringify(x.op);assert.equal(fees.economicViability(x.op,x.policy,{now:x.now}).accepted,true);
+  assert.equal(alpha.revalidate(x.op,x.regime,x.f,x.policy,x.now).valid,true);
+  assert.equal(alpha.revalidate({...x.op,validUntil:x.now},x.regime,x.f,x.policy,x.now).valid,false);
+  const bad=structuredClone(x.f);bad['5m'].rsi=NaN;assert.equal(alpha.revalidate(x.op,x.regime,bad,x.policy,x.now).valid,false);
+  const risk=new(service('portfolio').PortfolioRiskEngine)(),port={state:'RISK_LOCKED',riskBasis:1000};
+  assert.equal(risk.plan({...x.op,score:90},x.policy,port,[],new Map(),{}).reason,'RISK_LOCKED');
+  assert.equal(JSON.stringify(x.op),before);
+ });
 }
-
-for(const side of ['LONG','SHORT'])for(const fraction of [0,.1,.33])test(`${side} partial ${fraction}: interval and final quantity economics agree on W/L, including stop costs`,()=>{
-  const sign=side==='LONG'?1:-1,p=x.policy();Object.assign(p.strategyPolicies.TREND_PULLBACK,{partialAtR:fraction?.8:0,partialFraction:fraction});
-  // Independent price grid, not calibrated against the six LIVE positions.
-  for(const unit of [.25,.5,1,1.8])for(const nominal of [1.4,1.8,2.2])for(const q of [1,17]){
-    const op={strategy:'TREND_PULLBACK',direction:side,entryReference:100,stopPrice:100-sign*unit,referenceTarget:100+sign*unit*nominal,spreadPct:.04,quoteVolume:2e7,volatility:.8};
-    const f={'5m':{close:100,atr:1,atrPct:.8}},w=window.evaluate(op,f,p,x.now,{fillPrice:100}),e=fees.economicViability(op,p,{quantity:q,fillPrice:100,now:x.now});
-    assert.ok(Math.abs(w.netGainLossRatio-e.evidence.netOutcomes.netGainLossRatio)<1e-10);
-    assert.ok(Math.abs(w.estimatedNetGainPerUnit*q-e.evidence.netOutcomes.estimatedNetTargetGainUsd)<1e-10);
-    assert.ok(Math.abs(w.estimatedNetLossPerUnit*q-e.evidence.netOutcomes.estimatedNetStopLossUsd)<1e-10);
-    assert.equal(w.violations.includes('ENTRY_WINDOW_NET_INSUFFICIENT'),!e.accepted);
-    for(const stress of e.evidence.netOutcomes.sensitivity)assert.ok(stress.netGainLossRatio<=e.evidence.netOutcomes.netGainLossRatio);
-  }
+for(const side of ['LONG','SHORT'])for(const fraction of [0,.1,.33])test(`${side} partial ${fraction}: analytic coefficients equal independent cash flows, unit and quantity scaling`,()=>{
+ const x=signal('TREND_PULLBACK',side),q=x.sign;
+ const rules={...x.policy.strategyPolicies.TREND_PULLBACK,partialFraction:fraction,remainingFraction:1-fraction,partialAtR:fraction?.8:0};
+ for(const unit of [.25,.5,1,1.8])for(const nominal of [1.4,1.8,2.2])for(const size of [1,17]){
+  const stop=100-q*unit,target=100+q*unit*nominal,fee=.0006,slip=.0004,partial=100+q*unit*rules.partialAtR;
+  const c=fees.exitPlanCoefficients(rules,q,stop,target,fee,slip);
+  const gross=q*((partial-100)*fraction+(target-100)*(1-fraction));
+  const cost=100*fee+(partial*fraction+target*(1-fraction))*(fee+slip);
+  near((c.grossA*100+c.grossB)*size,gross*size);near((c.netA*100+c.netB)*size,(gross-cost)*size);
+  const loss=fees.outcomeCoefficients(q,stop,fee,slip);near((loss.lossA*100+loss.lossB)*size,(unit+100*fee+stop*(fee+slip))*size);
+  assert.ok(c.valid);
+ }
+ if(!fraction)assert.throws(()=>updates.assertCurrent(currentPolicy({strategyPolicies:{TREND_PULLBACK:rules}})),{code:'STRATEGY_POLICY_UPDATE_REQUIRED'});
 });
-
-for(const side of ['LONG','SHORT'])test(`${side}: RSI context at a corroborated edge arms without inventing a crossing`,()=>{
-  const p=x.policy(),f=x.frames('MEAN_REVERSION',side),e=new(service('strategies').StrategyEngine)(),sign=side==='LONG'?1:-1;
-  f['5m'].rsi=side==='LONG'?40:60;
-  const r=e.detectDetailed('RANGEUSDT',setup.classify(f,p),f,x.market,p,x.now),op=r.detected.find(o=>o.strategy==='MEAN_REVERSION');
-  assert.ok(op,JSON.stringify(r.outcomes));assert.equal(op.meanReversionEvidence.enteredAt,x.now);
-  assert.equal(op.referenceTarget,100);assert.equal(op.stopPrice,side==='LONG'?97.75:102.25);
-  const now=x.now+60001,candle={openTime:x.now,closeTime:x.now+60000,eventTime:x.now+60000,receivedAt:x.now+60000,closed:true,
-    open:side==='LONG'?98.3:101.7,close:side==='LONG'?98.45:101.55,low:side==='LONG'?98.1:101.5,high:side==='LONG'?98.5:101.9,volume:25};
-  f.microCandles.push(candle);for(const tf of ['5m','15m','1h','4h'])f[tf].lastUpdated=now;
-  const confirmed=e.detectDetailed('RANGEUSDT',setup.classify(f,p),f,x.market,p,now).opportunities.find(o=>o.strategy==='MEAN_REVERSION');
-  assert.ok(confirmed);assert.equal(confirmed.id,op.id);assert.equal(confirmed.validUntil,op.validUntil);
-  assert.equal(confirmed.microEntry.triggerLevel,candle.close);assert.ok(confirmed.microEntry.triggerCrossAt>candle.closeTime);
-  f['5m'].close=op.stopPrice-sign*.01;const invalid=e.detectDetailed('RANGEUSDT',setup.classify(f,p),f,x.market,p,now+1);
-  assert.equal(invalid.opportunities.some(o=>o.strategy==='MEAN_REVERSION'),false);
+for(const side of ['LONG','SHORT'])test(`${side}: RSI crossing, causal trail and frozen range survive repetition without renewed TTL`,()=>{
+ const x=signal('MEAN_REVERSION',side),before=[x.op.id,x.op.timestamp,x.op.validUntil,x.op.referenceTarget,x.op.stopPrice];
+ const e=x.op.meanReversionEvidence;assert.ok(side==='LONG'?e.extremeRsi<=25:e.extremeRsi>=75);assert.ok(e.actualPullback>=e.requiredTrail);
+ x.f['15m'].closedRange={...x.f['15m'].closedRange,high:999,low:1};
+ const r=x.strategies.detectDetailed(x.op.symbol,x.regime,x.f,x.market,x.policy,x.now+1).opportunities.find(o=>o.strategy==='MEAN_REVERSION');
+ assert.ok(r);assert.deepEqual([r.id,r.timestamp,r.validUntil,r.referenceTarget,r.stopPrice],before);
 });
-
-for(const side of ['LONG','SHORT'])test(`${side}: local trend with neutral macro needs one recovery certificate, not a perfect HL/LH`,()=>{
-  const {op,f,p}=x.opportunity('TREND_PULLBACK',side);Object.assign(f['1h'],{ema20:100,ema50:100,ema20Slope:0,directionalEfficiency:.1});
-  Object.assign(f['5mClosed'].local,{higherLow:false,lowerHigh:false,efficiency:.3});
-  assert.equal(setup.context(f,p,side).valid,true);assert.equal(micro.advance(op,f,p,x.now).ready,true);
-  const candle=f.microCandles.at(-1);candle.close=candle.open+(side==='LONG'?1:-1)*.000001;
-  assert.equal(micro.advance({...op,microEntry:undefined},f,p,x.now).ready,false);
+for(const side of ['LONG','SHORT'])test(`${side}: neutral higher context cannot be replaced by a local recovery certificate`,()=>{
+ const x=signal('TREND_PULLBACK',side),levels=o=>[o.id,o.timestamp,o.validUntil,o.stopPrice,o.referenceTarget],before=levels(x.op);Object.assign(x.f['1h'],{ema20:100,ema50:100,ema20Slope:0});
+ assert.equal(service('strategy-conditions').context(side,x.f),false);
+ const r=alpha.revalidate(x.op,x.regime,x.f,x.policy,x.now);assert.equal(r.valid,false);assert.deepEqual(levels(x.op),before);
 });
-
-test('relative ATR HIGH preserves its label and requires corroborated range; absolute or directional HIGH remains ineligible',()=>{
-  const p=x.policy(),f=x.frames('MEAN_REVERSION');f['5m'].relativeAtrPercentile=95;
-  const r=setup.classify(f,p);assert.equal(r.volatility,'HIGH_VOLATILITY');assert.equal(setup.meanReversionEligible(r),true);
-  for(const mutate of [f=>f['5m'].atrPct=5,f=>f['5m'].atrExpansionRatio=1.6,f=>f['1h'].ema20Slope=.5,f=>f['5mClosed'].local.upperTouches=1]){
-    const bad=structuredClone(f);if(mutate.toString().includes("['1h']"))bad['1h'].directionalEfficiency=.7;mutate(bad);
-    assert.equal(setup.meanReversionEligible(setup.classify(bad,p)),false);
-  }
+test('HIGH is informative; a fresh corroborated range and the actual expansion condition remain mandatory',()=>{
+ const x=signal('MEAN_REVERSION');x.f['1h'].atrPercentile=99;const r=service('regime').classify(x.f);assert.equal(r.volatility,'HIGH_VOLATILITY');
+ assert.equal(alpha.revalidate(x.op,r,x.f,x.policy,x.now).valid,true);
+ x.f['5m'].atrExpansionRatio=1.6;assert.equal(alpha.revalidate(x.op,r,x.f,x.policy,x.now).valid,false);
 });
-
-test('breakout may reuse a real observed close after its known range, but never a close before range knowledge',()=>{
-  const {op,f,p}=x.opportunity('BREAKOUT'),c=f.microCandles.at(-1);
-  op.timestamp=c.closeTime+1000;op.breakoutEvidence.rangeKnownAt=c.openTime;
-  const state=micro.advance(op,f,p,x.now);assert.equal(state.ready,true);op.microEntry=state;
-  assert.equal(micro.validate(op,f,p,x.now).valid,true);
-  delete op.microEntry;op.breakoutEvidence.rangeKnownAt=c.closeTime+1;
-  assert.equal(micro.advance(op,f,p,x.now).ready,false);
+test('Breakout range must be known before its signal; future range knowledge never passes final revalidation',()=>{
+ const x=signal('BREAKOUT');assert.ok(x.op.setupEvidence.range.knownAt<=x.op.timestamp);assert.equal(alpha.revalidate(x.op,x.regime,x.f,x.policy,x.now).valid,true);
+ const op=structuredClone(x.op);op.setupEvidence.range.knownAt=x.now+1;assert.equal(alpha.revalidate(op,x.regime,x.f,x.policy,x.now).valid,false);
 });
-
-test('research thresholds cannot override the production W/L criterion or mutate the frozen plan',()=>{
-  const {op,f,p}=x.opportunity(),before=JSON.stringify(op);
-  assert.deepEqual(window.evaluate(op,f,p,x.now),window.evaluate(op,f,p,x.now,{analysisNetMinimum:.1}));
-  const results=window.sensitivity(op,f,p,x.now,[1.5,1.35,1.25,1.15]);
-  assert.deepEqual(results.map(r=>r.minimumNetGainLossRatio),[1.5,1.35,1.25,1.15]);
-  assert.ok(results.every(r=>r.analysisOnly&&!r.admission));assert.equal(JSON.stringify(op),before);
-  const early=setup.earlyEconomics(op,p,x.now);
-  assert.equal(early.quantity,1);assert.equal(early.admission,false);assert.equal(early.sensitivity,undefined);
-  assert.ok(Object.values(early).every(value=>value==null||typeof value!=='object'),'early evidence stays scalar; full scenarios belong to final economics');
+test('research options cannot lower production economy, mutate prices, or manufacture a net admission',()=>{
+ const x=signal(),before=JSON.stringify(x.op),base=fees.economicViability(x.op,x.policy,{now:x.now});
+ const attempt=fees.economicViability(x.op,x.policy,{now:x.now,analysisNetMinimum:.01});assert.deepEqual(attempt,base);
+ for(const scenario of base.evidence.netOutcomes.sensitivity)assert.ok(scenario.netGainLossRatio<=base.evidence.netOutcomes.netGainLossRatio);
+ assert.equal(JSON.stringify(x.op),before);assert.equal(x.policy.minRiskReward,1.2);
 });

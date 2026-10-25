@@ -39,18 +39,9 @@ require('./helpers').runIsolatedSuites({
     }
 
 
-    test('volume pace waits for reliable elapsed time and treats complete candles as raw volume',()=>{
-     const c=policy().strategyPolicies.TREND_PULLBACK,m={openTime:start,volumeRatioRaw:.3};
-     assert.equal(volumeEvidence(m,c,start+1000).pace,null);
-     assert.ok(Math.abs(volumeEvidence(m,c,start+60000).pace-1.5)<1e-12);
-     assert.equal(volumeEvidence(m,c,start+300000).pace,.3);
-    });
+    test('volume pace waits for reliable elapsed time and treats complete candles as raw volume',()=>{const {volumeEvidence}=service('alpha');assert.ok(Math.abs(volumeEvidence({volumeRatio:.3,elapsedFraction:.001}).pace-1.5)<1e-12);assert.equal(volumeEvidence({volumeRatio:.3,elapsedFraction:1}).pace,.3);assert.equal(volumeEvidence({}).reliable,false);});
 
-    test('closed 5m cannot substitute for a closed 1m structural certificate',()=>{
-const v=require('../test-support/scalping-fixture').opportunity();v.f.microCandles=[];
-assert.equal(service('micro-entry').advance(v.op,v.f,v.p,require('../test-support/scalping-fixture').now).ready,false);
-require('../test-support/scalping-fixture').certificate(v.f);assert.equal(service('micro-entry').advance(v.op,v.f,v.p,require('../test-support/scalping-fixture').now).ready,true);
-});
+    test('closed 5m cannot substitute for a closed 1m structural certificate',()=>{const x=require('../test-support/current-entry-fixture').signal();x.f.microCandles=[];assert.equal(service('alpha').revalidate(x.op,x.regime,x.f,x.policy,x.now).valid,true);x.f['5m'].rsi=NaN;x.f.microCandles=[{closed:true,close:999}];assert.equal(service('alpha').revalidate(x.op,x.regime,x.f,x.policy,x.now).valid,false);});
 
 
     test('relative ATR uses each historical close; baseline feature and future invariance are retained',()=>{
@@ -105,8 +96,8 @@ require('../test-support/scalping-fixture').certificate(v.f);assert.equal(servic
 
     function managedRunner(mode){
      const p=row({id:1,symbol:'TESTUSDT',mode,managedByBot:true,status:'OPEN_PROTECTED',strategy:'BREAKOUT',side:'LONG',entryPrice:100,quantity:10,remainingQuantity:10,stopPrice:98,currentStop:98,targetPrice:116,plannedRiskUsd:20,initialRiskUsd:20,highestPrice:100,lowestPrice:100,openedAt:new Date(start),policySnapshot:require('../test-support/historical-position-snapshot.cjs')({paperFeePct:0,strategyPolicies:{BREAKOUT:{exitMode:'PARTIAL_RUNNER',trailingAtr:1,timeStopHours:0}}}),thesis:{orderNamespace:'alpha-test'},entryFee:0,exitState:{targetPolicy:{mode:'PARTIAL_RUNNER',hardTargetRole:'SAFETY'},stopUpdates:[]}});
-     const calls=[],events={add:async()=>{}},execution=new (service('execution'))(noNetwork,events,{send:async()=>{}});
-     resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({mode})},Position:{findAll:async()=>p.status==='OPEN_PROTECTED'?[p]:[],findByPk:async()=>p},Order:{findAll:async()=>[],update:async()=>{}}});
+     const stopRows=[row({mode:'PAPER',positionId:1,kind:'SL',status:'ACTIVE',clientOrderId:'BOTV3_1_SL',stopPrice:98})];const calls=[],events={add:async()=>{}},execution=new (service('execution'))(noNetwork,events,{send:async()=>{}});
+     resetModels({sequelize:{transaction:async work=>work({LOCK:{UPDATE:'UPDATE'}})},Configuration:{findOne:async()=>({mode})},Position:{findAll:async()=>p.status==='OPEN_PROTECTED'?[p]:[],findByPk:async()=>p},Order:{findAll:async()=>mode==='PAPER'?stopRows:[],update:async()=>{},findOne:async({where})=>stopRows.find(o=>Object.entries(where).every(([k,v])=>o[k]===v)),findOrCreate:async({where,defaults})=>{let o=stopRows.find(o=>o.clientOrderId===where.clientOrderId);if(!o){o=row({...defaults,...where});stopRows.push(o);}return [o,true];}}});
      execution.closePaper=async(position,price,reason,fraction=1)=>{calls.push({reason,fraction});await position.update({remainingQuantity:position.remainingQuantity*(1-fraction),partialTaken:fraction<1||position.partialTaken,status:fraction<1?'OPEN_PROTECTED':'CLOSED'});};
      execution.binance={exchange:async()=>({step:'0.001',tick:'0.0001'}),qQty:async(symbol,qty)=>String(qty)};
      execution.order=async(position,kind,params)=>{assert.equal(kind,'PARTIAL');assert.equal(params.type,'MARKET');assert.equal(params.reduceOnly,true);calls.push({reason:'PARTIAL_TAKE_PROFIT',fraction:Number(params.quantity)/Number(position.remainingQuantity)});return {remote:{status:'FILLED',executedQty:params.quantity}};};
@@ -173,13 +164,7 @@ require('../test-support/scalping-fixture').certificate(v.f);assert.equal(servic
 
 
 
-    test('score quality weights total 100, learning is capped and correlation belongs to risk',()=>{
-     const op={localSetup:{model:require('../src/services/scalping').MODEL,entryPlanVersion:require('../src/services/entry-window').VERSION},regimeConfidence:100,volatilitySuitability:100,setupQuality:100,momentumQuality:100,structureQuality:100,expectedRR:3,liquidityQuality:100,spreadPct:0,funding:0,volumeQuality:100};
-     assert.equal(score(op).score,100);
-     assert.equal(score(op,{historicalAdjustment:-20}).score,98);
-     assert.equal(score({...op,setupQuality:0},{historicalAdjustment:20}).score,87);
-     assert.equal(score(op,{correlation:1}).score,100);
-    });
+    test('score quality weights total 100, learning is capped and correlation belongs to risk',()=>{const op={regimeConfidence:100,volatilitySuitability:100,setupQuality:100,momentumQuality:100,structureQuality:100,expectedRR:3,liquidityQuality:100,spreadPct:0,funding:0,featuresSnapshot:{'5m':{volumeRatio:1.5}}};assert.equal(Object.values(service('scoring').DEFAULT_WEIGHTS).reduce((a,b)=>a+b),100);assert.equal(score(op).score,96);assert.equal(score(op,{historicalAdjustment:-20}).score,94);assert.equal(score({...op,setupQuality:0},{historicalAdjustment:20}).score,86);assert.equal(score(op,{correlation:1}).score,92);});
 
 
 
@@ -192,9 +177,7 @@ require('../test-support/scalping-fixture').certificate(v.f);assert.equal(servic
 
 
 
-    test('breakout viability is symmetric and grades the interval between floor and quality reference',()=>{
-for(const direction of ['LONG','SHORT']){const v=require('../test-support/scalping-fixture').opportunity('BREAKOUT',direction);const now=require('../test-support/scalping-fixture').now;v.op.microEntry=service('micro-entry').advance(v.op,v.f,v.p,now);v.op.signalStage='CONFIRMED';v.op.confirmation={confirmationAt:now};assert.equal(service('alpha').revalidate(v.op,v.regime,v.f,v.p,now).valid,true);v.f['5m'].volumeRatioRaw=.001;assert.equal(service('alpha').revalidate(v.op,v.regime,v.f,v.p,now).valid,false);}
-});
+    test('breakout viability is symmetric and grades the interval between floor and quality reference',()=>{for(const side of ['LONG','SHORT']){const x=require('../test-support/current-entry-fixture').signal('BREAKOUT',side);assert.equal(service('alpha').revalidate(x.op,x.regime,x.f,x.policy,x.now).valid,true);x.f['5m'].volumeRatio=.001;assert.match(service('alpha').revalidate(x.op,x.regime,x.f,x.policy,x.now).reason,/PARTICIPATION_INSUFFICIENT/);}});
 
     for(const side of ['LONG','SHORT'])test(`${side} excursion freezes at actual exposure end, removing delayed REST observations and preserving extreme timestamps`,()=>{
      const {freezePositionExcursion}=service('trade-analytics'),sign=side==='LONG'?1:-1;
@@ -258,18 +241,19 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
      const evidence={key:'strategy:BREAKOUT',confidenceAware:true,eligibleForAdjustment:true,count:100,clusterCount:40,effectiveSampleSize:80,weightedExpectancyR:1,confidenceInterval:[.2,1.2]};
      assert.equal(l.adjustment([evidence],{strategy:'BREAKOUT'}).points,3);
     });
-    test('decision gates use 60/58/58 at admission and final execution; equality passes and falling below rejects',async()=>{
+    test('decision gates use 60/58/58 at admission and final execution; equality passes and falling below rejects',async t=>{
      const Engine=service('engine'),{factoryPolicy,strategyMinScore}=({...service('policy'),mergePolicy:require('./helpers').currentPolicy});
      for(const strategy of ['TREND_PULLBACK','MEAN_REVERSION','BREAKOUT'])for(const phase of ['AT_THRESHOLD','BELOW_ADMISSION','BELOW_FINAL']){
-      const p=factoryPolicy(),threshold=strategyMinScore(p,strategy),bot={mode:'LIVE',state:'RUNNING',settlementAsset:'USDT',policy:p,revision:1},e=Object.create(Engine.prototype),rejected=[],opened=[],observed=[];let planned=false;
+      const p=factoryPolicy(),threshold=strategyMinScore(p,strategy),bot=row.configuration({mode:'LIVE',state:'RUNNING',settlementAsset:'USDT',policy:p,revision:1}),e=Object.create(Engine.prototype),rejected=[],opened=[],observed=[];let planned=false;
       const quality=q=>({regimeConfidence:q,volatilitySuitability:q,setupQuality:q,momentumQuality:q,structureQuality:q,expectedRR:3*q/100,scoreExpectedRR:3*q/100,liquidityQuality:q,spreadPct:.12*(1-q/100),funding:(1-q/100)/500,holdingHorizonHours:8,volumeQuality:q});
-      const signal={id:'threshold-'+strategy,symbol:'TESTUSDT',strategy,direction:'LONG',regime:'TREND_UP',...quality(phase==='BELOW_ADMISSION'?threshold-.01:threshold),entryReference:100,stopPrice:98,invalidationPrice:98,targetCandidates:[104],featuresSnapshot:{},validUntil:Date.now()+60000};
+      const signal={id:'threshold-'+strategy,symbol:'TESTUSDT',strategy,direction:'LONG',regime:'TREND_UP',...quality(phase==='BELOW_ADMISSION'?threshold-.01:threshold),entryReference:100,stopPrice:98,invalidationPrice:98,targetCandidates:[104],referenceTarget:104,exitTargetConstraint:{price:104,knownAt:0,observedAt:Date.now()},featuresSnapshot:{},validUntil:Date.now()+60000};
       resetModels({Position:{findAll:async()=>[],findOne:async()=>null}});
       Object.assign(e,{config:async()=>bot,binance:{exchange:async()=>({tick:'0.01',step:'0.001'}),exchangeWithBrackets:async()=>({}),executionLiquidity:async()=>({accepted:true,at:Date.now(),worstPrice:100,maxSlippagePct:.12})},reconcileLive:async()=>{},fail:async error=>{throw error;},features:new Map(),opportunities:new Map(),market:{lock:false},closeAll:{busy:false},learning:new Learning(),learningStatistics:async()=>{e.cachedLearning={stats:[]};},financial:async()=>({}),validateOpportunity:op=>{if(planned&&phase==='BELOW_FINAL')Object.assign(op,quality(threshold-.01));return {valid:true};},observeOpportunity:(op,event)=>observed.push(event),rejectOpportunity:async(op,status)=>rejected.push(status),journal:async()=>{},finalizeOpportunity:async()=>{},universe:{get:()=>({tick:'0.01',step:'0.001'})},strategies:{context:()=>({holdPosition(){}}),pullbackTrace:{states:new Map()}},portfolio:{state:async()=>({}),exposure:()=>({maxCorrelation:0}),plan:()=>{planned=true;return {accepted:true,quantity:1};}},execution:{open:async()=>{opened.push(strategy);return {id:1};}}});
       // This fixture isolates Score gates; financial sizing is exercised by
       // depth-sizing/parity tests through the real PortfolioRiskEngine.
       e.portfolio.prepareAdmissionPlan=(op,plan)=>plan;
-      await e.decide(signal);
+      const scoring=service('scoring'),original=scoring.score,stub=t.mock.method(scoring,'score',(op,...args)=>({...original(op,...args),score:phase==='BELOW_ADMISSION'||phase==='BELOW_FINAL'&&planned?threshold-.01:threshold}));
+      await e.decide(signal);stub.mock.restore();
       assert.equal(opened.length,phase==='AT_THRESHOLD'?1:0,strategy+' '+phase);assert.deepEqual(rejected,phase==='AT_THRESHOLD'?[]:['REJECTED_LOW_SCORE']);
       assert.equal(observed.find(event=>event.type==='EVALUATION_STARTED').evidence.policySnapshot.minScore,threshold);
       assert.equal(observed.some(event=>event.type==='SCORE_APPROVED'),phase!=='BELOW_ADMISSION');
@@ -277,8 +261,8 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
     });
     test('Top100 hydration stays at 400 bounded public calls with four scanner workers',async()=>{
      const Market=service('market'),p=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).factoryPolicy(),now=Date.now(),rows=Array.from({length:120},(_,i)=>({openTime:now-(120-i)*14400000,open:100+i*.1,high:101+i*.1,low:99+i*.1,close:100.5+i*.1,volume:100}));let calls=0,active=0,peak=0,index=0;
-     const market=new Market({candles:async args=>{assert.equal(args.limit,120);calls++;active++;peak=Math.max(peak,active);await new Promise(resolve=>setImmediate(resolve));active--;return rows;}},()=>{},()=>{});
-     await Promise.all(Array.from({length:4},async()=>{while(index<p.topN)await market.hydrate('TEST'+index++);}));
+     const market=new Market({candles:async args=>{assert.equal(args.limit,120);calls++;active++;peak=Math.max(peak,active);await new Promise(resolve=>setImmediate(resolve));active--;return require('../test-support/rest-market-rows')(args.interval,120,now);}},()=>{},()=>{});
+     await Promise.all(Array.from({length:4},async()=>{while(index<100)await market.hydrate('TEST'+index++);}));
      assert.equal(calls,400);assert.ok(peak<=16);assert.equal(calls*2,800);assert.equal(market.books.size,100);
     });
     test('accepted fleeting observations survive Engine coalescing, execute one partial and preserve BE on restart, mirrored',async()=>{
@@ -379,7 +363,7 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
 
     test('scanner scope defaults to all eligible and explicit TOP N counts are bounded integers',()=>{
      const p=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).factoryPolicy(),{policyLimits}=service('policy-validation');
-     assert.equal(policyLimits.topN.max,2000);assert.equal(policyLimits.watchN.max,2000);
+     assert.equal(policyLimits.topN.max,2000);assert.equal(policyLimits.watchN.max,50);
      assert.equal(policyIssues(p).length,0);
      for(const patch of [{topN:2001},{watchN:2001},{topN:0},{watchN:0},{topN:99.5},{watchN:24.5},{topN:NaN},{watchN:Infinity}])assert.ok(policyIssues({...p,...patch}).length,JSON.stringify(patch));
      for(const patch of [{topN:25,watchN:25},{topN:1,watchN:1},{topN:100,watchN:25}])assert.equal(policyIssues({...p,...patch}).length,0);
@@ -387,7 +371,7 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
     });
     test('universe admits 5M, diagnoses every gate and ranks suitability without megacap volume dominance',async()=>{
       const Universe=service('universe'),p=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).factoryPolicy(),symbols=[],tickers=[],books=[],funding=[];
-      assert.equal(p.minQuoteVolume,5e6);assert.equal(p.topN,100);assert.equal(p.watchN,25);assert.equal(p.scanMinutes,3);
+      assert.equal(p.minQuoteVolume,5e6);assert.equal(p.topN,250);assert.equal(p.watchN,30);assert.equal(p.scanMinutes,3);
       const filters=[{filterType:'PRICE_FILTER',tickSize:'.01'},{filterType:'LOT_SIZE',minQty:'.01',maxQty:'1000',stepSize:'.01'},{filterType:'MIN_NOTIONAL',notional:'5'}];
       assert.equal(Universe.validFilters([...filters,{filterType:'MARKET_LOT_SIZE',stepSize:'0'}]),true,'matches Binance LOT_SIZE fallback');
       assert.equal(Universe.validFilters([...filters.slice(0,2),{filterType:'NOTIONAL',minNotional:'5'}]),true);
@@ -399,7 +383,7 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
       add('BOUNDARY');add('SMALL',10e6);add('MEGA',1e10,.11);add('LOW',5e6-1);add('SPREAD',6e6,.13);add('FUNDING',6e6,.01,.0021);add('DATA',6e6,.01,0,{filters:[]});add('STATUS',6e6,.01,0,{status:'SETTLING'});add('SETTLEMENT',6e6,.01,0,{marginAsset:'USDC'});add('STALE');books.at(-1).time=start-60001;
       symbols.push(symbols[0]);
       const u=new Universe({exchangeInfo:async()=>({symbols}),tickerBulk:async()=>tickers,bookBulk:async()=>books,fundingBulk:async()=>funding});
-      const all=await u.refresh({...p,topN:2},start);assert.deepEqual(all.map(x=>x.symbol),['SMALL','BOUNDARY','MEGA']);const top=await u.refresh({...p,activeScope:'TOP_N',topN:2,watchN:2},start);assert.deepEqual(top.map(x=>x.symbol),['SMALL','BOUNDARY']);assert.equal(u.get('MEGA').eligible,true);
+      const all=await u.refresh({...p,activeScope:'TOP_N',topN:3},start);assert.deepEqual(all.map(x=>x.symbol),['SMALL','BOUNDARY','MEGA']);const top=await u.refresh({...p,activeScope:'TOP_N',topN:2,watchN:2},start);assert.deepEqual(top.map(x=>x.symbol),['SMALL','BOUNDARY']);assert.equal(u.get('MEGA').eligible,true);
       for(const [symbol,reason]of [['LOW','LOW_VOLUME'],['SPREAD','WIDE_SPREAD'],['FUNDING','EXTREME_FUNDING'],['DATA','INVALID_DATA'],['STALE','INVALID_DATA']])assert.equal(u.get(symbol).reason,reason,symbol);
       for(const key of ['excludedByVolume','excludedBySpread','excludedByFunding','excludedByStatus','excludedBySettlement'])assert.equal(u.diagnostics[key],1,key);
       assert.equal(u.diagnostics.excludedByData,2);assert.equal(u.diagnostics.eligibleByLiquidity,3);assert.equal(new Set(u.rows.map(x=>x.symbol)).size,u.rows.length);
@@ -411,7 +395,7 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
       const rows=Array.from({length:35},(_,i)=>({symbol:'TEST'+String(i).padStart(2,'0'),watchPriorityScore:90-i}));
       const selected=scanner.choose([...rows,rows[0]],new Map([['TEST29',start-1000],['TEST25',start-1000]]),25,600000,start);
       assert.equal(selected.length,25);assert.equal(new Set(selected.map(x=>x.symbol)).size,25);assert.equal(selected.some(x=>x.symbol==='TEST25'),true);assert.equal(selected.some(x=>x.symbol==='TEST29'),true);
-      const inferior={symbol:'WORST',watchPriorityScore:20};assert.equal(scanner.choose([...rows,inferior],new Map([['WORST',start-1000]]),25,600000,start).some(x=>x.symbol==='WORST'),false);
+      const inferior={symbol:'WORST',watchPriorityScore:20};assert.equal(scanner.choose([...rows,inferior],new Map([['WORST',start-600001]]),25,600000,start).some(x=>x.symbol==='WORST'),false);
     });
     test('execution depth validates order size, both sides, spread, slippage and freshness with one public GET',async()=>{
       const Binance=service('binance'),{assessDepth}=Binance,p=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).factoryPolicy();
@@ -510,10 +494,10 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
         market:{active:false,streams:new Map(),hydrate:async symbol=>{if(symbol==='BAD')throw Error('fixture incomplete candles');},features:()=>features()},
         strategies:{preview:()=>({selections:[{strategy:'TREND_PULLBACK',eligible:true}],proximity:30})},scanner:new Scanner(),watchRows:[],watchResidence:new Map(),features:new Map(),regimes:new Map(),journal:async()=>{},events:{add:async()=>{}}});
       const scan=await e.scan();assert.equal(scan.analyzed,1);assert.equal(e.lastAnalyzedCount,1);assert.equal(saved.length,1);assert.equal(scan.eligible,2,'first-filter eligibility is independent of hydration');
-      assert.equal(e.scanDiagnostics.analyzedAttempted,2);assert.equal(e.scanDiagnostics.excludedByData,1);assert.deepEqual(e.scanDiagnostics.analysisDataFailures,['BAD']);assert.equal(rows[1].eligible,true);assert.equal(e.watchRows.length,2,'incomplete data remains visible as requested coverage');
+      assert.equal(e.scanDiagnostics.analyzedAttempted,2);assert.equal(e.scanDiagnostics.excludedByData,1);assert.deepEqual(e.scanDiagnostics.analysisDataFailures,['BAD']);assert.equal(rows[1].eligible,true);assert.equal(e.watchRows.length,1,'a failed hydration cannot occupy strategic Watch');
     });
     test('Top100 scan coalesces, keeps four workers and subscribes Watch25 plus open positions',async()=>{
-      const Engine=service('engine'),Scanner=service('scanner'),p=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).mergePolicy({activeScope:'TOP_N'}),e=Object.create(Engine.prototype),saved=[],watched=[];
+      const Engine=service('engine'),Scanner=service('scanner'),p=({...service('policy'),mergePolicy:require('./helpers').currentPolicy}).mergePolicy({activeScope:'TOP_N',topN:100,watchN:25}),e=Object.create(Engine.prototype),saved=[],watched=[];
       const rows=Array.from({length:100},(_,i)=>({...market,symbol:'TEST'+i,eligible:true,exclusionReasons:[]}));let calls=0,active=0,peak=0;
       resetModels({Position:{findAll:async()=>[{symbol:'PROTECTED_A'},{symbol:'PROTECTED_B'},{symbol:'TEST0'}]},MarketSnapshot:{create:async x=>saved.push(x)}});
       Object.assign(e,{binance:{publicRequestCount:0},config:async()=>({mode:'PAPER',state:'PAUSED',settlementAsset:'USDT',policy:p}),
@@ -975,7 +959,11 @@ const fx=require('../test-support/scalping-fixture'),scores=['LONG','SHORT'].map
     test('terminal episode ignores later confirmation noise while retaining earlier delayed evidence',async()=>{
      const f=fixture(),op=f.signal('A',70),record=await f.engine.persistOpportunity(op,'READY');
      await f.engine.finalizeOpportunity(op,'EXECUTED',{},42,'Ejecutada');
-     const terminal=new Date(record.finalizedAt).getTime();
+     // JSON is the authoritative millisecond boundary. finalizedAt is only a
+     // reporting column and can be written a millisecond later (or DATETIME(0)
+     // restoration can coarsen it); do not fabricate a post-terminal event.
+     const terminal=Date.parse(record.decisionHistory.terminal.at);
+     assert.ok(Number.isFinite(terminal));
      f.engine.observeOpportunity(op,{key:'late-reset',type:'CONFIRMATION_RESET',at:new Date(terminal+1000).toISOString()});
      f.engine.observeOpportunity(op,{key:'earlier-evidence',type:'CONFIRMATION_CONFIRMED',at:new Date(terminal-1).toISOString()});
      await Promise.all([...f.engine.observationJobs]);

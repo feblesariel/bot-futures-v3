@@ -476,7 +476,8 @@ function assessDepth(book,{direction,quantity,referencePrice,maxSpreadPct,staleM
     (price-Number(referencePrice))*(long?1:-1)/Number(referencePrice)*100<=maxSlippagePct);
   const available=within.reduce((sum,[,qty])=>sum+qty,0),maximumExecutableQuantity=available*maxParticipation;
   const executableQuantity=Math.min(Number(quantity),maximumExecutableQuantity);
-  capacity={...capacity,maximumExecutableQuantity,visibleQuantity:available,visibleDepthNotional:available*best,
+  capacity={...capacity,maximumExecutableQuantity,visibleQuantity:available,visibleDepthNotional:within.reduce((sum,[price,qty])=>sum+price*qty,0),
+    visibleLevels:within.length,bookLevels:{bids:bids.length,asks:asks.length},
     maxParticipation,maxSlippagePct,at,checkedAt:now,spreadPct,direction,referencePrice:Number(referencePrice),
     sizingModel:'PUBLIC_DEPTH_CAPPED_QUANTITY_V1'};
   if(!(executableQuantity>0))return reject('No hay profundidad dentro del límite de deslizamiento.');

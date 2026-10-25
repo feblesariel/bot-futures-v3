@@ -61,7 +61,20 @@ class StrategyEngine{
     const op=this.proposal({symbol,strategy:'TREND_PULLBACK',direction,regime,features:f,market,entry,stop,target,policy,now,reasons:['Tendencia alineada, retroceso significativo observado y recuperación vigente.']},evidence,{setupTrace:{...evidence,pullbackExtreme:evidence.extreme}});
     if(!op)return {reason:'STRATEGIC_PLAN_INVALID',setupTrace:evidence};
     const missing=conditions.checks(op,f,policy,now);
-    return missing.length?{reason:missing.join('; '),setupTrace:evidence}:{opportunity:require('./pullback-objective').choose(op,f,market,policy,now),setupTrace:evidence};
+    if(missing.length)return {reason:missing.join('; '),setupTrace:evidence};
+    const chosen=require('./pullback-objective').choose(op,f,market,policy,now);
+    const economics=require('./live-fees').economicViability(chosen,policy,{mode:market.mode==='LIVE'?'LIVE':'PAPER',now});
+    // An unaffordable bounce is still an OBSERVATION of the correction. Freezing
+    // it in alphaPending would stop observation of the later retest/reclaim and
+    // its genuine local invalidation. Only a financeable plan owns an episode.
+    // No target/SL is solved backwards from the economic minimum.
+    const expiresAt=evidence.significantAt+Number(policy.opportunityTtlMinutes)*60000;
+    if(!(now<expiresAt))return {reason:'PULLBACK_CANDIDATE_EXPIRED',setupTrace:evidence};
+    const candidateEvaluation={at:now,expiresAt,accepted:economics.accepted,reason:economics.reason||'APPROVED',
+      depth:evidence.depth,recovered:(entry-evidence.extreme)*(long?1:-1),remaining:(chosen.referenceTarget-entry)*(long?1:-1),
+      stopDistance:Math.abs(entry-stop),netRatio:economics.evidence?.netOutcomes?.netGainLossRatio??null};
+    if(!economics.accepted)return {candidate:chosen,reason:'PULLBACK_ECONOMIC_CANDIDATE',candidateEvaluation,setupTrace:evidence};
+    return {opportunity:{...chosen,validUntil:Math.min(chosen.validUntil,expiresAt)},candidateEvaluation,setupTrace:evidence};
   }
   breakout(symbol,selected,regime,f,market,policy,now){
     const c=policy.strategyPolicies.BREAKOUT,direction=selected.direction,long=direction==='LONG',m=f['5m'],s=f['15m'],range=conditions.rangeOf(f,now);

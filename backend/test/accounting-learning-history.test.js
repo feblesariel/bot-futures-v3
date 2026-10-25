@@ -1117,7 +1117,7 @@ require('./helpers').runIsolatedSuites({
     });
     test('history reads a bounded page in one snapshot and offers context scoped filter options',async()=>{
       const calls=[],transaction={readOnly:true},records=[row({id:21,symbol:'BNBUSDT'}),row({id:22,symbol:'BTCUSDT'})];
-      resetModels({sequelize:{transaction:async(options,work)=>{assert.equal(options.readOnly,true);assert.equal(options.isolationLevel,'REPEATABLE READ');return work(transaction);}},Position:{
+      resetModels({sequelize:{query:async()=>[],transaction:async(options,work)=>{assert.equal(options.readOnly,true);assert.equal(options.isolationLevel,'REPEATABLE READ');return work(transaction);}},Position:{
         findAll:async options=>{calls.push(options);assert.equal(options.transaction,transaction);
           if(options.attributes?.[0]?.[1]==='total'){
             assert.equal(options.where.symbol[Op.like],'%BNB%');assert.equal(options.limit,undefined);
@@ -1137,7 +1137,7 @@ require('./helpers').runIsolatedSuites({
     });
     test('history handles empty results and clamps an obsolete page after closures or filters change',async()=>{
       let count=0,calls=[];
-      resetModels({sequelize:{transaction:async(options,work)=>work({})},Position:{findAll:async options=>{calls.push(options);return options.attributes?.[0]?.[1]==='total'?[{total:count,wins:count,losses:null,breakeven:null,unclassified:null}]:[];}}});
+      resetModels({sequelize:{query:async()=>[],transaction:async(options,work)=>work({})},Position:{findAll:async options=>{calls.push(options);return options.attributes?.[0]?.[1]==='total'?[{total:count,wins:count,losses:null,breakeven:null,unclassified:null}]:[];}}});
       let result=await historyPage(bot,{page:'99',pageSize:'20'});assert.equal(result.total,0);assert.equal(result.page,1);assert.equal(result.pages,1);assert.deepEqual(result.rows,[]);
       assert.deepEqual(result.summary,{total:0,wins:0,losses:0,breakeven:0,unclassified:0,winRate:null});
       count=21;calls=[];result=await historyPage(bot,{page:'99',pageSize:'20'});assert.equal(result.page,2);assert.equal(calls[1].offset,20);
@@ -1165,7 +1165,7 @@ require('./helpers').runIsolatedSuites({
           ((!w.closedAt[Op.gte]||p.closedAt>=w.closedAt[Op.gte])&&(!w.closedAt[Op.lt]||p.closedAt<w.closedAt[Op.lt])))&&
         (!w[Op.and]||w[Op.and].every(clause=>clause.attribute.val?reason(p)===clause.logic:
           (p.thesis.accountingPeriod?.generation||1)===clause.logic))&&(!w.id||w.id.includes(p.id));
-      resetModels({sequelize:{transaction:async(options,work)=>{assert.equal(options.readOnly,true);return work(transaction);}},Position:{findAll:async options=>{
+      resetModels({sequelize:{query:async()=>[],transaction:async(options,work)=>{assert.equal(options.readOnly,true);return work(transaction);}},Position:{findAll:async options=>{
         calls.push(options);assert.equal(options.transaction,transaction);
         const selected=records.filter(p=>matches(p,options.where));
         if(options.attributes?.[0]?.[1]==='total'){

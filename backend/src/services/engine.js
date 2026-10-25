@@ -1658,7 +1658,7 @@ class AutonomousEngine {
         const diagnosticSlot = features['5m']?.openTime;
         if (diagnostic && !result.opportunities.length && this.diagnosticSlots.get(symbol) !== diagnosticSlot) {
           this.diagnosticSlots.set(symbol, diagnosticSlot);
-          await this.journal(symbol, null, 'NO_SETUP', [diagnostic.reason], { ...features, setupTrace: diagnostic.setupTrace,viabilityEvidence:diagnostic.viabilityEvidence }, regime);
+          await this.journal(symbol, null, 'NO_SETUP', [diagnostic.reason], { ...features, setupTrace: diagnostic.setupTrace,candidateEvaluation:diagnostic.candidateEvaluation,viabilityEvidence:diagnostic.viabilityEvidence }, regime);
         }
         await this.learningStatistics(bot, policy);
         for (const raw of result.opportunities) {
@@ -1734,6 +1734,12 @@ class AutonomousEngine {
         status: "INVALIDATED",
         reason: "El contrato dejó de ser elegible.",
       };
+    // An eligibility flag can outlive the quote that justified it. Never turn
+    // absent current entry-cost inputs into zero spread/funding or liquidity.
+    const knownCost=value=>(typeof value==='number'||typeof value==='string'&&value.trim()!=='')&&Number.isFinite(Number(value));
+    if(op.strategy!=='PAPER_TEST'&&(![market.spreadPct,market.quoteVolume,market.funding].every(knownCost)||
+      Number(market.spreadPct)<0||!(Number(market.quoteVolume)>0)))
+      return {valid:false,status:'REJECTED_STALE',reason:'MARKET_COST_CONTEXT_MISSING'};
     if(price&&op.localSetup?.model===require('./scalping').MODEL&&(price-Number(op.invalidationPrice))*(op.direction==='LONG'?1:-1)<=0)return {valid:false,status:'INVALIDATED',reason:'SCALP_STOP_INVALIDATED'};
     if(op.localSetup?.model===require('./scalping').MODEL&&require('./scalping').context(features,policy,op.direction).code==='LOCAL_CONTEXT_INCOMPLETE')return {valid:false,status:'REJECTED_SETUP_NO_LONGER_VALID',reason:'SCALP_CONTEXT_INCOMPLETE'};
     if (regime?.name !== op.regime && !(op.strategy==='MEAN_REVERSION'&&require('./scalping').meanReversionEligible(regime)))
@@ -2620,7 +2626,10 @@ class AutonomousEngine {
       const rejectionEvidence = rejection ? JSON.parse(JSON.stringify({ ...rejection, opportunityId: current.id, terminalReason: reason })) : null;
       const terminal = { code: status, reason, at, previousStatus: current.status, ...(rejectionEvidence ? { rejectionEvidence } : {}) };
       const evidence = { previousStatus: current.status, positionId, ...(op.scoreSnapshot ? { finalScoreSnapshot: op.scoreSnapshot } : {}),viabilityEvidence:observation.viabilityEvidence||op.featuresSnapshot?.viabilityEvidence,viabilityEvidenceSource:observation.viabilityEvidence||op.featuresSnapshot?.viabilityEvidence?.rejectionEvidence?'REJECTION_OBSERVATION':'LAST_AVAILABLE_SNAPSHOT',economicViability:op.featuresSnapshot?.economicViability, ...(rejectionEvidence ? { rejectionEvidence } : {}), ...(status === 'EXPIRED' ? { expiredAt: at, validUntil: current.validUntil, lastKnownStage: current.decisionHistory?.lifecycle?.at(-1)?.type || current.status, ...(current.decisionHistory?.policySnapshot?.opportunityTtlMinutes != null ? { thresholdMinutes: current.decisionHistory.policySnapshot.opportunityTtlMinutes } : {}) } : {}) };
-      const history = opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus(current.decisionHistory, status, at, { reason }), [{ key: `terminal:${current.decisionHistory?.activeInstance || 'legacy'}:${status}`, instance: current.decisionHistory?.activeInstance, type, at, code: status, reason, evidence }]);
+      // Snapshot all terminal diagnostics, not only rejectionEvidence. A later
+      // projection must not mutate a cached terminal event before another write.
+      const frozenEvidence=JSON.parse(JSON.stringify(evidence));
+      const history = opportunityLifecycle.appendLifecycle(opportunityLifecycle.appendStatus(current.decisionHistory, status, at, { reason }), [{ key: `terminal:${current.decisionHistory?.activeInstance || 'legacy'}:${status}`, instance: current.decisionHistory?.activeInstance, type, at, code: status, reason, evidence:frozenEvidence }]);
       return { status, portfolio, positionId, finalizedAt: new Date(), score: op.score ?? current.score, scoreBreakdown: op.scoreBreakdown || current.scoreBreakdown,
         decisionHistory: { ...history, terminal } };
     });
@@ -2862,7 +2871,10 @@ class AutonomousEngine {
       status,
       score: op?.score,
       reasons: { items: reasons },
-      features: {policyFingerprint:op?.policyFingerprint||this.policy(bot).policyFingerprint,...(hasSignal ? op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot || features || {} : routine ? (features?.setupTrace ? { setupTrace: features.setupTrace } : {}) : features || op?.featuresSnapshot || {})},
+      features: {policyFingerprint:op?.policyFingerprint||this.policy(bot).policyFingerprint,...(hasSignal ? op.scoreSnapshot?.input.featuresSnapshot || op.featuresSnapshot || features || {} : routine ? {
+        ...(features?.setupTrace ? { setupTrace: features.setupTrace } : {}),
+        ...(features?.candidateEvaluation ? { candidateEvaluation: features.candidateEvaluation } : {}),
+      } : features || op?.featuresSnapshot || {})},
       scoreBreakdown: op?.scoreBreakdown || {},
       // Intermediate Pro observations retain exact score inputs without
       // repeating the full proposal (already available in Opportunity).

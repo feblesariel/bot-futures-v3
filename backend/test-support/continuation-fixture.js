@@ -29,7 +29,9 @@ function setup(side='LONG',{now=base.at+120000,local=false,prices,change=()=>{}}
   f['5m'].openTime=Math.floor(now/300000)*300000;
   if(local){f['5m'].rsi=q>0?[60,45,49,47,49][i]:100-[60,45,49,47,49][i];f['5m'].roc5=q*[-.1,-2,-.8,-1.1,-.7][i];}
   change(f,at,i);result=engine.detectDetailed('TESTUSDT',regime,f,{...base.market,mode:'PAPER'},policy,at);
-  op=result.opportunities.find(o=>o.strategy==='TREND_PULLBACK')||op;
+  // Objective diagnostics may inspect an unaffordable CANDIDATE; it is not an
+  // executable opportunity and never owns alphaPending in the product.
+  op=result.opportunities.find(o=>o.strategy==='TREND_PULLBACK')||result.candidates?.find(o=>o.strategy==='TREND_PULLBACK')||op;
  }
  return {engine,f,regime,policy,op,result,now,q};
 }
